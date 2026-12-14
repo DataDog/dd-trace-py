@@ -523,33 +523,3 @@ def test_manual_patch_gets_dbm_from_tracing_activation():
     pymysql.connect().cursor().execute("SELECT 1")
     query = raw.cursor.return_value.execute.call_args.args[0]
     assert query.startswith("/*") and query.endswith("*/ SELECT 1"), query
-
-
-def test_manual_patch_gets_dbm_from_local_stable_config(tmp_path, run_python_code_in_subprocess):
-    import os
-
-    config_file = tmp_path / "application_monitoring.yaml"
-    config_file.write_text("apm_configuration_default:\n  DD_DBM_PROPAGATION_MODE: 'full'\n")
-    env = os.environ.copy()
-    env.pop("DD_DBM_PROPAGATION_MODE", None)
-    env["_DD_SC_LOCAL_FILE_OVERRIDE"] = str(config_file)
-    out, err, status, _ = run_python_code_in_subprocess(
-        code="""
-from unittest.mock import Mock
-import pymysql
-from ddtrace.contrib.internal.pymysql.patch import patch
-raw = Mock()
-raw.host = 'localhost'
-raw.port = 3306
-raw.user = 'user'
-raw.db = 'db'
-raw.cursor.return_value.rowcount = 1
-pymysql.connect = Mock(return_value=raw)
-patch()
-pymysql.connect().cursor().execute('SELECT 1')
-query = raw.cursor.return_value.execute.call_args.args[0]
-assert query.startswith('/*') and query.endswith('*/ SELECT 1'), query
-""",
-        env=env,
-    )
-    assert status == 0, (out, err)

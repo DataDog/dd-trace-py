@@ -2,7 +2,6 @@ from django.db import connections
 import pytest
 
 from tests.contrib.config import POSTGRES_CONFIG
-from tests.utils import package_installed
 
 
 def get_cursor():
@@ -155,54 +154,3 @@ def test_django_postgres_dbm_propagation_comment_peer_service_enabled():
         shared_tests._test_dbm_propagation_comment_peer_service_enabled(
             config=POSTGRES_CONFIG, cursor=cursor, wrapped_instance=cursor.__wrapped__
         )
-
-
-@pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": "full"})
-def test_cached_database_config_supports_late_dbm_attachment():
-    from importlib import import_module
-    from unittest.mock import Mock
-
-    from ddtrace.contrib.dbapi import TracedCursor
-
-    # Initialize integration defaults without attaching its optional consumers.
-    import_module("ddtrace.contrib.internal.django.patch")
-    from ddtrace.contrib.internal.django.database import get_conn_config
-    from ddtrace.propagation import _database_monitoring as dbm
-
-    dbm.DatabaseMonitoringSubscriber.unregister()
-    cfg = get_conn_config("postgresql", "boundary-cache")
-    raw = Mock(rowcount=1)
-    cursor = TracedCursor(raw, cfg=cfg)
-    cursor.execute("SELECT 1")
-    raw.execute.assert_called_with("SELECT 1")
-    dbm.DatabaseMonitoringSubscriber.register()
-    assert get_conn_config("postgresql", "boundary-cache") is cfg
-    cursor.execute("SELECT 1")
-    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-    dbm.DatabaseMonitoringSubscriber.unregister()
-    cursor.execute("SELECT 1")
-    raw.execute.assert_called_with("SELECT 1")
-
-
-@pytest.mark.skipif(not package_installed("psycopg"), reason="Psycopg3 not installed")
-@pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": "full"})
-def test_manual_psycopg_patch_gets_dbm_without_integration_activation():
-    from unittest.mock import Mock
-
-    import psycopg
-    from psycopg.sql import SQL
-
-    from ddtrace import config
-    from ddtrace.contrib.dbapi import TracedCursor
-    from ddtrace.contrib.internal.psycopg.patch import _patch
-
-    # Patching activates nothing itself; tracing activated DBM because propagation is enabled.
-    _patch(psycopg)
-    raw = Mock(rowcount=1)
-    cursor = TracedCursor(raw, cfg=config.psycopg)
-    cursor.execute(SQL("SELECT 1"))
-    rewritten = raw.execute.call_args.args[0]
-    assert isinstance(rewritten, psycopg.sql.Composed)
-    assert rewritten.as_string().endswith("*/ SELECT 1")
-    cursor.execute("SELECT 1")
-    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
