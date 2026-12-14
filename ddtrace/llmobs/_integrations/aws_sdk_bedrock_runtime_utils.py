@@ -19,6 +19,7 @@ from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
 from ddtrace.llmobs._constants import AUDIO_FALLBACK_MARKER
+from ddtrace.llmobs._constants import LLMOBS_PROPAGATION_TAG_PREFIXES
 from ddtrace.llmobs._constants import LLMOBS_SAMPLING
 from ddtrace.llmobs._constants import PARENT_AGENT_VERSION
 from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_ID_KEY
@@ -48,7 +49,7 @@ MAX_TOOL_TEXT = 4096
 
 
 def _is_llmobs_propagation_key(key: Any) -> bool:
-    return isinstance(key, str) and key.startswith(("_dd.p.llmobs_", "_ml_obs."))
+    return isinstance(key, str) and key.startswith(LLMOBS_PROPAGATION_TAG_PREFIXES)
 
 
 def pcm_rate(configuration: dict[str, Any]) -> int:

@@ -1,7 +1,9 @@
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextlib import nullcontext
+from contextvars import Context as ExecutionContext
 import gzip
 import json
 from pathlib import Path
@@ -17,10 +19,14 @@ from smithy_core.aio.eventstream import DuplexEventStream
 
 from ddtrace import config
 from ddtrace import patch as patch_integrations
+from ddtrace._trace.sampler import DatadogSampler
+from ddtrace._trace.sampling_rule import SamplingRule
 from ddtrace.contrib.internal.aws_sdk_bedrock_runtime._stream import DuplexProxy
 from ddtrace.contrib.internal.aws_sdk_bedrock_runtime._stream import InputProxy
 from ddtrace.contrib.internal.aws_sdk_bedrock_runtime._stream import OutputProxy
 from ddtrace.contrib.internal.aws_sdk_bedrock_runtime.patch import unpatch
+from ddtrace.contrib.internal.futures.patch import patch as patch_futures
+from ddtrace.contrib.internal.futures.patch import unpatch as unpatch_futures
 from ddtrace.internal import core
 from ddtrace.internal.settings.standalone import standalone_config
 from ddtrace.llmobs import LLMObs
@@ -32,6 +38,8 @@ from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_NAME_KEY
 from ddtrace.llmobs._constants import PROPAGATED_PARENT_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLE_RATE
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLING_DECISION
+from ddtrace.llmobs._constants import SUBJECT_IDENTIFIER_TAG
+from ddtrace.llmobs._constants import LLMObsExportMode
 from ddtrace.llmobs._integrations import aws_sdk_bedrock_runtime as sonic_integration
 from ddtrace.llmobs._integrations import aws_sdk_bedrock_runtime_utils as sonic_module
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import AwsSdkBedrockRuntimeIntegration
@@ -192,6 +200,42 @@ async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
     assert_tool(tools["second"], root, 1_008_000_004, 991_999_997, "result_sent")
     assert all("origin_context:request" in tool["tags"] for tool in tools.values())
     assert {span["name"] for span in payloads} == {"nova sonic audio turn", "nova sonic response", "lookup"}
+
+
+def test_executor_handoff_preserves_tool_annotations_for_each_submission(monkeypatch, llmobs, tracer):
+    async def run_tool(tool_id):
+        events = tool_request(tool_id)
+        await mock_stream(monkeypatch, events)
+        async with AsyncBedrockRuntimeClient() as client:
+            stream = await client.invoke_model_with_bidirectional_stream(
+                InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
+            )
+            _, output = await stream.await_output()
+            for expected in events:
+                assert await output.receive() == expected
+            for item in tool_result(tool_id):
+                await stream.input_stream.send(item)
+            assert await output.receive() is None
+            await stream.close()
+
+    patch_futures()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool, tracer.trace("request") as parent:
+            with LLMObs.annotation_context(tags={"origin_context": "submitter"}):
+                pool.submit(asyncio.run, run_tool("annotated")).result(timeout=5)
+
+                def submit_sibling():
+                    # Share the APM baggage without joining the original annotation scope.
+                    with tracer._activate_context(parent.context):
+                        return pool.submit(asyncio.run, run_tool("sibling"))
+
+                ExecutionContext().run(submit_sibling).result(timeout=5)
+    finally:
+        unpatch_futures()
+
+    tools = serialized_tools(llmobs)
+    assert "origin_context:submitter" in tools["annotated"]["tags"]
+    assert "origin_context:submitter" not in tools["sibling"]["tags"]
 
 
 @pytest.mark.asyncio
@@ -649,6 +693,97 @@ def test_completed_tool_is_filtered_with_the_apm_turn(monkeypatch, llmobs, trace
     assert spans["lookup"]._parent is spans["nova sonic audio turn"]
     assert not spans["lookup"]._is_top_level
     assert not llmobs.enqueue.called
+
+
+@pytest.mark.parametrize("discard", [False, True], ids=["routed", "apm-discard"])
+def test_completed_tool_export_after_turn_partial_flush(monkeypatch, llmobs, tracer, discard):
+    aggregator = tracer._span_aggregator
+    monkeypatch.setattr(aggregator, "partial_flush_enabled", True)
+    monkeypatch.setattr(aggregator, "partial_flush_min_spans", 4)
+    monkeypatch.setattr(standalone_config, "apm_tracing_enabled", True)
+    monkeypatch.setattr(aggregator.writer, "write", MagicMock())
+    with tracer.trace("request") as parent:
+        parent.context._meta[PROPAGATED_PARENT_AGENT_NAME_KEY] = "inbound-agent"
+        parent.context._meta["_dd.p.other"] = "apm-value"
+    aggregator.writer.write.reset_mock()
+
+    state = speech_state(parent=parent)
+    if discard:
+        # The previous request already finished. Clear its decision so the turn can sample.
+        parent.context.sampling_priority = None
+        monkeypatch.setattr(
+            aggregator.sampling_processor,
+            "sampler",
+            DatadogSampler(rules=[SamplingRule(sample_rate=0.0, discard=True)]),
+        )
+        monkeypatch.setattr(LLMObs._instance, "_export_mode", LLMObsExportMode.APM_AGENT)
+    else:
+        with LLMObs.routing_context(dd_api_key="requesting-key"):
+            state.routing_context = get_routing_context()
+
+    for item in tool_request("call"):
+        state.observe(item)
+    for item in tool_result("call"):
+        state.observe(item, outbound=True)
+    output_chunk(state, 3_000_000_000)
+    state.finish()
+
+    root, _, _ = serialized_turn(llmobs)
+    tool = serialized_tools(llmobs)["call"]
+    assert tool["parent_id"] == root["span_id"]
+    assert tool["_dd"]["sampling_decision"] == root["_dd"]["sampling_decision"]
+    if discard:
+        aggregator.writer.write.assert_not_called()
+    else:
+        chunks = [call.args[0] for call in aggregator.writer.write.call_args_list]
+        assert [len(chunk) for chunk in chunks] == [4, 1]
+        apm_tool = chunks[1][0]
+        assert apm_tool.name == "lookup"
+        assert apm_tool.parent_id == chunks[0][0].span_id
+        assert apm_tool.get_tag(PROPAGATED_PARENT_AGENT_NAME_KEY) is None
+        assert apm_tool.get_tag("_dd.p.other") == "apm-value"
+
+
+@pytest.mark.parametrize("explicit_subject", [None, "custom-subject"])
+def test_late_tool_subject_is_visible_to_span_processor(monkeypatch, llmobs, tracer, explicit_subject):
+    seen = []
+
+    def filter_tool(span):
+        if span.get_tag("span.kind") == "tool":
+            subject = span.get_tag(SUBJECT_IDENTIFIER_TAG)
+            seen.append(subject)
+            if subject == (explicit_subject or "captured-user"):
+                return None
+        return span
+
+    LLMObs.register_processor(filter_tool)
+    if explicit_subject:
+        start_span = AwsSdkBedrockRuntimeIntegration.start_span
+
+        def start_with_subject(integration, name, kind, *args, **kwargs):
+            span = start_span(integration, name, kind, *args, **kwargs)
+            if kind == "tool":
+                LLMObs.annotate(span, tags={SUBJECT_IDENTIFIER_TAG: explicit_subject})
+            return span
+
+        monkeypatch.setattr(AwsSdkBedrockRuntimeIntegration, "start_span", start_with_subject)
+
+    with tracer.trace("request") as parent:
+        parent.set_tag("usr.id", "captured-user")
+    state = speech_state(parent=parent)
+    for item in tool_request("late"):
+        state.observe(item)
+    output_chunk(state, 3_000_000_000)
+    state._emit(state.current, 3_100_000_000)
+    assert len(serialized_tools(llmobs)) == 0
+
+    parent.set_tag("usr.id", "new-user")
+    for item in tool_result("late"):
+        state.observe(item, outbound=True)
+    state.finish()
+
+    assert seen == [explicit_subject or "captured-user"]
+    assert not serialized_tools(llmobs)
 
 
 @pytest.mark.parametrize("gap_seconds,limit", [(1, None), (40, None), (70, None), (0, 6000)])

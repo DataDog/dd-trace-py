@@ -253,8 +253,8 @@ class TestDiscardStillReachesRealLLMObsProcessor:
         )
         with mock.patch.object(
             tracer._span_aggregator.llmobs_processor,
-            "process_trace",
-            wraps=tracer._span_aggregator.llmobs_processor.process_trace,
+            "_process_apm_discarded_trace",
+            wraps=tracer._span_aggregator.llmobs_processor._process_apm_discarded_trace,
         ) as mock_process_trace:
             with tracer.trace("llm-span", span_type=SpanTypes.LLM) as span:
                 _annotate_llm_span(span)

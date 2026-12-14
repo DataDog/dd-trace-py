@@ -35,6 +35,7 @@ SESSION_ID = "_ml_obs.session_id"
 # Span tag the backend turns into the Subject (@usr.id) of evaluations, so they join to experiment exposures.
 SUBJECT_IDENTIFIER_TAG = "subject_identifier"
 CAPTURED_USER = "_ml_obs.captured_user"
+LLMOBS_PROPAGATION_TAG_PREFIXES = ("_dd.p.llmobs_", "_ml_obs.")
 ML_APP = "_ml_obs.meta.ml_app"
 ML_APP_DEFAULT = "unnamed-ml-app"
 PROPAGATED_PARENT_ID_KEY = "_dd.p.llmobs_parent_id"

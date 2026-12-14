@@ -961,6 +961,13 @@ class LLMObs(Service):
         if not isinstance(original_metadata, dict):
             original_metadata = {}
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
+        # Read at finish: set_user writes usr.id on the local root, often after this span started.
+        captured_user = span._get_ctx_item(CAPTURED_USER)
+        user_id = captured_user.get("id") if captured_user is not None else (span._local_root or span).get_tag(user.ID)
+        if user_id:
+            llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
+            # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
+            llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)
         user_processed_span = self._apply_user_span_processor(span, llmobs_span)
         if user_processed_span is None:
             log.debug("LLMObs span %s dropped by user processor", span)
@@ -979,13 +986,6 @@ class LLMObs(Service):
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
-        # Read at finish: set_user writes usr.id on the local root, often after this span started.
-        captured_user = span._get_ctx_item(CAPTURED_USER)
-        user_id = captured_user.get("id") if captured_user is not None else (span._local_root or span).get_tag(user.ID)
-        if user_id:
-            llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
-            # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
-            llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)
         if export_mode == LLMObsExportMode.APM_AGENTLESS:
             # APM agentless ingestion treats dots in tag keys as nested-path separators;
             # replace them with underscores before encoding.
@@ -2841,27 +2841,21 @@ class LLMObs(Service):
             return context
         return None
 
-    def _on_threading_submit(self) -> tuple[Optional[Context], Optional[RoutingContextType]]:
-        """Capture what must cross into an executor worker: LLMObs context plus routing.
-
-        The futures integration only ferries this value from submit to execution without
-        inspecting it, so routing rides along here rather than needing a change to that shared
-        integration. Contextvars do not cross a thread boundary on their own, and routing that
-        failed to cross would send a tenant's spans to the default org.
-        """
-        context = self._current_trace_context()
-        routing = get_routing_context()
-        return context, routing
+    def _on_threading_submit(self) -> tuple[Optional[Context], Optional[RoutingContextType], tuple[int, ...]]:
+        """Capture LLMObs context, routing, and annotations for the executor worker."""
+        return self._current_trace_context(), get_routing_context(), _ACTIVE_ANNOTATION_IDS.get()
 
     def _on_threading_execution(self, payload: Any) -> None:
-        """Re-establish the submitting thread's LLMObs context and routing in the worker."""
-        if isinstance(payload, tuple) and len(payload) == 2:
-            context, routing = payload
+        """Restore the submitter's LLMObs state before each task on a reused worker."""
+        annotation_ids: tuple[int, ...] = ()
+        if isinstance(payload, tuple):
+            context, routing = payload[:2]
             _ROUTING_CONTEXTVAR.set(routing)
+            if len(payload) == 3:
+                annotation_ids = payload[2]
         else:
-            # Another dispatcher of this event (or an older payload shape) sends the context
-            # alone; there is simply no routing to restore in that case.
-            context, routing = payload, None
+            context = payload
+        _ACTIVE_ANNOTATION_IDS.set(annotation_ids)
         if context is not None:
             self._llmobs_context_provider.activate(context)
 

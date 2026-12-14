@@ -7,6 +7,7 @@ from ddtrace.contrib._events.aws_sdk_bedrock_runtime import BedrockBidirectional
 from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
 from ddtrace.llmobs._constants import CAPTURED_USER
+from ddtrace.llmobs._constants import LLMOBS_PROPAGATION_TAG_PREFIXES
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._context import _ACTIVE_ANNOTATION_IDS
 from ddtrace.llmobs._context import LLMObsContextProvider
@@ -65,6 +66,8 @@ class AwsSdkBedrockRuntimeIntegration(BaseLLMIntegration):
             if captured_user is not None:
                 span._set_ctx_item(CAPTURED_USER, captured_user)
             if strip_apm_tags:
+                # A partial APM chunk can copy shared trace tags again at export.
+                span._excluded_context_tag_prefixes = LLMOBS_PROPAGATION_TAG_PREFIXES
                 for key in span.context._meta.copy():
                     if _is_llmobs_propagation_key(key):
                         span._remove_attribute(key)

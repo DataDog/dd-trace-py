@@ -99,6 +99,7 @@ class Span(SpanData):
         "_struct_tags",
         "_ignored_exceptions",
         "_on_finish_callbacks",
+        "_excluded_context_tag_prefixes",
         "__weakref__",
     ]
 
@@ -147,13 +148,18 @@ class Span(SpanData):
         self._parent: Optional[Span] = None
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
         self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
+        self._excluded_context_tag_prefixes: tuple[str, ...] = ()
 
     def _update_tags_from_context(self) -> None:
         ctx = self.context
         with ctx:
             # traceparent and tracestate are propagation state, not DD-native
             # span metadata. Copy both context dictionaries while filtering them.
-            self._set_default_context_attributes(ctx._meta, ctx._metrics)
+            meta = ctx._meta
+            prefixes = self._excluded_context_tag_prefixes
+            if prefixes:
+                meta = {k: v for k, v in meta.items() if not (isinstance(k, str) and k.startswith(prefixes))}
+            self._set_default_context_attributes(meta, ctx._metrics)
 
     def _ignore_exception(self, exc: type[BaseException]) -> None:
         if self._ignored_exceptions is None:
