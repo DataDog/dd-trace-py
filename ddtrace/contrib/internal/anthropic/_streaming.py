@@ -174,8 +174,12 @@ def _on_content_block_start_chunk(chunk, message):
         elif "tool_use" in chunk_content_block_type:
             chunk_content_block_name = _get_attr(chunk_content_block, "name", "")
             tool_id = _get_attr(chunk_content_block, "id", "")
+            # A call made by code execution sends its whole input here and no input_json_delta.
+            # Copied so span processing cannot change the event the application receives.
+            tool_input = _get_attr(chunk_content_block, "input", None)
+            tool_input = dict(tool_input) if isinstance(tool_input, dict) and tool_input else ""
             message["content"].append(
-                {"type": chunk_content_block_type, "name": chunk_content_block_name, "input": "", "id": tool_id}
+                {"type": chunk_content_block_type, "name": chunk_content_block_name, "input": tool_input, "id": tool_id}
             )
         elif "tool_result" in chunk_content_block_type:
             chunk_content_block_tool_id = _get_attr(chunk_content_block, "tool_use_id", "")
@@ -210,6 +214,8 @@ def _on_content_block_delta_chunk(chunk, message):
         elif delta_type == "input_json_delta":
             chunk_content_json = _get_attr(delta_block, "partial_json", "")
             if chunk_content_json:
+                if not isinstance(message["content"][-1]["input"], str):
+                    message["content"][-1]["input"] = ""
                 message["content"][-1]["input"] += chunk_content_json
         else:
             chunk_content_text = _get_attr(delta_block, "text", "")
@@ -226,7 +232,8 @@ def _on_content_block_stop_chunk(chunk, message):
     content_type = _get_attr(message["content"][-1], "type", "")
     if "tool_use" in content_type:
         input_json = _get_attr(message["content"][-1], "input", "{}")
-        message["content"][-1]["input"] = safe_load_json(input_json) if input_json else {}
+        if isinstance(input_json, str):
+            message["content"][-1]["input"] = safe_load_json(input_json) if input_json else {}
     return message
 
 

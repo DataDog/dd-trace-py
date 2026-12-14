@@ -45,6 +45,10 @@ from tests.utils import override_global_config
 WEATHER_PROMPT = "What is the weather in San Francisco, CA?"
 WEB_SEARCH_PROMPT = "Use web search to find the latest released version of the Python package requests on PyPI."
 WEB_SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}
+WEB_SEARCH_CODE_EXECUTION_PROMPT = (
+    "Use code execution to call web_search for the latest released version of the Python package requests on PyPI, "
+    "then answer in one sentence."
+)
 WEATHER_OUTPUT_MESSAGE_1 = '<thinking>\nThe get_weather tool is directly relevant for answering this \
 question about the weather in a specific location. \n\nThe get_weather tool requires a "location" \
 parameter. The user has provided the location of "San Francisco, CA" in their question, so we have \
@@ -101,6 +105,29 @@ class TestLLMObsAnthropic:
 
         message = {"content": []}
         assert _on_content_block_stop_chunk(chunk=None, message=message) == message
+
+    def test_streamed_tool_input_from_start_event(self):
+        """Tool input sent whole in content_block_start is kept as a copy, and input_json_delta replaces it."""
+        from ddtrace.contrib.internal.anthropic._streaming import _construct_message
+
+        def tool_block(tool_input, partial_json=()):
+            start = {
+                "type": "content_block_start",
+                "content_block": {"type": "tool_use", "name": "t", "input": tool_input},
+            }
+            deltas = [
+                {"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": part}}
+                for part in partial_json
+            ]
+            return [start, *deltas, {"type": "content_block_stop"}]
+
+        start_input = {"query": "from start"}
+        message = _construct_message(tool_block(start_input))
+        assert message["content"][0]["input"] == {"query": "from start"}
+        assert message["content"][0]["input"] is not start_input
+
+        message = _construct_message(tool_block({"query": "from start"}, ["", '{"query": ', '"from deltas"}']))
+        assert message["content"][0]["input"] == {"query": "from deltas"}
 
     @pytest.mark.skipif(ANTHROPIC_VERSION < (0, 37), reason=BETA_SKIP_REASON)
     @pytest.mark.parametrize("consume_stream", [iterate_stream, next_stream])
@@ -505,6 +532,70 @@ class TestLLMObsAnthropic:
         assert len(spans) == 1
         assert _get_llmobs_data_metastruct(spans[0])["metrics"]["web_search_count"] == 1
         _assert_web_search_messages(spans[0])
+
+    @pytest.mark.parametrize("consume_stream", [iterate_stream, next_stream])
+    def test_completion_web_search_code_execution_stream(
+        self, anthropic, anthropic_llmobs, test_spans, request_vcr, consume_stream
+    ):
+        """A search that code execution runs streams its whole input in content_block_start, with no deltas."""
+        llm = anthropic.Anthropic()
+        with request_vcr.use_cassette("anthropic_completion_web_search_code_execution_stream.yaml"):
+            stream = llm.messages.create(
+                model="claude-sonnet-5-5",
+                max_tokens=2048,
+                messages=[{"role": "user", "content": WEB_SEARCH_CODE_EXECUTION_PROMPT}],
+                tools=[{"type": "web_search_20260209", "name": "web_search", "max_uses": 2}],
+                stream=True,
+            )
+            consume_stream(stream)
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+
+        def tool_call(name, arguments, tool_id):
+            call = {"name": name, "arguments": arguments, "tool_id": tool_id, "type": "server_tool_use"}
+            return {"content": "", "role": "assistant", "tool_calls": [call]}
+
+        def tool_result(tool_id):
+            result = {"result": mock.ANY, "tool_id": tool_id, "type": "tool_result"}
+            return {"content": "", "role": "assistant", "tool_results": [result]}
+
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            span_kind="llm",
+            model_name="claude-sonnet-5-5",
+            model_provider="anthropic",
+            input_messages=[{"content": WEB_SEARCH_CODE_EXECUTION_PROMPT, "role": "user"}],
+            output_messages=[
+                # The model's own code_execution calls stream their code as input_json_delta.
+                tool_call("code_execution", {"code": mock.ANY}, "srvtoolu_0181XhJMtkgzX3xS2KL8bYLS"),
+                # The search that code runs sends its query only in content_block_start.
+                tool_call(
+                    "web_search", {"query": "requests PyPI latest release version"}, "srvtoolu_01HNJ7YwBVDafD3YMyg1UD4v"
+                ),
+                tool_result("srvtoolu_01HNJ7YwBVDafD3YMyg1UD4v"),
+                tool_result("srvtoolu_0181XhJMtkgzX3xS2KL8bYLS"),
+                tool_call(
+                    "code_execution",
+                    {"code": "print(type(r), len(r))\nprint(str(r)[:1500])"},
+                    "srvtoolu_01HNVERiRa45W3MwgK1ppBf5",
+                ),
+                tool_result("srvtoolu_01HNVERiRa45W3MwgK1ppBf5"),
+                {"content": mock.ANY, "role": "assistant"},
+            ],
+            metadata={"max_tokens": 2048, "finish_reason": "end_turn"},
+            metrics={
+                "input_tokens": 19856,
+                "output_tokens": 257,
+                "total_tokens": 20113,
+                "cache_write_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 0,
+                "ephemeral_5m_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "web_search_count": 1,
+            },
+            tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
+            tool_definitions=[{"name": "web_search", "description": "", "schema": {}}],
+        )
 
     def test_completion(self, anthropic, anthropic_llmobs, test_spans, request_vcr):
         """Ensure llmobs records are emitted for completion endpoints when configured.

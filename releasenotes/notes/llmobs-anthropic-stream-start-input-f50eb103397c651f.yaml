@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    LLM Observability: The Anthropic integration now records the arguments of a streamed tool call whose input
+    arrives whole in its first event, such as a web search run by code execution. Previously the arguments were
+    recorded as empty. AI Guard evaluation of streamed Anthropic responses now also receives these arguments.
