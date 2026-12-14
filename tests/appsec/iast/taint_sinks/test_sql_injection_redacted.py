@@ -192,6 +192,30 @@ def test_dollar_quoted_literals_are_postgresql_only() -> None:
     assert _sql_ranges("SELECT $$sample$$", DBAPI_SQLITE) == []
 
 
+def test_postgresql_dollar_quoted_literal_redacted_in_report(iast_context_defaults) -> None:
+    tainted_secret = taint_pyobject(pyobject="secret", source_name="note", source_value="secret")
+    query = add_aspect("SELECT $tag$", add_aspect(tainted_secret, "$tag$"))
+    vuln = Vulnerability(
+        type=VULN_SQL_INJECTION,
+        evidence=Evidence(value=query, dialect=DBAPI_PSYCOPG),
+        location=Location(path="foobar.py", line=35, spanId=123),
+    )
+    report = IastSpanReporter(vulnerabilities={vuln})
+    report.add_ranges_to_evidence_and_extract_sources(vuln)
+    result = report.build_and_scrub_value_parts()
+
+    assert result["vulnerabilities"][0]["evidence"] == {
+        "valueParts": [
+            {"value": "SELECT $tag$"},
+            {"redacted": True, "source": 0, "pattern": "abcdef"},
+            {"value": "$tag$"},
+        ]
+    }
+    assert result["sources"] == [
+        {"name": "note", "origin": OriginType.PARAMETER, "redacted": True, "pattern": "abcdef"}
+    ]
+
+
 def test_redacted_report_no_match(iast_context_defaults):
     string_evicence = taint_pyobject(
         pyobject="SomeEvidenceValue", source_name="source_name", source_value="SomeEvidenceValue"
