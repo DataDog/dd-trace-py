@@ -819,9 +819,8 @@ class AIGuardClient:
                 result = _target_result(body)
                 if result is None or result.get("action") not in ACTIONS:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
-                    value = json.dumps(body, indent=2)[:500]
                     raise AIGuardClientError(
-                        message=f"AI Guard service returned no single valid result for the target: {value}",
+                        message="AI Guard service returned no single valid result for the target",
                         status=response.status,
                     )
 

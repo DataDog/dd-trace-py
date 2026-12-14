@@ -91,6 +91,7 @@ MCPOperation = Literal["connect"]
 
 class _MCPServerTargetRequired(TypedDict):
     operation: MCPOperation
+    managed_by: MCPManagedBy
     transport: MCPTransport
 
 

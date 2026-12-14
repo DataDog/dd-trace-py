@@ -391,6 +391,17 @@ def test_transport_failure_does_not_report_the_endpoint(mock_execute_request, ai
 
 
 @patch(EXECUTE_REQUEST)
+def test_invalid_result_error_does_not_quote_the_response(mock_execute_request, ai_guard_client):
+    # Results carry free-form reasons, which must not reach span errors and logs through the message.
+    mock_execute_request.return_value = _results({"action": "UNKNOWN", "reason": "do not quote me"}, **_ALLOWED)
+
+    with pytest.raises(AIGuardClientError) as exc_info:
+        ai_guard_client._evaluate_policies(TARGET)
+
+    assert "do not quote me" not in str(exc_info.value)
+
+
+@patch(EXECUTE_REQUEST)
 def test_failures_log_at_debug_only(mock_execute_request, ai_guard_client, caplog):
     mock_execute_request.side_effect = ConnectionFailedError("refused")
 
