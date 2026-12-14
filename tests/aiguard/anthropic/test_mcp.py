@@ -150,6 +150,7 @@ def _assert_ordinary_response(payload):
         ("python", ["--", "-m", "server"], "python", []),
         ("node", ["/srv/server\n.js"], "node", []),
         ("node", ["/srv/server\x85.js"], "node", []),
+        ("python", ["/srv/server\udcff.py"], "python", []),
         ("python2", ["-m", "server"], "python2", []),
         ("python311", ["server.py"], "python311", []),
         ("bun", ["server.js"], "bun", []),

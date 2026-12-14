@@ -250,8 +250,8 @@ _PACKAGE_ID = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(@[a-z0
 _NODE = frozenset(("node", "nodejs"))
 _PYTHON = re.compile(r"^python(3(\.[0-9]+)?)?$")
 _PYTHON_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
-# Unicode Cc: the backend rejects the whole request when an argument has one of them.
-_CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Unicode Cc, which the backend rejects, and lone surrogates (undecodable POSIX file names), which UTF-8 can't encode.
+_UNSENDABLE_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
 def _last_path_segment(path: str) -> str:
@@ -297,7 +297,7 @@ def _script_file_name(args: Sequence[str]) -> list[str]:
     if not args or not isinstance(args[0], str) or args[0].startswith("-"):
         return []
     name = _last_path_segment(args[0])
-    return [name] if name and not _CONTROL_CHAR.search(name) else []
+    return [name] if name and not _UNSENDABLE_CHAR.search(name) else []
 
 
 def mcp_reference(server: MCPServer, tool_name: str, original_name: str) -> MCP:
