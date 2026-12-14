@@ -30,7 +30,9 @@ CLIENT_ID_HASH = hash_user_value("claude-code")
 
 
 def _http_request(token=None, authorization=None, user=None):
-    scope = {"user": SimpleNamespace(access_token=token) if token is not None else user} if token or user else {}
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
+    scope = {"user": AuthenticatedUser(token) if token is not None else user} if token or user else {}
     headers = {"authorization": authorization} if authorization else {}
     return SimpleNamespace(scope=scope, headers=headers)
 
@@ -126,6 +128,31 @@ def test_auth_middleware_user(mcp_llmobs):
     tags, _ = _user_tags(_http_request(user=SimpleUser("bob"), authorization="Bearer x"))
 
     assert tags == {"usr.id": hash_user_value("bob"), "mcp_auth": "middleware", "mcp_user_source": "auth_middleware"}
+
+
+def test_access_token_needs_sdk_auth(mcp_llmobs):
+    from starlette.authentication import SimpleUser
+
+    # A server's own user class that also holds a token: its user is a middleware user, and the token is not used
+    user = SimpleUser("bob")
+    user.access_token = _token(subject="not-the-user")
+    tags, _ = _user_tags(_http_request(user=user, authorization="Bearer x"))
+
+    assert tags == {"usr.id": hash_user_value("bob"), "mcp_auth": "middleware", "mcp_user_source": "auth_middleware"}
+
+
+def test_identifiers_are_hashed_as_they_are(mcp_llmobs):
+    tags, _ = _user_tags(_http_request(_token(subject="alice-sub ")))
+
+    assert tags["usr.id"] == hash_user_value("alice-sub ") != hash_user_value("alice-sub")
+
+
+def test_identify_request_repr_has_no_credentials():
+    from ddtrace.llmobs.types import MCPIdentifyRequest
+
+    request = MCPIdentifyRequest(_token(), {"authorization": "Bearer " + RAW_TOKEN}, "calculator")
+
+    assert RAW_TOKEN not in repr(request)
 
 
 def test_unauthenticated_middleware_user_is_not_a_user(mcp_llmobs):

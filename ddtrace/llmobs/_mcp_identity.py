@@ -1,5 +1,6 @@
 """User identity for MCP server tool calls, from the MCP SDK's verified auth and an optional identify callback."""
 
+import functools
 import hashlib
 from typing import Any
 from typing import Optional
@@ -50,7 +51,24 @@ def _token_user(token: Any) -> dict[str, Any]:
 
 
 def _clean(value: Any) -> Optional[str]:
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    # Subjects are opaque strings, so values are kept as they are, and whitespace only marks a value as blank
+    return value if isinstance(value, str) and value.strip() else None
+
+
+@functools.cache
+def _sdk_authenticated_user_class() -> Any:
+    try:
+        # mcp is an optional dependency, imported when a request needs it
+        from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    except ImportError:
+        return None
+    return AuthenticatedUser
+
+
+def _sdk_access_token(user: Any) -> Any:
+    """The token of a user that the MCP SDK's bearer auth (also used by FastMCP) authenticated, or None."""
+    sdk_user = _sdk_authenticated_user_class()
+    return getattr(user, "access_token", None) if sdk_user is not None and isinstance(user, sdk_user) else None
 
 
 def _middleware_user_id(user: Any) -> Optional[str]:
@@ -81,7 +99,7 @@ def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str
     scope = _get_attr(http_request, "scope", None)
     user = scope.get("user") if isinstance(scope, dict) else None
     # Read from the request, since the SDK's context variable can keep a token from before a refresh
-    token = _get_attr(user, "access_token", None)
+    token = _sdk_access_token(user)
     middleware_user_id = _middleware_user_id(user) if token is None else None
     headers = _get_attr(http_request, "headers", None)
     if http_request is not None:

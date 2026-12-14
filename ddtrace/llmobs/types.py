@@ -373,7 +373,7 @@ class MCPUser(TypedDict, total=False):
     scope: str
 
 
-@_dataclass(frozen=True)
+@_dataclass(frozen=True, repr=False)
 class MCPIdentifyRequest:
     """What an MCP identify callback gets for each server tool call.
 
