@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where each Python process that loaded ddtrace with Remote Configuration
+    enabled (the default) left an empty file in the system temporary directory after exiting, which
+    could exhaust that directory's inodes on hosts that start many short-lived Python processes.
