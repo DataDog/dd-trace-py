@@ -315,15 +315,17 @@ async def test_iterator_receive_covers_application_wait(rabbitmq_connection, aio
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
 
     async def delayed_publish():
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
         await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
 
-    publish_task = asyncio.create_task(delayed_publish())
     async with queue.iterator() as iterator:
-        async for incoming in iterator:
-            await incoming.ack()
-            break
-    await publish_task
+        publish_task = asyncio.create_task(delayed_publish())
+        try:
+            async for incoming in iterator:
+                await incoming.ack()
+                break
+        finally:
+            await publish_task
 
     receive = next(span for span in test_spans.spans if span.name == "rabbitmq.get")
     assert receive.duration >= 0.02

@@ -1,7 +1,8 @@
 ---
 features:
   - |
-    aio-pika: Adds instrumentation support for ``aio-pika>=9.0.0``. See the
+    aio-pika: Adds opt-in instrumentation support for ``aio-pika>=9.0.0``
+    (disabled by default; enable with ``DD_TRACE_AIO_PIKA_ENABLED=true``). See the
     `aio-pika <https://ddtrace.readthedocs.io/en/stable/integrations.html#aio-pika>`_
     documentation for more information.
   - |

@@ -78,7 +78,7 @@ def _connection_details(owner: Any) -> tuple[Optional[str], Optional[int], Optio
         connection = getattr(channel, "connection", None) or getattr(channel, "_connection", None)
         url = getattr(connection, "url", None)
     except (AttributeError, aio_pika.exceptions.ChannelInvalidStateError):
-        log.debug("aio_pika: could not read connection details from %r", owner, exc_info=True)
+        log.debug("aio_pika: could not read connection details from %s", type(owner).__name__, exc_info=True)
         return None, None, None
     if url is None:
         return None, None, None
@@ -103,7 +103,11 @@ def _copy_for_injection(message: Any) -> Optional[Any]:
         outgoing = copy.copy(message)
         outgoing.headers = dict(getattr(message, "headers", None) or {})
     except (AttributeError, TypeError):
-        log.debug("aio_pika: could not copy %r for header injection; publishing it unchanged", message, exc_info=True)
+        log.debug(
+            "aio_pika: could not copy %s for header injection; publishing it unchanged",
+            type(message).__name__,
+            exc_info=True,
+        )
         return None
     return outgoing
 
