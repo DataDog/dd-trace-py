@@ -1,6 +1,7 @@
 from typing import Any
 from typing import Optional
 from typing import Protocol
+from typing import Sequence
 from typing import Union
 from typing import cast
 
@@ -13,7 +14,7 @@ class ArgumentError(Exception):
 
 
 def get_argument_value(
-    args: Union[tuple[Any], list[Any]],
+    args: Sequence[object],
     kwargs: dict[str, Any],
     pos: int,
     kw: str,

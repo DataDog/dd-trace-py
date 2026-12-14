@@ -4,6 +4,7 @@ import logging
 import os
 import pickle
 from unittest import mock
+import urllib.parse
 
 import pytest
 
@@ -3242,6 +3243,59 @@ def test_baggageheader_inject(span_context, expected_headers):
     headers = {}
     _BaggageHeader._inject(span_context, headers)
     assert headers == expected_headers
+
+
+_ENCODE_CASES = [
+    "",
+    "   ",
+    " padded ",
+    "user.key3",
+    "value-12-3_abc",
+    "a@b.com",
+    "2026-11-25T00:31:40Z",
+    "100%",
+    "already%20encoded",
+    "Acme Corp",
+    "a,b;c",
+    'q"uote\\',
+    "k=v",
+    "{json}",
+    "Amélie",
+    "日本語",
+    "emoji \U0001f600",
+    "tab\tnewline\n",
+    '",;\\()/:<=>?@[]{}',
+]
+
+
+@pytest.mark.parametrize("text", _ENCODE_CASES)
+def test_baggageheader_encode_matches_quote(text):
+    """The safe-character fast paths must be exactly equivalent to urllib.parse.quote."""
+    expected_key = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
+    expected_value = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
+    _BaggageHeader._key_cache.clear()
+    assert _BaggageHeader._encode_key(text) == expected_key
+    # The first encode stored the result, and a repeat is served from the cache.
+    assert _BaggageHeader._key_cache[text] == expected_key
+    assert _BaggageHeader._encode_key(text) == expected_key
+    assert _BaggageHeader._encode_value(text) == expected_value
+    _BaggageHeader._key_cache.clear()
+
+
+def test_baggageheader_encode_key_cache_is_bounded():
+    cache = _BaggageHeader._key_cache
+    cache.clear()
+    for i in range(_BaggageHeader._KEY_CACHE_MAX_SIZE * 3 + 5):
+        assert _BaggageHeader._encode_key(f"key {i}") == f"key%20{i}"
+        assert len(cache) <= _BaggageHeader._KEY_CACHE_MAX_SIZE
+    cache.clear()
+
+
+def test_baggageheader_inject_size_limit_counts_encoded_bytes_for_caller_members():
+    # A caller-supplied non-ASCII member is sized in UTF-8 bytes, not characters.
+    headers = {"baggage": "caller=" + "é" * 3}
+    _BaggageHeader._inject(Context(baggage={"k": "v"}), headers, extra_items={"x": "1"})
+    assert headers["baggage"] == "x=1,k=v,caller=ééé"
 
 
 def test_baggageheader_maxitems_inject():

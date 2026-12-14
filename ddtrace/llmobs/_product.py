@@ -62,6 +62,12 @@ def post_preload() -> None:
 
     telemetry_writer.add_configuration("llmobs_oneclick_supported", llm_oneclick_supported, origin="code")
 
+    # Started here, not in start(): post_preload runs on the main thread after ddtrace-run's module cloning,
+    # so the openfeature import this needs is not dropped afterwards.
+    from ddtrace.llmobs import LLMObs
+
+    LLMObs._start_model_ab()
+
 
 def apm_tracing_rc(lib_config: dict[str, t.Any], dd_config: t.Any) -> None:
     """Handle APM_TRACING RC payloads for LLMObs fields.

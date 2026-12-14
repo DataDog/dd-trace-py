@@ -580,6 +580,10 @@ class ScopeContext:
         self._scopes: list[Scope] = scopes if scopes is not None else []
         self._scopes_lock = forksafe.RLock()
 
+        # Set once the uploader that owns this context is uninstalled. An
+        # import that was already being processed then must not add its scope.
+        self._closed = False
+
         # upload_id is stable for the lifetime of this process; all batches
         # uploaded by the process share it. A forked child gets a fresh
         # upload_id and batch counter via _reset_on_fork below.
@@ -614,6 +618,10 @@ class ScopeContext:
         # import time), so the calls below return the post-fork values.
         self._upload_id = uuid4()
         self._batch_counter = 0
+        # Scopes still pending at fork time are the parent's to upload. The
+        # child inherits the debouncer's pending deadline too, so without this
+        # every child would send a duplicate of the parent's batch.
+        self._scopes.clear()
         self._event_data["uploadId"] = self._upload_id
         self._event_data["runtimeId"] = get_runtime_id()
         self._event_data["parentId"] = get_ancestor_runtime_id()
@@ -627,6 +635,9 @@ class ScopeContext:
     def add_scope(self, scope: Scope) -> None:
         batch = None
         with self._scopes_lock:
+            if self._closed:
+                return
+
             # Flush the scopes if we reached the size limit.
             if (n := len(self._scopes)) >= self.__scope_limit__:
                 log.debug("[PID %d] SymDB: Flushing batch of %d module scopes due to size limit", os.getpid(), n)
@@ -637,6 +648,21 @@ class ScopeContext:
 
         # Send outside the lock, which application threads take on module import.
         self._send_batch(batch)
+
+    def close(self) -> None:
+        """Upload the pending batch and drop every scope added from now on."""
+        with self._scopes_lock:
+            if self._closed:
+                return
+            self._closed = True
+
+        # Scopes added before the context was closed are still uploaded. A scope
+        # added after, by an import in flight, is dropped under the lock.
+        self.upload()
+
+        # The fork hook is the last reference to this context once its uploader
+        # is gone, so every install/uninstall cycle would leave one behind.
+        forksafe.unregister(self._reset_on_fork)
 
     def to_json(self) -> dict[str, t.Any]:
         with self._scopes_lock:
@@ -838,6 +864,11 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
             log.debug("[PID %d] SymDB: Excluding imported module %s from symbol database", os.getpid(), module.__name__)
             return
 
+        # Mark the module as seen so that update() does not collect it again.
+        # Excluded modules are not recorded: update() skips them anyway, and an
+        # application that keeps creating modules would grow the set forever.
+        self._seen_modules.add(module.__name__)
+
         if (scope := Scope.from_module(module)) is not None:
             self._add_scope(scope)
             self._processed_files_count += 1
@@ -868,7 +899,9 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
         if instance is not None:
             instance._uninstalled = True
             # Only the installed uploader sets the target. The debouncer goes
-            # dormant: upload what it would have.
+            # dormant: upload what it would have. Closing also drops, under the
+            # context lock, any scope that an import in flight adds after the
+            # check in _add_scope.
             if (debouncer := cls._upload_debouncer) is not None:
                 debouncer.target = None
-            instance._context.upload()
+            instance._context.close()

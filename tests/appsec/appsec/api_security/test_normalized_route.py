@@ -516,6 +516,25 @@ def test_normalize_route_django_rejects_brace_quantifier_on_regex_routes(route):
 
 
 @pytest.mark.parametrize(
+    "route",
+    [
+        # A top-level \d / \w / \s matches a class of characters, not the escaped letter, so emitting
+        # /api/vd/users/ would be inaccurate — omit the tag instead.
+        r"^api/v\d/users/$",
+        r"^year/\d\d\d\d/$",
+        r"^(?P<id>[0-9]+)/\w$",
+        r"^a\sb$",
+    ],
+)
+def test_normalize_route_django_rejects_regex_shorthand_on_regex_routes(route):
+    assert normalize_route_django(route) is None
+
+
+def test_normalize_route_django_escaped_punctuation_is_literal_on_regex_routes():
+    assert normalize_route_django(r"^robots\.txt$") == "/robots.txt"
+
+
+@pytest.mark.parametrize(
     ("route", "expected"),
     [
         # ``path("foo/?", view)`` is a valid Django route — ``?`` is escaped to a literal by ``_route_to_regex``, so

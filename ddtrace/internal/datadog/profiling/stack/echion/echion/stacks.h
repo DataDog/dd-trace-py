@@ -34,6 +34,8 @@ struct UnwindResult
 {
     size_t frames_added = 0;
     TruncationStatus truncation = TruncationStatus::Unknown;
+    // Whether a reported frame belongs to a generator or coroutine. Only unwind_frame sets it.
+    bool has_generator_frame = false;
 
     static UnwindResult Unknown() { return UnwindResult{ 0, TruncationStatus::Unknown }; }
 };
@@ -60,7 +62,7 @@ class EchionSampler;
 // seen_frames is cleared on entry.
 // Disabling detection always returns Unknown. With detection enabled, only a
 // reportable frame beyond the limit proves Truncated; reaching the end proves
-// NotTruncated. An incomplete probe (read failure, cycle, or safety limit) stays Unknown.
+// NotTruncated. An incomplete probe (read failure, unreadable frame, cycle, or safety limit) stays Unknown.
 UnwindResult
 unwind_frame(EchionSampler& echion,
              PyObject* frame_addr,
@@ -95,6 +97,8 @@ class StackInfo
     uint64_t task_id;
     bool on_cpu;
     FrameStack stack;
+    // Truncated when frames of a Task in the stack were left out.
+    TruncationStatus truncation = TruncationStatus::Unknown;
 
     // Per-task override wall-time to use in reservoir sampling.
     // nullopt means "use the thread-level wall time"
