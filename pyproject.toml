@@ -137,6 +137,7 @@ lint = [
     "codespell==2.4.1",
     "bandit==1.8.2",
     "mypy==1.15.0",
+    "ty==1.4.0",
     "coverage==7.3.0",
     "envier==0.6.1",
     "ddtrace-internal==0.3.0",
@@ -190,6 +191,32 @@ exclude = [
   ".tox",
   ".venv",
   ".worktrees",
+]
+
+[tool.ty]
+# Existing diagnostics are recorded here; CI fails only on new ones.
+# Regenerate with `scripts/lint ty --update-baseline`.
+baseline = "ty-baseline.json"
+
+[tool.ty.environment]
+python-version = "3.9"
+# Match mypy.ini: the CI job runs on Linux.
+python-platform = "linux"
+
+[tool.ty.analysis]
+# Integration targets are not installed in the lint environment (mypy.ini sets
+# ignore_missing_imports for the same reason). First-party imports stay checked.
+allowed-unresolved-imports = ["**", "!ddtrace.**"]
+
+[tool.ty.src]
+include = ["ddtrace", "ddtrace_commands", "docs"]
+exclude = [
+  "ddtrace/vendor/",
+  "ddtrace/appsec/_iast/_taint_tracking/cmake-build-debug/",
+  "ddtrace/appsec/_iast/_taint_tracking/_vendor/",
+  "ddtrace/appsec/_iast/_taint_tracking/_deps/",
+  "ddtrace/internal/datadog/profiling/build/",
+  "ddtrace/profiling/collector/test/build/",
 ]
 
 [tool.bandit]
