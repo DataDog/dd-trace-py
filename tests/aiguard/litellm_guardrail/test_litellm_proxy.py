@@ -14,6 +14,7 @@ from typing import Optional
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from fastapi import HTTPException
 import httpx
 import litellm
 from litellm import Router
@@ -1403,6 +1404,20 @@ async def test_mcp_gateway_local_tool_call_without_pre_mcp_call_mode(litellm_pro
     result = await _call_local_tool("hi")
 
     assert result[0].text == "hi"
+    assert evaluations == []
+
+
+async def test_mcp_gateway_unknown_local_tool(litellm_proxy, local_tool_calls, evaluations, verdicts):
+    """A tool that is not in the registry does not run: litellm reports it and AI Guard gets nothing."""
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+    verdicts["answer"] = "DENY"
+    package = type(_mcp_server_manager()).__module__.rpartition(".")[0]
+    server = importlib.import_module(f"{package}.server")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await server._handle_local_mcp_tool("missing_tool", {"text": "hi"})
+
+    assert exc_info.value.status_code == 404
     assert evaluations == []
 
 

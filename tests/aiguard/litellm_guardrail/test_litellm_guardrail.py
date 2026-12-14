@@ -30,7 +30,9 @@ from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrailException
 from ddtrace.aiguard.integrations.litellm import _call_type_from_route
 from ddtrace.aiguard.integrations.litellm import _check_gateway_tool_call
+from ddtrace.aiguard.integrations.litellm import _check_local_tool_call
 from ddtrace.aiguard.integrations.litellm import _gateway_tool_call
+from ddtrace.aiguard.integrations.litellm import _wrap_local_tools
 from ddtrace.aiguard.integrations.litellm import _wrap_mcp_gateway
 from ddtrace.internal.wrapping import is_wrapped_with
 from tests.aiguard.litellm_guardrail.conftest import _AI_GUARD_CONFIG
@@ -2352,6 +2354,23 @@ class TestMCPGatewayToolCall:
 
         assert MCPServerManager.pre_call_tool_check is original
         assert not is_wrapped_with(original, _check_gateway_tool_call)
+
+    def test_no_local_tool_wrap_when_the_gateway_checks_local_tools(self):
+        """Some litellm versions run pre_call_tool_check before the local tools, so a second check is not needed."""
+
+        async def _handle_local_mcp_tool(name, arguments):
+            return []
+
+        async def execute_mcp_tool(name, arguments, manager):
+            await manager.pre_call_tool_check(name, arguments)
+            return await _handle_local_mcp_tool(name, arguments)
+
+        server = SimpleNamespace(execute_mcp_tool=execute_mcp_tool, _handle_local_mcp_tool=_handle_local_mcp_tool)
+
+        with patch.object(importlib, "import_module", return_value=server):
+            _wrap_local_tools("litellm.proxy._experimental.mcp_server")
+
+        assert not is_wrapped_with(_handle_local_mcp_tool, _check_local_tool_call)
 
     @pytest.mark.parametrize(
         "event_hook, default_on",

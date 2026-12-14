@@ -783,7 +783,12 @@ async def _check_gateway_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[s
 def _wrap_local_tools(package: str) -> None:
     """Also evaluate the tools of the local OpenAPI registry of the gateway, which do not reach pre_call_tool_check."""
     try:
-        function = getattr(importlib.import_module(f"{package}.server"), "_handle_local_mcp_tool", None)
+        server = importlib.import_module(f"{package}.server")
+        dispatch = getattr(getattr(server, "execute_mcp_tool", None), "__code__", None)
+        if dispatch is not None and "pre_call_tool_check" in dispatch.co_names:
+            # Later litellm versions run pre_call_tool_check for these tools too.
+            return
+        function = getattr(server, "_handle_local_mcp_tool", None)
         if function is not None and not is_wrapped_with(function, _check_local_tool_call):
             wrap(function, _check_local_tool_call)
     except Exception:
@@ -799,13 +804,17 @@ async def _check_local_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[str
     if guardrails:
         try:
             name = args[0] if args else kwargs["name"]
-            arguments = args[1] if len(args) > 1 else kwargs.get("arguments")
-            messages, _ = _gateway_tool_call(None, name, arguments, None, None)
+            messages = None
+            # An unknown tool does not run: keep the not-found error of litellm and send nothing to AI Guard.
+            if f.__globals__["global_mcp_tool_registry"].get_tool(name) is not None:
+                arguments = args[1] if len(args) > 1 else kwargs.get("arguments")
+                messages, _ = _gateway_tool_call(None, name, arguments, None, None)
         except Exception:
             verbose_proxy_logger.debug("Datadog AI Guard: cannot read the local MCP tool call", exc_info=True)
         else:
-            for guardrail in guardrails:
-                await guardrail._check_mcp_tool_call(messages, None, {})
+            if messages is not None:
+                for guardrail in guardrails:
+                    await guardrail._check_mcp_tool_call(messages, None, {})
     return await f(*args, **kwargs)
 
 
