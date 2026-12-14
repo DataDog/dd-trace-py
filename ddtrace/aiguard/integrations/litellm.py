@@ -2,12 +2,16 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator
 from contextvars import ContextVar
+import importlib
+import json
+import sys
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
 from typing import Union
 from urllib.parse import urlparse
 
+import litellm
 from litellm._logging import verbose_proxy_logger
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.proxy._types import UserAPIKeyAuth
@@ -42,8 +46,12 @@ from ddtrace.aiguard._context import _Claim
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard._context import reset_aiguard_context_active
 from ddtrace.aiguard._context import set_aiguard_context_active
+from ddtrace.aiguard._types import MCPTransport
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_messages
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_response
+from ddtrace.aiguard.integrations._mcp import client_mcp_server
+from ddtrace.aiguard.integrations._mcp import local_tool_call_id
+from ddtrace.aiguard.integrations._mcp import mcp_servers_for_tool_call
 from ddtrace.aiguard.integrations._openai_chat import _convert_openai_response
 from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
 from ddtrace.aiguard.integrations._openai_responses import _convert_openai_response_input
@@ -52,6 +60,8 @@ from ddtrace.aiguard.integrations._openai_responses import _hosted_mcp_servers
 from ddtrace.aiguard.integrations._openai_responses import _mcp_servers_payload
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.utils.openai import openai_construct_completion_from_streamed_chunks
+from ddtrace.internal.wrapping import is_wrapped_with
+from ddtrace.internal.wrapping import wrap
 
 
 GUARDRAIL_NAME = "datadog_ai_guard"
@@ -60,6 +70,15 @@ GUARDRAIL_NAME = "datadog_ai_guard"
 _CHAT_CALL_TYPES = frozenset({"completion", "acompletion", "text_completion", "atext_completion"})
 # They evaluate these answers only on the create routes, and only when they are not streamed.
 _ROUTE_CALL_TYPES = frozenset({"responses", "aresponses", "anthropic_messages"})
+# The hooks get these call types for a tool call of the MCP gateway. litellm 1.78 sends mcp_call.
+_MCP_TOOL_CALL_TYPES = frozenset({"mcp_call", "call_mcp_tool"})
+# The packages of the MCP gateway: the current one, then the one of older litellm versions.
+_MCP_GATEWAY_PACKAGES = ("litellm.proxy.mcp_server", "litellm.proxy._experimental.mcp_server")
+_MCP_TRANSPORTS: dict[str, MCPTransport] = {
+    "http": AI_GUARD.MCP_TRANSPORT_STREAMABLE_HTTP,
+    "sse": AI_GUARD.MCP_TRANSPORT_SSE,
+    "stdio": AI_GUARD.MCP_TRANSPORT_STDIO,
+}
 
 # This variable keeps the claim of the proxy request. The proxy runs the pre-call hook in the
 # request task, and the model call and the stream get a copy of that context.
@@ -180,6 +199,8 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
 
         kwargs.setdefault("guardrail_name", GUARDRAIL_NAME)
         super().__init__(**kwargs)
+        # Without the gateway check, the hooks evaluate the synthetic prompt of each gateway tool call, as before.
+        self._mcp_gateway_checked = aiguard_config._ai_guard_mcp_enabled and _wrap_mcp_gateway()
 
     @staticmethod
     def _convert_request_messages(messages: list[AllMessageValues]) -> list[Message]:
@@ -373,6 +394,23 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             verbose_proxy_logger.error("Datadog AI Guard: Error calling AI Guard service", exc_info=True)
             return False
 
+    async def _check_mcp_tool_call(self, messages: list[Message], mcp_servers: Optional[list[MCPServer]]) -> None:
+        # Only litellm versions with the MCP gateway call this method, and they all have this exception.
+        from litellm.exceptions import GuardrailRaisedException
+
+        try:
+            await self._run_ai_guard_check(messages, {}, mcp_servers=mcp_servers)
+        except DatadogAIGuardGuardrailException as e:
+            # The gateway sends a guardrail exception to the client as a guardrail error, also on the REST route.
+            raise GuardrailRaisedException(guardrail_name=self.guardrail_name, message=e.message) from e
+
+    def _checked_by_mcp_gateway(self, call_type: Any) -> bool:
+        """Return True for a tool call of the MCP gateway, which _check_gateway_tool_call evaluates with its MCP server.
+
+        The hook data of this call only has the synthetic prompt that litellm makes from the tool name and arguments.
+        """
+        return self._mcp_gateway_checked and call_type in _MCP_TOOL_CALL_TYPES and aiguard_config._ai_guard_mcp_enabled
+
     async def _on_request(
         self, data: dict[str, Any], call_type: CallTypesLiteral, claim: bool = False
     ) -> Optional[Union[Exception, str, dict[str, Any]]]:
@@ -535,6 +573,8 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         self, user_api_key_dict: UserAPIKeyAuth, cache: "DualCache", data: dict[str, Any], call_type: CallTypesLiteral
     ) -> Optional[Union[Exception, str, dict[str, Any]]]:
         verbose_proxy_logger.debug("Datadog AI Guard: Pre-Call Hook for call_type: %s", call_type)
+        if self._checked_by_mcp_gateway(call_type):
+            return data
         event_type: GuardrailEventHooks = GuardrailEventHooks.pre_call
         if not self.should_run_guardrail(data=data, event_type=event_type):
             return data
@@ -551,6 +591,8 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         self, data: dict[str, Any], user_api_key_dict: UserAPIKeyAuth, call_type: CallTypesLiteral
     ) -> Any:
         verbose_proxy_logger.debug("Datadog AI Guard: Moderation Hook for call_type: %s", call_type)
+        if self._checked_by_mcp_gateway(call_type):
+            return data
         event_type: GuardrailEventHooks = GuardrailEventHooks.during_call
         if not self.should_run_guardrail(data=data, event_type=event_type):
             return data
@@ -641,3 +683,89 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
     ) -> None:
         # The proxy calls this hook for each failed request, also when the post_call mode does not apply.
         _release_request()
+
+
+def _wrap_mcp_gateway() -> bool:
+    """Evaluate each tool call of the proxy MCP gateway before the gateway sends tools/call to the MCP server.
+
+    Return False outside the proxy, and for a litellm version whose MCP gateway has no pre_call_tool_check.
+    """
+    if "litellm.proxy.proxy_server" not in sys.modules:
+        # The SDK has no MCP gateway: do not import the proxy modules of the gateway.
+        return False
+    for package in _MCP_GATEWAY_PACKAGES:
+        try:
+            function = importlib.import_module(f"{package}.mcp_server_manager").MCPServerManager.pre_call_tool_check
+            if not is_wrapped_with(function, _check_gateway_tool_call):
+                wrap(function, _check_gateway_tool_call)
+            return True
+        except ImportError:
+            # The gateway also needs the mcp package.
+            continue
+        except Exception:
+            verbose_proxy_logger.debug("Datadog AI Guard: cannot wrap the MCP gateway of %s", package, exc_info=True)
+            return False
+    return False
+
+
+async def _check_gateway_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """Run the litellm checks of a gateway tool call, then evaluate it for each Datadog guardrail of pre_mcp_call.
+
+    Without the hook data of the call, only the guardrails with default_on run, not those of a key, team or request.
+    """
+    result = await f(*args, **kwargs)
+    # args has every parameter: self, name, arguments, server_name, user_api_key_auth, proxy_logging_obj, server.
+    # Like litellm, run no guardrail without a logging object.
+    if not aiguard_config._ai_guard_mcp_enabled or len(args) < 7 or args[5] is None:
+        return result
+    guardrails = [
+        callback
+        for callback in litellm.callbacks
+        if isinstance(callback, DatadogAIGuardGuardrail)
+        and callback._mcp_gateway_checked
+        and callback.should_run_guardrail(data={}, event_type=GuardrailEventHooks.pre_mcp_call)
+    ]
+    if not guardrails:
+        return result
+    try:
+        messages, mcp_servers = _gateway_tool_call(args, result)
+    except Exception:
+        verbose_proxy_logger.debug("Datadog AI Guard: cannot read the MCP tool call", exc_info=True)
+        return result
+    for guardrail in guardrails:
+        await guardrail._check_mcp_tool_call(messages, mcp_servers)
+    return result
+
+
+def _gateway_tool_call(args: tuple[Any, ...], result: Any) -> tuple[list[Message], Optional[list[MCPServer]]]:
+    """Return a gateway tool call as an assistant message without conversation, and its MCP server if known."""
+    manager, name, arguments, server_name, _, _, server = args[:7]
+    if isinstance(result, dict) and "arguments" in result:
+        # A guardrail changed the arguments, and the gateway sends the changed arguments.
+        arguments = result["arguments"]
+    tool_call = ToolCall(
+        id=local_tool_call_id(),
+        function=Function(
+            name=_client_tool_name(manager, name, server_name), arguments=json.dumps(arguments or {}, default=str)
+        ),
+    )
+    transport = getattr(server.transport, "value", server.transport)
+    entry = client_mcp_server(
+        _MCP_TRANSPORTS.get(transport, AI_GUARD.MCP_TRANSPORT_UNKNOWN),
+        name=server.alias or server.server_name or server.name,
+        url=server.url,
+        command=server.command,
+        args=server.args,
+    )
+    mcp_servers = mcp_servers_for_tool_call(tool_call, entry, name) if entry is not None else None
+    return [Message(role="assistant", tool_calls=[tool_call])], mcp_servers
+
+
+def _client_tool_name(manager: Any, name: str, server_name: Any) -> str:
+    """Return the tool name that the gateway lists: the server prefix and the tool name, or the name alone."""
+    if not server_name:
+        return name
+    # litellm makes the prefix with the utils module of the package of the manager.
+    utils = sys.modules.get(f"{type(manager).__module__.rpartition('.')[0]}.utils")
+    normalize = getattr(utils, "normalize_server_name", str)
+    return f"{normalize(server_name)}{getattr(utils, 'MCP_TOOL_PREFIX_SEPARATOR', '-')}{name}"
