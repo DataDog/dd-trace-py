@@ -21,16 +21,22 @@ S3_INDEX_URLS=(
 BASELINE_S3_WAIT_MAX_SECONDS="${BASELINE_S3_WAIT_MAX_SECONDS:-360}"
 BASELINE_S3_WAIT_INTERVAL_SECONDS="${BASELINE_S3_WAIT_INTERVAL_SECONDS:-60}"
 
-download_from_s3() {
-  local index_url err
-  for index_url in "${S3_INDEX_URLS[@]}"; do
-    if err=$(python3.12 -m pip download --no-index --no-deps --find-links "${index_url}" --pre ddtrace 2>&1 >/dev/null); then
-      echo "Successfully downloaded wheel from S3 (${index_url})"
-      return 0
-    fi
-    LAST_S3_ERROR="${err}"
+poll_s3() {
+  local wheel_dir=$1 delay=$2 index_url
+  shift 2
+  while true; do
+    for index_url in "$@"; do
+      # Only promote the wheel from a successful probe.
+      rm -f -- "${wheel_dir}"/*.whl || return 1
+      if python3.12 -m pip download --no-index --no-deps --only-binary=:all: --retries 0 \
+        --find-links "${index_url}" --dest "${wheel_dir}" --pre ddtrace; then
+        echo "Successfully downloaded wheel from S3 (${index_url})"
+        return 0
+      fi
+    done
+    echo "No S3 wheel yet; retrying in ${delay}s..."
+    sleep "${delay}" || return 1
   done
-  return 1
 }
 
 build_from_source() {
@@ -72,22 +78,18 @@ else
     echo "${BASELINE_TAG} is not available on PyPI, falling back to S3"
   fi
 
-  downloaded=""
-  deadline=$(( $(date +%s) + BASELINE_S3_WAIT_MAX_SECONDS ))
-  until [[ -n "${downloaded}" ]]; do
-    if download_from_s3; then
-      downloaded=1
+  if (( BASELINE_S3_WAIT_MAX_SECONDS > 0 )) && s3_wheel_dir=$(mktemp -d); then
+    trap 'rm -rf -- "${s3_wheel_dir}"' EXIT
+    export -f poll_s3
+    # Apply a single deadline to all probes and sleeps, leaving time for the source build.
+    if timeout --signal=KILL "${BASELINE_S3_WAIT_MAX_SECONDS}s" \
+      bash -c 'poll_s3 "$@"' -- "${s3_wheel_dir}" "${BASELINE_S3_WAIT_INTERVAL_SECONDS}" "${S3_INDEX_URLS[@]}"; then
+      mv "${s3_wheel_dir}"/*.whl ./
       echo "s3" > wheel-source.txt
-    elif (( $(date +%s) >= deadline )); then
-      echo "No S3 wheel for ${BASELINE_COMMIT_SHA} after waiting ${BASELINE_S3_WAIT_MAX_SECONDS}s"
-      echo "Last pip download error:"
-      echo "${LAST_S3_ERROR:-<none recorded>}" | tail -n 5
-      build_from_source
-      echo "source" > wheel-source.txt
-      break
-    else
-      echo "No S3 wheel for ${BASELINE_COMMIT_SHA} yet; retrying in ${BASELINE_S3_WAIT_INTERVAL_SECONDS}s..."
-      sleep "${BASELINE_S3_WAIT_INTERVAL_SECONDS}"
+      exit 0
     fi
-  done
+  fi
+  echo "No S3 wheel for ${BASELINE_COMMIT_SHA} within the ${BASELINE_S3_WAIT_MAX_SECONDS}s wait budget"
+  build_from_source
+  echo "source" > wheel-source.txt
 fi

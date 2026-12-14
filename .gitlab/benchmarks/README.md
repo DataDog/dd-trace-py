@@ -62,12 +62,11 @@ repository by the manual `build-benchmark-ci-images` job (see
   On `main` and in the release smoke pipeline it picks the latest final release tag.
   For release branches and tags it picks the preceding release baseline. For PR performance
   runs it picks the merge base with the target branch.
-* `build-baseline.sh` — obtains the baseline wheel: from PyPI when the baseline is a released
-  tag that is already published there, otherwise from the `dd-trace-py-builds` S3 bucket by
-  commit SHA, and only failing that builds it from source. A fresh merge-base's wheel may not
-  be in S3 yet, so the S3 download is retried for a while first: a from-scratch build is
-  biased (5-9% slower on short scenarios) and is only a last resort, and its wheel is never
-  cached.
+* `build-baseline.sh` — obtains the baseline wheel from PyPI when it has a compatible wheel
+  for the selected tag, then tries the `dd-trace-py-builds` S3 bucket by commit SHA. When an
+  S3 wheel is still uploading, the job polls for up to six minutes by default, including
+  download attempts. If that fails, the job builds from source. A source build biases short
+  scenarios by 5-9% and its wheel is kept out of the cache.
 * `combine-results.sh` — merges the per-config `results.*.json` files a scenario produces
   into one `results.json`, keeping a single copy of the shared metadata.
 
