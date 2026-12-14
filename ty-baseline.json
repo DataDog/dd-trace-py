@@ -1773,14 +1773,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/aws_lambda/patch.py": [
-      {
-        "rule": "not-callable",
-        "startColumn": 16,
-        "endColumn": 54,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/azure_cosmos/patch.py": [
       {
         "rule": "missing-union-attribute",
@@ -3656,12 +3648,6 @@
         "rule": "invalid-explicit-return",
         "startColumn": 15,
         "endColumn": 24,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 63,
-        "endColumn": 71,
         "lineCount": 1
       },
       {
@@ -6816,14 +6802,6 @@
         "rule": "lost-keyword-for-regular-parameter",
         "startColumn": 8,
         "endColumn": 71,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/utils/signals.py": [
-      {
-        "rule": "not-callable",
-        "startColumn": 12,
-        "endColumn": 39,
         "lineCount": 1
       }
     ],
