@@ -508,6 +508,7 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
         name = suite.split("::")[-1]
         if (
             suite in newly_enabled
+            or "benchmarks/base/requirements.txt" in changed_files
             or any(path.startswith(f"benchmarks/{name}/") for path in changed_files)
             or any(fnmatchcase(path, pattern) for path in changed_helpers for pattern in config.get("paths", ()))
         ):

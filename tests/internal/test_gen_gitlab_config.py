@@ -214,6 +214,7 @@ def test_release_baseline_smoke_selection(
 @pytest.mark.parametrize(
     "path, expected",
     [
+        ("benchmarks/base/requirements.txt", None),
         ("benchmarks/bm/__init__.py", None),
         ("benchmarks/bm/_scenario.py", None),
         (
