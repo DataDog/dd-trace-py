@@ -747,9 +747,9 @@ class AIGuardClient:
                 span.set_tag(AI_GUARD.SOURCE_TAG, clamped_source)
                 span.set_tag(AI_GUARD.INTEGRATION_TAG, clamped_integration)
                 attributes = {
-                    "profile": AI_GUARD.POLICY_PROFILE_CUSTOM_AGENTS,
                     "targets": [target],
-                    "meta": self._meta,
+                    # The profile selects the policy set, so it goes in meta with the other scope fields.
+                    "meta": {**self._meta, "profile": AI_GUARD.POLICY_PROFILE_CUSTOM_AGENTS},
                 }
 
                 transport_error = None
@@ -787,28 +787,42 @@ class AIGuardClient:
                         errors=body.get("errors") if isinstance(body, dict) else None,
                     )
 
-                result = _target_result(body)
-                if result is None:
+                try:
+                    response_attributes = body["data"]["attributes"]
+                    # The backend combines the results into the global action, so its rules can change without
+                    # a tracer release.
+                    action = response_attributes["action"]
+                    # The setting covers the whole response, as in evaluate: the results do not carry it.
+                    blocking_enabled = response_attributes.get("is_blocking_enabled", False)
+                except Exception as e:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
                     value = json.dumps(body, indent=2)[:500]
                     raise AIGuardClientError(
-                        message=f"AI Guard service returned no single result for the target: {value}",
+                        message=f"AI Guard service returned unexpected response format: {value}",
                         status=response.status,
-                    )
-                action = result.get("action")
+                    ) from e
                 if action not in ACTIONS:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
                     raise AIGuardClientError(
                         f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
                         status=response.status,
                     )
-                # The setting covers the whole response, as in evaluate: the results do not carry it.
-                blocking_enabled = body["data"]["attributes"].get("is_blocking_enabled", False)
                 if not isinstance(blocking_enabled, bool):
                     # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
                     raise AIGuardClientError(
                         "AI Guard service returned a non-boolean is_blocking_enabled value", status=response.status
+                    )
+
+                # The global action decides, but a response without one valid result for the target breaks the
+                # contract: it fails as a bad response whatever its action, so it is never reported as an ALLOW.
+                result = _target_result(body)
+                if result is None or result.get("action") not in ACTIONS:
+                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    value = json.dumps(body, indent=2)[:500]
+                    raise AIGuardClientError(
+                        message=f"AI Guard service returned no single valid result for the target: {value}",
+                        status=response.status,
                     )
 
                 span.set_tag(AI_GUARD.ACTION_TAG, action)
