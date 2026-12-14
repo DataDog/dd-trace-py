@@ -3,8 +3,6 @@ import sys
 from typing import Any
 from typing import Optional
 
-import anthropic
-
 from ddtrace.internal import core
 from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
@@ -270,32 +268,27 @@ def _on_error_chunk(chunk, message):
     return message
 
 
+def _is_anthropic_type(resp: Any, *names: str) -> bool:
+    # Stream reconstruction also works with plain events and does not require the SDK.
+    import anthropic
+
+    return any(isinstance(resp, getattr(anthropic, name, ())) for name in names)
+
+
 def _is_stream(resp: Any) -> bool:
-    for attr in ("Stream", "BetaMessageStream"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "Stream", "BetaMessageStream")
 
 
 def _is_async_stream(resp: Any) -> bool:
-    for attr in ("AsyncStream", "BetaAsyncMessageStream"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "AsyncStream", "BetaAsyncMessageStream")
 
 
 def _is_stream_manager(resp: Any) -> bool:
-    for attr in ("MessageStreamManager", "BetaMessageStreamManager"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "MessageStreamManager", "BetaMessageStreamManager")
 
 
 def _is_async_stream_manager(resp: Any) -> bool:
-    for attr in ("AsyncMessageStreamManager", "BetaAsyncMessageStreamManager"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "AsyncMessageStreamManager", "BetaAsyncMessageStreamManager")
 
 
 def is_streaming_operation(resp: Any) -> bool:

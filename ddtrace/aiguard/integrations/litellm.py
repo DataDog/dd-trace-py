@@ -2,6 +2,7 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator
 from contextvars import ContextVar
+import json
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
@@ -42,6 +43,8 @@ from ddtrace.aiguard._context import _Claim
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard._context import reset_aiguard_context_active
 from ddtrace.aiguard._context import set_aiguard_context_active
+from ddtrace.aiguard.integrations._anthropic import _connector_mcp_servers
+from ddtrace.aiguard.integrations._anthropic import _connector_payload
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_messages
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_response
 from ddtrace.aiguard.integrations._openai_chat import _convert_openai_response
@@ -109,6 +112,30 @@ def _message_text_blocks(message: Any) -> Any:
             block = {**block, "content": _text_blocks(block["content"])}
         content.append(block)
     return {**message, "content": content}
+
+
+def _proxy_connector_servers(data: dict[str, Any]) -> Optional[dict[str, MCPServer]]:
+    # Read the Messages request field directly. The SDK's extra_body merge does not apply here.
+    declared = data.get("mcp_servers")
+    return _connector_mcp_servers({"mcp_servers": declared}) if declared else None
+
+
+def _anthropic_stream_events(chunks: list[Any]) -> list[Any]:
+    """Decode Anthropic SSE from the proxy, which can split or coalesce events across chunks."""
+    if not isinstance(chunks[0], (bytes, str)):
+        return chunks
+    wire = b"".join(chunk.encode() if isinstance(chunk, str) else chunk for chunk in chunks)
+    events = []
+    data = []
+    for line in wire.splitlines():
+        if line.startswith(b"data:"):
+            data.append(line[5:].removeprefix(b" "))
+        elif not line and data:
+            payload = b"\n".join(data)
+            if payload != b"[DONE]":
+                events.append(json.loads(payload))
+            data.clear()
+    return events
 
 
 def _answer_is_evaluated(data: dict[str, Any], call_type: Optional[str]) -> bool:
@@ -388,9 +415,11 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         except ValueError:
             verbose_proxy_logger.debug("Datadog AI Guard: not running guardrail. Unknown call type %s", call_type)
             return data
+        mcp_servers = None
         if request_call_type == CallTypes.anthropic_messages:
             # litellm returns the Anthropic messages unconverted here, and the system prompt is a separate field.
-            messages, exact = self._anthropic_prompt(data)
+            mcp_servers = _proxy_connector_servers(data)
+            messages, exact = self._anthropic_prompt(data, mcp_servers)
             # After the chat conversion, do not claim, so that the provider listeners also check the model call.
             claim = claim and exact
         else:
@@ -407,7 +436,8 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             verbose_proxy_logger.debug("Datadog AI Guard: not running guardrail. No messages found in request")
             return data
 
-        completed = await self._run_ai_guard_check(messages, dynamic_params)
+        mcp_payload = _connector_payload(messages, mcp_servers)
+        completed = await self._run_ai_guard_check(messages, dynamic_params, mcp_servers=mcp_payload)
         # After an AI Guard error, do not claim: the provider listeners then evaluate the prompt again.
         if claim and completed:
             _claim_request()
@@ -443,18 +473,30 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             except Exception:
                 verbose_proxy_logger.debug("Datadog AI Guard: cannot convert the Responses answer", exc_info=True)
         elif route == "anthropic_messages":
-            response_messages = _safe_convert_response(response) or []
+            mcp_servers = _proxy_connector_servers(data)
+            response_messages = _safe_convert_response(response, mcp_servers) or []
 
         return await self._evaluate_response(data, response_messages, mcp_servers=mcp_servers)
 
-    async def _on_stream_response(self, data: dict[str, Any], chunks: list[Any], can_block: bool = True) -> None:
+    async def _on_stream_response(
+        self, data: dict[str, Any], chunks: list[Any], can_block: bool = True, anthropic_connector: bool = False
+    ) -> None:
+        mcp_servers = None
         try:
-            response_messages = self._convert_stream_messages(chunks)
+            if anthropic_connector:
+                # Load the stream reconstruction code only for users of this stream path.
+                from ddtrace.aiguard.integrations._anthropic_streaming import reconstruct_anthropic
+
+                mcp_servers = _proxy_connector_servers(data)
+                response = reconstruct_anthropic(_anthropic_stream_events(chunks))
+                response_messages = _safe_convert_response(response, mcp_servers) or []
+            else:
+                response_messages = self._convert_stream_messages(chunks)
         except Exception:
             # A rebuild error must not stop the stream, so this fails open.
             verbose_proxy_logger.debug("Datadog AI Guard: cannot rebuild the streamed response", exc_info=True)
             return
-        await self._evaluate_response(data, response_messages, can_block)
+        await self._evaluate_response(data, response_messages, can_block, mcp_servers)
 
     async def _evaluate_response(
         self,
@@ -473,7 +515,10 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             verbose_proxy_logger.debug("Datadog AI Guard: not running guardrail. Cannot convert the request")
             return None
         messages.extend(response_messages)
-        mcp_payload = _mcp_servers_payload(messages, mcp_servers)
+        if mcp_servers and _call_type_from_route(data) == "anthropic_messages":
+            mcp_payload = _connector_payload(messages, mcp_servers)
+        else:
+            mcp_payload = _mcp_servers_payload(messages, mcp_servers)
         if mcp_payload:
             await self._run_ai_guard_check(messages, dynamic_params, can_block, mcp_servers=mcp_payload)
         else:
@@ -492,7 +537,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         """
         route = _call_type_from_route(data)
         if route == "anthropic_messages":
-            return self._anthropic_prompt(data)[0]
+            return self._anthropic_prompt(data, mcp_servers)[0]
         if route == "aresponses":
             return self._responses_prompt(data, mcp_servers)
         return self._convert_request_messages(data.get("messages") or self._convert_text_prompt(data.get("prompt")))
@@ -511,7 +556,9 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             verbose_proxy_logger.debug("Datadog AI Guard: cannot convert the Responses request", exc_info=True)
             return None
 
-    def _anthropic_prompt(self, data: dict[str, Any]) -> tuple[Optional[list[Message]], bool]:
+    def _anthropic_prompt(
+        self, data: dict[str, Any], mcp_servers: Optional[dict[str, MCPServer]]
+    ) -> tuple[Optional[list[Message]], bool]:
         """Return the AI Guard messages of a Messages request, and True if the Anthropic converter read the body.
 
         Otherwise return the chat conversion of the messages and False, or (None, False) if it also fails.
@@ -520,7 +567,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         if isinstance(messages, list):
             # The Anthropic converter skips string items, but litellm can send them to the model as text.
             messages = [_message_text_blocks(message) for message in messages]
-        converted = _safe_convert_messages(_text_blocks(data.get("system")), messages)
+        converted = _safe_convert_messages(_text_blocks(data.get("system")), messages, mcp_servers)
         if converted is not None:
             return converted, True
         # The Anthropic converter cannot read this body. The chat conversion still checks the text of its messages,
@@ -575,7 +622,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
     async def async_post_call_streaming_iterator_hook(
         self, user_api_key_dict: UserAPIKeyAuth, response: Any, request_data: dict[str, Any]
     ) -> AsyncGenerator[Any, None]:
-        """With stream analysis on, hold a streamed chat or text answer until AI Guard evaluates it.
+        """With stream analysis on, hold a supported streamed answer until AI Guard evaluates it.
 
         When it is off, evaluate the answer after the last chunk. Other streams pass through live.
         """
@@ -594,8 +641,14 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 first = await _read_next(stream)
             except StopAsyncIteration:
                 return
-            # Chat and text completion chunks have a list of choices. Responses API events and SSE bytes do not.
-            if not isinstance(getattr(first, "choices", None), list):
+            # Chat and text completion chunks have choices. For Messages with an MCP connector, also read SSE.
+            has_choices = isinstance(getattr(first, "choices", None), list)
+            anthropic_connector = (
+                not has_choices
+                and bool(request_data.get("mcp_servers"))
+                and _call_type_from_route(request_data) == "anthropic_messages"
+            )
+            if not has_choices and not anthropic_connector:
                 yield first
                 async for chunk in stream:
                     yield chunk
@@ -609,7 +662,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                         break
                 # The model stream has ended. Release the claim now, also when the client never reads the replay.
                 reset_aiguard_context_active(claim)
-                await self._on_stream_response(request_data, chunks)
+                await self._on_stream_response(request_data, chunks, anthropic_connector=anthropic_connector)
                 for chunk in chunks:
                     yield chunk
                 return
@@ -624,7 +677,9 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             reset_aiguard_context_active(claim)
             try:
                 # The client already has all chunks, so this evaluation reports the verdict and cannot block.
-                await self._on_stream_response(request_data, chunks, can_block=False)
+                await self._on_stream_response(
+                    request_data, chunks, can_block=False, anthropic_connector=anthropic_connector
+                )
             except Exception:
                 # An error here must not turn a delivered stream into an error event.
                 verbose_proxy_logger.debug("Datadog AI Guard: cannot evaluate the streamed response", exc_info=True)
