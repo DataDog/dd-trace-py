@@ -100,7 +100,7 @@ records_truncation_for_memory_samples()
     ok &= check(before_upload.memalloc_walk_ns == 1234, "memalloc_walk_ns");
 
     // Upload fails (no agent), but the stats JSON is still returned and the live stats reset.
-    const std::string uploaded = ddup_upload();
+    const std::string uploaded = ddup_upload().stats_json;
     ok &= check(uploaded.find(R"("frame_truncation": {"alloc": {)") != std::string::npos, "upload json has alloc");
     ok &= check(uploaded.find(R"("memalloc_walk_ns": 1234)") != std::string::npos, "upload json has walk_ns");
     ok &= check(uploaded.find(R"("le_128": 1)") != std::string::npos, "upload json has named bucket");
