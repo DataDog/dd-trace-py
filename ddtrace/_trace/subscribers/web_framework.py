@@ -130,7 +130,11 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         ):
             # set_http_meta derives the OTel resource from the method. When completion does not pass
             # the method to it, reapply that resource over the instrumentation resource set above.
-            route = event.request_route or span.get_tag(http.ROUTE) or span._get_ctx_item(INSTRUMENTATION_HTTP_ROUTE)
+            route = (
+                event.request_route
+                or span._get_str_attribute(http.ROUTE)
+                or span._get_ctx_item(INSTRUMENTATION_HTTP_ROUTE)
+            )
             set_otel_resource_for_method(span, method, route)
 
         _set_inferred_proxy_tags(span, status_code)
@@ -147,6 +151,9 @@ class WebFrameworkResponseStartedSubscriber(Subscriber):
     def on_event(cls, event_instance: WebFrameworkResponseStartedEvent) -> None:
         ctx = event_instance.context
         event: WebFrameworkRequestEvent = ctx.event
+        if not event.tag_response_on_start:
+            # Integrations that did not opt in are tagged at completion only.
+            return
         span = find_span_on_context(ctx)
         if span is None:
             return

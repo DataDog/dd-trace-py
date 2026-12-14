@@ -119,8 +119,22 @@ def test_response_started_is_tagged_in_owning_context(test_spans: Any) -> None:
     test_spans.pop()
 
 
-def test_response_started_without_span_is_ignored() -> None:
+def test_response_started_is_ignored_without_opt_in(test_spans: Any) -> None:
     event = _event()
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        event.response_status_code = 201
+        core.dispatch_event(WebFrameworkResponseStartedEvent(context=ctx))
+        assert span.get_tag(http.STATUS_CODE) is None
+        assert not event.response_tagged_on_start
+        event.response_status_code = 500
+    # Completion tags the final status.
+    assert span.get_tag(http.STATUS_CODE) == "500"
+    assert test_spans.pop() == [span]
+
+
+def test_response_started_without_span_is_ignored() -> None:
+    event = _event(tag_response_on_start=True)
     ctx: core.ExecutionContext[WebFrameworkRequestEvent] = core.ExecutionContext(event.event_name, event=event)
     core.dispatch_event(WebFrameworkResponseStartedEvent(context=ctx))
 
