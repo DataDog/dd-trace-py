@@ -538,8 +538,9 @@ def _restart_profiler(
     # TODO: This runs in the remote config thread, and stopping the profiler uploads the last profile
     #   synchronously. That delays the other remote config products, and forks too, since the before-fork
     #   hook joins the remote config thread. Move the restart off the remote config thread.
-    # Capture before stop: a settings-only change must restart a GC-only profiler that was running.
-    gc_was_running: bool = not any(_running_collectors().values()) and _gc_bootstrap_profiler_running()
+    # Capture before stop: GC may be running alone or with RC collectors. Withdrawal of a temporary
+    # RC enable must still restart GC-only; explicit all-off uses suppress_gc_bootstrap instead.
+    gc_was_running: bool = _gc_bootstrap_profiler_running()
     lifecycle.stop_profiler()
 
     # Applied even when no profiler starts, so that a profiler started later uses the settings too, and profiling_config
@@ -568,8 +569,6 @@ def _restart_profiler(
         and _GC_TIME_FROM_ENV
         and (gc_was_running or _GC_RESUME_ON_WITHDRAWAL)
     )
-    if restart_gc_only or any(wanted.values()):
-        _GC_RESUME_ON_WITHDRAWAL = False
     if not any(wanted.values()) and not restart_gc_only:
         return
 
@@ -594,3 +593,6 @@ def _restart_profiler(
         return
 
     lifecycle.set_profiler(new_profiler)
+    # Clear only after a running replacement is registered. A failed or blocked start must
+    # keep the pending resume so a later eligible update can still restore GC-only.
+    _GC_RESUME_ON_WITHDRAWAL = False

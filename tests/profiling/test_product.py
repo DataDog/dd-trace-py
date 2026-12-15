@@ -1226,6 +1226,81 @@ def test_restart_profiler_unavailable_heap_does_not_start_gc_only(
     assert remoteconfig.gc_bootstrap_enabled() is True
 
 
+def test_restart_profiler_withdraw_temporary_enable_keeps_gc(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # Stack+GC running after a temporary RC cpuTime enable. Withdrawal restores all-false
+    # wanted without an explicit all-off; GC must restart alone.
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
+
+    remoteconfig._restart_profiler(
+        _collectors(),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {})],
+    )
+
+    assert len(created_profilers) == 1
+    assert created_profilers[0] == _collectors()
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+
+
+def test_restart_profiler_keeps_resume_flag_when_manual_profiler_blocks(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # Pending resume must survive a blocked start so a later eligible update can retry.
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", True)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+
+    blocker: profiler_module.Profiler = profiler_module.Profiler()
+    blocker.start()
+    profiler_module.Profiler._active_instance = blocker
+    before_count: int = len(created_profilers)
+
+    try:
+        remoteconfig._restart_profiler(
+            _collectors(),
+            remoteconfig._settings_from_env(),
+            configs=[_profiling_content({"env": ENV}, {})],
+        )
+    finally:
+        profiler_module.Profiler._active_instance = None
+
+    # Blocked path returns before constructing a replacement Profiler.
+    assert len(created_profilers) == before_count
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
+    assert lifecycle.current_profiler() is None
+
+
+def test_restart_profiler_keeps_resume_flag_when_start_fails(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", True)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+
+    def fail_start(self: t.Any) -> None:
+        raise RuntimeError("cannot start")
+
+    monkeypatch.setattr(profiler_module.Profiler, "start", fail_start)
+
+    remoteconfig._restart_profiler(
+        _collectors(),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {})],
+    )
+
+    assert len(created_profilers) == 1
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
+    assert lifecycle.current_profiler() is None
+
+
 def test_handle_profiling_configs_unknown_profiler_keeps_gc_only_profiler(
     monkeypatch: pytest.MonkeyPatch, tracer_identity: None
 ) -> None:
