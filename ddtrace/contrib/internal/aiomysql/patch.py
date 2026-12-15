@@ -5,17 +5,17 @@ import aiomysql
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
@@ -91,7 +91,9 @@ class AIOTracedCursor(wrapt.ObjectProxy):
         )
         with core.context_with_event(event) as ctx:
             # dispatch DBM
-            injection = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+            injection = DatabaseQueryPrepareEvent(
+                context=ctx, args=args, kwargs=kwargs, integration_config=config.aiomysql
+            )
             core.dispatch_event(injection)
             args, kwargs = injection.args, injection.kwargs
 

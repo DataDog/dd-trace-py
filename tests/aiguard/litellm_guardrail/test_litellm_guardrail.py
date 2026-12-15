@@ -1921,7 +1921,7 @@ def test_responses_answer_references_its_hosted_mcp_servers(mock_req, guardrail_
     span = find_ai_guard_span(test_spans)
     assert span._get_struct_tag(AI_GUARD.STRUCT)["mcp_servers"] == [DEEPWIKI_SERVER]
     reported = [json.dumps(mock_req.call_args[0][1]), json.dumps(span.get_tags())]
-    reported.append(json.dumps(span._get_meta_structs(), default=str))
+    reported.append(json.dumps(span._get_struct_tags(), default=str))
     assert [secret for secret in SECRETS if secret in "\n".join(reported)] == []
 
 
