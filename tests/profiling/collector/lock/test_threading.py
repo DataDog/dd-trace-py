@@ -545,6 +545,7 @@ def test_user_threads_have_native_id() -> None:
     from threading import _MainThread  # type: ignore[attr-defined]
     from threading import current_thread
     from time import sleep
+    from typing import Optional  # noqa: F401
 
     from ddtrace.profiling import profiler
 
