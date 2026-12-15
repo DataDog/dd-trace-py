@@ -236,7 +236,7 @@ def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
                 attributes.pop(key, None)
         return attributes
 
-    handler._get_attributes = _get_attributes  # type: ignore[attr-defined]
+    setattr(handler, "_get_attributes", _get_attributes)
 
 
 def _configure_otlp_handler(preexisting_handler_ids: set[int]) -> None:
