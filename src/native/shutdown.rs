@@ -1,5 +1,12 @@
 use pyo3::prelude::*;
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+fn is_main_thread() -> bool {
+    extern "C" {
+        fn _PyOS_IsMainThread() -> std::os::raw::c_int;
+    }
+    // CPython's own thread/interpreter check also follows the surviving fork thread.
+    unsafe { _PyOS_IsMainThread() != 0 }
+}
 
 #[cfg(Py_3_13)]
 fn is_finalizing() -> bool {
@@ -18,22 +25,10 @@ pub(crate) fn detach_for_shutdown<T: Send>(
     py: Python<'_>,
     shutdown: impl FnOnce() -> T + Send,
 ) -> T {
-    // A call made by the finalizing thread must retain its thread state.
-    if is_finalizing() {
+    // Only the main interpreter's main thread cannot outlive finalization.
+    // A timed join does not give background callers that lifetime guarantee.
+    if is_finalizing() || !is_main_thread() {
         return shutdown();
     }
-    py.detach(move || {
-        let result = catch_unwind(AssertUnwindSafe(shutdown));
-        // A daemon thread must not restore its thread state after finalization starts:
-        // older CPython versions unwind through Rust, and newer versions hang.
-        if is_finalizing() {
-            loop {
-                std::thread::park();
-            }
-        }
-        match result {
-            Ok(value) => value,
-            Err(panic) => resume_unwind(panic),
-        }
-    })
+    py.detach(shutdown)
 }

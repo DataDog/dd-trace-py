@@ -10,25 +10,42 @@ import pytest
     parametrize={
         "_TEST_NATIVE_SHUTDOWN": ["exporter", "runtime", "runtime_thread"],
         "_TEST_ATEXIT": ["false", "true"],
+        "_TEST_BACKGROUND": ["false", "true"],
+        "_TEST_FORK": ["false", "true"],
     },
 )
-def test_native_shutdown_allows_python_http_response():
+def test_native_shutdown_gil_lifetime():
     import atexit
     import gzip
     from http.server import BaseHTTPRequestHandler
     from http.server import ThreadingHTTPServer
     import json
     import os
+    import sys
+    import threading
+    from threading import Event
     from threading import Thread
 
     import pytest
 
+    if os.environ["_TEST_FORK"] == "true":
+        if not hasattr(os, "fork"):
+            pytest.skip("fork is unavailable")
+        child = os.fork()
+        if child:
+            _, status = os.waitpid(child, 0)
+            assert os.waitstatus_to_exitcode(status) == 0
+            raise SystemExit(0)
+
     from ddtrace.internal._encoding import MsgpackEncoderV04
     from ddtrace.internal.native import SharedRuntime
     from ddtrace.internal.native import TraceExporterBuilder
+    from ddtrace.internal.native._native import InternalError
+    from ddtrace.internal.native._native import SharedRuntimeError
     from ddtrace.trace import Span
 
     metrics = []
+    background = os.environ["_TEST_BACKGROUND"] == "true"
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -42,6 +59,8 @@ def test_native_shutdown_allows_python_http_response():
                 if self.headers.get("Content-Encoding") == "gzip":
                     body = gzip.decompress(body)
                 metrics.append(json.loads(body))
+                if background:
+                    return
                 if os.environ["_TEST_NATIVE_SHUTDOWN"] == "exporter":
                     with pytest.raises(RuntimeError, match="borrow"):
                         exporter.debug()
@@ -76,15 +95,28 @@ def test_native_shutdown_allows_python_http_response():
     exporter.send(encoder.encode()[0][0])
     assert not metrics, "The stats bucket must remain buffered until shutdown"
 
+    def native_shutdown(timeout_ms):
+        mode = os.environ["_TEST_NATIVE_SHUTDOWN"]
+        if mode == "exporter":
+            exporter.shutdown(timeout_ms * 1_000_000)
+        elif mode == "runtime":
+            runtime.shutdown(timeout_ms)
+        else:
+            runtime.shutdown_in_thread(timeout_ms)
+
     def shutdown():
         try:
             mode = os.environ["_TEST_NATIVE_SHUTDOWN"]
-            if mode == "exporter":
-                exporter.shutdown(3_000_000_000)
-            elif mode == "runtime":
-                runtime.shutdown(3000)
-            else:
-                runtime.shutdown_in_thread(3000)
+            if background:
+                # A daemon must retain the GIL through return from native shutdown.
+                # Prevent a Python thread switch between that return and the assertion.
+                sys.setswitchinterval(60)
+                error = InternalError if mode == "exporter" else SharedRuntimeError
+                with pytest.raises(error, match="Shutdown.*timed out"):
+                    native_shutdown(200)
+                assert not metrics, "A background shutdown released the GIL"
+                return
+            native_shutdown(3000)
             assert metrics, "Shutdown did not drain buffered stats"
             metric = metrics[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
             assert metric["name"] == "traces.span.sdk.metrics.duration"
@@ -99,10 +131,31 @@ def test_native_shutdown_allows_python_http_response():
             thread.join(timeout=5)
             server.server_close()
 
+    if background:
+        errors = []
+        threading.excepthook = lambda args: errors.append(args.exc_value)
+        begin_shutdown = Event()
+
+        def background_shutdown():
+            assert begin_shutdown.wait(10)
+            shutdown()
+
+        worker = Thread(target=background_shutdown, daemon=True)
+        worker.start()
+
+    def run_shutdown():
+        if background:
+            begin_shutdown.set()
+            worker.join(timeout=10)
+            assert not worker.is_alive()
+            assert not errors, errors
+        else:
+            shutdown()
+
     if os.environ["_TEST_ATEXIT"] == "true":
-        atexit.register(shutdown)
+        atexit.register(run_shutdown)
     else:
-        shutdown()
+        run_shutdown()
 
 
 @pytest.mark.subprocess(
