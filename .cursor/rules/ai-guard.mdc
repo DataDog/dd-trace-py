@@ -103,7 +103,9 @@ MCP support lives in `ddtrace/aiguard/integrations/_mcp.py` (`mcp_servers` entri
 the per-process MCP approval decision cache) and is wired into the OpenAI Responses listeners,
 the openai-agents MCP server listeners and the Anthropic listeners, gated by `DD_AI_GUARD_MCP_ENABLED`.
 The LiteLLM proxy guardrail uses the OpenAI Responses converters for hosted MCP items in Responses
-answers and the Anthropic converters for MCP connector calls in Messages prompts and answers.
+answers without the approval decision cache. It uses the Anthropic converters for MCP connector calls
+in Messages prompts and answers, including name-only server references for historical calls without a
+matching declaration.
 Keep these invariants when changing it:
 - Requests carry a request-level `mcp_servers` list; each MCP tool call carries only
   `mcp.server_id`, which must match an entry in the same request. Ordinary tools carry no `mcp`.
@@ -424,10 +426,10 @@ catch, retry or wrap every `Exception`.
 
 The LiteLLM guardrail keeps the handle in a ContextVar of the request task. It claims only when
 the data has `proxy_server_request`, the `post_call` mode applies, and the post-call hooks evaluate
-the answer: every chat or text completion, and a `responses`, `aresponses` or `anthropic_messages`
-request that is not streamed and uses a create route (`/responses` or `/v1/messages`). Thus streamed
-Responses and Messages requests, and `/cursor/chat/completions` (call type `aresponses` on LiteLLM
-1.82.6), are not claimed, and the provider listeners keep their checks. AI Guard must
+the answer: every chat or text completion, non-streamed Responses and Messages create requests
+(`/responses` or `/v1/messages`), and streamed Messages requests that declare MCP connector servers.
+Provider listeners keep their checks for streamed Responses, streamed Messages without connector
+servers, and `/cursor/chat/completions` (call type `aresponses` on LiteLLM 1.82.6). AI Guard must
 also complete the prompt evaluation: after an AI Guard error, the provider listeners evaluate the
 prompt again. For `anthropic_messages`, the Anthropic converter must also read the body: after the
 chat conversion fallback described below, the guardrail does not claim, so a provider listener that

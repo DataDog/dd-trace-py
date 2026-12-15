@@ -259,19 +259,15 @@ def _on_message_delta_chunk(chunk, message):
 
 
 def _on_error_chunk(chunk, message):
-    if _get_attr(chunk, "error"):
-        message["error"] = {}
-        if _get_attr(chunk.error, "type"):
-            message["error"]["type"] = chunk.error.type
-        if _get_attr(chunk.error, "message"):
-            message["error"]["message"] = chunk.error.message
+    error = _get_attr(chunk, "error", None)
+    if error:
+        message["error"] = {key: value for key in ("type", "message") if (value := _get_attr(error, key, None))}
     return message
 
 
 def _is_anthropic_type(resp: Any, *names: str) -> bool:
     # Stream reconstruction also works with plain events and does not require the SDK.
-    import anthropic
-
+    anthropic = sys.modules.get("anthropic")
     return any(isinstance(resp, getattr(anthropic, name, ())) for name in names)
 
 

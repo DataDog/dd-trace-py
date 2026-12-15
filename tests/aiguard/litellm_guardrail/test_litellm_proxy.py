@@ -6,6 +6,7 @@ The tests patch the OpenAI and LiteLLM integrations and send the model calls of 
 import asyncio
 import json
 from typing import Any
+from typing import Optional
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -144,6 +145,7 @@ class OpenAIStub:
         self.paths: list[str] = []
         self.output: list[dict[str, Any]] = [_output_message(ANSWER)]
         self.anthropic_message = _anthropic_message()
+        self.anthropic_stream_error: Optional[dict[str, str]] = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content or b"{}")
@@ -158,7 +160,7 @@ class OpenAIStub:
                 return httpx.Response(
                     200,
                     headers={"content-type": "text/event-stream"},
-                    content=_anthropic_events(self.anthropic_message),
+                    content=_anthropic_events(self.anthropic_message, self.anthropic_stream_error),
                 )
             return httpx.Response(200, json=self.anthropic_message)
         if not request.url.path.endswith("/chat/completions"):
@@ -750,18 +752,27 @@ async def test_post_call_only_evaluates_the_messages_answer_with_the_prompt(
     assert evaluated_messages[-1] == MESSAGES_PROMPT + [{"role": "assistant", "content": ANSWER}]
 
 
-async def test_streamed_messages_answer_passes_through(litellm_proxy, openai_stub, evaluations, monkeypatch):
+@pytest.mark.parametrize("with_connector", [False, True])
+async def test_streamed_messages_through_chat_adapter(
+    litellm_proxy, openai_stub, evaluations, evaluated_messages, monkeypatch, with_connector
+):
     litellm_proxy()
     monkeypatch.setattr(litellm, "use_chat_completions_url_for_anthropic_messages", True, raising=False)
 
-    response = await _post("/v1/messages", {"model": MODEL, **MESSAGES_BODY, "stream": True})
+    body = {"model": MODEL, **MESSAGES_BODY, "stream": True}
+    if with_connector:
+        body["mcp_servers"] = ANTHROPIC_MCP_SERVERS
+    response = await _post("/v1/messages", body)
 
     assert response.status_code == 200, response.text
     texts = [event["delta"].get("text") for event in _events(response) if event.get("type") == "content_block_delta"]
     assert "".join(t for t in texts if t) == ANSWER
     assert openai_stub.paths == ["/v1/chat/completions"]
-    # The guardrail does not evaluate streamed Anthropic answers, so it does not claim and the OpenAI listener checks.
-    assert evaluations == [("litellm", "prompt"), ("openai", "prompt")]
+    if with_connector:
+        assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+        assert evaluated_messages == [MESSAGES_PROMPT, MESSAGES_PROMPT + [{"role": "assistant", "content": ANSWER}]]
+    else:
+        assert evaluations == [("litellm", "prompt"), ("openai", "prompt")]
     assert not is_aiguard_context_active()
 
 
@@ -785,6 +796,23 @@ DEEPWIKI_SERVER = {
     "url": "https://mcp.deepwiki.com/mcp",
     "transport": "unknown",
     "tools": {"ask_question": "ask_question"},
+}
+ANTHROPIC_MCP_SERVERS = [
+    {
+        "type": "url",
+        "name": "deepwiki",
+        "url": MCP_TOOLS[0]["server_url"],
+        "authorization_token": "connector-secret",
+    },
+    {"type": "url", "name": "docs", "url": "https://docs.example.com/mcp"},
+    {"type": "url", "name": "unused", "url": "https://unused.example.com/mcp"},
+]
+MCP_HISTORY_CALL = {
+    "type": "mcp_tool_use",
+    "id": "mcptoolu_history",
+    "name": "ask_question",
+    "server_name": "deepwiki",
+    "input": {"question": "What does this project do?"},
 }
 SECRETS = ("secret", "token", "frag", "user:", "X-Api-Key", "oauth")
 MCP_OUTPUT = [
@@ -834,39 +862,33 @@ async def test_responses_answer_with_hosted_mcp_items(litellm_proxy, openai_stub
     assert not is_aiguard_context_active()
 
 
-def _anthropic_events(message: dict[str, Any]) -> bytes:
+def _anthropic_events(message: dict[str, Any], error: Optional[dict[str, str]]) -> bytes:
     events = [{"type": "message_start", "message": {**message, "content": []}}]
     for index, block in enumerate(message["content"]):
+        if block["type"] == "text":
+            start = {**block, "text": ""}
+            delta = {"type": "text_delta", "text": block["text"]}
+        else:
+            start = {**block, "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
         events.extend(
             [
-                {"type": "content_block_start", "index": index, "content_block": {**block, "input": {}}},
-                {
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": {"type": "input_json_delta", "partial_json": json.dumps(block["input"])},
-                },
+                {"type": "content_block_start", "index": index, "content_block": start},
+                {"type": "content_block_delta", "index": index, "delta": delta},
                 {"type": "content_block_stop", "index": index},
             ]
         )
-    events.append({"type": "message_stop"})
+    events.append({"type": "error", "error": error} if error else {"type": "message_stop"})
     return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
 
 
-@pytest.mark.parametrize(
-    "stream, stream_analysis", [(False, False), (True, False), (True, True)], indirect=["stream_analysis"]
-)
+@pytest.mark.parametrize("stream, stream_analysis", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("mcp_enabled", [True, False])
 async def test_messages_connector_metadata(
     litellm_proxy, openai_stub, evaluations, evaluated_payloads, test_spans, stream, mcp_enabled
 ):
     litellm_proxy()
-    history_call = {
-        "type": "mcp_tool_use",
-        "id": "mcptoolu_history",
-        "name": "ask_question",
-        "server_name": "deepwiki",
-        "input": {"question": "What does this project do?"},
-    }
+    history_call = MCP_HISTORY_CALL
     answer_call = {**history_call, "id": "mcptoolu_answer", "server_name": "docs", "name": "lookup"}
     openai_stub.anthropic_message["content"] = [answer_call]
     body = {
@@ -888,16 +910,7 @@ async def test_messages_connector_metadata(
             },
             {"role": "user", "content": "Check the docs too."},
         ],
-        "mcp_servers": [
-            {
-                "type": "url",
-                "name": "deepwiki",
-                "url": MCP_TOOLS[0]["server_url"],
-                "authorization_token": "connector-secret",
-            },
-            {"type": "url", "name": "docs", "url": "https://docs.example.com/mcp"},
-            {"type": "url", "name": "unused", "url": "https://unused.example.com/mcp"},
-        ],
+        "mcp_servers": ANTHROPIC_MCP_SERVERS,
     }
     with override_ai_guard_config(dict(_ai_guard_mcp_enabled=mcp_enabled)):
         response = await _post("/v1/messages", body)
@@ -933,6 +946,67 @@ async def test_messages_connector_metadata(
                 assert "mcp_servers" not in evaluation
                 assert all("mcp" not in call for call in calls)
             assert [secret for secret in SECRETS if secret in json.dumps(evaluation)] == []
+
+
+@pytest.mark.parametrize("connector_field", [{}, {"mcp_servers": []}], ids=["omitted", "empty"])
+async def test_messages_mcp_history_without_server_declarations(
+    litellm_proxy, evaluations, evaluated_payloads, connector_field
+):
+    litellm_proxy()
+    body = {
+        "model": CLAUDE,
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": PROMPT},
+            {"role": "assistant", "content": [MCP_HISTORY_CALL]},
+            {"role": "user", "content": "Summarize the result."},
+        ],
+        **connector_field,
+    }
+
+    response = await _post("/v1/messages", body)
+
+    assert response.status_code == 200, response.text
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    for payload in evaluated_payloads:
+        attributes = payload["data"]["attributes"]
+        assert attributes["mcp_servers"] == [{key: value for key, value in DEEPWIKI_SERVER.items() if key != "url"}]
+        assert attributes["messages"][1]["tool_calls"][0]["mcp"] == {"server_id": "mcp_1"}
+
+
+@pytest.mark.parametrize("stream_analysis", [True])
+async def test_blocked_messages_connector_stream(litellm_proxy, evaluations, verdicts):
+    litellm_proxy()
+    verdicts["answer"] = "DENY"
+
+    response = await _post(
+        "/v1/messages", {"model": CLAUDE, **MESSAGES_BODY, "stream": True, "mcp_servers": ANTHROPIC_MCP_SERVERS}
+    )
+
+    assert "Datadog AI Guard: request blocked" in response.text
+    assert "content_block" not in response.text
+    assert ANSWER not in response.text
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("stream_analysis", [False, True])
+async def test_messages_connector_stream_error_evaluates_partial_answer(
+    litellm_proxy, openai_stub, evaluations, evaluated_messages
+):
+    litellm_proxy()
+    provider_error = {"type": "overloaded_error", "message": "Provider overloaded"}
+    openai_stub.anthropic_stream_error = provider_error
+
+    response = await _post(
+        "/v1/messages", {"model": CLAUDE, **MESSAGES_BODY, "stream": True, "mcp_servers": ANTHROPIC_MCP_SERVERS}
+    )
+
+    assert response.status_code == 200, response.text
+    assert _events(response)[-1] == {"type": "error", "error": provider_error}
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert evaluated_messages[-1][-1] == {"role": "assistant", "content": ANSWER}
+    assert not is_aiguard_context_active()
 
 
 @pytest.mark.parametrize(

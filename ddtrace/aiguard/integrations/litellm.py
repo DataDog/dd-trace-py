@@ -61,7 +61,7 @@ GUARDRAIL_NAME = "datadog_ai_guard"
 
 # The post-call hooks evaluate the chat and text completion answers of every route and response mode.
 _CHAT_CALL_TYPES = frozenset({"completion", "acompletion", "text_completion", "atext_completion"})
-# They evaluate these answers only on the create routes, and only when they are not streamed.
+# They evaluate these answers on the create routes. For streams, they cover Anthropic connector requests.
 _ROUTE_CALL_TYPES = frozenset({"responses", "aresponses", "anthropic_messages"})
 
 # This variable keeps the claim of the proxy request. The proxy runs the pre-call hook in the
@@ -116,8 +116,12 @@ def _message_text_blocks(message: Any) -> Any:
 
 def _proxy_connector_servers(data: dict[str, Any]) -> Optional[dict[str, MCPServer]]:
     # Read the Messages request field directly. The SDK's extra_body merge does not apply here.
-    declared = data.get("mcp_servers")
-    return _connector_mcp_servers({"mcp_servers": declared}) if declared else None
+    return _connector_mcp_servers({"mcp_servers": data.get("mcp_servers")})
+
+
+def _has_connector_servers(data: dict[str, Any]) -> bool:
+    servers = data.get("mcp_servers")
+    return isinstance(servers, (list, tuple)) and bool(servers)
 
 
 def _anthropic_stream_events(chunks: list[Any]) -> list[Any]:
@@ -142,9 +146,12 @@ def _answer_is_evaluated(data: dict[str, Any], call_type: Optional[str]) -> bool
     """Return True if the post-call hooks evaluate the answer of this proxy request."""
     if call_type in _CHAT_CALL_TYPES:
         return True
-    if call_type not in _ROUTE_CALL_TYPES or data.get("stream"):
+    if call_type not in _ROUTE_CALL_TYPES:
         return False
-    return _call_type_from_route(data) in ("aresponses", "anthropic_messages")
+    route = _call_type_from_route(data)
+    if data.get("stream"):
+        return route == "anthropic_messages" and _has_connector_servers(data)
+    return route in ("aresponses", "anthropic_messages")
 
 
 def _responses_text_parts(input_: Any) -> Any:
@@ -510,12 +517,15 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             return None
 
         dynamic_params = self.get_guardrail_dynamic_request_body_params(request_data=data)
-        messages = self._prompt_messages(data, mcp_servers)
+        route = _call_type_from_route(data)
+        if route == "anthropic_messages" and mcp_servers is None:
+            mcp_servers = _proxy_connector_servers(data)
+        messages = self._prompt_messages(data, mcp_servers, route)
         if messages is None:
             verbose_proxy_logger.debug("Datadog AI Guard: not running guardrail. Cannot convert the request")
             return None
         messages.extend(response_messages)
-        if mcp_servers and _call_type_from_route(data) == "anthropic_messages":
+        if route == "anthropic_messages":
             mcp_payload = _connector_payload(messages, mcp_servers)
         else:
             mcp_payload = _mcp_servers_payload(messages, mcp_servers)
@@ -529,13 +539,12 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         return None
 
     def _prompt_messages(
-        self, data: dict[str, Any], mcp_servers: Optional[dict[str, MCPServer]]
+        self, data: dict[str, Any], mcp_servers: Optional[dict[str, MCPServer]], route: Optional[CallTypesLiteral]
     ) -> Optional[list[Message]]:
         """Convert the prompt from the request body for the route of the request, or None if the conversion fails.
 
         The client controls the request metadata, so the prompt never comes from there.
         """
-        route = _call_type_from_route(data)
         if route == "anthropic_messages":
             return self._anthropic_prompt(data, mcp_servers)[0]
         if route == "aresponses":
@@ -645,7 +654,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             has_choices = isinstance(getattr(first, "choices", None), list)
             anthropic_connector = (
                 not has_choices
-                and bool(request_data.get("mcp_servers"))
+                and _has_connector_servers(request_data)
                 and _call_type_from_route(request_data) == "anthropic_messages"
             )
             if not has_choices and not anthropic_connector:
