@@ -80,8 +80,6 @@ def test_snapstart_restores_get_their_own_runtime_id():
     A shared runtime ID merges the runtime metrics and telemetry of every environment restored
     from the same snapshot.
     """
-    import pytest
-
     from tests.snapstart import install_snapshot_restore_py
     from tests.snapstart import restore_copies
 
@@ -104,6 +102,8 @@ def test_snapstart_restores_get_their_own_runtime_id():
     snapshot_runtime_id = runtime.get_runtime_id()
     # The test runner may already have propagated a parent runtime ID to this process.
     snapshot_parent_runtime_id = runtime.get_parent_runtime_id()
+    # Holding a reference keeps the object alive in every copy, so a new writer cannot reuse it.
+    snapshot_writer = tracer._span_aggregator.writer
 
     def handle_invocation():
         with tracer.trace("handler") as span:
@@ -112,22 +112,22 @@ def test_snapstart_restores_get_their_own_runtime_id():
             "runtime_id": runtime.get_runtime_id(),
             "parent_runtime_id": runtime.get_parent_runtime_id(),
             "span_runtime_id": span.get_tag("runtime-id"),
+            "writer_replaced": tracer._span_aggregator.writer is not snapshot_writer,
         }
 
     copies = restore_copies(3, handle_invocation)
 
-    # Checked before the xfail below, so that it covers only the missing runtime ID refresh.
     for copy in copies:
+        # Under SnapStart a span's runtime-id tag is read from get_runtime_id(), so this holds even
+        # if the tracer ignores the refresh.
         assert copy["span_runtime_id"] == copy["runtime_id"], copy
+        # The tracer's own refresh replaces the trace writer, whose exporter reports the runtime ID
+        # it was built with, so the snapshot's writer would keep reporting the snapshot's ID.
+        assert copy["writer_replaced"], copy
         # A restore is not a fork, so the snapshot's runtime ID is not recorded as a parent.
         assert copy["parent_runtime_id"] == snapshot_parent_runtime_id, copy
 
     runtime_ids = [copy["runtime_id"] for copy in copies]
-    if set(runtime_ids) == {snapshot_runtime_id}:
-        # TODO: remove this xfail once ddtrace refreshes the runtime ID after a SnapStart restore.
-        # Only this known gap is an expected failure. Any other failure, including a copy that
-        # hangs or a hook that raises, fails the test.
-        pytest.xfail("ddtrace does not refresh the runtime ID after a SnapStart restore")
     assert snapshot_runtime_id not in runtime_ids, copies
     assert len(set(runtime_ids)) == len(runtime_ids), copies
 
