@@ -830,28 +830,63 @@ def test_wsgi_response_iterable_forwards_attributes() -> None:
     assert bool(wrapped.closed)
 
 
-def test_wsgi_response_iterable_closes_returned_iterable_when_iterator_close_fails() -> None:
-    close_calls: list[str] = []
+def test_wsgi_response_iterable_closes_hook_added_while_streaming() -> None:
+    closed: list[None] = []
 
     class Response:
-        def __iter__(self) -> Iterator[bytes]:
-            try:
-                yield b"one"
-            finally:
-                raise RuntimeError("iterator close failure")
+        def __iter__(self) -> "Response":
+            return self
 
-        def close(self) -> None:
-            close_calls.append("response")
+        def __next__(self) -> bytes:
+            # Acquire a resource on the first pull and add its cleanup hook only then.
+            self.close = lambda: closed.append(None)
+            return b"one"
 
     completions: list[ExcInfoType] = []
-    iterable = _WSGIResponseIterable(Response(), completions.append)
+    iterable = _WSGIResponseIterable(Response(), completions.append, wrapped_is_iterator=True)
     assert next(iterable) == b"one"
-    with pytest.raises(RuntimeError, match="iterator close failure"):
-        iterable.close()
+    iterable.close()
 
-    assert close_calls == ["response"]
-    assert len(completions) == 1
-    assert completions[0][0] is RuntimeError
+    assert closed == [None]
+    assert completions == [(None, None, None)]
+
+
+def test_wsgi_response_iterable_closes_generator_source_once() -> None:
+    class Source:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one", b"two"])
+
+        def __iter__(self) -> "Source":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+            if self.closes > 1:
+                raise RuntimeError("source closed twice")
+
+    class Response:
+        def __init__(self) -> None:
+            self.source = Source()
+
+        def __iter__(self) -> Iterator[bytes]:
+            # Closing this generator forwards close() to the source.
+            yield from self.source
+
+        def close(self) -> None:
+            self.source.close()
+
+    response = Response()
+    completions: list[ExcInfoType] = []
+    iterable = _WSGIResponseIterable(response, completions.append)
+    assert next(iterable) == b"one"
+    iterable.close()
+
+    assert response.source.closes == 1
+    assert completions == [(None, None, None)]
 
 
 def test_wsgi_response_iterable_closes_delegated_iterator_once() -> None:
@@ -1019,7 +1054,8 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
         response.close()
         response.close()
         # PEP 3333: the server's close() must reach the object the application returned.
-        assert close_calls == ["iterator", "response"]
+        # After an early close the generator is left to the response, which may close it itself.
+        assert close_calls == (["iterator", "response"] if terminal == "exhaustion" else ["response"])
         assert finish_order == ["response", "request"]
         assert len(completions) == 1
         spans = test_spans.pop()
@@ -1507,7 +1543,14 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
     assert finished == ["response", "request"]
     # The server never receives the response, so the middleware closes it.
     assert closed == [None]
-    assert all(span.finished for span in test_spans.pop())
+    spans = test_spans.pop()
+    assert sorted(span.name for span in spans) == [
+        "wsgi.application",
+        "wsgi.request",
+        "wsgi.response",
+        "wsgi.start_response",
+    ]
+    assert all(span.finished for span in spans)
 
 
 def test_wsgi_response_setup_error_survives_failing_close_lookup(tracer: Any, test_spans: Any) -> None:
@@ -1529,7 +1572,37 @@ def test_wsgi_response_setup_error_survives_failing_close_lookup(tracer: Any, te
         DDWSGIMiddleware(app)(_environ(), lambda *args: None)
     # The server sees the setup failure, not the error from looking up close().
     assert raised.value is failure
-    assert all(span.finished for span in test_spans.pop())
+    spans = {span.name: span for span in test_spans.pop()}
+    assert set(spans) == {"wsgi.application", "wsgi.request", "wsgi.response", "wsgi.start_response"}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.request"].error == 1
+    assert spans["wsgi.response"].error == 1
+    assert spans["wsgi.application"].error == 0
+
+
+def test_wsgi_disconnect_skips_failing_response_modifier(tracer: Any, test_spans: Any) -> None:
+    disconnect = StopIteration()
+    modified: list[Any] = []
+
+    class Middleware(DDWSGIMiddleware):
+        def _response_span_modifier(self, span: Span, response: Any) -> None:
+            modified.append(response)
+            raise RuntimeError("modifier failed")
+
+    def app(environ: dict[str, Any], start_response: Any) -> Any:
+        # Servers such as Gunicorn raise StopIteration from the application when the client disconnects.
+        raise disconnect
+
+    with pytest.raises(StopIteration) as raised:
+        Middleware(app)(_environ(), lambda *args: None)
+    # The disconnect reaches the server unchanged, and there is no response to modify.
+    assert raised.value is disconnect
+    assert modified == []
+    spans = {span.name: span for span in test_spans.pop()}
+    assert set(spans) == {"wsgi.application", "wsgi.request", "wsgi.response"}
+    for span in spans.values():
+        assert span.finished
+        assert span.error == 0
 
 
 class _GreenletExit(BaseException):

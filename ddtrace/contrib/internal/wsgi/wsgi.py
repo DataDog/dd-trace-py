@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import sys
-from types import GeneratorType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
@@ -75,8 +74,7 @@ class _WSGIResponseIterable:
         "_on_complete",
         "_completed",
         "_closed",
-        "_close",
-        "_iterator_close",
+        "_iterable",
     )
 
     def __init__(
@@ -95,13 +93,7 @@ class _WSGIResponseIterable:
         _set(self, "_closed", False)
         # PEP 3333 requires calling close() on the iterable the application returned,
         # which differs from the iterator when its __iter__ returns a new object.
-        # A generator iterator is also closed so it exits promptly; closing it twice is a
-        # no-op. Other iterators are closed only when the iterable has no close(), since the
-        # iterable's close() may already close them.
-        close = getattr(wrapped, "close", None)
-        _set(self, "_close", close)
-        close_iterator = iterator is not wrapped and (close is None or isinstance(iterator, GeneratorType))
-        _set(self, "_iterator_close", getattr(iterator, "close", None) if close_iterator else None)
+        _set(self, "_iterable", wrapped)
 
     def __iter__(self) -> _WSGIResponseIterable:
         return self
@@ -129,12 +121,16 @@ class _WSGIResponseIterable:
         object.__setattr__(self, "_closed", True)
         exc_info: ExcInfoType = (None, None, None)
         try:
-            try:
-                if self._iterator_close is not None:
-                    self._iterator_close()
-            finally:
-                if self._close is not None:
-                    self._close()
+            # Look up close() only now: an iterable may add it once streaming starts.
+            iterable = self._iterable
+            close = getattr(iterable, "close", None)
+            # The iterator is closed only when the iterable has no close(). The iterable's
+            # close() may already close it, and closing a generator forwards to any source
+            # it delegates to, so closing both could reach that source twice.
+            if close is None and (iterator := self._iterator) is not iterable:
+                close = getattr(iterator, "close", None)
+            if close is not None:
+                close()
         except Exception:
             # As in __next__, only exceptions mark the response as an error.
             exc_info = sys.exc_info()
@@ -364,8 +360,10 @@ class _DDWSGIMiddlewareBase:
                     dispatch_end_event=False,
                 )
                 with response_ctx:
-                    modifier(span_from_context(response_ctx), closing_iterable)
-                    response = _WSGIResponseIterable(closing_iterable, complete, self.app_is_iterator)
+                    # After a disconnect there is no response to modify; the spans finish below.
+                    if stop_iteration_exception is None:
+                        modifier(span_from_context(response_ctx), closing_iterable)
+                        response = _WSGIResponseIterable(closing_iterable, complete, self.app_is_iterator)
             except BaseException:
                 # Failures before the iterable is returned also belong to the request span.
                 application_exc_info = sys.exc_info()
