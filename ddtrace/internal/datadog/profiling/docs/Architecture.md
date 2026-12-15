@@ -159,7 +159,7 @@ Other extensions in the same process can load their own copies of libraries that
 
 **String lifetimes.**
 A string from Python, Cython or the sampler can be freed before the sample that uses it is flushed.
-So function names and file names are interned in libdatadog's ProfileDictionary, which lives longer than each profile.
+So function names and file names are interned in libdatadog's ProfilesDictionary, which lives longer than each profile.
 Label values (thread name, task name, lock name) are copied into the sample's `StringArena`.
 
 **Process-global native state is never freed.**

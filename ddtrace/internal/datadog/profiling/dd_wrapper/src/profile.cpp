@@ -16,7 +16,7 @@ make_profile(const std::vector<Datadog::ddprof::SampleType>& sample_types, const
 {
     const auto* dict = Datadog::ProfilerState::get().get_profiles_dictionary();
     if (dict == nullptr) {
-        return Datadog::ErrorMessage{ "CXX ProfileDictionary is not initialized" };
+        return Datadog::ErrorMessage{ "profiles dictionary is not initialized" };
     }
 
     rust::Vec<Datadog::ddprof::SampleType> cxx_sample_types;

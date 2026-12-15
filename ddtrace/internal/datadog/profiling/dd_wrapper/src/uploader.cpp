@@ -165,7 +165,7 @@ Datadog::Uploader::upload_unlocked()
         }
         return UploadResult::Ok;
     } catch (const std::exception& err) {
-        std::cerr << "Error uploading CXX profile: " << err.what() << std::endl;
+        std::cerr << "Error uploading (" << err.what() << ")" << std::endl;
         return UploadResult::ExportFailed;
     }
 }

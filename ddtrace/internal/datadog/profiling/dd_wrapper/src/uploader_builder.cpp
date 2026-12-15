@@ -187,8 +187,7 @@ Datadog::UploaderBuilder::build()
                                                                           false);
     if (!exporter_result->ok()) {
         return UploaderBuildError{ UploaderBuildError::Kind::Config,
-                                   std::string("Error initializing CXX exporter: ") +
-                                     std::string(exporter_result->message()) };
+                                   "Error initializing exporter (" + std::string(exporter_result->message()) + ")" };
     }
     auto profile_exporter = exporter_result->take_value();
 
@@ -230,7 +229,7 @@ Datadog::UploaderBuilder::build()
             // were holding, in the stats of the next profile so that its upload reports them.
             borrowed.stats().add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
             return UploaderBuildError{ UploaderBuildError::Kind::Serialize,
-                                       "Error serializing CXX profile: " + std::string(encoded_result->message()) };
+                                       "Error serializing profile (" + std::string(encoded_result->message()) + ")" };
         }
         encoded = encoded_result->take_value();
     }

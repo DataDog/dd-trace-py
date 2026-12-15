@@ -49,11 +49,10 @@ ddup_cleanup()
 UploadOutcome
 ddup_upload() // cppcheck-suppress unusedFunction
 {
-    static bool already_warned_uninitialized = false; // cppcheck-suppress threadsafety-threadsafety
-    static bool already_warned_build = false;         // cppcheck-suppress threadsafety-threadsafety
+    static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     if (!ddup_is_initialized()) {
-        if (!already_warned_uninitialized) {
-            already_warned_uninitialized = true;
+        if (!already_warned) {
+            already_warned = true;
             std::cerr << "ddup_upload() called before ddup_start()" << std::endl;
         }
         return { UploadResult::NotStarted, {} };
@@ -82,8 +81,8 @@ ddup_upload() // cppcheck-suppress unusedFunction
     state.last_upload_stats_json.clear();
 
     if (const auto* build_error = std::get_if<Datadog::UploaderBuildError>(&uploader_or_err)) {
-        if (!already_warned_build) {
-            already_warned_build = true;
+        if (!already_warned) {
+            already_warned = true;
             std::cerr << "Failed to create uploader: " << build_error->message << std::endl;
         }
         auto result = build_error->kind == Datadog::UploaderBuildError::Kind::Serialize ? UploadResult::SerializeFailed
@@ -94,7 +93,9 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // Get the reference to the uploader
     auto& uploader = std::get<Datadog::Uploader>(uploader_or_err);
 
-    // Upload while holding the lock (encoding was already done in UploaderBuilder::build).
+    // Upload while holding the lock (encoding has already been done in UploaderBuilder::build)
+    // This also cancels inflight uploads. There are better ways to do this, but this is what
+    // we have for now.
     auto result = uploader.upload_unlocked();
 
     return { result, std::move(stats_json) };

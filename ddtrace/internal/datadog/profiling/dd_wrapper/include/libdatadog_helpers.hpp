@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -129,6 +130,7 @@ add_tag(rust::Vec<ddprof::Tag>& tags, std::string_view key, std::string_view val
         if (!already_warned) {
             already_warned = true;
             errmsg = err.what();
+            std::cerr << errmsg << std::endl;
         }
         return false;
     }
@@ -137,11 +139,11 @@ add_tag(rust::Vec<ddprof::Tag>& tags, std::string_view key, std::string_view val
 inline bool
 add_tag(rust::Vec<ddprof::Tag>& tags, const ExportTagKey key, std::string_view val, std::string& errmsg)
 {
-    auto key_sv = to_string(key);
-    if (key_sv.empty()) {
-        errmsg = "Invalid tag key";
+    const std::string_view key_sv = to_string(key);
+    if (val.empty() || key_sv.empty()) {
         return false;
     }
+
     return add_tag(tags, key_sv, val, errmsg);
 }
 

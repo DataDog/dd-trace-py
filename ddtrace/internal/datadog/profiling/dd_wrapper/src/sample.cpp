@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <iostream>
 #include <string_view>
 
 #include "clock.hpp"
@@ -291,10 +290,9 @@ Datadog::Sample::push_label(const ExportLabelKey key, std::string_view val)
     // Otherwise, persist the val string and add the label
     labels.push_back({
       .key = *maybe_key_id,
-      // Label values come from user-supplied data that may contain invalid
-      // UTF-8. Pass as raw bytes; the Rust side applies lossy conversion.
-      // Not interned because values may be high-cardinality (e.g. asyncio
-      // Task names that only persist for the duration of the Task).
+      // Do not intern this because it could be a memory leak if values are high-cardinality.
+      // For example, asyncio Task names are dynamic and only persist for the duration of the Task.
+      // The bytes may be invalid UTF-8; libdatadog replaces invalid sequences.
       .str_bytes = strings::bytes(val_str),
       .num = 0,
       .num_unit = {},
