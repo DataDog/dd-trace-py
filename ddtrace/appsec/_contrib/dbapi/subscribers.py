@@ -4,8 +4,8 @@ from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._ddwaf import DDWafSqlTokenizer
 from ddtrace.appsec._rasp import _must_block
 from ddtrace.appsec._rasp import get_rasp_capability
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.core.subscriber import Subscriber
 
 

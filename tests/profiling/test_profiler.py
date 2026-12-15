@@ -114,6 +114,19 @@ def test_disable_memory() -> None:
     assert all(not isinstance(col, memalloc.MemoryCollector) for col in profiler.Profiler()._profiler._collectors)
 
 
+@pytest.mark.subprocess(env=dict(DD_PROFILING_MEMORY_ENABLED="true", DD_PROFILING_HEAP_ENABLED="false"))
+def test_heap_disabled_does_not_start_memory_collector() -> None:
+    from ddtrace.internal.settings.profiling import config as profiling_config
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import memalloc
+
+    assert profiling_config.memory.enabled is False
+
+    # Remote config can ask for the memory collector, so the Profiler checks the heap sample size too.
+    collectors = profiler.Profiler(_memory_collector_enabled=True)._profiler._collectors
+    assert not any(isinstance(col, memalloc.MemoryCollector) for col in collectors)
+
+
 def test_copy() -> None:
     p = profiler._ProfilerInstance(env="123", version="dwq", service="foobar")
     c = p.copy()
@@ -1334,7 +1347,7 @@ def test_profiler_flushes_on_sigterm() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling import profiler
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         os.kill(os.getpid(), signal.SIGTERM)
@@ -1403,7 +1416,7 @@ def test_restart_registers_again_after_app_replaces_sigterm_handler() -> None:
         print("app handler", flush=True)
         os._exit(0)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         p.stop(flush=False)
@@ -1429,7 +1442,7 @@ def test_profiler_flushes_on_sigint() -> None:
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         os.kill(os.getpid(), signal.SIGINT)
@@ -1456,7 +1469,7 @@ def test_profiler_flushes_on_sigint_before_app_handler() -> None:
 
     signal.signal(signal.SIGINT, application_handler)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         os.kill(os.getpid(), signal.SIGINT)
@@ -1483,7 +1496,7 @@ def test_restart_registers_again_after_app_replaces_sigint_handler() -> None:
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         p.stop(flush=False)
@@ -1513,7 +1526,7 @@ def test_restart_registers_sigint_after_app_replaces_default_int_handler() -> No
         print("app handler", flush=True)
         os._exit(0)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
@@ -1542,7 +1555,7 @@ def test_profiler_keeps_default_int_handler_and_flushes_on_keyboard_interrupt() 
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
     # Not a context manager: the patch must still be active when atexit runs.
-    mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)).start()
+    mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]).start()
 
     p = profiler.Profiler()
     p.start()

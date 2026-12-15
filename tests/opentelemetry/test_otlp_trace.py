@@ -3,6 +3,8 @@ import sys
 
 import pytest
 
+from tests.opentelemetry.utils import worker_port
+
 
 requires_grpc_test_server = pytest.mark.skipif(
     importlib.util.find_spec("grpc") is None,
@@ -10,6 +12,11 @@ requires_grpc_test_server = pytest.mark.skipif(
 )
 
 requires_unix_socket = pytest.mark.skipif(sys.platform == "win32", reason="Unix domain sockets require Unix")
+
+requires_otlp_protobuf = pytest.mark.skipif(
+    importlib.util.find_spec("opentelemetry") is None or importlib.util.find_spec("opentelemetry.proto") is None,
+    reason="opentelemetry-proto is not available in this environment",
+)
 
 
 @requires_unix_socket
@@ -130,7 +137,7 @@ def test_otlp_traces_and_trace_metrics_sent_via_http_unix_socket():
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:14318/v1/traces",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{worker_port(14318)}/v1/traces",
         "DD_TRACE_SAMPLE_RATE": "1",
         "DD_TAGS": "team:core,region:us1,workers:7",
     },
@@ -186,6 +193,7 @@ def test_otlp_resource_attributes():
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{worker_port(4317)}",
         "DD_TRACE_SAMPLE_RATE": "1",
     }
 )
@@ -216,6 +224,7 @@ def test_otlp_traces_sent_via_grpc():
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
         "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "X-Test-Header=value",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{worker_port(4317)}",
         "DD_TRACE_SAMPLE_RATE": "1",
     }
 )
@@ -410,3 +419,57 @@ def test_otlp_traces_sent_via_http_protobuf_default():
     assert body, "Empty protobuf body"
     assert body[0] == 0x0A, f"Body is not an OTLP protobuf payload: {body[:8]!r}"
     assert b"test-span" in body, "Span name not found in protobuf payload"
+
+
+@requires_otlp_protobuf
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "DD_TRACE_SAMPLING_RULES": "[]",
+        "DD_TRACE_RATE_LIMIT": "100",
+        "DD_TRACE_ENABLED": None,
+        "OTEL_SDK_DISABLED": None,
+        "DD_TRACE_AGENT_PROTOCOL_VERSION": None,
+        "DD_TRACE_API_VERSION": None,
+    },
+    parametrize={
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": ["http/protobuf", pytest.param("grpc", marks=requires_grpc_test_server)],
+        "_DD_TRACE_NATIVE_BUFFER_ENABLED": ["false", "true"],
+    },
+)
+def test_otlp_meta_struct_export():
+    import os
+
+    from tests.opentelemetry.utils import capture_otlp_traces
+
+    protocol = os.environ["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"]
+    with capture_otlp_traces(protocol, port=0) as requests:
+        # Set the endpoint before importing ddtrace, when it reads the exporter configuration.
+        path = "/v1/traces" if protocol == "http/protobuf" else ""
+        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{requests.port}{path}"
+
+        from ddtrace.trace import tracer
+
+        native_buffer_requested = os.environ["_DD_TRACE_NATIVE_BUFFER_ENABLED"] == "true"
+        expected_writer = "NativeTraceBuffer" if native_buffer_requested else "NativeWriter"
+        assert type(tracer._span_aggregator.writer).__name__ == expected_writer
+
+        # The exporter must preserve opaque bytes, even if they are not valid MessagePack.
+        payload = b"\xc1\x00\xff"
+        with tracer.trace("meta-struct-span") as span:
+            span._set_meta_struct("ms.test", payload)
+        tracer.flush()
+        # The periodic writer may still be sending after flush returns.
+        tracer.shutdown()
+
+    [exported_span] = (
+        span
+        for request in requests
+        for resource_spans in request.resource_spans
+        for scope_spans in resource_spans.scope_spans
+        for span in scope_spans.spans
+    )
+    assert exported_span.name == "meta-struct-span"
+    [attribute] = (attribute for attribute in exported_span.attributes if attribute.key == "ms.test")
+    assert attribute.value.WhichOneof("value") == "bytes_value"
+    assert attribute.value.bytes_value == payload
