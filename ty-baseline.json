@@ -577,20 +577,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_iast/__init__.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 18,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 18,
-        "endColumn": 57,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/_aiohttp.py": [
       {
         "rule": "no-matching-overload",
@@ -6024,12 +6010,6 @@
       }
     ],
     "ddtrace/internal/security/stack_traces.py": [
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 43,
-        "endColumn": 90,
-        "lineCount": 1
-      },
       {
         "rule": "unsupported-operator",
         "startColumn": 7,

@@ -7,7 +7,6 @@ from typing import Optional
 
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._constants import STACK_TRACE
-from ddtrace.internal.security._context import ctx_items
 from ddtrace.internal.security._context import get_entry_span
 from ddtrace.internal.settings.asm import config as asm_config
 
@@ -26,11 +25,10 @@ _WRITTEN_STACKS = "_dd.security.stacks_written"
 
 def flush_stack_traces(span: SpanData) -> None:
     """Write buffered stack traces for span to _dd.stack if any arrived since the last write."""
-    store = ctx_items(span)
-    stacks = store._get_ctx_item(_STACKS)
-    if stacks and stacks is not store._get_ctx_item(_WRITTEN_STACKS):
+    stacks = span._get_ctx_item(_STACKS)
+    if stacks and stacks is not span._get_ctx_item(_WRITTEN_STACKS):
         span._set_struct_tag(STACK_TRACE.TAG, stacks)
-        store._set_ctx_item(_WRITTEN_STACKS, stacks)
+        span._set_ctx_item(_WRITTEN_STACKS, stacks)
 
 
 def report_stack(
@@ -40,10 +38,9 @@ def report_stack(
     stack_id: Optional[str] = None,
     namespace: str = STACK_TRACE.RASP,
 ) -> bool:
-    """
-    Report a stack trace to the current span.
-    This is used to report stack traces for exploit prevention.
-    Return the stack id for the reported stack trace to link it in triggers.
+    """Buffer a stack trace on span (default: entry span) for flush_stack_traces().
+
+    Return True if the stack trace was buffered.
     """
     if not asm_config._ep_stack_trace_enabled:
         # stack trace report disabled
@@ -61,10 +58,9 @@ def report_stack(
     if span is None or stack_id is None:
         return False
 
-    store = ctx_items(span)
-    max_stacks = asm_config._ep_max_stack_traces
+    max_stacks: int = asm_config._ep_max_stack_traces  # ty: ignore[invalid-assignment]
     if max_stacks:
-        existing = store._get_ctx_item(_STACKS)
+        existing = span._get_ctx_item(_STACKS)
         if existing is not None and len(existing.get(namespace, ())) >= max_stacks:
             return False
 
@@ -108,9 +104,9 @@ def report_stack(
     ]
     res["frames"] = frames
     # Re-read after walking the stack: another thread may have reported on this span meanwhile.
-    stacks = store._get_ctx_item(_STACKS) or {}
+    stacks = span._get_ctx_item(_STACKS) or {}
     current = stacks.get(namespace, [])
     if max_stacks and len(current) >= max_stacks:
         return False
-    store._set_ctx_item(_STACKS, {**stacks, namespace: [*current, res]})
+    span._set_ctx_item(_STACKS, {**stacks, namespace: [*current, res]})
     return True
