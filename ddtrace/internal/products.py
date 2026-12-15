@@ -75,7 +75,7 @@ class ProductManager:
         # Data structures for topological sorting
         q: deque[str] = deque()  # Queue of products with no dependencies
         g = defaultdict(list)  # Graph of dependencies
-        f: dict[str, set] = {}  # Remaining dependencies for each product
+        f: dict[str, set[str]] = {}  # Remaining dependencies for each product
 
         # Include failed products in the graph to avoid reporting false circular
         # dependencies when a product fails to load

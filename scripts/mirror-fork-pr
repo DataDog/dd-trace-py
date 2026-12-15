@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Clone a reviewed fork pull request into a branch of this repository and replace it with a new PR.
+#
+# Steps: add the fork as a remote, fetch the PR branch, push the exact reviewed head commit
+# to origin, open a new PR carrying the original description plus a link back, and close the
+# original PR with a comment pointing to the new one. The new PR is opened before the original
+# is closed, so a failure never leaves the contribution without an open PR.
+#
+# Only run this on code you have reviewed and would merge: once pushed here, it runs in CI
+# with access to credentials (see "Merging Pull Requests from Forks" in docs/contributing.rst).
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/mirror-fork-pr <pr-number> --sha <reviewed-head-sha> [options]
+
+Clone a fork PR's reviewed head commit into this repository, open a replacement PR,
+and close the original.
+
+Required:
+  <pr-number>          Number of the fork pull request.
+  --sha <sha>          Head commit you reviewed (full SHA or unique prefix). The
+                       script refuses to continue if the PR head has changed.
+
+Options:
+  --branch <name>      Branch to create locally and on origin
+                       (default: <git-email-local-part>/mirror-<pr-number>).
+  --remote <name>      Name for the fork remote (default: fork-<fork-owner>).
+  --origin <name>      Remote to push to (default: origin).
+  --keep-open          Open the new PR but leave the original PR open.
+  --dry-run            Print what would be done without changing anything.
+  -h, --help           Show this help.
+
+Requires: git, gh (authenticated with permission to push, open, and close PRs).
+EOF
+}
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+run() {
+    echo "+ $*"
+    if [[ "$dry_run" != "true" ]]; then
+        "$@"
+    fi
+}
+
+pr=""
+reviewed_sha=""
+branch=""
+remote=""
+origin="origin"
+keep_open="false"
+dry_run="false"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --sha) reviewed_sha="${2:-}"; shift 2 ;;
+        --branch) branch="${2:-}"; shift 2 ;;
+        --remote) remote="${2:-}"; shift 2 ;;
+        --origin) origin="${2:-}"; shift 2 ;;
+        --keep-open) keep_open="true"; shift ;;
+        --dry-run) dry_run="true"; shift ;;
+        -h|--help) usage; exit 0 ;;
+        -*) usage >&2; die "unknown option: $1" ;;
+        *)
+            [[ -z "$pr" ]] || die "unexpected argument: $1"
+            pr="$1"; shift ;;
+    esac
+done
+
+[[ "$pr" =~ ^[0-9]+$ ]] || { usage >&2; die "a numeric PR number is required"; }
+[[ "$reviewed_sha" =~ ^[0-9a-fA-F]{7,40}$ ]] || { usage >&2; die "--sha must be a 7-40 character commit SHA"; }
+reviewed_sha="$(tr '[:upper:]' '[:lower:]' <<<"$reviewed_sha")"
+
+command -v gh >/dev/null || die "gh is not installed"
+command -v jq >/dev/null || die "jq is not installed"
+git rev-parse --git-dir >/dev/null 2>&1 || die "run this from inside the repository"
+git remote get-url "$origin" >/dev/null 2>&1 || die "remote '$origin' does not exist"
+
+# Look up the PR in the repository that origin points to.
+origin_repo="$(gh repo view "$(git remote get-url "$origin")" --json nameWithOwner -q .nameWithOwner)"
+pr_json="$(gh pr view "$pr" --repo "$origin_repo" \
+    --json isCrossRepository,state,isDraft,headRefOid,headRefName,headRepositoryOwner,headRepository,baseRefName,url,title,body,author,labels)"
+field() { jq -r "$1" <<<"$pr_json"; }
+
+[[ "$(field .isCrossRepository)" == "true" ]] || die "PR #$pr is not from a fork; its branch already runs CI here"
+[[ "$(field .state)" == "OPEN" ]] || die "PR #$pr is $(field .state), not OPEN"
+
+head_sha="$(field .headRefOid)"
+head_ref="$(field .headRefName)"
+fork_owner="$(field '.headRepositoryOwner.login // empty')"
+fork_name="$(field '.headRepository.name // empty')"
+base_ref="$(field .baseRefName)"
+pr_url="$(field .url)"
+author="$(field .author.login)"
+[[ -n "$fork_owner" && -n "$fork_name" ]] || die "PR #$pr's fork is no longer available"
+
+# The reviewed commit must still be the PR head.
+if [[ "$head_sha" != "$reviewed_sha"* ]]; then
+    die "PR #$pr head is now $head_sha, not the reviewed $reviewed_sha; review the new commits first"
+fi
+
+remote="${remote:-fork-$fork_owner}"
+if [[ -z "$branch" ]]; then
+    user="$(git config user.email | cut -d@ -f1)"
+    [[ -n "$user" ]] || die "git user.email is not set; pass --branch"
+    branch="$user/mirror-$pr"
+fi
+git check-ref-format --branch "$branch" >/dev/null || die "invalid branch name: $branch"
+
+fork_url="https://github.com/$fork_owner/$fork_name.git"
+
+echo "PR:        $pr_url (@$author)"
+echo "Fork:      $fork_owner/$fork_name ($head_ref)"
+echo "Head SHA:  $head_sha"
+echo "Clone:     $origin/$branch -> $base_ref"
+echo
+
+# 1. Add the fork as a remote, or reuse an existing one that points to it.
+if existing_url="$(git remote get-url "$remote" 2>/dev/null)"; then
+    normalized="${existing_url%.git}"
+    normalized="${normalized#git@github.com:}"
+    normalized="${normalized#https://github.com/}"
+    [[ "$normalized" == "$fork_owner/$fork_name" ]] \
+        || die "remote '$remote' points to $existing_url, not $fork_url; pass --remote"
+    echo "Reusing remote '$remote' ($existing_url)"
+else
+    run git remote add "$remote" "$fork_url"
+fi
+
+# 2. Fetch the PR branch and create a local branch at the reviewed commit.
+if git show-ref --verify --quiet "refs/heads/$branch"; then
+    die "local branch '$branch' already exists; delete it or pass --branch"
+fi
+if git ls-remote --exit-code --heads "$origin" "refs/heads/$branch" >/dev/null 2>&1; then
+    die "branch '$branch' already exists on $origin; delete it or pass --branch"
+fi
+
+run git fetch "$remote" "refs/heads/$head_ref:refs/remotes/$remote/$head_ref"
+if [[ "$dry_run" != "true" ]]; then
+    # Guard against a push to the fork between the API lookup and the fetch.
+    fetched_sha="$(git rev-parse "refs/remotes/$remote/$head_ref")"
+    [[ "$fetched_sha" == "$head_sha" ]] \
+        || die "fetched $remote/$head_ref is $fetched_sha, not the reviewed $head_sha; review the new commits first"
+fi
+run git branch --no-track "$branch" "$head_sha"
+
+# 3. Push that exact commit, not the branch name, so later fork pushes cannot sneak in.
+#    Commit authorship is preserved, so the contributor keeps credit for their commits.
+run git push "$origin" "$head_sha:refs/heads/$branch"
+
+# 4. Open the replacement PR with the original description and a link back.
+body_file="$(mktemp)"
+trap 'rm -f "$body_file"' EXIT
+{
+    field '.body // ""'
+    printf '\n\n---\n\nCloned from %s by @%s so it can run CI in this repository.\n' "$pr_url" "$author"
+} >"$body_file"
+
+create_args=(--repo "$origin_repo" --base "$base_ref" --head "$branch"
+             --title "$(field .title)" --body-file "$body_file")
+if [[ "$(field .isDraft)" == "true" ]]; then
+    create_args+=(--draft)
+fi
+while IFS= read -r label; do
+    if [[ -n "$label" ]]; then
+        create_args+=(--label "$label")
+    fi
+done < <(field '.labels[].name')
+
+echo "+ gh pr create ${create_args[*]}"
+if [[ "$dry_run" == "true" ]]; then
+    new_url="<new PR URL>"
+else
+    new_url="$(gh pr create "${create_args[@]}" | tail -n 1)"
+fi
+echo "Opened $new_url"
+
+# 5. Close the original PR, pointing the contributor to the replacement.
+if [[ "$keep_open" == "true" ]]; then
+    echo "Leaving $pr_url open (--keep-open)."
+else
+    run gh pr close "$pr" --repo "$origin_repo" \
+        --comment "Thanks @$author! This PR has been cloned to $new_url so it can run CI in this repository. Your commits are preserved there with you as the author; please follow that PR for further review."
+fi
+
+echo
+echo "Done: $new_url"

@@ -1,9 +1,11 @@
+import importlib
 import io
 import logging
 import logging.handlers
 import time
 from unittest import mock
 
+import _ddtrace_internal.logger as logger_impl
 import pytest
 
 import ddtrace.internal.logger
@@ -28,14 +30,14 @@ class LoggerTestCase(BaseTestCase):
 
         # Reset to default values
         ddtrace.internal.logger._buckets.clear()
-        ddtrace.internal.logger._rate_limit = 60
+        logger_impl._rate_limit = 60
 
     def tearDown(self):
         self.manager = None
 
         # Reset to default values
         ddtrace.internal.logger._buckets.clear()
-        ddtrace.internal.logger._rate_limit = 60
+        logger_impl._rate_limit = 60
 
         super().tearDown()
 
@@ -109,7 +111,7 @@ class LoggerTestCase(BaseTestCase):
         # Configure an INFO logger with no rate limit
         log = get_logger("test.logger")
         log.setLevel(logging.INFO)
-        ddtrace.internal.logger._rate_limit = 0
+        logger_impl._rate_limit = 0
 
         # Clear buckets in case any were created during logger setup
         ddtrace.internal.logger._buckets.clear()
@@ -135,7 +137,7 @@ class LoggerTestCase(BaseTestCase):
         log = get_logger("test.logger")
         log.setLevel(logging.DEBUG)
         assert log.getEffectiveLevel() == logging.DEBUG
-        assert ddtrace.internal.logger._rate_limit > 0
+        assert logger_impl._rate_limit > 0
 
         # Clear buckets in case any were created during logger setup
         ddtrace.internal.logger._buckets.clear()
@@ -369,9 +371,7 @@ def test_logger_log_level_from_env(monkeypatch):
     monkeypatch.setenv("_DD_EXAMPLE_WARNING_LOG_LEVEL", "WARNING")
     monkeypatch.setenv("_DD_PACKAGE_WITH_UNDERSCORE_SUBMODULE_LOG_LEVEL", "ERROR")
 
-    import ddtrace.internal.logger as dd_logger
-
-    with mock.patch.object(dd_logger, "LOG_LEVEL_TRIE", dd_logger.LoggerPrefix.build_trie()):
+    with mock.patch.object(logger_impl, "LOG_LEVEL_TRIE", logger_impl.LoggerPrefix.build_trie()):
         assert get_logger("ddtrace.example.debug.foo.bar").level == logging.DEBUG
         assert get_logger("ddtrace.example.debug.foo").level == logging.DEBUG
         assert get_logger("ddtrace.example.debug").level == logging.DEBUG
@@ -409,13 +409,58 @@ def test_get_logger_normalizes_package_module_names(name, expected):
         assert logger_name(name) == expected
 
 
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "ddtrace.internal._runtime_id",
+        "ddtrace.internal.atexit",
+        "ddtrace.internal.forksafe",
+        "ddtrace.internal.native_runtime",
+        "ddtrace.internal.packages",
+        "ddtrace.internal.utils.formats",
+        "ddtrace.internal.test_visibility.coverage_report_utils",
+        "ddtrace.internal.utils.entry_points",
+        "ddtrace.testing.internal.api_client",
+        "ddtrace.testing.internal.cached_file_provider",
+        "ddtrace.testing.internal.ci",
+        "ddtrace.testing.internal.dynamic_atr_retries",
+        "ddtrace.testing.internal.env_tags",
+        "ddtrace.testing.internal.git",
+        "ddtrace.testing.internal.http",
+        "ddtrace.testing.internal.logs",
+        "ddtrace.testing.internal.offline_mode",
+        "ddtrace.testing.internal.pytest._discovery",
+        "ddtrace.testing.internal.pytest.bdd",
+        "ddtrace.testing.internal.pytest.plugin",
+        "ddtrace.testing.internal.pytest.utils",
+        "ddtrace.testing.internal.pytest.xdist",
+        "ddtrace.testing.internal.session_manager",
+        "ddtrace.testing.internal.settings_data",
+        "ddtrace.testing.internal.telemetry",
+        "ddtrace.testing.internal.tracer_api.context",
+        "ddtrace.testing.internal.tracer_api.coverage",
+        "ddtrace.testing.internal.version",
+        "ddtrace.testing.internal.writer",
+    ],
+)
+def test_stdlib_logger_modules_use_logger_name(module_name):
+    module = importlib.import_module(module_name)
+    module_logger = getattr(module, "log", None) or getattr(module, "_log", None) or module.LOG
+
+    assert module_logger.name == logger_name(module.__name__)
+    # The name the module gets once ported into its package maps back to the module's current path.
+    package = "_ddtrace_testing" if module_name.startswith("ddtrace.testing") else "_ddtrace_internal"
+    ported_name = module_name.replace(package.replace("_ddtrace_", "ddtrace.", 1), package, 1)
+    assert logger_name(ported_name) == module_name
+
+
 def test_logger_log_level_from_env_applies_to_moved_code(monkeypatch):
     # The setting keeps the name it had before the code moved out of ddtrace
     monkeypatch.setenv("_DD_INTERNAL_COVERAGE_LOG_LEVEL", "ERROR")
     monkeypatch.setenv("_DD_INTERNAL_MODULE_LOG_LEVEL", "DEBUG")
 
     with (
-        mock.patch.object(ddtrace.internal.logger, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
+        mock.patch.object(logger_impl, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
         mock.patch.dict(logging.root.manager.loggerDict),
     ):
         assert get_logger("_ddtrace_coverage.code").level == logging.ERROR
@@ -447,7 +492,7 @@ def test_configure_logger_applies_to_package_loggers(monkeypatch, tmp_path):
     ddtrace.internal.logger.setup.configure_ddtrace_logger()
 
     with (
-        mock.patch.object(ddtrace.internal.logger, "_rate_limit", 0),
+        mock.patch.object(logger_impl, "_rate_limit", 0),
         mock.patch.dict(logging.root.manager.loggerDict),
     ):
         logger = get_logger("_ddtrace_internal.x")
@@ -485,7 +530,7 @@ def _product_log_output(*args, exc_message="boom", **kwargs):
     logger = get_logger("ddtrace.test_product_log")
     logger.addHandler(handler)
     try:
-        with mock.patch.object(ddtrace.internal.logger, "_rate_limit", 0):
+        with mock.patch.object(logger_impl, "_rate_limit", 0):
             try:
                 raise ValueError(exc_message)
             except ValueError:
@@ -508,7 +553,7 @@ def test_logger_log_level_parent_and_child_in_any_order(monkeypatch, settings):
         monkeypatch.setenv(name, level)
 
     with (
-        mock.patch.object(ddtrace.internal.logger, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
+        mock.patch.object(logger_impl, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
         mock.patch.dict(logging.root.manager.loggerDict),
     ):
         assert get_logger("ddtrace.internal.module").level == logging.DEBUG

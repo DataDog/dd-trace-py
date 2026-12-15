@@ -20,6 +20,7 @@ import time
 from ddtrace._trace.span import Span
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
+from tests import snapstart
 
 
 def test_random():
@@ -276,6 +277,26 @@ def test_microvm_fork_no_collisions():
             q.put({rand64bits() for _ in range(100)})
         finally:
             os._exit(0)
+
+
+@pytest.mark.skipif(not snapstart.SUPPORTED, reason=snapstart.UNSUPPORTED_REASON)
+@pytest.mark.subprocess(env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start"})
+def test_snapstart_restored_processes_do_not_share_ids():
+    """Processes restored from the same SnapStart snapshot must not generate the same IDs.
+
+    Regression test for #21050. A restore copies process memory, including the thread-local RNG
+    state, and runs no fork handler. libc's fork() would run the native pthread_atfork handler that
+    reseeds the RNG, so tests.snapstart copies the process without running any fork handler, and
+    every copy starts from the same RNG state as on a restore.
+    """
+    from ddtrace.internal.native import rand64bits
+    from tests.snapstart import restore_copies
+
+    # Seed this thread's RNG, so every copy inherits the same state.
+    rand64bits()
+
+    first, second = restore_copies(2, rand64bits)
+    assert first != second
 
 
 def _test_tracer_usage_multiprocess_target(q):

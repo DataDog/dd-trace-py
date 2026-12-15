@@ -16,12 +16,12 @@ async def instrumented_async_execute_pipeline(func, instance, args, kwargs):
         return await func(*args, **kwargs)
 
 
-async def instrumented_async_execute_cluster_pipeline(func, instance, args, kwargs):
-    # Try to access command_stack, fallback to _command_stack for backward compatibility
-    command_stack = getattr(instance, "command_stack", None)
-    if command_stack is None:
-        command_stack = getattr(instance, "_command_stack", [])
+def make_instrumented_async_execute_cluster_pipeline(cluster_accessor):
+    async def _instrumented_async_execute_cluster_pipeline(func, instance, args, kwargs):
+        cmds = [
+            stringify_cache_args(c.args, cmd_max_len=config.redis.cmd_max_length) for c in cluster_accessor(instance)
+        ]
+        with _instrument_redis_execute_pipeline(config.redis, cmds, instance):
+            return await func(*args, **kwargs)
 
-    cmds = [stringify_cache_args(c.args, cmd_max_len=config.redis.cmd_max_length) for c in command_stack]
-    with _instrument_redis_execute_pipeline(config.redis, cmds, instance):
-        return await func(*args, **kwargs)
+    return _instrumented_async_execute_cluster_pipeline
