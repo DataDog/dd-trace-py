@@ -57,10 +57,12 @@ owned by the requesting local turn. Snapshot the separate APM and LLMObs
 contexts before export. Register completed tools as live children and finish
 them after the ordinary turn spans to preserve APM filtering and the turn's
 sampling decision. Pending calls retain only the snapshots. Tool annotations
-come from scopes active in the task that invoked the stream, including scopes
-handed off by the futures integration. Strip routed tool propagation tags when
-APM stamps a partial chunk, and expose the captured subject to the LLMObs span
-processor before it decides whether to keep the event.
+come from a snapshot of scopes active in the task that invoked the stream, so
+deferred tool spans keep those annotations after scope exit. Use the tracing
+event for context-tag exclusion on routed tools, including partial APM chunks.
+A late tool keeps the original APM hard-discard decision through the copied
+context while remaining eligible for independent LLMObs export. Expose the
+captured subject before the LLMObs span processor decides whether to keep it.
 Preserve pending calls across barge-in and input half-close. Mark unresolved
 calls incomplete at terminal shutdown.
 

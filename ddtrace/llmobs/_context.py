@@ -22,9 +22,6 @@ _DD_LLMOBS_CONTEXTVAR: contextvars.ContextVar[ContextTypeValue] = contextvars.Co
 _ACTIVE_ANNOTATION_IDS: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
     "llmobs_active_annotation_ids", default=()
 )
-_DEFERRED_ANNOTATION_IDS: contextvars.ContextVar[Optional[frozenset[int]]] = contextvars.ContextVar(
-    "llmobs_deferred_annotation_ids", default=None
-)
 
 
 class LLMObsContextProvider(DefaultContextProvider):

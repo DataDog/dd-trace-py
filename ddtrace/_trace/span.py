@@ -150,6 +150,12 @@ class Span(SpanData):
         self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
         self._excluded_context_tag_prefixes: tuple[str, ...] = ()
 
+    def _exclude_context_tags(self, prefixes: tuple[str, ...]) -> None:
+        self._excluded_context_tag_prefixes = prefixes
+        for key in self.get_tags():
+            if key.startswith(prefixes):
+                self.remove_tag(key)
+
     def _update_tags_from_context(self) -> None:
         ctx = self.context
         with ctx:

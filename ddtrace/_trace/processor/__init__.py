@@ -6,7 +6,9 @@ from typing import Optional
 from typing import Union
 from typing import cast
 
+from ddtrace._trace.context import _mark_trace_discarded
 from ddtrace._trace.context import _set_runtime_identity_generation
+from ddtrace._trace.context import _trace_was_discarded
 from ddtrace._trace.sampler import DatadogSampler
 from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
 from ddtrace._trace.span import Span
@@ -136,11 +138,15 @@ class TraceSamplingProcessor(TraceProcessor):
                 for span in trace:
                     span._set_attribute(_APM_ENABLED_METRIC_KEY, 0)
 
-            if chunk_root.context.sampling_priority is None:
+            context = chunk_root.context
+            priority = context.sampling_priority
+            if priority is None:
                 _, discard = self.sampler.sample_or_discard(chunk_root._local_root)
                 if discard:
+                    _mark_trace_discarded(context)
                     return None
-                if chunk_root.context.sampling_priority is None:
+                priority = context.sampling_priority
+                if priority is None:
                     # NOTE: This should never happen, `self.sampler.sample(..)` should always set the sampling priority.
                     log.error(
                         "DatadogSampler failed to sample trace. Local Root: %s",
@@ -148,9 +154,14 @@ class TraceSamplingProcessor(TraceProcessor):
                     )
                     return trace
 
+            elif priority <= 0 and _trace_was_discarded(context):
+                # The reopened chunk carries the original reject decision. A later manual
+                # keep can override it once the previous trace buffer has fully closed.
+                return None
+
             # single span sampling rules are applied if the trace is about to be dropped
             # DEV: the dropping is handled by the native trace exporter
-            if self.single_span_rules and chunk_root.context.sampling_priority <= 0:
+            if self.single_span_rules and priority <= 0:
                 for span in trace:
                     for rule in self.single_span_rules:
                         if rule.match(span):

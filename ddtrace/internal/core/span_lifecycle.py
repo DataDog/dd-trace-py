@@ -1,10 +1,23 @@
 from collections.abc import Callable
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 from typing import ClassVar
 
 from ddtrace.internal import core
+
+from .events import Event
+
+
+@dataclass
+class SpanContextTagExclusion(Event):
+    """Ask tracing to keep matching context tags off a local span."""
+
+    event_name = "trace.exclude_context_tags"
+
+    span: Any
+    prefixes: tuple[str, ...]
 
 
 class SpanLifecycleEvents(Enum):

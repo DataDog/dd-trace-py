@@ -24,7 +24,6 @@ class _LLMObsSpan(Protocol):
     span_id: int
     trace_id: int
     start_ns: int
-    _excluded_context_tag_prefixes: tuple[str, ...]
 
     @property
     def duration_ns(self) -> Optional[int]: ...

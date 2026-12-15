@@ -19,6 +19,7 @@ from smithy_core.aio.eventstream import DuplexEventStream
 
 from ddtrace import config
 from ddtrace import patch as patch_integrations
+from ddtrace._trace._registration import SPAN_SUBSCRIBERS
 from ddtrace._trace.sampler import DatadogSampler
 from ddtrace._trace.sampling_rule import SamplingRule
 from ddtrace.contrib.internal.aws_sdk_bedrock_runtime._stream import DuplexProxy
@@ -28,6 +29,7 @@ from ddtrace.contrib.internal.aws_sdk_bedrock_runtime.patch import unpatch
 from ddtrace.contrib.internal.futures.patch import patch as patch_futures
 from ddtrace.contrib.internal.futures.patch import unpatch as unpatch_futures
 from ddtrace.internal import core
+from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.settings.standalone import standalone_config
 from ddtrace.llmobs import LLMObs
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
@@ -309,6 +311,16 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
     caller_route = LLMObs.routing_context(dd_api_key="requesting-key") if routed else nullcontext()
     provider = LLMObs._instance._llmobs_context_provider
     enrich_on_finish = caller_kind is None and not routed
+    origin_tags = {"origin_context": "requesting-turn"}
+
+    def process_span(span):
+        if span.get_tag("span.kind") == "tool":
+            with tracer._activate_context(Context()), LLMObs.routing_context(dd_api_key="processor-key"):
+                with LLMObs.workflow(name="processor-workflow"):
+                    pass
+        return span
+
+    LLMObs.register_processor(process_span)
     async with AsyncBedrockRuntimeClient() as client:
         with ExitStack() as stack:
             stack.enter_context(caller_route)
@@ -326,12 +338,14 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
                 # Seed an APM baggage ID that a later sibling scope can reuse.
                 with LLMObs.annotation_context(tags={"expired_context": "unrelated"}):
                     pass
+            stack.enter_context(LLMObs.annotation_context(tags=origin_tags))
             stream = await client.invoke_model_with_bidirectional_stream(
                 InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
             )
-        _, output = await stream.await_output()
-        for expected in first:
-            assert await output.receive() == expected
+            _, output = await stream.await_output()
+            for expected in first:
+                assert await output.receive() == expected
+        origin_tags["origin_context"] = "reused-dictionary"
         now = 2_000_000_000
         with ExitStack() as sibling:
             if caller is not None:
@@ -390,6 +404,8 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         assert "sender_context:unrelated" not in tool["tags"]
         assert "rollover_context:unrelated" not in tool["tags"]
         assert "expired_context:unrelated" not in tool["tags"]
+        assert "origin_context:requesting-turn" in tool["tags"]
+        assert "origin_context:reused-dictionary" not in tool["tags"]
         assert tool.get("usr") == root.get("usr")
         if caller_kind == "agent":
             assert tool["meta"]["agent_attribution"]["pagent_span_id"] == str(caller.span_id)
@@ -403,6 +419,13 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
     tool_calls = [call for call in llmobs.enqueue.call_args_list if call.args[0]["meta"]["span"]["kind"] == "tool"]
     for call in [root_call] + tool_calls:
         assert list(call.args[1] if len(call.args) > 1 else []) == ([RoutingTarget("requesting-key")] if routed else [])
+    processor_workflows = [
+        call for call in llmobs.enqueue.call_args_list if call.args[0]["name"] == "processor-workflow"
+    ]
+    assert len(processor_workflows) == 2
+    for call in processor_workflows:
+        assert list(call.args[1]) == [RoutingTarget("processor-key")]
+        assert not any(tag.startswith("origin_context:") for tag in call.args[0]["tags"])
 
 
 @pytest.mark.asyncio
@@ -695,8 +718,9 @@ def test_completed_tool_is_filtered_with_the_apm_turn(monkeypatch, llmobs, trace
     assert not llmobs.enqueue.called
 
 
-@pytest.mark.parametrize("discard", [False, True], ids=["routed", "apm-discard"])
-def test_completed_tool_export_after_turn_partial_flush(monkeypatch, llmobs, tracer, discard):
+@pytest.mark.parametrize("scenario", ["routed", "apm-discard", "late-apm-discard", "initializer-error"])
+def test_tool_export_after_turn_flush(monkeypatch, llmobs, tracer, scenario):
+    discard = scenario in ("apm-discard", "late-apm-discard")
     aggregator = tracer._span_aggregator
     monkeypatch.setattr(aggregator, "partial_flush_enabled", True)
     monkeypatch.setattr(aggregator, "partial_flush_min_spans", 4)
@@ -718,18 +742,38 @@ def test_completed_tool_export_after_turn_partial_flush(monkeypatch, llmobs, tra
         )
         monkeypatch.setattr(LLMObs._instance, "_export_mode", LLMObsExportMode.APM_AGENT)
     else:
+        core.reset_listeners(SpanContextTagExclusion.event_name)
+        SPAN_SUBSCRIBERS.register()
         with LLMObs.routing_context(dd_api_key="requesting-key"):
             state.routing_context = get_routing_context()
+        if scenario == "initializer-error":
+            state.integration.initialize_tool_span = MagicMock(side_effect=RuntimeError("initialization failed"))
 
     for item in tool_request("call"):
         state.observe(item)
+    output_chunk(state, 3_000_000_000)
+    if scenario == "late-apm-discard":
+        state._emit(state.current, 3_100_000_000)
+        assert not aggregator._traces
+        assert not serialized_tools(llmobs)
     for item in tool_result("call"):
         state.observe(item, outbound=True)
-    output_chunk(state, 3_000_000_000)
     state.finish()
 
     root, _, _ = serialized_turn(llmobs)
-    tool = serialized_tools(llmobs)["call"]
+    tools = serialized_tools(llmobs)
+    if scenario == "initializer-error":
+        assert not tools
+        chunks = [call.args[0] for call in aggregator.writer.write.call_args_list]
+        assert [len(chunk) for chunk in chunks] == [4, 1]
+        apm_tool = chunks[1][0]
+        assert apm_tool.parent_id == chunks[0][0].span_id
+        assert apm_tool.span_type is None
+        assert apm_tool._get_struct_tag(LLMOBS_STRUCT.KEY) is None
+        assert apm_tool.get_tag(PROPAGATED_PARENT_AGENT_NAME_KEY) is None
+        assert apm_tool.get_tag("_dd.p.other") == "apm-value"
+        return
+    tool = tools["call"]
     assert tool["parent_id"] == root["span_id"]
     assert tool["_dd"]["sampling_decision"] == root["_dd"]["sampling_decision"]
     if discard:

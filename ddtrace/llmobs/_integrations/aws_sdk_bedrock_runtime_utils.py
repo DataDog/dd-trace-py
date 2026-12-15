@@ -26,7 +26,6 @@ from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_NAME_KEY
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLE_RATE
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLING_DECISION
-from ddtrace.llmobs._context import _DEFERRED_ANNOTATION_IDS
 from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
 from ddtrace.llmobs._integrations.audio_utils import format_audio_part_with_guard
@@ -243,7 +242,7 @@ class SonicState:
         routing_context: Optional[RoutingContextType] = None,
         capture_context: Optional[Callable[[bool], Optional[Context]]] = None,
         apm_context_provider: Optional[BaseContextProvider] = None,
-        annotation_ids: frozenset[int] = frozenset(),
+        annotations: tuple[dict[str, Any], ...] = (),
     ) -> None:
         self.integration = integration
         self.model = model
@@ -253,7 +252,7 @@ class SonicState:
         self.routing_context = routing_context
         self.capture_context = capture_context
         self.apm_context_provider = apm_context_provider
-        self.annotation_ids = annotation_ids
+        self.annotations = annotations
         self.session_id = uuid4()
         self.audio = InputAudio()
         self.pending = Turn()
@@ -756,13 +755,11 @@ class SonicState:
         with self._span_context(llmobs_parent):
             provider = self.apm_context_provider
             previous = provider.active() if provider is not None else None
-            token = _DEFERRED_ANNOTATION_IDS.set(self.annotation_ids)
             try:
                 if provider is not None:
                     provider.activate(parent.apm_context)
                 yield
             finally:
-                _DEFERRED_ANNOTATION_IDS.reset(token)
                 if provider is not None:
                     provider.activate(previous)
 
@@ -784,6 +781,7 @@ class SonicState:
                     captured_user=captured_user,
                     strip_apm_tags=self.routing_context is not None,
                     defer_annotation_cleanup=root is not None,
+                    annotations=self.annotations,
                 )
         except Exception:
             log.debug("Cannot start Nova Sonic tool span", exc_info=True)
@@ -978,6 +976,7 @@ class SonicState:
             self.outbound.clear()
             self.history.clear()
             self.tool_definitions = []
+            self.annotations = ()
             self.usage_gaps.clear()
             self.pending_tools.clear()
             self.completed_tool_ids.clear()
