@@ -37,7 +37,7 @@ from .._runtime_id import on_runtime_identity_refresh
 from .._runtime_id import remove_runtime_identity_refresh
 from ..native_exceptions import is_panic_exception
 from ..periodic import PeriodicService
-from ..serverless import in_aws_lambda_microvm
+from ..serverless import supports_runtime_identity_refresh
 from ..utils.formats import get_test_session_token
 from .constants import TELEMETRY_LOG_LEVEL
 from .constants import TELEMETRY_NAMESPACE
@@ -174,7 +174,7 @@ class TelemetryWriter:
     _sequence_configurations = itertools.count(1)
     CWD = os.getcwd()
     # Default for writers built without __init__; __init__ sets the real value.
-    _is_microvm = False
+    _identity_refresh_enabled = False
 
     def __init__(self, agentless: Optional[bool] = None) -> None:
         self._dependency_tracker = DependencyTracker()
@@ -208,7 +208,9 @@ class TelemetryWriter:
         # metric can't both register it (which would create duplicate native contexts / split the
         # series). Only taken on a cache miss; the hot add path reads the cache lock-free.
         self._metric_lock = forksafe.Lock()
-        self._is_microvm = in_aws_lambda_microvm()
+        # MicroVMs and SnapStart functions refresh their runtime identity. Comments in this module say
+        # "MicroVM" for both.
+        self._identity_refresh_enabled = supports_runtime_identity_refresh()
         # Serializes building and publishing the native worker in enable(). Bootstrap
         # configuration reporting and MicroVM identity refresh can re-enter enable().
         self._enable_lock = forksafe.RLock()
@@ -264,7 +266,7 @@ class TelemetryWriter:
             # all child hooks have completed, without unparking the inherited Tokio runtime.
             forksafe.register(self._fork_writer)
             error_handler = DDTelemetryErrorHandler(self)
-            if self._is_microvm:
+            if self._identity_refresh_enabled:
                 on_runtime_identity_refresh(self._refresh_runtime_identity)
                 # emit() forwards ERROR records to add_log() under the handler lock, and add_log() can
                 # wait for the enable lock. Refresh logs DEBUG while holding that lock, so keep lower
@@ -339,7 +341,7 @@ class TelemetryWriter:
         )
 
     def _replay_worker_state(self, worker: "TelemetryWorker") -> None:
-        # MicroVM only. Runs under the enable lock, which every writer of this state holds.
+        # MicroVM and SnapStart only. Runs under the enable lock, which every writer of this state holds.
         # Rebuilt native workers start with empty stores. Replay each accepted configuration event
         # in sequence order so dynamic updates and repeated values retain their original semantics.
         origin_cls = _native_telemetry_enums()["origin"]
@@ -390,13 +392,13 @@ class TelemetryWriter:
                 worker = self._build_worker(worker_runtime_id)
             except BaseException as e:
                 # In a MicroVM this can run on an app thread after a refresh whose rebuild panicked.
-                if not (isinstance(e, Exception) or (self._is_microvm and is_panic_exception(e))):
+                if not (isinstance(e, Exception) or (self._identity_refresh_enabled and is_panic_exception(e))):
                     raise
                 log.debug("Failed to build the native telemetry worker", exc_info=True)
                 return False
             # Replay before publishing: a caller that reads the published worker sends after the
             # replay, so the replay's older state cannot overwrite its update.
-            if self._is_microvm:
+            if self._identity_refresh_enabled:
                 if get_parent_runtime_id() is None and not getattr(self, "_bootstrap_configurations_recorded", False):
                     # Record ahead of updates made before the first successful build, so those keep the
                     # later sequence IDs, as they do outside MicroVMs.
@@ -443,18 +445,18 @@ class TelemetryWriter:
             # already-discarded worker and marking self.started against the wrong generation.
             if get_parent_runtime_id() is None:
                 # A MicroVM worker received the bootstrap configurations in the replay above.
-                if not self.started and not self._is_microvm:
+                if not self.started and not self._identity_refresh_enabled:
                     self.add_configurations(get_python_config_vars())
             else:
                 worker.start()
                 self.started = True
 
-            if self._is_microvm:
+            if self._identity_refresh_enabled:
                 # disable() takes this lock in a MicroVM, so it can't stop the collector and clear the
                 # endpoint callback between the publish above and this setup.
                 self._start_reporting()
 
-        if not self._is_microvm:
+        if not self._identity_refresh_enabled:
             self._start_reporting()
         return True
 
@@ -466,7 +468,7 @@ class TelemetryWriter:
 
     def app_started(self) -> None:
         """Emit the root process's app-started event, exactly once."""
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             # A refresh between start() and setting started would leave started set for a replacement
             # that was never started. The refresh holds this lock throughout.
             with self._enable_lock:
@@ -495,7 +497,7 @@ class TelemetryWriter:
         except BaseException as e:
             # In a MicroVM, periodic() retries a start that failed during a refresh, and an exception that
             # escapes periodic() ends the heartbeat thread for good.
-            if not (isinstance(e, Exception) or (self._is_microvm and is_panic_exception(e))):
+            if not (isinstance(e, Exception) or (self._identity_refresh_enabled and is_panic_exception(e))):
                 raise
             log.debug("Failed to start the native telemetry worker", exc_info=True)
             return
@@ -512,7 +514,8 @@ class TelemetryWriter:
         return self._worker
 
     def _rebuild_stale_worker_without_lock(self) -> bool:
-        # MicroVM only. Rebuild a worker still bound to an older runtime ID; return False if it is still stale.
+        # MicroVM and SnapStart only. Rebuild a worker still bound to an older runtime ID; return False if it is
+        # still stale.
         if self._worker is None or self._worker_runtime_id == get_runtime_id():
             return True
         try:
@@ -552,7 +555,7 @@ class TelemetryWriter:
         Disable the telemetry collection service and drop the existing integrations and events
         Once disabled, telemetry collection can not be re-enabled.
         """
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             with self._enable_lock:
                 self._disable_without_lock()
         else:
@@ -560,7 +563,7 @@ class TelemetryWriter:
 
     def _disable_without_lock(self) -> None:
         self._enabled = False
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             remove_runtime_identity_refresh(self._refresh_runtime_identity)
         if endpoint_collection.on_endpoint_registered == self._record_endpoint:
             endpoint_collection.on_endpoint_registered = None
@@ -653,7 +656,7 @@ class TelemetryWriter:
         """
         compatible = None if error_msg is None else (error_msg == "")
         state = (version or None, patched, compatible, auto_patched, error_msg or None)
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             # Record and send under the enable lock, so a refresh can't replay this update between the
             # two and have this thread send it again after newer updates. If no worker exists yet,
             # enable() replays the recorded update into the one it builds, so don't send it again.
@@ -706,7 +709,7 @@ class TelemetryWriter:
 
         Returns the reported dependency records or ``None`` when nothing was reported for testing.
         """
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             # A refresh between reading the worker and consuming the tracker's report would send the
             # full report it schedules to the stopped worker. The refresh holds this lock throughout.
             with self._enable_lock:
@@ -774,7 +777,7 @@ class TelemetryWriter:
 
     def product_activated(self, product: str, status: bool) -> None:
         """Updates the product enablement state and emits an app-product-change."""
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             # Recorded and sent under the enable lock, as in add_integration().
             with self._enable_lock:
                 had_worker = self._worker is not None
@@ -806,7 +809,7 @@ class TelemetryWriter:
             configuration_value = str(configuration_value)
 
         serialized_value = _config_value_to_str(configuration_value)
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             # Recorded and sent under the enable lock, as in add_integration().
             with self._enable_lock:
                 had_worker = self._worker is not None
@@ -840,7 +843,7 @@ class TelemetryWriter:
     def add_configurations(self, configuration_list: list[tuple[str, str, str]]) -> None:
         """Creates and queues a list of configurations"""
         serialized = [(name, _config_value_to_str(value), origin) for name, value, origin in configuration_list]
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             # Recorded and sent under the enable lock, as in add_integration().
             with self._enable_lock:
                 had_worker = self._worker is not None
@@ -1088,7 +1091,7 @@ class TelemetryWriter:
         """
         # Fallback trigger for the deferred root app-started (e.g. shutdown, CI visibility, tests
         # that flush without going through product load). No-op once already started.
-        if self._is_microvm:
+        if self._identity_refresh_enabled:
             # The /run refresh runs once, so retry a discard that failed there on every heartbeat.
             with self._enable_lock:
                 self._rebuild_stale_worker_without_lock()
@@ -1171,8 +1174,8 @@ class TelemetryWriter:
         TelemetryWriter._sequence_configurations = itertools.count(1)
 
     def _refresh_runtime_identity(self, runtime_id: str) -> None:
-        # Identity refresh is MicroVM-only.
-        if not self._is_microvm:
+        # Identity refresh is MicroVM- and SnapStart-only.
+        if not self._identity_refresh_enabled:
             return
         with self._enable_lock:
             try:

@@ -10,7 +10,7 @@ A claim is a shared object, so a release from another asyncio task (whose
 Context is a copy) is seen by the task that claimed it.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 import contextlib
 import contextvars
 from typing import Optional
@@ -56,7 +56,7 @@ def reset_aiguard_context_active(claim: Optional[_Claim]) -> None:
 
 
 @contextlib.contextmanager
-def aiguard_context() -> Iterator[None]:
+def aiguard_context() -> Generator[None, None, None]:
     """Mark the current task as under AI Guard evaluation for the block's duration."""
     claim = set_aiguard_context_active()
     try:

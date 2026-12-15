@@ -59,9 +59,9 @@ from ..gitmetadata import get_git_tags
 from ..logger import get_logger
 from ..serverless import has_aws_lambda_agent_extension
 from ..serverless import in_aws_lambda
-from ..serverless import in_aws_lambda_microvm
 from ..serverless import in_azure_function
 from ..serverless import in_gcp_function
+from ..serverless import supports_runtime_identity_refresh
 from ..service import ServiceStatusError
 from ..sma import SimpleMovingAverage
 from ..threads import RLock
@@ -252,7 +252,7 @@ class HTTPWriter(periodic.PeriodicService, TraceWriter):
         # the periodic thread of HTTPWriter and other threads that might
         # force a flush with `flush_queue()`.
         self._conn_lck: RLock = RLock()
-        self._writer_lock = forksafe.RLock() if in_aws_lambda_microvm() else None
+        self._writer_lock = forksafe.RLock() if supports_runtime_identity_refresh() else None
         self._accepting_writes = True
 
         self._send_payload_with_backoff = fibonacci_backoff_with_jitter(  # type ignore[assignment]
@@ -1022,7 +1022,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         self._response_cb = response_callback
         self._stats_opt_out = stats_opt_out
         # Identity refresh disables this writer before clearing its buffer; the replacement writer accepts writes.
-        self._writer_lock = forksafe.RLock() if in_aws_lambda_microvm() else None
+        self._writer_lock = forksafe.RLock() if supports_runtime_identity_refresh() else None
         self._accepting_writes = True
         self._exporter_dropped = False
         # A fork child leaves the exporter it inherits to the parent, see recreate().
@@ -1101,7 +1101,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
 
     @property
     def _discarded_by_refresh(self) -> bool:
-        # Only MicroVM writers have a writer lock, so this is always False elsewhere.
+        # Only MicroVM and SnapStart writers have a writer lock, so this is always False elsewhere.
         return self._writer_lock is not None and not self._accepting_writes
 
     def _create_exporter(self) -> native.TraceExporter:
@@ -1426,7 +1426,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
 
     def _write_without_flush(self, spans: Optional[Sequence[SpanData]] = None) -> bool:
         """Buffer spans; return False if an identity refresh already discarded this writer."""
-        # Identity refresh can discard the buffer concurrently; only MicroVM writers need this lock.
+        # Identity refresh can discard the buffer concurrently; only MicroVM and SnapStart writers need this lock.
         writer_lock = self._writer_lock
         if writer_lock is None:
             self._write_unlocked(spans)
@@ -1676,9 +1676,9 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         # The lock must not cover _create_buffer: the telemetry writer calls back while it holds its
         # own enable lock, and _create_buffer takes that lock.
         self._buffer_lock = forksafe.Lock()
-        # The MicroVM identity refresh closes the writer it replaces. Only MicroVM writers need the
-        # lock that makes the close wait for an in-flight write.
-        self._writer_lock = forksafe.RLock() if in_aws_lambda_microvm() else None
+        # An identity refresh closes the writer it replaces. Only MicroVM and SnapStart writers need
+        # the lock that makes the close wait for an in-flight write.
+        self._writer_lock = forksafe.RLock() if supports_runtime_identity_refresh() else None
         self._accepting_writes = True
         self._successor: Optional[NativeTraceBuffer] = None
         self._telemetry_worker: Optional[native.TelemetryWorker] = None
@@ -1840,7 +1840,8 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
             _safelog(log.warning, "failed to hand the agent response to the sampler", exc_info=True)
 
     def drop_buffered_traces(self) -> None:
-        # Only MicroVM writers are replaced by an identity refresh, so elsewhere there is nothing to close.
+        # Only MicroVM and SnapStart writers are replaced by an identity refresh, so elsewhere there is
+        # nothing to close.
         writer_lock = self._writer_lock
         if writer_lock is None:
             return
