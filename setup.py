@@ -178,7 +178,6 @@ if _env_truthy("DD_PROFILING_NATIVE_HEAP_ENABLED") and is_musl_libc():
         "cdylib is only built on manylinux (glibc); skipping on musllinux."
     )
 BUILD_NATIVE_HEAP_GOTTER: bool = _env_truthy("DD_PROFILING_NATIVE_HEAP_ENABLED") and not is_musl_libc()
-BUILD_PROFILING_NATIVE_TESTS: bool = _env_truthy("DD_PROFILING_NATIVE_TESTS")
 # Keep the staged cdylib unstripped when building with the upstream test-support
 # feature (hook-hit counter for e2e / integration tests).
 BUILD_NATIVE_HEAP_GOTTER_TEST_SUPPORT = _env_truthy("DD_PROFILING_NATIVE_HEAP_TEST_SUPPORT")
@@ -1134,10 +1133,6 @@ class CustomBuildExt(build_ext):
             cmake_build_dir.mkdir(parents=True, exist_ok=True)
 
             cmake_args = self._get_common_cmake_args(dd_wrapper_dir, cmake_build_dir, wrapper_output_dir, wrapper_name)
-            if BUILD_PROFILING_NATIVE_TESTS:
-                cmake_args += ["-DBUILD_TESTING=ON"]
-            else:
-                cmake_args += ["-DBUILD_TESTING=OFF"]
 
             build_args = [f"--config {COMPILE_MODE}"]
             if "CMAKE_BUILD_PARALLEL_LEVEL" not in os.environ:
@@ -1565,10 +1560,7 @@ class CustomBuildExt(build_ext):
             ext.source_dir, cmake_build_dir, output_dir, extension_basename, ext.build_type
         )
 
-        if BUILD_PROFILING_NATIVE_TESTS and ext.name.startswith("ddtrace.internal.datadog.profiling."):
-            cmake_args += ["-DBUILD_TESTING=ON"]
-        else:
-            cmake_args += ["-DBUILD_TESTING=OFF"]
+        cmake_args += ["-DBUILD_TESTING=OFF"]
 
         # If this is an inplace build, propagate this fact to CMake in case it's helpful
         # In particular, this is needed for build products which are not otherwise managed
