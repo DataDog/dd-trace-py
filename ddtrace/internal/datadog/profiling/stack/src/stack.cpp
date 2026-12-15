@@ -685,15 +685,15 @@ unlink_greenlet(PyObject* Py_UNUSED(m), PyObject* args)
 #else
     const bool finalizing = _Py_IsFinalizing();
 #endif
-    // Once finalization has started, a thread that releases the GIL cannot take it back, so unlink
-    // with it held instead: the sampler holds the greenlet lock only briefly and never waits for the GIL.
+    // Once finalization has started, a thread that releases the GIL cannot take it back. The process is
+    // exiting, so skip the unlink: a leftover link for a finished greenlet is harmless.
     if (finalizing) {
-        Sampler::get().unlink_greenlet(greenlet_id);
-    } else {
-        Py_BEGIN_ALLOW_THREADS;
-        Sampler::get().unlink_greenlet(greenlet_id);
-        Py_END_ALLOW_THREADS;
+        Py_RETURN_NONE;
     }
+
+    Py_BEGIN_ALLOW_THREADS;
+    Sampler::get().unlink_greenlet(greenlet_id);
+    Py_END_ALLOW_THREADS;
 
     Py_RETURN_NONE;
 }
