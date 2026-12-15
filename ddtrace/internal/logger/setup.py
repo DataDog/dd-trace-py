@@ -5,7 +5,6 @@ from os import path
 import sys
 from typing import TYPE_CHECKING
 from typing import Optional
-from typing import TextIO
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.telemetry import get_config
@@ -15,50 +14,10 @@ from ddtrace.internal.utils.formats import asbool
 if TYPE_CHECKING:
     import logging.handlers
 
-    _StreamHandler = logging.StreamHandler[TextIO]
-else:
-    _StreamHandler = logging.StreamHandler
-
 
 log = get_logger(__name__)
 
 DEFAULT_FILE_SIZE_BYTES = 15 << 20  # 15 MB
-
-
-class _DDTraceStreamHandler(_StreamHandler):
-    def __init__(self) -> None:
-        super().__init__()
-        self._startup_handler = logging.StreamHandler(sys.stdout)
-        self._startup_formatter = logging.Formatter("%(levelname)s:%(name)s:%(message)s")
-
-    def handle(self, record: logging.LogRecord) -> bool:
-        if not getattr(record, "_ddtrace_startup_log", False):
-            return super().handle(record)
-
-        # getLogger takes the module lock, so resolve routing before Handler.handle takes its lock.
-        logger: Optional[logging.Logger] = logging.getLogger(record.name)
-        while logger is not None:
-            # Application handlers own formatting, destinations and filtering when present.
-            if any(handler is not self for handler in logger.handlers):
-                return False
-            if not logger.propagate:
-                break
-            logger = logger.parent
-
-        return super().handle(record)
-
-    def emit(self, record: logging.LogRecord) -> None:
-        if getattr(record, "_ddtrace_startup_log", False):
-            self._startup_handler.acquire()
-            try:
-                # setStream would flush a previous stdout that the application may have closed.
-                self._startup_handler.stream = sys.stdout
-                self._startup_handler.setFormatter(self.formatter or self._startup_formatter)
-                self._startup_handler.emit(record)
-            finally:
-                self._startup_handler.release()
-        else:
-            super().emit(record)
 
 
 def configure_ddtrace_logger() -> None:
@@ -69,7 +28,6 @@ def configure_ddtrace_logger() -> None:
 
     By default, when none of the settings have been changed, ddtrace loggers
         inherit from the root logger in the logging module and no logs are written to a file.
-        Startup configuration records use application handlers when present, otherwise stdout.
 
     When DD_TRACE_DEBUG has been enabled:
         - Logs are propagated up so that they appear in the application logs if a file path wasn't provided
@@ -93,7 +51,7 @@ def configure_ddtrace_logger() -> None:
     """
     ddtrace_logger = logging.getLogger("ddtrace")
     if get_config("DD_TRACE_LOG_STREAM_HANDLER", True, asbool):
-        ddtrace_logger.addHandler(_DDTraceStreamHandler())
+        ddtrace_logger.addHandler(logging.StreamHandler())
 
     _configure_ddtrace_debug_logger(ddtrace_logger)
     _configure_ddtrace_file_logger(ddtrace_logger)

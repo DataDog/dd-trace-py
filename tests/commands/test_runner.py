@@ -63,14 +63,14 @@ class DdtraceRunTest(BaseTestCase):
         """
         DD_TRACE_DEBUG=true allows setting debug logging of the global tracer.
         """
-        with self.override_env(dict(DD_TRACE_DEBUG="false")):
+        with self.override_env(dict(DD_TRACE_DEBUG="false", DD_TRACE_STARTUP_LOGS="true")):
             out = subprocess.check_output(
                 ["ddtrace-run", "python", "tests/commands/ddtrace_run_no_debug.py"], stderr=subprocess.STDOUT
             )
             assert b"Test success" in out
             assert b"DATADOG TRACER CONFIGURATION" not in out
 
-        with self.override_env(dict(DD_TRACE_DEBUG="true")):
+        with self.override_env(dict(DD_TRACE_DEBUG="true", DD_TRACE_STARTUP_LOGS="true")):
             out = subprocess.check_output(
                 ["ddtrace-run", "python", "tests/commands/ddtrace_run_debug.py"],
                 stderr=subprocess.STDOUT,
@@ -206,12 +206,26 @@ class DdtraceRunTest(BaseTestCase):
             ["ddtrace-run", "--debug", "python", "-c", "''"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env={**os.environ, "DD_TRACE_STARTUP_LOGS": "true"},
         )
 
         stdout, stderr = p.communicate()
         assert p.returncode == 0
         assert stdout == b""
         assert b' "debug": true' in stderr
+
+
+def test_debug_flag_respects_startup_log_opt_out():
+    process = subprocess.run(
+        ["ddtrace-run", "--debug", "python", "-c", "pass"],
+        env={**os.environ, "DD_TRACE_STARTUP_LOGS": "false"},
+        capture_output=True,
+        timeout=60,
+    )
+    assert process.returncode == 0, process.stderr
+    assert process.stdout == b""
+    assert b"DEBUG:" in process.stderr
+    assert b"DATADOG TRACER CONFIGURATION" not in process.stderr
 
 
 @pytest.mark.skipif(sys.version_info > (3, 12), reason="Profiling unsupported with 3.13")

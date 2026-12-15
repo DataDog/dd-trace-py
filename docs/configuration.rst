@@ -1595,8 +1595,7 @@ Logs
          Enable or disable start up diagnostic logging. When enabled, the tracer logs its configuration as a
          ``DATADOG TRACER CONFIGURATION`` JSON object at the ``INFO`` level, so it is only written when the `ddtrace`
          logger allows ``INFO`` records at tracer startup, either through application logging or
-         ``DD_TRACE_LOG_LEVEL=INFO``. Application handlers control its formatting, filtering and destination;
-         otherwise, ddtrace's default handler writes it to stdout with an ``INFO`` prefix. Setting this option to
+         ``DD_TRACE_LOG_LEVEL=INFO``. Setting this option to
          ``false`` suppresses the configuration record even when ``DD_TRACE_DEBUG=true``. The object includes the
          effective OpenTelemetry settings, keyed by the environment variables that set them, with OTLP header values
          redacted. The diagnostics check that the agent is reachable, which takes
