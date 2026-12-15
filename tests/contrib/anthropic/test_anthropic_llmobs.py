@@ -2176,6 +2176,7 @@ def test_shadow_tags_chat_with_cache_tokens(tracer):
     response.usage.output_tokens = 8
     response.usage.cache_creation_input_tokens = 5
     response.usage.cache_read_input_tokens = 3
+    response.usage.cache_creation = None
     response.usage.server_tool_use = None
 
     with tracer.trace("anthropic.request") as span:
@@ -2185,6 +2186,54 @@ def test_shadow_tags_chat_with_cache_tokens(tracer):
 
     assert span.get_metric("_dd.llmobs.cache_read_input_tokens") == 3
     assert span.get_metric("_dd.llmobs.cache_write_input_tokens") == 5
+
+
+def test_stream_server_tool_cache_writes_count_as_5m_ttl(tracer):
+    """Cache writes added after message_start (server tool results) count as 5m TTL writes.
+
+    The TTL breakdown is sent only in message_start, while the cumulative total in message_delta also counts
+    the server tool result writes, which the API always makes with the 5m TTL.
+    """
+    from unittest.mock import MagicMock
+
+    from ddtrace.contrib.internal.anthropic._streaming import _construct_message
+    from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
+
+    chunks = [
+        {
+            "type": "message_start",
+            "message": {
+                "role": "assistant",
+                "content": [],
+                "usage": {
+                    "input_tokens": 17,
+                    "output_tokens": 1,
+                    "cache_creation_input_tokens": 3000,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 3000},
+                },
+            },
+        },
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {
+                "input_tokens": 40,
+                "output_tokens": 200,
+                "cache_creation_input_tokens": 4200,
+                "cache_read_input_tokens": 3000,
+                "server_tool_use": {"web_search_requests": 1},
+            },
+        },
+    ]
+    message = _construct_message(chunks)
+    integration = AnthropicIntegration(MagicMock())
+    with tracer.trace("anthropic.request") as span:
+        metrics = integration._extract_usage(span, message["usage"])
+
+    assert metrics["cache_write_input_tokens"] == 4200
+    assert metrics["ephemeral_1h_input_tokens"] == 3000
+    assert metrics["ephemeral_5m_input_tokens"] == 1200
 
 
 def _assert_web_search_messages(span):
