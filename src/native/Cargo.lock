@@ -1615,14 +1615,14 @@ source = "git+https://github.com/DataDog/libdatadog?rev=v51.0.1#9fc5398f1b25810e
 [[package]]
 name = "libdd-ffe"
 version = "2.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
+source = "git+https://github.com/DataDog/libdatadog?rev=9c02f65de09a05469bf47b8be89749a9d70847e6#9c02f65de09a05469bf47b8be89749a9d70847e6"
 dependencies = [
  "chrono",
  "derive_more",
  "faststr",
  "hashbrown",
  "libdd-networking 0.1.0",
- "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6)",
+ "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=9c02f65de09a05469bf47b8be89749a9d70847e6)",
  "libdd-types",
  "log",
  "md5",
@@ -1794,7 +1794,7 @@ dependencies = [
 [[package]]
 name = "libdd-networking"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
+source = "git+https://github.com/DataDog/libdatadog?rev=9c02f65de09a05469bf47b8be89749a9d70847e6#9c02f65de09a05469bf47b8be89749a9d70847e6"
 dependencies = [
  "anyhow",
  "hex",
@@ -1928,7 +1928,7 @@ dependencies = [
 [[package]]
 name = "libdd-regex"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
+source = "git+https://github.com/DataDog/libdatadog?rev=9c02f65de09a05469bf47b8be89749a9d70847e6#9c02f65de09a05469bf47b8be89749a9d70847e6"
 dependencies = [
  "regex",
 ]
@@ -2218,7 +2218,7 @@ dependencies = [
 [[package]]
 name = "libdd-types"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
+source = "git+https://github.com/DataDog/libdatadog?rev=9c02f65de09a05469bf47b8be89749a9d70847e6#9c02f65de09a05469bf47b8be89749a9d70847e6"
 dependencies = [
  "anyhow",
  "arc-swap",
