@@ -441,6 +441,7 @@ def test_prechecks_job_runs_checks_in_parallel(gen_gitlab_config_mod, monkeypatc
     for name, command in (
         ("Style", "scripts/lint style"),
         ("Typing", "scripts/lint typing"),
+        ("Typing: ty", "scripts/lint ty"),
         ("Spelling", "scripts/lint spelling"),
         ("Security", "scripts/lint security"),
     ):

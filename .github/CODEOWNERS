@@ -79,6 +79,7 @@ staging.datadog.yml                 @DataDog/apm-python-guild
 .readthedocs.yml                    @DataDog/apm-python-guild  @DataDog/apm-core-python
 /README.md                          @DataDog/apm-python-guild  @DataDog/apm-core-python
 mypy.ini                            @DataDog/apm-python-guild  @DataDog/apm-core-python
+/ty-baseline.json                   @DataDog/apm-python-guild  @DataDog/apm-core-python
 /frozen-paths.txt                   @DataDog/apm-core-python
 pyproject.toml                      @DataDog/apm-python-guild
 setup.cfg                           @DataDog/apm-python-guild
