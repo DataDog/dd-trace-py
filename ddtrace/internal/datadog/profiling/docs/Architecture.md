@@ -146,7 +146,6 @@ If another library replaces those signal handlers, it goes back to the system ca
 `_ddup`, `_stack` and `_memalloc` all link the same prebuilt `libdd_wrapper`, which `setup.py` builds first.
 So the process has one profile and one set of fork handlers, and the wheel stays small.
 dd_wrapper uses the libdatadog code in `_native` (`src/native`, `profiling` feature), which the tracer also uses, so the wheel contains libdatadog only once.
-The `cxx` crate generates the C++ side of the bridge (`cxx.rs.cc` and its headers) when `_native` is built; `setup.py` copies it next to the Rust build output, and dd_wrapper compiles it and links `libcxxbridge1.a`.
 
 **manylinux2014.**
 The native code uses C++20 (`cmake/AnalysisFunc.cmake`), but Linux wheels must pass `auditwheel repair` for manylinux2014.
