@@ -304,7 +304,7 @@ impl std::borrow::Borrow<str> for PyBackedString {
     }
 }
 
-// libdatadog's `BufferSize` blanket impl for `v04::Span<T>` needs `AsRef` on both wire types.
+// libdatadog's `BufferSpan` blanket impl for `v04::Span<T>` needs `AsRef` on both wire types.
 impl AsRef<str> for PyBackedString {
     fn as_ref(&self) -> &str {
         self.deref()
@@ -401,7 +401,7 @@ impl Borrow<[u8]> for Bytes {
     }
 }
 
-// `AsRef` on both wire types is what libdatadog's `BufferSize` blanket impl for
+// `AsRef` on both wire types is what libdatadog's `BufferSpan` blanket impl for
 // `v04::Span<T>` requires. Implementing it lets the native trace buffer bound itself by
 // libdatadog's own per-span byte estimate instead of a count we maintain ourselves.
 impl AsRef<[u8]> for Bytes {

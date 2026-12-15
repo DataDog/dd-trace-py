@@ -94,8 +94,9 @@ Each sample is built in a `Datadog::Sample` (`dd_wrapper/include/sample.hpp`):
 memalloc does not use the pool: each sampled allocation keeps its own `Sample`.
 
 All samples go into one `ddog_prof_Profile`, held by `ProfilerState` (`dd_wrapper/src/profiler_state.cpp`).
-At upload, `UploaderBuilder::build()` holds the profile lock only while it swaps out the profiler stats and serializes the profile.
-Serializing also empties the profile for the next interval.
+At upload, `UploaderBuilder::build()` holds the profile lock only while it serializes the profile and takes the internal metadata JSON from the profiler stats.
+Serializing also empties the profile for the next interval, and taking the JSON resets the profiler stats.
+Process-wide values (the sampling interval, the fast-copy flags and the count of profiles that failed to serialize) live in `ProcessStats` on `ProfilerState`, which is lock-free and outlives each profile's stats.
 `Uploader` then sends the encoded profile to the Agent with a blocking libdatadog call on the scheduler thread.
 If `DD_PROFILING_OUTPUT_PPROF` is set, it writes the profile to a file instead.
 During the send, it holds the upload lock but not the profile lock, so sampling continues.
@@ -170,6 +171,12 @@ uWSGI can call `exit()` without running the Python hook that stops the sampler, 
 memalloc's hooks run inside CPython's allocator, where Python code could release the GIL or allocate again.
 So the hooks read frames through direct struct field reads and thread IDs through C APIs.
 A thread-local guard skips nested calls, and on Python 3.10 and 3.11 the GC is disabled while a traceback is collected.
+
+**Allocator hooks are uninstalled only while they are on top.**
+PEP 445 hooks form a chain in which each wrapper forwards to the allocator it saved, so restoring an allocator out of order drops the wrappers installed after it, such as tracemalloc.
+`_memalloc.stop()` disables tracking and restores the saved allocator only if the hooks are still the current allocator.
+Otherwise the hooks stay installed and keep forwarding to the saved allocator.
+A later `start()` doesn't re-install the hooks left installed, since saving the allocator on top of them could make them call themselves; if a third party removed them from the chain, the memory profile misses allocations until the process restarts.
 
 ## CPython internals
 

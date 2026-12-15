@@ -17,6 +17,8 @@
 #include "echion/threads.h"
 #include "echion/vm.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -47,20 +49,15 @@ lost_ownership_clause(const char* verb, const std::string& foreign_signals) noex
     }
 }
 
-static void
-update_fast_copy_stats(ProfilerStats& stats)
-{
-    stats.set(ProfilerStats::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_enabled, fast_copy_active);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_desired, fast_copy_desired);
-}
-
 void
-Datadog::seed_fast_copy_profiler_stats()
+Datadog::update_fast_copy_process_flags()
 {
-    update_fast_copy_stats(Sample::profile_borrow().stats());
+    auto& process_stats = ProfilerState::get().process_stats;
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_enabled, fast_copy_active);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_desired, fast_copy_desired);
 }
 
 // Helper class for spawning a std::thread with control over its default stack size
@@ -269,7 +266,7 @@ Sampler::adapt_sampling_interval()
     }
 
     sample_interval_us.store(new_interval);
-    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval);
+    ProfilerState::get().process_stats.set(ProcessStats::Value::sampling_interval_us, new_interval);
 
     // Update the counters for the next iteration
     process_count = new_process_count;
@@ -412,7 +409,7 @@ Sampler::take_sampling_thread_error()
 void
 Sampler::sampling_thread(const uint64_t seq_num)
 {
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     // (Re)install once only if we still own both handlers. Coordinated chains
     // (faulthandler/crashtracker) are fine; foreign owners (abseil/vLLM, PyTorch/CUDA)
@@ -446,6 +443,8 @@ Sampler::sampling_thread(const uint64_t seq_num)
     }
 
     while (seq_num == thread_seq_num.load()) {
+        sampling_cycles_started_.fetch_add(1, std::memory_order_relaxed);
+
         // Check if a pause has been requested (e.g., for signal handler swapping).
         // Block until resumed or the thread is asked to stop.
         if (pause_requested_.load(std::memory_order_acquire)) {
@@ -500,7 +499,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
                               << "Handler owners: " << ownership.owners << std::endl;
                     // mark_fast_copy_syscall_fallback() snapshotted enabled while still
                     // active; we break before the end-of-cycle update, so reseed here.
-                    seed_fast_copy_profiler_stats();
+                    update_fast_copy_process_flags();
                     sampler_active_.store(false);
                     break;
                 }
@@ -544,7 +543,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 borrow.stats().add(ProfilerStats::Counter::sample_count, sampled_thread_count);
                 borrow.stats().add(ProfilerStats::Counter::sampling_event_count);
                 borrow.stats().set(ProfilerStats::Gauge::string_table_count, echion->string_table().size());
-                update_fast_copy_stats(borrow.stats());
                 borrow.stats().set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
                 borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
@@ -564,6 +562,8 @@ Sampler::sampling_thread(const uint64_t seq_num)
                     borrow.stats().add(ProfilerStats::Counter::sample_capture_cpu_time_us, cpu_diff);
                 }
             }
+
+            update_fast_copy_process_flags();
         } catch (const std::exception& e) {
             // We cannot touch Python from this thread, so stash the error for the Python
             // side to pick up (see StackCollector.snapshot) and report to telemetry.
@@ -599,14 +599,28 @@ Sampler::sampling_thread(const uint64_t seq_num)
         thread_running.store(false);
     }
     thread_exit_cv.notify_all();
+
+    // Wake pause() too: it also waits for !thread_running. Taking pause_mutex_ orders the store
+    // above before a waiter's predicate check, so the wakeup cannot be lost.
+    {
+        std::lock_guard<std::mutex> lock(pause_mutex_);
+    }
+    pause_cv_.notify_all();
 }
 
 void
 Sampler::set_interval(double new_interval_s)
 {
-    microsecond_t new_interval_us = static_cast<microsecond_t>(new_interval_s * 1e6);
+    if (!std::isfinite(new_interval_s)) {
+        new_interval_s = g_default_sampling_period_s;
+    }
+    // Clamp before the cast, which is undefined for out-of-range values.
+    const double clamped_interval_us = std::clamp(new_interval_s * 1e6,
+                                                  static_cast<double>(g_min_sampling_period_us),
+                                                  static_cast<double>(g_max_sampling_period_us));
+    const auto new_interval_us = static_cast<microsecond_t>(clamped_interval_us);
     sample_interval_us.store(new_interval_us);
-    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval_us);
+    ProfilerState::get().process_stats.set(ProcessStats::Value::sampling_interval_us, new_interval_us);
 }
 
 bool
@@ -618,8 +632,9 @@ Sampler::set_max_frames(uint64_t value)
         return false;
     }
 
-    // Setting to 0 uses the default limit.
-    const size_t requested = value == 0 ? g_default_max_nframes : static_cast<size_t>(value);
+    // Setting to 0 uses the default limit. Unwinding never goes deeper than MAX_STACK_UNWIND_SAFETY_LIMIT.
+    const size_t requested = value == 0 ? g_default_max_nframes
+                                        : static_cast<size_t>(std::min<uint64_t>(value, MAX_STACK_UNWIND_SAFETY_LIMIT));
     echion->set_max_frames(requested);
     return true;
 }
@@ -901,11 +916,25 @@ Sampler::start()
     }
 #endif
 
-    sampler_active_.store(true);
-
     // Mark the thread as running before it is launched, not from the thread itself: otherwise an
     // immediate stop() would early exit and the sampling thread would keep running indefinitely.
-    thread_running.store(true);
+    // The flag is still set while a sampling thread that outlived a stop() timeout finishes its cycle:
+    // refuse to launch a second thread, which would share its unsynchronized state.
+    bool previous_thread_running = false;
+    if (!thread_running.compare_exchange_strong(previous_thread_running, true)) {
+        std::cerr << "ddtrace stack profiler: not starting the sampling thread because the previous one is still "
+                     "running."
+                  << std::endl;
+        return false;
+    }
+
+    // Clear the registry here rather than before the reservation: the previous sampling thread has published its
+    // exit after its last registry read, and the next one is not launched yet.
+    if (native_call_registry_reset_pending_.exchange(false)) {
+        ProfilerState::get().native_call_registry.reset();
+    }
+
+    sampler_active_.store(true);
 
     // Launch the sampling thread.
     // Thread lifetime is bounded by the value of the sequence number.  When it is changed from the value the thread was
@@ -939,14 +968,18 @@ Sampler::start()
     return true;
 }
 
-void
+bool
 Sampler::stop()
 {
     sampler_active_.store(false);
 
     // Modifying the thread sequence number will cause the sampling thread to exit when it completes
-    // a sampling loop.
-    ++thread_seq_num;
+    // a sampling loop. Change it under pause_mutex_ so a sampling thread that is about to wait for
+    // resume() cannot miss the notification below and stay paused.
+    {
+        std::lock_guard<std::mutex> lock(pause_mutex_);
+        ++thread_seq_num;
+    }
 
     // Wake the sampling thread if it's paused, so it can observe the seq_num
     // change and exit.
@@ -957,8 +990,10 @@ Sampler::stop()
     constexpr auto timeout = std::chrono::seconds(3);
     bool exited = thread_exit_cv.wait_for(lock, timeout, [this]() { return !thread_running.load(); });
     if (!exited) {
-        std::cerr << "Failed to stop sampling thread after timeout, exiting forcefully." << std::endl;
+        std::cerr << "ddtrace stack profiler: the sampling thread did not stop within " << timeout.count()
+                  << " seconds; it will exit after its current sampling cycle." << std::endl;
     }
+    return exited;
 }
 
 PauseResult
