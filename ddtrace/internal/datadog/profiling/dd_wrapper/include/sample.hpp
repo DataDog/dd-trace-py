@@ -65,6 +65,9 @@ struct StringArena
 
 } // namespace internal
 
+std::optional<function_id>
+intern_function(string_id name, string_id filename);
+
 class SampleManager; // friend
 
 // Sample represents a single profiling sample being built.

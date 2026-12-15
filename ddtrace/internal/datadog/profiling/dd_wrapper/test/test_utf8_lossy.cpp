@@ -29,5 +29,5 @@ TEST(InternStringLossy, InvalidUtf8InternsDeterministically)
     auto id2 = intern_string("hello\xFFworld");
     ASSERT_TRUE(id1.has_value());
     ASSERT_TRUE(id2.has_value());
-    EXPECT_EQ(id1->handle, id2->handle);
+    EXPECT_EQ(id1->id.handle, id2->id.handle);
 }

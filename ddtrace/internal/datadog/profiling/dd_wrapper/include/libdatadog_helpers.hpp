@@ -12,10 +12,18 @@
 namespace Datadog {
 namespace ddprof = datadog::profiling;
 
-using string_id = ddprof::DictionaryStringId;
-using function_id = ddprof::DictionaryFunctionId;
-
 namespace strings = ddprof::strings;
+
+// Interned string id. It converts to void* like the C API's pointer ids did, so callers can key
+// caches on the handle.
+struct string_id
+{
+    ddprof::DictionaryStringId id{};
+
+    operator void*() const noexcept { return id.handle; }
+};
+
+using function_id = ddprof::DictionaryFunctionId;
 
 // Intern a string into libdatadog, returning a string ID
 // (or nullopt if interning failed).
@@ -23,9 +31,6 @@ namespace strings = ddprof::strings;
 // the same string ID.
 std::optional<string_id>
 intern_string(std::string_view s);
-
-std::optional<function_id>
-intern_function(string_id name, string_id filename);
 
 // There's currently no need to offer custom tags, so there's no interface for
 // it.  Instead, tags are keyed and populated based on this table, then

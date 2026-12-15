@@ -22,6 +22,43 @@
 
 #include "clock.hpp"
 
+std::optional<Datadog::string_id>
+Datadog::intern_string(std::string_view s)
+{
+    const auto* dict = ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
+        return std::nullopt;
+    }
+
+    // Rust side handles lossy UTF-8 replacement, matching the previous C FFI CONVERT_LOSSY behavior.
+    string_id id;
+    if (!dict->intern_string_lossy(strings::bytes(s), id.id)) {
+        return std::nullopt;
+    }
+    return id;
+}
+
+std::optional<Datadog::function_id>
+Datadog::intern_function(string_id name, string_id filename)
+{
+    const auto* dict = ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
+        return std::nullopt;
+    }
+
+    ddprof::DictionaryFunctionId id{};
+    if (!dict->intern_function(
+          ddprof::DictionaryFunction{
+            name.id,
+            {}, // No support for system_name in Python; default string id means empty string.
+            filename.id,
+          },
+          id)) {
+        return std::nullopt;
+    }
+    return id;
+}
+
 Datadog::internal::StringArena::StringArena()
 {
     chunks.emplace_back();

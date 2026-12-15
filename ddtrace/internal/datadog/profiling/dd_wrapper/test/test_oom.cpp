@@ -64,7 +64,7 @@ intern_string_under_address_space_cap()
             std::_Exit(0);
         }
         // A null id means the empty string, so it cannot be the id of a non-empty string.
-        if (id->is_null()) {
+        if (id->id.is_null()) {
             std::_Exit(2);
         }
     }
