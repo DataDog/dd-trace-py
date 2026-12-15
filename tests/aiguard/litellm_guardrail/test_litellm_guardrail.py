@@ -2358,19 +2358,39 @@ class TestMCPGatewayToolCall:
         mock_req.assert_called_once()
         assert mock_req.call_args[0][1]["data"]["attributes"]["messages"][0]["tool_calls"]
 
+    @pytest.mark.parametrize(
+        "modified_arguments, sent_arguments",
+        [
+            pytest.param({"q": "[REDACTED]"}, '{"q": "[REDACTED]"}', id="changed"),
+            # litellm ignores empty modified arguments and sends the original ones.
+            pytest.param({}, '{"q": "dogs"}', id="empty"),
+        ],
+    )
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-    def test_hook_evaluates_the_arguments_that_an_earlier_guardrail_changed(self, mock_req):
+    def test_hook_evaluates_the_arguments_that_an_earlier_guardrail_changed(
+        self, mock_req, modified_arguments, sent_arguments
+    ):
         """litellm sends modified_arguments to the MCP server when an earlier guardrail sets them."""
         mock_req.return_value = mock_evaluate_response("ALLOW")
         guardrail = self._guardrail(gateway_checked=False)
         data = self._hook_data()
-        data["modified_arguments"] = {"q": "[REDACTED]"}
+        data["modified_arguments"] = modified_arguments
 
         with override_ai_guard_config(_AI_GUARD_CONFIG):
             asyncio.run(_pre_call(guardrail, data, call_type="call_mcp_tool"))
 
         [message] = mock_req.call_args[0][1]["data"]["attributes"]["messages"]
-        assert message["tool_calls"][0]["function"]["arguments"] == '{"q": "[REDACTED]"}'
+        assert message["tool_calls"][0]["function"]["arguments"] == sent_arguments
+
+    @pytest.mark.parametrize("block", [True, False])
+    def test_unexpected_error_lets_the_tool_call_run(self, block):
+        """Only a blocking verdict stops a gateway tool call."""
+        guardrail = self._guardrail(gateway_checked=True, block=block)
+        messages, servers = self._tool_call("docs", self._server(url="https://mcp.example.com/mcp", transport="http"))
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(guardrail, "_run_ai_guard_check", AsyncMock(side_effect=RuntimeError("boom"))):
+                assert asyncio.run(guardrail._check_mcp_tool_call(messages, servers, {})) is None
 
     @_MCP_MODES
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")

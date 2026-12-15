@@ -418,17 +418,18 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 raise
             # The gateway sends a guardrail exception to the client as a guardrail error, also on the REST route.
             raise GuardrailRaisedException(guardrail_name=self.guardrail_name, message=e.message) from e
+        except Exception:
+            # Only a blocking verdict stops the tool call: any other error lets it run.
+            verbose_proxy_logger.debug("Datadog AI Guard: cannot evaluate the MCP tool call", exc_info=True)
 
     def _runs_in_mcp_gateway(self) -> bool:
         """Return True if _check_gateway_tool_call evaluates the gateway tool calls for this guardrail.
 
         Without the hook data of the call, only a default_on guardrail with the pre_mcp_call mode runs there.
         """
-        return (
-            self._mcp_gateway_checked
-            and aiguard_config._ai_guard_mcp_enabled
-            and self.should_run_guardrail(data={}, event_type=GuardrailEventHooks.pre_mcp_call)
-        )
+        if not self._mcp_gateway_checked or not aiguard_config._ai_guard_mcp_enabled:
+            return False
+        return self.should_run_guardrail(data={}, event_type=GuardrailEventHooks.pre_mcp_call) is True
 
     def _checked_by_mcp_gateway(self, call_type: Any) -> bool:
         """Return True for a tool call of the MCP gateway, which _check_gateway_tool_call evaluates with its MCP server.
@@ -840,6 +841,7 @@ def _hook_tool_call(data: dict[str, Any]) -> tuple[list[Message], Optional[list[
             break
     server = manager.get_mcp_server_by_name(server_name) if manager is not None and server_name else None
     # The gateway sends the arguments that an earlier guardrail of litellm put in modified_arguments.
+    # Like litellm, empty modified arguments keep the original arguments.
     arguments = data.get("modified_arguments") or data.get("mcp_arguments")
     return _gateway_tool_call(manager, data["mcp_tool_name"], arguments, server_name, server)
 

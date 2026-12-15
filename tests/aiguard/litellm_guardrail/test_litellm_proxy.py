@@ -1278,7 +1278,7 @@ async def test_mcp_gateway_tool_call(litellm_proxy, mcp_tool_calls, evaluated_pa
     assert tool_call["id"].startswith("dd_mcp_")
     assert tool_call["function"] == {"name": MCP_TOOL, "arguments": '{"text": "hi"}'}
     assert tool_call["mcp"] == {"server_id": "mcp_1"}
-    # The script path of the stdio command is not sent: only the program name.
+    # The stdio launch is sent as the program name and the script file name, never the script folder.
     assert attributes["mcp_servers"] == [
         {
             "id": "mcp_1",
@@ -1286,6 +1286,7 @@ async def test_mcp_gateway_tool_call(litellm_proxy, mcp_tool_calls, evaluated_pa
             "transport": "stdio",
             "name": MCP_SERVER,
             "command": stdio_program(sys.executable),
+            "args": ["mcp_echo_server.py"],
             "tools": {MCP_TOOL: "echo"},
         }
     ]
