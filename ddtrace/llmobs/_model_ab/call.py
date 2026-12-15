@@ -15,7 +15,7 @@ from typing import Awaitable
 from typing import Callable
 
 from ddtrace.llmobs._model_ab.apply import apply_assignment
-from ddtrace.llmobs._model_ab.apply import tag_assignment_error
+from ddtrace.llmobs._model_ab.apply import record_assignment_error
 from ddtrace.llmobs._model_ab.resolve import Assignment
 from ddtrace.llmobs._span import _LLMObsSpan
 
@@ -120,4 +120,4 @@ def _make_replayable(kwargs: dict[str, Any]) -> None:
 
 def _fall_back(span: _LLMObsSpan, kwargs: dict[str, Any], assignment: Assignment, exc: Exception) -> None:
     kwargs["model"] = assignment.original_model
-    tag_assignment_error(span, getattr(exc, "code", None) or type(exc).__name__)
+    record_assignment_error(span, getattr(exc, "code", None) or type(exc).__name__)
