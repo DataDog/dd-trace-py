@@ -741,7 +741,7 @@ class SessionManager:
                 log.debug("Could not remove upload sentinel %s: %s", sentinel, e)
 
     @contextlib.contextmanager
-    def _upload_lock(self) -> t.Iterator[bool]:
+    def _upload_lock(self) -> t.Generator[bool, None, None]:
         """Acquire a cross-process exclusive lock around upload_git_data.
 
         Yields ``True`` if this process is the elected uploader. This covers
