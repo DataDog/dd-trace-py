@@ -51,7 +51,11 @@ class _OpenAIBackedModel(Model):
 
     def _request(self, messages):
         openai_messages = [{"role": m["role"], "content": m["content"][0]["text"]} for m in messages]
-        core.dispatch("openai.chat.completions.create.before", ({"model": "gpt-4o", "messages": openai_messages},))
+        core.dispatch(
+            "openai.chat.completions.create.before",
+            ({"model": "gpt-4o", "messages": openai_messages},),
+            allow_raise=True,
+        )
         if self.error is not None:
             raise self.error
 
@@ -94,6 +98,21 @@ def test_structured_output_async_is_evaluated_by_the_provider(mock_execute_reque
 
     assert answer == _Answer(value="4")
     assert claimed is False
+    mock_execute_request.assert_called_once()
+    payload = mock_execute_request.call_args[0][1]
+    assert payload["data"]["attributes"]["messages"] == [{"role": "user", "content": "What is 2 + 2?"}]
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_structured_output_is_evaluated_by_the_provider(mock_execute_request, make_agent):
+    """The sync method runs structured_output_async in a worker thread; the OpenAI listener evaluates the call."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    agent = make_agent(_OpenAIBackedModel())
+
+    assert agent.structured_output(_Answer, "What is 2 + 2?") == _Answer(value="4")
+
+    assert is_aiguard_context_active() is False
     mock_execute_request.assert_called_once()
     payload = mock_execute_request.call_args[0][1]
     assert payload["data"]["attributes"]["messages"] == [{"role": "user", "content": "What is 2 + 2?"}]
