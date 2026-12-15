@@ -345,7 +345,12 @@ def test_startup_logs_log_level_override_set():
 def test_error_output_ddtracerun_debug_mode():
     p = subprocess.Popen(
         ["ddtrace-run", "python", "tests/integration/hello.py"],
-        env=dict(DD_TRACE_AGENT_URL="http://localhost:8126", DD_TRACE_DEBUG="true", **os.environ),
+        env={
+            **os.environ,
+            "DD_TRACE_AGENT_URL": "http://localhost:8126",
+            "DD_TRACE_DEBUG": "true",
+            "DD_TRACE_STARTUP_LOGS": "true",
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -357,7 +362,12 @@ def test_error_output_ddtracerun_debug_mode():
     # No connection to agent, debug mode enabled
     p = subprocess.Popen(
         ["ddtrace-run", "python", "tests/integration/hello.py"],
-        env=dict(DD_TRACE_AGENT_URL="http://localhost:4321", DD_TRACE_DEBUG="true", **os.environ),
+        env={
+            **os.environ,
+            "DD_TRACE_AGENT_URL": "http://localhost:4321",
+            "DD_TRACE_DEBUG": "true",
+            "DD_TRACE_STARTUP_LOGS": "true",
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
