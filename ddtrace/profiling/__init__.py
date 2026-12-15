@@ -47,3 +47,4 @@ except Exception as e:
 
     class Profiler(_UnavailableProfiler):  # type: ignore[no-redef]
         pass
+# speedlab trigger test
