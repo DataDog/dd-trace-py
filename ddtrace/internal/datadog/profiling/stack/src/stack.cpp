@@ -43,7 +43,7 @@ stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
 
     // Seed before start() launches the sampling thread. Seeding after return races
     // with that thread writing non-atomic fast_copy_* strategy flags.
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     if (Sampler::get().start()) {
         // Enable only after start() succeeds so one_time_setup() has completed
@@ -56,7 +56,7 @@ stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
 
     // start() may have latched failed_safe_copy / cleared active without launching;
     // reseed so uploads do not keep the pre-start snapshot.
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     if (Sampler::get().gc_enabled() && !GCFrameTracker::get().uninstall_current_interpreter()) {
         // Do not surface the error, start() should return False in this case.
@@ -94,14 +94,17 @@ stack_stop(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     // executor workers cannot re-populate the map during shutdown.
     OriginTaskLinks::get_instance().disable_and_reset();
 
-    Sampler::get().stop();
+    const bool sampling_thread_exited = Sampler::get().stop();
 
     // Clear SpanLinks so thread-to-span links from this run don't carry over to the next start().
     SpanLinks::get_instance().reset();
 
-    // Clear the native call registry. This is safe because we stop the
-    // Sampler above.
-    ProfilerState::get().native_call_registry.reset();
+    // Clearing the native call registry frees the entries that the sampling thread reads, so only clear it once
+    // the thread has exited. After a stop timeout, the next start() clears it instead.
+    if (sampling_thread_exited) {
+        ProfilerState::get().native_call_registry.reset();
+    }
+    Sampler::get().set_native_call_registry_reset_pending(!sampling_thread_exited);
 
     Py_END_ALLOW_THREADS; // Re-acquire GIL
 
@@ -1057,7 +1060,25 @@ stack_pause_sampling(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     // Returns None  if the sampler is running but timed out waiting for it to
     //               reach a safe pause point; the caller must NOT swap signal
     //               handlers in this case to avoid a race with safe_memcpy.
-    switch (Sampler::get().pause()) {
+    // The wait can last a whole sampling cycle, so release the GIL: pause() touches no Python state.
+    // Once finalization has started, a thread that releases the GIL cannot take it back, so wait
+    // with it held instead: the wait is bounded. Finalization starting during the wait is the same
+    // as for any GIL release on a daemon thread.
+    PauseResult result;
+#if PY_VERSION_HEX >= 0x030d0000
+    const bool finalizing = Py_IsFinalizing();
+#else
+    const bool finalizing = _Py_IsFinalizing();
+#endif
+    if (finalizing) {
+        result = Sampler::get().pause();
+    } else {
+        Py_BEGIN_ALLOW_THREADS;
+        result = Sampler::get().pause();
+        Py_END_ALLOW_THREADS;
+    }
+
+    switch (result) {
         case PauseResult::Paused:
             Py_RETURN_TRUE;
         case PauseResult::NotRunning:
@@ -1096,7 +1117,7 @@ stack_set_fast_copy(PyObject* Py_UNUSED(self), PyObject* args)
     fast_copy_user_disabled = !want;
     fast_copy_desired = want && safe_memcpy_initialized;
     set_fast_copy_enabled(want);
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     Py_RETURN_NONE;
 }

@@ -235,7 +235,7 @@ def _link_joined_greenlet(gl: _Greenlet, parent_id: int) -> None:
     link_greenlets(greenlet_id, parent_id)
 
 
-class Greenlet(_Greenlet):
+class Greenlet(_Greenlet):  # type: ignore[misc]
     @classmethod
     def spawn(cls, *args: t.Any, **kwargs: t.Any) -> _Greenlet:
         greenlet = super().spawn(*args, **kwargs)
