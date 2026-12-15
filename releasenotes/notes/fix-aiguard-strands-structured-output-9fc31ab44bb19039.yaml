@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where AI Guard did not evaluate the OpenAI, Anthropic or LiteLLM requests sent by the
+    Strands Agents ``structured_output()`` and ``structured_output_async()`` methods, nor the OpenAI, Anthropic and
+    LiteLLM calls made after ``structured_output_async()`` in the same asyncio task or in tasks started from it.
+  - |
+    AI Guard: Fixes an issue where AI Guard evaluated some model calls twice when Strands Agents ``Graph`` nodes ran
+    in parallel.

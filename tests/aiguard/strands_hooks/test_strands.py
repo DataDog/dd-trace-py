@@ -16,7 +16,6 @@ from ddtrace.aiguard import Function
 from ddtrace.aiguard import Message
 from ddtrace.aiguard import ToolCall
 from ddtrace.aiguard._context import is_aiguard_context_active
-from ddtrace.aiguard.integrations.strands import _INVOCATION_CTX_KEY
 from ddtrace.aiguard.integrations.strands import AIGuardStrandsHookProvider
 from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
 from ddtrace.aiguard.integrations.strands import _convert_strands_messages
@@ -694,32 +693,35 @@ class TestAfterToolCall:
 
 
 class TestInvocationLifecycle:
-    """The contextvar that gates provider-level integrations (OpenAI) is owned
-    by the invocation-level hooks, not the per-model hooks. This guarantees
-    OpenAI consistently skips while Strands owns the agent invocation.
+    """The claim that makes the provider integrations (OpenAI) skip is taken by the
+    first model call of an invocation and released by after-invocation.
     """
 
-    def test_before_invocation_marks_context_active(self, ai_guard_strands_hook):
+    def test_before_invocation_does_not_claim(self, ai_guard_strands_hook):
         invocation_state = {}
-        event = before_invocation_event(invocation_state=invocation_state)
 
-        assert is_aiguard_context_active() is False
-        ai_guard_strands_hook._on_before_invocation_base(event)
-        try:
-            assert is_aiguard_context_active() is True
-            assert _INVOCATION_CTX_KEY in invocation_state
-        finally:
-            ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state=invocation_state))
-
-    def test_after_invocation_resets_context(self, ai_guard_strands_hook):
-        invocation_state = {}
         ai_guard_strands_hook._on_before_invocation_base(before_invocation_event(invocation_state=invocation_state))
-        assert is_aiguard_context_active() is True
-
-        ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state=invocation_state))
 
         assert is_aiguard_context_active() is False
-        assert _INVOCATION_CTX_KEY not in invocation_state
+        assert invocation_state == {}
+
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_after_invocation_releases_the_model_call_claim(self, mock_execute_request, ai_guard_strands_hook):
+        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+        invocation_state = {}
+        model_call = before_model_event(
+            messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+        )
+        ai_guard_strands_hook._on_before_model_call_base(model_call)
+        assert is_aiguard_context_active() is True
+        assert len(invocation_state) == 1
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
+
+        assert is_aiguard_context_active() is False
+        assert invocation_state == {}
 
     def test_after_invocation_without_before_is_noop(self, ai_guard_strands_hook):
         # Should not raise even if BeforeInvocation never ran.
@@ -727,17 +729,57 @@ class TestInvocationLifecycle:
         assert is_aiguard_context_active() is False
 
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-    def test_model_call_hooks_do_not_touch_context(self, mock_execute_request, ai_guard_strands_hook):
-        """The per-model hooks must not set or reset the AI Guard context."""
+    def test_later_model_calls_keep_the_first_claim(self, mock_execute_request, ai_guard_strands_hook):
+        """One claim per invocation: a second model call must not replace the handle and leak the first claim."""
         mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+        invocation_state = {}
+        model_call = before_model_event(
+            messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+        )
 
-        before_event = before_model_event(messages=[{"role": "user", "content": [{"text": "Hi"}]}])
-        ai_guard_strands_hook._on_before_model_call_base(before_event)
+        ai_guard_strands_hook._on_before_model_call_base(model_call)
+        held = dict(invocation_state)
+        ai_guard_strands_hook._on_after_model_call_base(
+            after_model_event(response_message={"role": "assistant", "content": [{"text": "Hello"}]})
+        )
+        ai_guard_strands_hook._on_before_model_call_base(
+            before_model_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
+        assert invocation_state == held
+        assert is_aiguard_context_active() is True
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
         assert is_aiguard_context_active() is False
 
-        after_event = after_model_event(response_message={"role": "assistant", "content": [{"text": "Hello"}]})
-        ai_guard_strands_hook._on_after_model_call_base(after_event)
+    @pytest.mark.parametrize("finishing_first", [0, 1], ids=["first_agent", "second_agent"])
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_agents_sharing_invocation_state_release_only_their_own_claim(
+        self, mock_execute_request, ai_guard_strands_hook, finishing_first
+    ):
+        """Parallel Graph nodes share one invocation_state: each node's agent holds and releases its own claim."""
+        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+        invocation_state = {}
+        model_calls = [
+            before_model_event(
+                messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+            )
+            for _ in range(2)
+        ]
+        for model_call in model_calls:
+            ai_guard_strands_hook._on_before_model_call_base(model_call)
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_calls[finishing_first].agent)
+        )
+        assert is_aiguard_context_active() is True
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_calls[1 - finishing_first].agent)
+        )
         assert is_aiguard_context_active() is False
+        assert invocation_state == {}
 
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
     def test_context_stays_active_when_model_call_blocks(self, mock_execute_request, ai_guard_strands_hook):
@@ -745,20 +787,23 @@ class TestInvocationLifecycle:
         AfterInvocation resets it (Strands fires AfterInvocation in `finally`).
         """
         invocation_state = {}
-        ai_guard_strands_hook._on_before_invocation_base(before_invocation_event(invocation_state=invocation_state))
+        model_call = before_model_event(
+            messages=[{"role": "user", "content": [{"text": "bad"}]}], invocation_state=invocation_state
+        )
 
         mock_execute_request.return_value = mock_evaluate_response("DENY")
         with pytest.raises(AIGuardAbortError):
-            ai_guard_strands_hook._on_before_model_call_base(
-                before_model_event(messages=[{"role": "user", "content": [{"text": "bad"}]}])
-            )
+            ai_guard_strands_hook._on_before_model_call_base(model_call)
 
         assert is_aiguard_context_active() is True
 
-        ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state=invocation_state))
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
         assert is_aiguard_context_active() is False
 
-    def test_after_invocation_from_another_task_releases_claim(self, ai_guard_strands_hook):
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_after_invocation_from_another_task_releases_claim(self, mock_execute_request, ai_guard_strands_hook):
         """The real hooks, with after-invocation running in a task that predates the claim.
 
         That task's Context never saw the claim; releasing by the handle kept on
@@ -766,20 +811,25 @@ class TestInvocationLifecycle:
         """
         import asyncio
 
+        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
         async def _scenario():
             invocation_state = {}
+            model_call = before_model_event(
+                messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+            )
             release = asyncio.Event()
 
             async def _finalizer():
                 await release.wait()
                 ai_guard_strands_hook._on_after_invocation_base(
-                    after_invocation_event(invocation_state=invocation_state)
+                    after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
                 )
 
             finalizer = asyncio.create_task(_finalizer())
             await asyncio.sleep(0)  # let the finalizer copy the Context before the claim
 
-            ai_guard_strands_hook._on_before_invocation_base(before_invocation_event(invocation_state=invocation_state))
+            ai_guard_strands_hook._on_before_model_call_base(model_call)
             assert is_aiguard_context_active() is True
 
             release.set()
