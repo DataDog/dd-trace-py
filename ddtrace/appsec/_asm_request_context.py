@@ -185,6 +185,7 @@ class ASM_Environment:
             else None
         )
         # (statement, dialect) of the SQL injection checks that found nothing since the last request data, newest first.
+        # None while request data is evaluated.
         self.sqli_no_match: Optional[list[tuple[str, str]]] = (
             [] if waf_callable is not None and asm_config._ep_enabled else None
         )
@@ -298,14 +299,21 @@ def get_sqli_no_match() -> Optional[list[tuple[str, str]]]:
     return env.sqli_no_match if env is not None else None
 
 
+def suspend_sqli_no_match() -> None:
+    """Skip no SQL injection check while request data is evaluated: a check then waits for the new data."""
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_no_match = None
+
+
 def reset_sqli_no_match() -> None:
     """Forget the SQL injection checks that found nothing, as new request data can change their result.
 
     The list is replaced rather than cleared, so that a check that started before keeps its result in the old one.
     """
     env = _get_asm_context()
-    if env is not None and env.sqli_no_match is not None:
-        env.sqli_no_match = []
+    if env is not None:
+        env.sqli_no_match = [] if asm_config._ep_enabled else None
 
 
 def count_sqli_skip() -> None:

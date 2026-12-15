@@ -354,6 +354,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             try:
                 if rule_type is None:
                     # Request-related data -> main per-request context.
+                    _asm_request_context.suspend_sqli_no_match()
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
                     rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type, rasp_budget)
