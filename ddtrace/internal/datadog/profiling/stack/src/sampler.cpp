@@ -306,6 +306,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us, const uint64_t seq_nu
                     return;
                 }
                 auto gc_frame_scope = echion->use_gc_frame(gc_frame);
+                started_thread_sample_count_.fetch_add(1, std::memory_order_relaxed);
                 auto success = thread.sample(*echion, tstate, wall_time_us);
                 if (success) {
                     sampled_thread_count++;
@@ -390,6 +391,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us, const uint64_t seq_nu
                 }
             }
             auto gc_frame_scope = echion->use_gc_frame(thread_candidates[i].gc_frame);
+            started_thread_sample_count_.fetch_add(1, std::memory_order_relaxed);
             auto success = it->second->sample(*echion, &thread_candidates[i].tstate, effective_wall_time_us);
             if (success) {
                 sampled_thread_count++;
