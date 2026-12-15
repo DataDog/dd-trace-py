@@ -191,6 +191,7 @@ pub fn register_command(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -255,8 +256,9 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
-    fn timed_out(script: &str) -> Duration {
-        let args = ["sh", "-c", script].map(OsString::from);
+    fn timed_out(script: &str, script_args: &[&OsStr]) -> Duration {
+        let mut args = ["sh", "-c", script, "sh"].map(OsString::from).to_vec();
+        args.extend(script_args.iter().map(|arg| arg.to_os_string()));
         let start = Instant::now();
         let error = run(&args, None, &HashMap::new(), Duration::from_millis(200)).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -267,18 +269,15 @@ mod tests {
     fn timeout_lets_the_command_clean_up() {
         let marker = tempfile::NamedTempFile::new().unwrap().into_temp_path();
         std::fs::remove_file(&marker).unwrap();
-        let script = format!(
-            "trap 'touch {}; exit 1' TERM; while :; do sleep 0.05; done",
-            marker.display()
-        );
+        let script = "trap 'touch \"$1\"; exit 1' TERM; while :; do sleep 0.05; done";
 
-        assert!(timed_out(&script) < TERMINATION_GRACE);
+        assert!(timed_out(script, &[marker.as_os_str()]) < TERMINATION_GRACE);
         assert!(marker.exists());
     }
 
     #[test]
     fn timeout_kills_a_command_that_ignores_termination() {
-        let elapsed = timed_out("trap '' TERM; while :; do sleep 0.05; done");
+        let elapsed = timed_out("trap '' TERM; while :; do sleep 0.05; done", &[]);
 
         assert!(elapsed >= TERMINATION_GRACE);
         assert!(elapsed < 2 * TERMINATION_GRACE + Duration::from_secs(1));
