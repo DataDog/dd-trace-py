@@ -243,20 +243,24 @@ def get_mock_response_data(provider, stream=False):
     }
 
 
-def get_mock_anthropic_invoke_response(usage, input_token_header="", output_token_header=""):
+def get_mock_anthropic_invoke_response(usage, input_token_header="", output_token_header="", extra_headers=None):
     """Returns a mocked InvokeModel response for an Anthropic Messages API model."""
-    response = json.dumps(
-        {
-            "id": "msg_bdrk_01",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-sonnet-4-5-20250929",
-            "content": [{"type": "text", "text": "A service is a unit of software."}],
-            "stop_reason": "end_turn",
-            "stop_sequence": None,
-            "usage": usage,
-        }
-    ).encode()
+    body = {
+        "id": "msg_bdrk_01",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-5-20250929",
+        "content": [{"type": "text", "text": "A service is a unit of software."}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": usage,
+    }
+    return get_mock_invoke_response(body, input_token_header, output_token_header, extra_headers)
+
+
+def get_mock_invoke_response(body, input_token_header="", output_token_header="", extra_headers=None):
+    """Returns a mocked InvokeModel response with the given JSON body and token-count headers."""
+    response = json.dumps(body).encode()
     body = botocore.response.StreamingBody(
         urllib3.response.HTTPResponse(
             body=BytesIO(response),
@@ -276,6 +280,7 @@ def get_mock_anthropic_invoke_response(usage, input_token_header="", output_toke
                 "x-amzn-bedrock-invocation-latency": "2823",
                 "x-amzn-bedrock-input-token-count": input_token_header,
                 "x-amzn-bedrock-output-token-count": output_token_header,
+                **(extra_headers or {}),
             },
             "RetryAttempts": 0,
         },

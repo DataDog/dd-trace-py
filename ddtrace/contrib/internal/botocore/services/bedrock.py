@@ -161,7 +161,10 @@ def safe_token_count(token_count) -> Optional[int]:
     if isinstance(token_count, int):
         return token_count
     elif isinstance(token_count, str) and token_count:
-        return int(token_count)
+        try:
+            return int(token_count)
+        except ValueError:
+            return None
     return None
 
 
@@ -193,11 +196,11 @@ def _anthropic_usage(usage: Any) -> dict[str, int]:
     """
     Returns the token counts in an Anthropic Messages API ``usage`` object.
 
-    InvokeModel returns the Anthropic response body as-is. The ``x-amzn-bedrock-*-token-count`` headers
-    have no cache counts, and ``amazon-bedrock-invocationMetrics`` (streamed only) has cache read and
-    write counts but not the split of cache writes by TTL, so the body is the only complete source.
-    ``input_tokens`` (like the input token header) excludes cached tokens; ``normalize_input_tokens``
-    adds them back.
+    InvokeModel returns the Anthropic response body as-is. Bedrock reports cache read and write totals
+    for every provider (``x-amzn-bedrock-cache-*-input-token-count`` headers, or
+    ``amazon-bedrock-invocationMetrics`` when streamed), but only the Anthropic body splits cache writes
+    by TTL. ``input_tokens`` (like the input token header) excludes cached tokens;
+    ``normalize_input_tokens`` adds them back.
     """
     if not isinstance(usage, dict):
         return {}
@@ -241,8 +244,12 @@ def _merge_anthropic_usage(request: dict[str, Any], counts: dict[str, int]) -> N
 
 
 def _set_usage_from_invoke_body(request: dict[str, Any], body: Any) -> None:
-    """Record the token usage in a non-streamed InvokeModel response body, if the model provides it."""
-    if request.get("model_provider") != _ANTHROPIC or not isinstance(body, dict):
+    """Record the token usage in a non-streamed Anthropic Messages API response body.
+
+    Matches the body shape, not the model provider, so that a Claude model behind an unresolved
+    application inference profile (provider "custom") is also recorded.
+    """
+    if not isinstance(body, dict) or body.get("type") != "message":
         return
     _merge_anthropic_usage(request, _anthropic_usage(body.get("usage")))
 
@@ -466,20 +473,22 @@ def _extract_streamed_response_metadata(request: dict[str, Any], streamed_body: 
     usage = {}
     if provider == _AI21:
         pass  # ai21 does not support streamed responses
-    elif provider in [_AMAZON, _ANTHROPIC, _COHERE, _META] and streamed_body:
-        metadata = streamed_body[-1].get("amazon-bedrock-invocationMetrics", {})
+    elif provider == _STABILITY:
+        # TODO: figure out extraction for image-based models
+        pass
+    elif streamed_body and isinstance(streamed_body[-1], dict):
+        # Bedrock adds the invocation metrics for every provider, including models behind an
+        # unresolved inference profile (provider "custom").
+        metadata = streamed_body[-1].get("amazon-bedrock-invocationMetrics") or {}
         # The final chunk can carry "metadata": null, so treat a non-dict value as absent.
         stream_metadata = streamed_body[-1].get("metadata")
         if isinstance(stream_metadata, dict) and isinstance(stream_metadata.get("usage"), dict):
             usage = stream_metadata["usage"]
-    elif provider == _STABILITY:
-        # TODO: figure out extraction for image-based models
-        pass
 
     input_tokens = metadata.get("inputTokenCount")
     output_tokens = metadata.get("outputTokenCount")
-    cache_read_tokens = None
-    cache_write_tokens = None
+    cache_read_tokens = metadata.get("cacheReadInputTokenCount")
+    cache_write_tokens = metadata.get("cacheWriteInputTokenCount")
     # Amazon Nova streams report 0 tokens in the invocation metrics; the counts are in metadata.usage
     if not input_tokens and not output_tokens and usage:
         input_tokens = usage.get("inputTokens")
@@ -495,8 +504,7 @@ def _extract_streamed_response_metadata(request: dict[str, Any], streamed_body: 
         safe_token_count(cache_read_tokens),
         safe_token_count(cache_write_tokens),
     )
-    if provider == _ANTHROPIC:
-        _merge_anthropic_usage(request, _anthropic_streamed_usage(streamed_body))
+    _merge_anthropic_usage(request, _anthropic_streamed_usage(streamed_body))
     return {
         "response.duration": metadata.get("invocationLatency", None),
         "usage.prompt_tokens": input_tokens,
@@ -533,6 +541,10 @@ def handle_bedrock_response(
 
     cache_read_tokens = None
     cache_write_tokens = None
+    if operation == "InvokeModel":
+        # Bedrock reports cache totals in headers for every provider; Converse reads them from the body.
+        cache_read_tokens = http_headers.get("x-amzn-bedrock-cache-read-input-token-count")
+        cache_write_tokens = http_headers.get("x-amzn-bedrock-cache-write-input-token-count")
 
     if operation == "Converse":
         if "metrics" in result:
