@@ -120,7 +120,10 @@ answers, without the approval decision cache. Keep these invariants when changin
   `tests/aiguard/api/test_mcp_url.py`.
 - Resolve tools per request through `server_id` and `function.name`; never keep a
   process-wide map indexed only by tool name.
-- stdio servers send only `command` plus `safe_stdio_args`: never other arguments or the environment.
+- stdio servers send only `command` plus `safe_stdio_args`, the target that the backend keys policies on:
+  the package of `npx`/`bunx`/`pnpx`/`uvx`, `-m` and the module of `python -m`, or the file name of a
+  `node`/`python` script, never its folder. Never other arguments or the environment. The vectors follow the MCP RFC v2.1 and
+  are in `tests/aiguard/anthropic/test_mcp.py::test_safe_stdio_args`; dd-trace-js is aligned separately.
 - New MCP code inside the listeners fails open (debug log) and only lets `AIGuardAbortError`
   propagate.
 
@@ -163,7 +166,7 @@ Client-managed MCP (Anthropic `anthropic.lib.tools.mcp`) is wired in `_anthropic
   read-only and in place, so imports made before patching are covered. The wrapper only swaps the
   generator `asynccontextmanager` drives for a proxy that records the server per read stream; a
   `ClientSession` resolves it from its own read stream. Never read headers, `env` or `cwd`; stdio
-  `args` only keep the package or module of `npx`/`uvx`/`python -m`-style launchers (`safe_stdio_args`).
+  `args` only keep the package, module or script file name of the launch (`safe_stdio_args`).
 - `mcp_tool` / `async_mcp_tool` are wrapped in place. Every call of a converted tool is evaluated where it is
   sent, before `tools/call`: a lone assistant tool call with a local ID (the tool runner does not pass the
   `tool_use` ID), off the event loop for async tools. It carries the MCP metadata when the session comes from
@@ -192,8 +195,8 @@ half-imported and the converter stays unwrapped (no MCP checks). Supported: `lan
 - The server and original tool name ride on the converted tool's own `coroutine` (wrapped with
   `functools.wraps` so runtime injection is unchanged); never on `metadata` or in a name-keyed map.
 - Server fields: url (sse, streamable HTTP, websocket), stdio `command` plus `safe_stdio_args` (the
-  package or module of `npx`/`uvx`/`python -m`-style launchers, never other `args`, `env`, `headers` or
-  `auth`), and `server_name`. A session-only tool with no server name stays ordinary. Use the same
+  package, module or script file name of the launch, never other `args`, `env`, `headers` or `auth`), and
+  `server_name`. A session-only tool with no server name stays ordinary. Use the same
   `_mcp.py` helpers as Anthropic so both report the same fields.
 - In a `create_agent` run the model-response evaluation runs as before, without MCP metadata (it
   cannot tell MCP tools apart). The `ToolNode._arun_one` check is the MCP-aware tool-permission

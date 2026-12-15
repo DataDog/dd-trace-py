@@ -941,8 +941,8 @@ AI Guard
        MCPServerStreamableHttp) are evaluated before each call reaches the server, whether the
        agent runs the tool or the application calls ``server.call_tool`` directly; a blocking
        verdict raises ``AIGuardAbortError`` and the call is not sent. For stdio servers only the
-       command and the package or module it launches are sent, never other arguments or the
-       environment.
+       command and the package, module or script file name it launches are sent, never other
+       arguments or the environment.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that
@@ -957,16 +957,22 @@ AI Guard
        ``beta.messages.tool_runner`` of Anthropic SDK versions before 2.2.0: it calls
        ``beta.messages.parse``, which is not instrumented, so only its MCP tool calls are checked. The
        server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
-       or SSE server, or the command and package or module name of a stdio server. Headers, environment
-       variables and other command arguments are never sent. Calls of sessions on in-memory or
+       or SSE server, or the command and package, module or script file name of a stdio server. Headers,
+       environment variables and other command arguments are never sent. Calls of sessions on in-memory or
        unrecognized transports, or on a transport opened before the Anthropic integration was patched, are
        checked as ordinary tool calls, without MCP server details.
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
        evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
-       the command and package or module name, and the tools called through it. Calls made outside an
-       agent are evaluated before the MCP request is sent. Headers, environment variables and other
-       command arguments are never sent.
+       the command and package, module or script file name, and the tools called through it. Calls made
+       outside an agent are evaluated before the MCP request is sent. Headers, environment variables and
+       other command arguments are never sent.
+
+       A script run by ``node`` or ``python`` is identified by its file name alone, never its folder, so a
+       policy for ``node server.js`` applies to every ``server.js``. MCP checks are not applied to stdio
+       servers that run neither a package with ``npx`` or ``uvx``, a module with ``python -m``, nor a script
+       as the first argument of ``node`` or ``python``, for example ``docker``, ``uv run`` or
+       ``python -u server.py``.
 
 Code Security
 -------------
