@@ -1,19 +1,34 @@
 #pragma once
 
-#include "libdatadog_helpers.hpp"
-#include "profiler_stats.hpp"
-
-#include <mutex>
+#include "profile.hpp"
 
 namespace Datadog {
 
-// RAII guard for the active profile and its stats under profile_mtx.
-// Movable via unique_lock; non-copyable.
-struct ProfileBorrow
+// Forward declaration
+class Profile;
+
+// RAII wrapper for borrowing both profile and stats under a single lock
+class ProfileBorrow
 {
-    std::unique_lock<std::mutex> lock;
-    ddprof::Profile& profile;
-    ProfilerStats& stats;
+  private:
+    Profile* profile_ptr;
+
+  public:
+    explicit ProfileBorrow(Profile& profile);
+    ~ProfileBorrow();
+
+    // Disable copy
+    ProfileBorrow(const ProfileBorrow&) = delete;
+    ProfileBorrow& operator=(const ProfileBorrow&) = delete;
+
+    // Enable move
+    ProfileBorrow(ProfileBorrow&& other) noexcept;
+    ProfileBorrow& operator=(ProfileBorrow&& other) noexcept;
+
+    // Accessors
+    // nullptr when there is no profile (initialization failed or cleanup() ran)
+    ddprof::Profile* profile();
+    ProfilerStats& stats();
 };
 
 } // namespace Datadog

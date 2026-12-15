@@ -198,17 +198,17 @@ Datadog::UploaderBuilder::build()
     Datadog::ProfilerStats stats;
     {
         // Only keep the lock for the duration of the encoding operation.
-        auto maybe_borrowed = state.profile_state.borrow();
-        if (!maybe_borrowed.has_value()) {
+        auto borrowed = state.profile_state.borrow();
+        auto* profile = borrowed.profile();
+        if (profile == nullptr) {
             return UploaderBuildError{ UploaderBuildError::Kind::Config,
                                        "Profile is not available (not initialized or cleaned up)" };
         }
-        auto& borrowed = *maybe_borrowed;
 
         // Swap the ProfilerStats (which replaces the one being written to with an empty state).
         // We do this first as we still want to reset ProfilerStats if the serialization fails.
-        std::swap(stats, borrowed.stats);
-        borrowed.stats.copy_fast_copy_metadata_from(stats);
+        std::swap(stats, borrowed.stats());
+        borrowed.stats().copy_fast_copy_metadata_from(stats);
         // Lock-free counts since the last snapshot belong to this profile. If serialize fails,
         // this object is destroyed and the counts go with it.
         stats.collect_pending();
@@ -224,11 +224,11 @@ Datadog::UploaderBuilder::build()
         }
 
         // Try to encode the Profile (which will also reset it)
-        auto encoded_result = borrowed.profile.serialize();
+        auto encoded_result = profile->serialize();
         if (!encoded_result->ok()) {
             // The profile is dropped. Count it, with the earlier failures that the swapped-out stats
             // were holding, in the stats of the next profile so that its upload reports them.
-            borrowed.stats.add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
+            borrowed.stats().add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
             return UploaderBuildError{ UploaderBuildError::Kind::Serialize,
                                        "Error serializing CXX profile: " + std::string(encoded_result->message()) };
         }

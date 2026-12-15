@@ -75,9 +75,9 @@ records_truncation_for_memory_samples()
     bool ok = true;
     Datadog::FrameStats before_upload;
     {
-        auto borrowed = Datadog::Sample::borrow_profiler_stats();
-        before_upload = borrowed.value.get_frame_stats();
-        const std::string json = borrowed.value.get_internal_metadata_json();
+        auto borrowed = Datadog::Sample::profile_borrow();
+        before_upload = borrowed.stats().get_frame_stats();
+        const std::string json = borrowed.stats().get_internal_metadata_json();
         ok &= check(json.find(R"("frame_truncation": {"alloc": {)") != std::string::npos, "json has alloc entry");
         ok &= check(json.find(R"("heap": {)") != std::string::npos, "json has heap entry");
         ok &= check(json.find(R"("memalloc_walk_ns": 1234)") != std::string::npos, "json has memalloc_walk_ns");
@@ -106,8 +106,8 @@ records_truncation_for_memory_samples()
     ok &= check(uploaded.find(R"("le_128": 1)") != std::string::npos, "upload json has named bucket");
 
     {
-        auto borrowed = Datadog::Sample::borrow_profiler_stats();
-        const auto& after = borrowed.value.get_frame_stats();
+        auto borrowed = Datadog::Sample::profile_borrow();
+        const auto& after = borrowed.stats().get_frame_stats();
         ok &= check(collector_stats(after, Datadog::FrameCollector::heap).samples == 0, "stats reset after upload");
     }
 
@@ -147,8 +147,8 @@ failed_indicator_intern_does_not_underflow_kept_frames()
 
     Datadog::FrameStats stats;
     {
-        auto borrowed = Datadog::Sample::borrow_profiler_stats();
-        stats = borrowed.value.get_frame_stats();
+        auto borrowed = Datadog::Sample::profile_borrow();
+        stats = borrowed.stats().get_frame_stats();
     }
     const auto& heap = collector_stats(stats, Datadog::FrameCollector::heap);
     ok &= check(heap.samples == 1 && heap.samples_truncated == 1, "heap counts");

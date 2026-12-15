@@ -1,6 +1,5 @@
 #pragma once
 
-#include "borrow.hpp"
 #include "constants.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_stats.hpp"
@@ -13,11 +12,13 @@
 
 namespace Datadog {
 
-struct ProfileBorrow;
+class ProfileBorrow;
 
 // Serves to collect individual samples, as well as lengthen the scope of string data
 class Profile
 {
+    friend class ProfileBorrow;
+
   private:
     // Serialization for static state
     // - string table
@@ -44,6 +45,10 @@ class Profile
     std::optional<rust::Box<ddprof::Profile>> cur_profile;
     Datadog::ProfilerStats cur_profiler_stats{};
 
+    // Internal access methods - not for direct use
+    void profile_borrow_internal();
+    void profile_release();
+
     void one_time_init_impl(SampleType type, unsigned int _max_nframes);
 
   public:
@@ -61,12 +66,7 @@ class Profile
     // Getters
     size_t get_sample_type_length();
 
-    // Returns nullopt if the profile is not available (not initialized or cleaned up).
-    // The check is performed under profile_mtx, synchronized with cleanup().
-    std::optional<ProfileBorrow> borrow();
-
-    // Borrows only the stats under profile_mtx. Unlike borrow(), this succeeds while there is no profile.
-    Borrow<ProfilerStats> borrow_stats();
+    ProfileBorrow borrow();
 
     // constref getters
     const ValueIndex& val();

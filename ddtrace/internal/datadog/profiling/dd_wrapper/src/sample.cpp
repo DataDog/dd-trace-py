@@ -811,10 +811,10 @@ Datadog::Sample::is_timeline_enabled()
     return ProfilerState::get().timeline_enabled;
 }
 
-Datadog::Borrow<Datadog::ProfilerStats>
-Datadog::Sample::borrow_profiler_stats()
+Datadog::ProfileBorrow
+Datadog::Sample::profile_borrow()
 {
-    return ProfilerState::get().profile_state.borrow_stats();
+    return ProfilerState::get().profile_state.borrow();
 }
 
 void

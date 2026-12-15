@@ -83,7 +83,7 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
     {
         // The sampling thread borrows the profile when it starts, so holding the borrow keeps it from
         // observing the stop request until the borrow is released.
-        auto borrow = Sample::borrow_profiler_stats();
+        auto borrow = Sample::profile_borrow();
         ASSERT_TRUE(sampler.start());
 
         call_stack_stop(stack_module);

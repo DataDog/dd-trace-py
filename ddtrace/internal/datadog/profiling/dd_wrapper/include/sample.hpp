@@ -5,6 +5,7 @@
 #include "profile_borrow.hpp"
 #include "types.hpp"
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,7 +35,7 @@ struct StringArena
 {
   private:
     // Default size, in bytes, of each Chunk. Frame strings (function names,
-    // filenames) are interned directly into libdatadog's ProfileDictionary,
+    // filenames) are interned directly into libdatadog's ProfilesDictionary,
     // so only label values (thread name, task name, trace type, lock name,
     // etc.) are stored here. Typical total per sample is 20-150 bytes.
     // 256 bytes covers the vast majority of samples; insert() allocates a
@@ -178,8 +179,7 @@ class Sample
     // This is useful when the Sample object is embedded and will be destroyed later
     bool export_sample();
 
-    // Locks the profile and returns its stats. Works before the profile is created, so stats set early are kept.
-    static Borrow<ProfilerStats> borrow_profiler_stats();
+    static ProfileBorrow profile_borrow();
     static void postfork_child();
     static void cleanup();
     Sample(SampleType _type_mask, unsigned int _max_nframes);

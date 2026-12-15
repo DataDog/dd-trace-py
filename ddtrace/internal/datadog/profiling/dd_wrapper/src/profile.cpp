@@ -135,20 +135,23 @@ Datadog::Profile::get_sample_type_length()
     return samplers.size();
 }
 
-std::optional<Datadog::ProfileBorrow>
+Datadog::ProfileBorrow
 Datadog::Profile::borrow()
 {
-    std::unique_lock<std::mutex> lk(profile_mtx);
-    if (!cur_profile.has_value()) {
-        return std::nullopt;
-    }
-    return ProfileBorrow{ std::move(lk), *cur_profile.value(), cur_profiler_stats };
+    return ProfileBorrow(*this);
 }
 
-Datadog::Borrow<Datadog::ProfilerStats>
-Datadog::Profile::borrow_stats()
+void
+Datadog::Profile::profile_borrow_internal()
 {
-    return Borrow<ProfilerStats>{ std::unique_lock<std::mutex>(profile_mtx), cur_profiler_stats };
+    // Note: Caller is responsible for ensuring profile_release() is called
+    profile_mtx.lock();
+}
+
+void
+Datadog::Profile::profile_release()
+{
+    profile_mtx.unlock();
 }
 
 void

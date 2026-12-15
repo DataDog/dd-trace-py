@@ -60,7 +60,7 @@ update_fast_copy_stats(ProfilerStats& stats)
 void
 Datadog::seed_fast_copy_profiler_stats()
 {
-    update_fast_copy_stats(Sample::borrow_profiler_stats().value);
+    update_fast_copy_stats(Sample::profile_borrow().stats());
 }
 
 // Helper class for spawning a std::thread with control over its default stack size
@@ -269,7 +269,7 @@ Sampler::adapt_sampling_interval()
     }
 
     sample_interval_us.store(new_interval);
-    Sample::borrow_profiler_stats().value.set(ProfilerStats::Gauge::sampling_interval_us, new_interval);
+    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval);
 
     // Update the counters for the next iteration
     process_count = new_process_count;
@@ -539,29 +539,29 @@ Sampler::sampling_thread(const uint64_t seq_num)
             // shifting some counters (including sample_capture_cpu_time_us) into the next window,
             // or reporting a sampling event in a different window than its samples.
             {
-                auto borrow = Sample::borrow_profiler_stats();
+                auto borrow = Sample::profile_borrow();
 
-                borrow.value.add(ProfilerStats::Counter::sample_count, sampled_thread_count);
-                borrow.value.add(ProfilerStats::Counter::sampling_event_count);
-                borrow.value.set(ProfilerStats::Gauge::string_table_count, echion->string_table().size());
-                update_fast_copy_stats(borrow.value);
-                borrow.value.set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
-                borrow.value.set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
-                borrow.value.set_asyncio_task_count(echion->asyncio_task_count());
+                borrow.stats().add(ProfilerStats::Counter::sample_count, sampled_thread_count);
+                borrow.stats().add(ProfilerStats::Counter::sampling_event_count);
+                borrow.stats().set(ProfilerStats::Gauge::string_table_count, echion->string_table().size());
+                update_fast_copy_stats(borrow.stats());
+                borrow.stats().set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
+                borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
+                borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
 #if PY_VERSION_HEX >= 0x030e0000
                 const size_t asyncio_interpreter_offset = echion->asyncio_interpreter_tasks_head_offset();
                 const size_t asyncio_thread_offset = echion->asyncio_thread_tasks_head_offset();
-                borrow.value.set(ProfilerStats::Flag::asyncio_runtime_offsets_discovered,
-                                 asyncio_interpreter_offset != 0 && asyncio_thread_offset != 0);
-                borrow.value.set(ProfilerStats::Gauge::asyncio_interpreter_tasks_head_offset,
-                                 asyncio_interpreter_offset);
-                borrow.value.set(ProfilerStats::Gauge::asyncio_thread_tasks_head_offset, asyncio_thread_offset);
+                borrow.stats().set(ProfilerStats::Flag::asyncio_runtime_offsets_discovered,
+                                   asyncio_interpreter_offset != 0 && asyncio_thread_offset != 0);
+                borrow.stats().set(ProfilerStats::Gauge::asyncio_interpreter_tasks_head_offset,
+                                   asyncio_interpreter_offset);
+                borrow.stats().set(ProfilerStats::Gauge::asyncio_thread_tasks_head_offset, asyncio_thread_offset);
 #endif
-                borrow.value.set(ProfilerStats::Gauge::greenlet_count, greenlet_count);
+                borrow.stats().set(ProfilerStats::Gauge::greenlet_count, greenlet_count);
 
                 size_t cpu_diff = sample_capture_cpu_after - sample_capture_cpu_before;
                 if (cpu_diff > 0) {
-                    borrow.value.add(ProfilerStats::Counter::sample_capture_cpu_time_us, cpu_diff);
+                    borrow.stats().add(ProfilerStats::Counter::sample_capture_cpu_time_us, cpu_diff);
                 }
             }
         } catch (const std::exception& e) {
@@ -620,7 +620,7 @@ Sampler::set_interval(double new_interval_s)
                                                   static_cast<double>(g_max_sampling_period_us));
     const auto new_interval_us = static_cast<microsecond_t>(clamped_interval_us);
     sample_interval_us.store(new_interval_us);
-    Sample::borrow_profiler_stats().value.set(ProfilerStats::Gauge::sampling_interval_us, new_interval_us);
+    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval_us);
 }
 
 bool
