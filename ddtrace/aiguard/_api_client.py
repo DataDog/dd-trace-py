@@ -54,6 +54,7 @@ from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.telemetry import TELEMETRY_NAMESPACE
+from ddtrace.internal.telemetry.constants import MetricTagType
 from ddtrace.internal.utils.http import Response
 from ddtrace.version import __version__
 
@@ -282,12 +283,8 @@ class AIGuardClient:
         return (("source", source), ("integration", integration))
 
     @staticmethod
-    def _add_request_to_telemetry(
-        tags: tuple[tuple[str, str], ...], request_type: str = AI_GUARD.REQUEST_TYPE_EVALUATE
-    ) -> None:
-        telemetry.telemetry_writer.add_count_metric(
-            TELEMETRY_NAMESPACE.AI_GUARD, AI_GUARD.REQUESTS_METRIC, 1, tags + (("type", request_type),)
-        )
+    def _add_request_to_telemetry(tags: MetricTagType) -> None:
+        telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.AI_GUARD, AI_GUARD.REQUESTS_METRIC, 1, tags)
 
     @staticmethod
     def _add_error_to_telemetry(error_type: str, tags: tuple[tuple[str, str], ...], count: int = 1) -> None:
@@ -821,8 +818,7 @@ class AIGuardClient:
                         ("error", "false"),
                         ("skipped", "false"),
                     )
-                    + call_path_tags,
-                    AI_GUARD.REQUEST_TYPE_POLICY,
+                    + call_path_tags
                 )
                 root_span = span_bus.get_root_span()
                 if root_span:
@@ -836,9 +832,7 @@ class AIGuardClient:
 
             # AIGuardAbortError is a BaseException, so a block is not reported as a failure.
             except Exception:
-                self._add_request_to_telemetry(
-                    (("error", "true"), ("skipped", "false")) + call_path_tags, AI_GUARD.REQUEST_TYPE_POLICY
-                )
+                self._add_request_to_telemetry((("error", "true"), ("skipped", "false")) + call_path_tags)
                 error_tags = call_path_tags
                 if error_status is not None:
                     error_tags += (("http_status", _status_tag(error_status)),)

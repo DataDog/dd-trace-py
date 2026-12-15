@@ -138,8 +138,7 @@ server connection. It is protected: no integration calls it yet, and it is not p
 - It returns a `PolicyEvaluation` with a `Policy` per result object (id, version, reason). Malformed or
   missing results never fail it. `_get_policies_reason_str()` joins the reasons with commas for the abort
   error and the reason tag; the policy id and version tags join the ids and the versions the same way.
-- `evaluate()` and `_evaluate_policies()` set `ai_guard.type` on the span and a `type` tag on
-  `ai_guard.requests`: `evaluate` or `policy`.
+- `evaluate()` and `_evaluate_policies()` set `ai_guard.type` on the span: `evaluate` or `policy`.
 - Middlewares do not run for it. It shares only `_copy_request_tags()` with `evaluate()`, for the client
   IP and the anomaly-detection tags.
 - It sends the target as it gets it. The integration builds the target from its sanitized `mcp_servers` entry.

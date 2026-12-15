@@ -85,12 +85,7 @@ def test_should_evaluate_false_skips(ai_guard_client, test_spans, execute_reques
     execute_request.assert_not_called()
     assert recorder.calls == [("recorder", "should_evaluate")]
     assert _request_metric_tags(telemetry_mock) == [
-        (
-            ("skipped", "true"),
-            ("source", AI_GUARD.SOURCE_SDK),
-            ("integration", AI_GUARD.INTEGRATION_NONE),
-            ("type", AI_GUARD.REQUEST_TYPE_EVALUATE),
-        )
+        (("skipped", "true"), ("source", AI_GUARD.SOURCE_SDK), ("integration", AI_GUARD.INTEGRATION_NONE))
     ]
 
 
