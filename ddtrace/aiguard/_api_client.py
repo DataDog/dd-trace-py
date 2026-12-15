@@ -198,20 +198,6 @@ def _status_tag(status: Optional[int]) -> str:
     return str(status) if status in AI_GUARD.STATUSES else AI_GUARD.STATUS_OTHER
 
 
-def _target_result(body: Any) -> Optional[dict[str, Any]]:
-    """The result for the only target of a policy evaluation, or None unless the body has exactly one result.
-
-    Results follow the order of the targets sent, without an index.
-    """
-    try:
-        results = body["data"]["attributes"]["results"]
-    except Exception:
-        return None
-    if isinstance(results, list) and len(results) == 1 and isinstance(results[0], dict):
-        return results[0]
-    return None
-
-
 def _policy_field(policy: Any, key: str) -> Optional[str]:
     """A field of the result policy as a string. The service can send it as a string or as an integer."""
     value = policy.get(key) if isinstance(policy, dict) else None
@@ -812,16 +798,6 @@ class AIGuardClient:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
                     raise AIGuardClientError(
                         "AI Guard service returned a non-boolean is_blocking_enabled value", status=response.status
-                    )
-
-                # The global action decides, but a response without one valid result for the target breaks the
-                # contract: it fails as a bad response whatever its action, so it is never reported as an ALLOW.
-                result = _target_result(body)
-                if result is None or result.get("action") not in ACTIONS:
-                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
-                    raise AIGuardClientError(
-                        message="AI Guard service returned no single valid result for the target",
-                        status=response.status,
                     )
 
                 span.set_tag(AI_GUARD.ACTION_TAG, action)
