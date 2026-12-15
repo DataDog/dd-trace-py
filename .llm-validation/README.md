@@ -1,7 +1,7 @@
 # LLM validation
 
 These CI checks evaluate coding-agent guidance with the shared
-[LLM Validation Platform](https://github.com/ddoghq/llm-validation-platform/blob/v0.1.6/ci/README.md).
+[LLM Validation Platform](https://github.com/ddoghq/llm-validation-platform/blob/v0.1.7/ci/README.md).
 Results are advisory while the cases are calibrated.
 
 ## Pull request checks
@@ -44,4 +44,4 @@ Open the CI job's artifacts:
 - Keep both platform references in `.gitlab-ci.yml` in sync when upgrading.
 
 For local execution and troubleshooting, see the pinned platform's
-[runner guide](https://github.com/ddoghq/llm-validation-platform/blob/v0.1.6/README.md#run-locally).
+[runner guide](https://github.com/ddoghq/llm-validation-platform/blob/v0.1.7/README.md#run-locally).

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Any
 from typing import Optional
 
 import mcp
@@ -25,6 +26,7 @@ from ddtrace.contrib.internal.mcp.utils import DatadogServerMiddleware
 from ddtrace.contrib.internal.mcp.utils import extract_distributed_headers_from_mcp_request
 from ddtrace.contrib.internal.mcp.utils import finish_request
 from ddtrace.contrib.internal.mcp.utils import get_transport_session_id
+from ddtrace.contrib.internal.mcp.utils import get_user_agent
 from ddtrace.contrib.internal.mcp.utils import request_event
 from ddtrace.contrib.internal.mcp.utils import set_distributed_headers_into_mcp_request
 from ddtrace.contrib.internal.mcp.utils import start_request
@@ -163,6 +165,11 @@ async def traced_client_session_aexit(func, instance, args: tuple, kwargs: dict)
         finish_request(ctx, error=error)
 
 
+def _get_request_headers(responder) -> Any:
+    request_context = _get_attr(_get_attr(responder, "message_metadata", None), "request_context", None)
+    return _get_attr(request_context, "headers", None)
+
+
 def traced_request_responder_enter(func, instance, args: tuple, kwargs: dict):
     from mcp.types import CallToolRequest
     from mcp.types import InitializeRequest
@@ -200,10 +207,12 @@ def traced_request_responder_enter(func, instance, args: tuple, kwargs: dict):
     setattr(instance, "_dd_span", span)
 
     if isinstance(request_root, CallToolRequest):
-        request_context = _get_attr(_get_attr(instance, "message_metadata", None), "request_context", None)
-        transport_session_id = get_transport_session_id(_get_attr(request_context, "headers", None))
+        headers = _get_request_headers(instance)
         connection = _get_attr(instance, "_session", None)
-        core.dispatch(TELEMETRY_ARGUMENT_EVENT, (span, request_root, transport_session_id, connection))
+        core.dispatch(
+            TELEMETRY_ARGUMENT_EVENT,
+            (span, request_root, get_transport_session_id(headers), connection, connection, get_user_agent(headers)),
+        )
 
     return func(*args, **kwargs)
 
@@ -243,7 +252,16 @@ async def traced_request_responder_respond(func, instance, args: tuple, kwargs: 
             kwargs = {**kwargs, "response": response_arg}
 
     if config.mcp.enrichment_enabled and isinstance(response, ListToolsResult):
-        core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (response,))
+        headers = _get_request_headers(instance)
+        core.dispatch(
+            TOOLS_LIST_RESPONSE_EVENT,
+            (
+                response,
+                get_user_agent(headers),
+                _get_attr(instance, "_session", None),
+                get_transport_session_id(headers),
+            ),
+        )
     if span and config.mcp.enrichment_enabled and isinstance(response, CallToolResult):
         core.dispatch(TOOL_RESULT_EVENT, (span, response))
 

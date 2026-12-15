@@ -12,6 +12,7 @@ setup:
     - .claude/CLAUDE.md
   directories:
     - .agents/skills
+    - .claude/agents
     - .claude/skills
     - .cursor/rules
 default_level: full
