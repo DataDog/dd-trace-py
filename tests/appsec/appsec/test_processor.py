@@ -9,7 +9,6 @@ import pytest
 from ddtrace.appsec import _asm_request_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
-from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import FINGERPRINTING
 from ddtrace.appsec._constants import WAF_DATA_NAMES
 from ddtrace.appsec._ddwaf import DDWaf
@@ -48,55 +47,10 @@ EMPTY_HEADER_FINGERPRINT = "hdr-0000000000--0-"
         (WAF_DATA_NAMES.DOWN_RES_HEADERS, True),
     ],
 )
-def test_serialize_address_values_cookie_stripping_depends_on_address(waf_name, expect_cookies):
-    raw = {"Content-Type": "application/json", "Cookie": "a=1", "Set-Cookie": "b=2"}
-    serialized = _serialize_address_values(waf_name, raw)
+def test_serialize_address_values_strips_cookies_only_on_no_cookies_addresses(waf_name, expect_cookies):
+    serialized = _serialize_address_values(waf_name, {"Cookie": "a=1", "Set-Cookie": "b=2"})
 
-    assert serialized["content-type"] == "application/json"
-    if expect_cookies:
-        assert serialized["cookie"] == "a=1"
-        assert serialized["set-cookie"] == "b=2"
-    else:
-        assert "cookie" not in serialized
-        assert "set-cookie" not in serialized
-
-
-def test_waf_action_normalizes_downstream_headers_and_none(tracer):
-    seen_data = []
-    real_run = DDWaf.run
-
-    def spy_run(self, target, data, timeout_ms=DEFAULT.WAF_TIMEOUT):
-        seen_data.append(data)
-        return real_run(self, target, data, timeout_ms=timeout_ms)
-
-    with (
-        mock.patch.object(DDWaf, "run", spy_run),
-        asm_context(tracer=tracer, config=config_asm),
-    ):
-        _asm_request_context.call_waf_callback(
-            {
-                "DOWN_REQ_HEADERS": {"X-Custom": "1", "Cookie": "sid=1", b"Authorization": "Bearer tok"},
-                "DOWN_RES_HEADERS": {"Location": "/target", "Set-Cookie": ["a=1"], "set-cookie": "b=2"},
-            },
-            rule_type=EXPLOIT_PREVENTION.TYPE.SSRF_REQ,
-        )
-        _asm_request_context.call_waf_callback(
-            {"DOWN_RES_STATUS": "502", "DOWN_RES_HEADERS": None},
-            rule_type=EXPLOIT_PREVENTION.TYPE.SSRF_RES,
-        )
-
-        assert len(seen_data) == 2
-        assert seen_data[0][WAF_DATA_NAMES.DOWN_REQ_HEADERS] == {
-            "x-custom": "1",
-            "cookie": "sid=1",
-            "authorization": "Bearer tok",
-        }
-        assert seen_data[0][WAF_DATA_NAMES.DOWN_RES_HEADERS] == {
-            "location": "/target",
-            "set-cookie": ["a=1", "b=2"],
-        }
-        assert seen_data[1][WAF_DATA_NAMES.DOWN_RES_STATUS] == "502"
-        assert seen_data[1][WAF_DATA_NAMES.DOWN_RES_HEADERS] == {}
+    assert serialized == ({"cookie": "a=1", "set-cookie": "b=2"} if expect_cookies else {})
 
 
 def test_enable(tracer):

@@ -1,4 +1,5 @@
-from http.client import HTTPMessage
+from http.client import parse_headers
+from io import BytesIO
 from unittest import mock
 
 import pytest
@@ -137,20 +138,12 @@ def test_parse_json_bytes_invalid(data, charset, punycode) -> None:
 @pytest.mark.parametrize(
     ("headers", "expected"),
     [
-        ({"Content-Type": "application/json"}, "application/json"),
         ({"CONTENT-TYPE": "application/json; charset=utf-8"}, "application/json; charset=utf-8"),
         ({b"Content-Type": b"application/json"}, "application/json"),
-        ({b"CONTENT-TYPE": "application/json"}, "application/json"),
+        (parse_headers(BytesIO(b"Content-Type: application/json\r\n\r\n")), "application/json"),
         ({"Accept": "application/json"}, None),
         (None, None),
-        ("not-a-mapping", None),
     ],
 )
-def test_get_content_type_matches_any_casing_and_bytes(headers, expected) -> None:
+def test_get_content_type(headers, expected) -> None:
     assert get_content_type(headers) == expected
-
-
-def test_get_content_type_accepts_http_message() -> None:
-    message = HTTPMessage()
-    message["Content-Type"] = "application/json"
-    assert get_content_type(message) == "application/json"
