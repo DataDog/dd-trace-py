@@ -1013,7 +1013,8 @@ AI Guard
      default: True
      description: |
        Enabled by default; set to False to stop sending MCP server details, evaluating MCP approval
-       requests and checking the calls of Anthropic SDK and LangChain MCP tools. When AI Guard is enabled,
+       requests and checking the calls of Anthropic SDK and LangChain MCP tools and of the LiteLLM proxy MCP
+       gateway. When AI Guard is enabled,
        evaluations of remote MCP tools run by the OpenAI Responses API (tools of type ``mcp``)
        identify the MCP server each call goes to: its configured name, its URL, and the tools called
        through it. Server URLs are sent with their scheme, host, port and path, normalized by the WHATWG
@@ -1035,6 +1036,11 @@ AI Guard
        those of a streamed response that AI Guard does not evaluate, are checked on their own. For
        stdio servers only the command and the package, module or script file name it launches are sent,
        never other arguments or the environment.
+
+       The Datadog AI Guard guardrail of the LiteLLM proxy evaluates each tool call of the LiteLLM MCP
+       gateway, including the tools the gateway makes from an OpenAPI spec, before it runs, when the
+       guardrail mode includes ``pre_mcp_call``. The evaluation identifies the call's MCP server the same
+       way; a blocking verdict returns a guardrail error and the tool does not run.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that
