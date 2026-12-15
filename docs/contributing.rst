@@ -22,6 +22,11 @@ If you're trying to set up a local development environment, read `this <https://
 
 `Python profiler documentation for contributors <https://github.com/DataDog/dd-trace-py/tree/main/ddtrace/internal/datadog/profiling/docs/README.md>`_.
 
+`AI Guard documentation for contributors <https://github.com/DataDog/dd-trace-py/tree/main/.cursor/rules/ai-guard.mdc>`_.
+Its MCP sections hold the contracts of the LangChain integration: where the MCP tool converter is wrapped, the
+server that the MCP SDK transport sets on its read stream, the order of provider-managed MCP blocks and the
+server numbering of the ToolNode check.
+
 Thanks for working with us!
 
 Coding assistant skills
