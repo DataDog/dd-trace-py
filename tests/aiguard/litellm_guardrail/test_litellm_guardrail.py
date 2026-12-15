@@ -2248,6 +2248,40 @@ class TestMCPGatewayToolCall:
         assert servers[0]["url"] == "https://mcp.example.com/mcp"
         assert dynamic_params == {}
 
+    def test_wrap_reads_the_named_arguments(self):
+        server = self._server(url="https://mcp.example.com/mcp", transport="http")
+        guardrail = self._guardrail(gateway_checked=True)
+        manager = _mcp_gateway().global_mcp_server_manager
+        kwargs = {"name": "search", "arguments": {"q": "dogs"}, "server_name": "docs", "proxy_logging_obj": Mock()}
+
+        async def pre_call_tool_check(*args, **kwargs):
+            return {}
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(litellm, "callbacks", [guardrail]):
+                with patch.object(guardrail, "_check_mcp_tool_call", AsyncMock()) as check:
+                    asyncio.run(_check_gateway_tool_call(pre_call_tool_check, (manager,), dict(kwargs, server=server)))
+
+        messages, servers, _ = check.call_args[0]
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == '{"q": "dogs"}'
+        assert servers[0]["url"] == "https://mcp.example.com/mcp"
+
+    def test_wrap_returns_the_litellm_result_when_an_argument_is_missing(self):
+        """A litellm signature without these parameters skips the evaluation instead of failing the tool call."""
+        guardrail = self._guardrail(gateway_checked=True)
+        result = {"arguments": {"q": "cats"}}
+
+        async def pre_call_tool_check(*args, **kwargs):
+            return result
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(litellm, "callbacks", [guardrail]):
+                with patch.object(guardrail, "_check_mcp_tool_call", AsyncMock()) as check:
+                    args = (_mcp_gateway().global_mcp_server_manager, "search", {"q": "dogs"})
+                    assert asyncio.run(_check_gateway_tool_call(pre_call_tool_check, args, {})) is result
+
+        check.assert_not_called()
+
     @staticmethod
     def _guardrail(
         gateway_checked, event_hook=("pre_call", "during_call", "pre_mcp_call"), default_on=True, block=True
