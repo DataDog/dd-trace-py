@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where the OpenAI integration evaluated a LiteLLM call again after LiteLLM
+    already checked it, either through the Datadog AI Guard guardrail of the LiteLLM proxy or through the
+    ``guardrails`` argument of a LiteLLM SDK call. Each call is now evaluated by LiteLLM only. With only the
+    ``pre_call`` or ``during_call`` mode of the guardrail, the answer of a proxy request is no longer
+    evaluated.

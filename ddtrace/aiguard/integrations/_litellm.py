@@ -33,7 +33,7 @@ logger = ddlogger.get_logger(__name__)
 _CLAIM = "ai_guard_claim"
 _BLOCK = "ai_guard_block"
 _ANSWER_CHECKED = "ai_guard_answer_checked_by_guardrail"
-_DELEGATED = "ai_guard_delegated_to_guardrail"
+_PROXY = "ai_guard_proxy_request"
 _ASYNC_OPERATIONS = frozenset(("acompletion", "atext_completion"))
 _GUARDRAIL_MODULE = "ddtrace.aiguard.integrations.litellm"
 
@@ -74,6 +74,19 @@ def _answer_reaches(guardrail: Any) -> bool:
     return False
 
 
+def _proxy_guardrail_runs(kwargs: dict[str, Any]) -> bool:
+    """Return True if a Datadog AI Guard guardrail checks this proxy request with any of its hooks."""
+    module = sys.modules.get(_GUARDRAIL_MODULE)
+    litellm = sys.modules.get("litellm")
+    if module is None or litellm is None:
+        return False
+    return any(
+        isinstance(callback, module.DatadogAIGuardGuardrail)
+        and any(_guardrail_runs(callback, kwargs, hook) for hook in ("pre_call", "during_call", "post_call"))
+        for callback in getattr(litellm, "callbacks", None) or ()
+    )
+
+
 def _guardrail_runs(guardrail: Any, kwargs: dict[str, Any], hook: str) -> bool:
     try:
         event_type = sys.modules[_GUARDRAIL_MODULE].GuardrailEventHooks[hook]
@@ -100,10 +113,10 @@ def _guardrail_block(guardrail: Any, kwargs: dict[str, Any]) -> Optional[bool]:
 
 
 def _can_claim(kwargs: dict[str, Any]) -> bool:
-    """Proxy requests (left to the guardrail), calls with fallbacks (each attempt, whose request a fallback can
-    change, is a call) and calls under an active claim (of an outer call or another integration) get no claim.
+    """Calls with fallbacks (each attempt, whose request a fallback can change, is a call) and calls under an active
+    claim (of an outer call or another integration) get no claim.
     """
-    return not (is_aiguard_context_active() or kwargs.get("proxy_server_request") or kwargs.get("fallbacks"))
+    return not (is_aiguard_context_active() or kwargs.get("fallbacks"))
 
 
 def _claim_call(ctx: ExecutionContext[LlmCallEvent]) -> None:
@@ -195,6 +208,13 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         if cls.client is None or convert is None:
             return
         kwargs = event.request_kwargs
+        if kwargs.get("proxy_server_request"):
+            # The guardrail checks the proxy request, but in the post_call and during_call modes no hook of it runs
+            # before the model call. Claim the call here so that the provider listeners skip it.
+            if not is_aiguard_context_active() and _proxy_guardrail_runs(kwargs):
+                ctx.set_item(_PROXY, True)
+                _claim_call(ctx)
+            return
         if not _can_claim(kwargs):
             return
         pre, post = _requested_guardrails(event.operation, kwargs)
@@ -206,12 +226,10 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         answer_guardrail = post or pre
         ctx.set_item(_BLOCK, None if answer_guardrail is None else _guardrail_block(answer_guardrail, kwargs))
         ctx.set_item(_ANSWER_CHECKED, answer_checked)
-        if prompt_checked and (answer_checked or event.stream):
-            # The guardrail post-call hook does not run on a cached chat answer, so on_ended still checks that one.
-            ctx.set_item(_DELEGATED, True)
-            return
+        # One check for each call: even when the guardrails check it, the provider listeners skip it.
         _claim_call(ctx)
         if prompt_checked:
+            # The guardrail post-call hook does not run on a cached chat answer, so on_ended still checks that one.
             return
         prompt_guardrail = pre or post
         block = None if prompt_guardrail is None else _guardrail_block(prompt_guardrail, kwargs)
@@ -240,7 +258,8 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
             if (
                 cls.client
                 and convert
-                and (ctx.get_item(_CLAIM) or ctx.get_item(_DELEGATED))
+                and ctx.get_item(_CLAIM)
+                and not ctx.get_item(_PROXY)
                 and not answer_checked
                 and exc_info[1] is None
                 and not event.stream
