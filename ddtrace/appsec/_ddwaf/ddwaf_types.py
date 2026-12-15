@@ -423,6 +423,14 @@ def _build_ddwaf_object(
         ddwaf_object_set_string(self, struct, len(struct), DEFAULT_ALLOCATOR)
     elif struct is None:
         ddwaf_object_set_null(self)
+    elif issubclass(t, str):
+        # Before the Sequence fallback, which would serialize the string as a list of characters. The actual type,
+        # as proxies of strings pass isinstance() but are not strings.
+        encoded = str.encode(struct, "UTF-8", errors="ignore")
+        if len(encoded) > max_string_length:
+            observator.set_string_length(len(encoded))
+            encoded = encoded[:max_string_length]
+        ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
     elif isinstance(struct, Sequence):
         _build_sequence(self, struct, observator, max_objects, max_depth, max_string_length)
     elif isinstance(struct, Mapping):
