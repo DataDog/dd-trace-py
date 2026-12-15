@@ -176,18 +176,24 @@ def test_startup_logs_disabled():
 def test_startup_logs_use_info_and_respect_explicit_controls(control, expected, tmp_path):
     log_file = tmp_path / "ddtrace.log"
     app_file = tmp_path / "application.log"
+    console_file = tmp_path / "console.log"
     process = _startup_process(
         {"DD_TRACE_LOG_LEVEL": "ERROR", "DD_TRACE_LOG_FILE": str(log_file), "DD_TRACE_LOG_FILE_LEVEL": "INFO"},
         code=(
             "import logging, sys, ddtrace\n"
             f"logging.basicConfig(level=logging.INFO, filename={str(app_file)!r})\n"
-            "handler = logging.getLogger('ddtrace').handlers[0]\n" + control + "\nimport ddtrace.auto\n"
+            "handler = logging.getLogger('ddtrace').handlers[0]\n"
+            f"handler.setStream(open({str(console_file)!r}, 'w'))\n"
+            "handler.setFormatter(logging.Formatter('%(levelname)s:configured:%(message)s'))\n"
+            + control
+            + "\nimport ddtrace.auto\n"
         ),
     )
-    records = [line for line in process.stdout.splitlines() if _MARKER in line]
+    records = [line for line in console_file.read_text().splitlines() if _MARKER in line]
     assert len(records) == int(expected)
     if expected:
-        assert records[0].startswith("INFO:")
+        assert records[0].startswith("INFO:configured:")
+    assert _MARKER not in process.stdout
     assert _MARKER not in process.stderr
     for destination in (log_file, app_file):
         records = [line for line in destination.read_text().splitlines() if _MARKER in line]
