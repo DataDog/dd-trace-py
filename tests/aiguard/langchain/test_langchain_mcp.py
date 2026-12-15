@@ -181,18 +181,30 @@ async def test_npx_servers_report_the_package_they_run(mock_execute_request, lan
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command,args,expected",
+    [
+        ("node", ["/home/u/srv/server.js", "--token=tok-secret"], ["server.js"]),
+        ("docker", ["run", "-e", "TOKEN=tok-secret", "image"], None),
+    ],
+)
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-async def test_stdio_server_without_a_known_launcher_reports_no_args(mock_execute_request, langchain):
+async def test_stdio_script_reports_its_file_name_and_other_launches_no_args(
+    mock_execute_request, langchain, command, args, expected
+):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    connection = {"transport": "stdio", "command": "node", "args": ["server.js"]}
+    connection = {"transport": "stdio", "command": command, "args": args}
     (search,) = await _load(FakeSession(), connection=connection, server_name="local")
 
     await search.ainvoke({"query": "a"})
 
-    (server,) = evaluate_requests(mock_execute_request)[0]["mcp_servers"]
+    request = evaluate_requests(mock_execute_request)[0]
+    (server,) = request["mcp_servers"]
     assert server["id"] == SERVER_ID
-    assert server["command"] == "node"
-    assert "args" not in server
+    assert server["command"] == command
+    assert server.get("args") == expected
+    assert "tok-secret" not in json.dumps(request)
+    assert "/home/u" not in json.dumps(request)
 
 
 @pytest.mark.asyncio
@@ -347,7 +359,8 @@ def test_install_langchain_mcp_registers_the_hook_only_with_mcp(mcp):
         with patch.object(_langchain.ModuleWatchdog, "register_module_hook") as register:
             _langchain.install_langchain_mcp(object())
 
-    assert register.call_count == (1 if mcp else 0)
+    # The converter, plus the connection points of langchain-mcp-adapters.
+    assert register.call_count == (3 if mcp else 0)
 
 
 @pytest.mark.parametrize("session_type", [MagicMock, AsyncMock])
@@ -626,6 +639,89 @@ async def test_create_agent_mcp_calls_of_the_history_stay_unreferenced(mock_exec
 @requires_create_agent
 @pytest.mark.asyncio
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_provider_mcp_call_of_the_history_keeps_its_server(mock_execute_request, langchain):
+    """A call that OpenAI ran keeps its own server, even when an MCP tool of the agent has the same name.
+
+    The earlier client call stays unreferenced, and the checked one gets its server after the provider one.
+    """
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    search, fetch = await _load(FakeSession(tools=(SEARCH, FETCH)), connection=_remote_connection(), server_name="docs")
+    provider_search = {
+        "type": "mcp_call",
+        "id": "mcp_call_1",
+        "server_label": "deepwiki",
+        "name": "search",
+        "arguments": '{"query": "a"}',
+        "output": "found",
+    }
+    replies = [
+        AIMessage(content=[provider_search], tool_calls=[{"name": "fetch", "args": {"query": "b"}, "id": "call_1"}]),
+        tool_call_reply("search", {"query": "c"}, "call_2"),
+        AIMessage(content="done"),
+    ]
+
+    await scripted_agent([search, fetch], replies).ainvoke({"messages": [HumanMessage(content="look it up")]})
+
+    # The ToolNode check of call_2: in the evaluation of the reply that asked for it, call_2 has no MCP reference.
+    (request,) = [
+        request
+        for request in mcp_requests(mock_execute_request)
+        if "mcp" in ((request["messages"][-1].get("tool_calls") or [{}])[-1])
+        and request["messages"][-1]["tool_calls"][-1]["id"] == "call_2"
+    ]
+    calls = [call for message in request["messages"] for call in message.get("tool_calls") or ()]
+    assert [(call["id"], call.get("mcp")) for call in calls] == [
+        ("mcp_call_1", {"server_id": "mcp_1"}),
+        ("call_1", None),
+        ("call_2", {"server_id": "mcp_2"}),
+    ]
+    deepwiki, docs = request["mcp_servers"]
+    assert (deepwiki["id"], deepwiki["managed_by"], deepwiki["name"]) == ("mcp_1", "provider", "deepwiki")
+    assert (docs["id"], docs["managed_by"], docs["name"]) == ("mcp_2", "client", "docs")
+    assert docs["tools"] == {"search": "search"}
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_provider_mcp_call_of_the_same_reply_precedes_the_checked_call(
+    mock_execute_request, langchain
+):
+    """The ToolNode check keeps the MCP calls that the provider ran in the reply that asked for the client call."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    (search,) = await _load(FakeSession(), connection=_remote_connection(), server_name="docs")
+    provider_search = {
+        "type": "mcp_call",
+        "id": "mcp_call_1",
+        "server_label": "deepwiki",
+        "name": "search",
+        "arguments": '{"query": "a"}',
+        "output": "found",
+    }
+    replies = [
+        AIMessage(content=[provider_search], tool_calls=[{"name": "search", "args": {"query": "b"}, "id": "call_1"}]),
+        AIMessage(content="done"),
+    ]
+
+    await scripted_agent([search], replies).ainvoke({"messages": [HumanMessage(content="look it up")]})
+
+    (request,) = [
+        request
+        for request in mcp_requests(mock_execute_request)
+        if request["messages"][-1].get("tool_calls", [{}])[-1].get("id") == "call_1"
+        and "mcp" in request["messages"][-1]["tool_calls"][-1]
+    ]
+    assert request["messages"][-2] == {"role": "tool", "tool_call_id": "mcp_call_1", "content": "found"}
+    calls = [call for message in request["messages"] for call in message.get("tool_calls") or ()]
+    assert [(call["id"], call.get("mcp")) for call in calls] == [
+        ("mcp_call_1", {"server_id": "mcp_1"}),
+        ("call_1", {"server_id": "mcp_2"}),
+    ]
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 async def test_wrapper_tool_named_like_the_mcp_tool_keeps_the_inner_check(mock_execute_request, langchain):
     """ToolNode running a non-MCP tool of the same name does not exempt the MCP call it makes."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
@@ -757,7 +853,7 @@ async def test_session_of_a_stdio_transport_reports_its_command(mock_execute_req
             assert "hi" in str(await echo.ainvoke({"text": "hi"}))
 
     (request,) = evaluate_requests(mock_execute_request)
-    # Only the program name of the interpreter path is reported; a script path is not a safe argument.
+    # Only the program name of the interpreter path and the file name of the script are reported.
     assert request["mcp_servers"] == [
         {
             "id": SERVER_ID,
@@ -765,12 +861,13 @@ async def test_session_of_a_stdio_transport_reports_its_command(mock_execute_req
             "transport": "stdio",
             "tools": {"echo": "echo"},
             "command": stdio_program(sys.executable),
+            "args": ["mcp_echo_server.py"],
         }
     ]
     (tool_call,) = request["messages"][0]["tool_calls"]
     assert tool_call["mcp"] == {"server_id": SERVER_ID}
     _assert_no_secrets(request)
-    assert ECHO_SERVER not in json.dumps(request)
+    assert os.path.dirname(ECHO_SERVER) not in json.dumps(request)
 
 
 @pytest.mark.asyncio

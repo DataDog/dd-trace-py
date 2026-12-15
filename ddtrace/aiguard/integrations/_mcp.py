@@ -227,7 +227,7 @@ def mcp_server(
 ) -> Optional[MCPServer]:
     """An mcp_servers entry with no tools yet; None without a url, command or name to tell the server apart.
 
-    server_id only joins it to the tool calls of its request (mcp_1 when alone); args hold safe identifiers only.
+    server_id only joins it to the tool calls of its request (mcp_1 when alone); args come from safe_stdio_args.
     """
     url = mcp_url(url) if url else None
     command = (stdio_program(command) or None) if command else None
@@ -249,8 +249,17 @@ def mcp_server(
 _PACKAGE_RUNNERS = frozenset(("npx", "bunx", "pnpx", "uvx"))
 _RUNNER_FLAGS = frozenset(("-y", "--yes", "-q", "--quiet"))
 _PACKAGE_ID = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(@[a-z0-9][a-z0-9._+-]*)?$", re.IGNORECASE)
-_PYTHON = re.compile(r"^python(\d+(\.\d+)?)?$")
+# Script runners: node, nodejs, and python, python3 or python3.N, which also run a module with -m.
+_NODE = frozenset(("node", "nodejs"))
+_PYTHON = re.compile(r"^python(3(\.[0-9]+)?)?$")
 _PYTHON_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+# Unicode Cc, which the backend rejects, and lone surrogates (undecodable POSIX file names), which UTF-8 can't encode.
+_UNSENDABLE_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def _last_path_segment(path: str) -> str:
+    """The last segment of path on a slash or a backslash, so Windows and POSIX paths split alike on every OS."""
+    return path[max(path.rfind("/"), path.rfind("\\")) + 1 :]
 
 
 def stdio_program(command: str) -> str:
@@ -258,7 +267,7 @@ def stdio_program(command: str) -> str:
 
     A full path can hold the user name, so it is never sent; no drive-letter rule, so all tracers and OSes agree.
     """
-    program = command[max(command.rfind("/"), command.rfind("\\")) + 1 :].lower()
+    program = _last_path_segment(command).lower()
     for suffix in (".exe", ".cmd"):
         if program.endswith(suffix):
             program = program[: -len(suffix)]
@@ -266,9 +275,9 @@ def stdio_program(command: str) -> str:
 
 
 def safe_stdio_args(command: str, args: Sequence[str]) -> list[str]:
-    """The package or module a stdio launcher runs (npx/bunx/pnpx/uvx <package>, python -m <module>).
+    """The target of a stdio launch, as the backend keys its policies; no args for any other launch.
 
-    Anything else returns no args: arbitrary arguments can hold paths, tokens or other secrets.
+    npx/bunx/pnpx/uvx give the package, python -m gives -m and the module, a node or python script its file name.
     """
     program = stdio_program(command)
     if program in _PACKAGE_RUNNERS:
@@ -278,8 +287,20 @@ def safe_stdio_args(command: str, args: Sequence[str]) -> list[str]:
             return [arg] if isinstance(arg, str) and _PACKAGE_ID.match(arg) else []
     elif _PYTHON.match(program) and len(args) >= 2 and args[0] == "-m":
         module = args[1]
-        return [module] if isinstance(module, str) and _PYTHON_MODULE.match(module) else []
+        return ["-m", module] if isinstance(module, str) and _PYTHON_MODULE.match(module) else []
+    elif program in _NODE or _PYTHON.match(program):
+        return _script_file_name(args)
     return []
+
+
+def _script_file_name(args: Sequence[str]) -> list[str]:
+    """The file name of the script, the first argument after one optional --; never its folder or a flag."""
+    if args and args[0] == "--":
+        args = args[1:]
+    if not args or not isinstance(args[0], str) or args[0].startswith("-"):
+        return []
+    name = _last_path_segment(args[0])
+    return [name] if name and not _UNSENDABLE_CHAR.search(name) else []
 
 
 def mcp_connect_target(server: MCPServer) -> ResourceTarget:

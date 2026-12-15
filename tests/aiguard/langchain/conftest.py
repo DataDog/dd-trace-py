@@ -21,8 +21,6 @@ def pytest_configure():
             _ai_guard_endpoint="https://api.example.com/ai-guard",
             _dd_api_key="test-api-key",
             _dd_app_key="test-application-key",
-            # Wraps the MCP connection points at start; each test turns the checks on, which also read the gate.
-            _ai_guard_mcp_connections_enabled=True,
         )
     ):
         load_ai_guard()
@@ -74,6 +72,12 @@ def langchain_openai(langchain):
     except ImportError:
         return
     _cached_async_httpx_client.cache_clear()
+
+
+@pytest.fixture
+def langchain_anthropic(langchain):
+    # Only the latest test environment installs langchain-anthropic.
+    return pytest.importorskip("langchain_anthropic")
 
 
 @pytest.fixture

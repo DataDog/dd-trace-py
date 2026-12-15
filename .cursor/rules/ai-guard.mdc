@@ -122,7 +122,10 @@ answers, without the approval decision cache. Keep these invariants when changin
   `tests/aiguard/api/test_mcp_url.py`.
 - Resolve tools per request through `server_id` and `function.name`; never keep a
   process-wide map indexed only by tool name.
-- stdio servers send only `command` plus `safe_stdio_args`: never other arguments or the environment.
+- stdio servers send only `command` plus `safe_stdio_args`, the target that the backend keys policies on:
+  the package of `npx`/`bunx`/`pnpx`/`uvx`, `-m` and the module of `python -m`, or the file name of a
+  `node`/`python` script, never its folder. Never other arguments or the environment. The vectors follow the MCP RFC v2.1 and
+  are in `tests/aiguard/anthropic/test_mcp.py::test_safe_stdio_args`; dd-trace-js is aligned separately.
 - New MCP code inside the listeners fails open (debug log) and only lets `AIGuardAbortError`
   propagate.
 
@@ -170,7 +173,7 @@ Client-managed MCP (Anthropic `anthropic.lib.tools.mcp`) is wired in `_anthropic
   sets the server as the `_dd_ai_guard_mcp_server` attribute of the read stream it yields (the inner
   stream of mcp>=2 slotted wrappers). A `ClientSession` keeps that stream, so `client_session_server`
   reads the server from `session._read_stream`. No map, lock or reference count. Never read headers, `env` or `cwd`; stdio
-  `args` only keep the package or module of `npx`/`uvx`/`python -m`-style launchers (`safe_stdio_args`).
+  `args` only keep the package, module or script file name of the launch (`safe_stdio_args`).
 - `mcp_tool` / `async_mcp_tool` are wrapped in place. Every call of a converted tool is evaluated where it is
   sent, before `tools/call`: a lone assistant tool call with a local ID (the tool runner does not pass the
   `tool_use` ID), off the event loop for async tools. It carries the MCP metadata when the session comes from
@@ -220,8 +223,8 @@ MCP is enabled. Supported: `langchain-mcp-adapters`
 - The server and original tool name ride on the converted tool's own `coroutine` (wrapped with
   `functools.wraps` so runtime injection is unchanged); never on `metadata` or in a name-keyed map.
 - Server fields: url (sse, streamable HTTP, websocket), stdio `command` plus `safe_stdio_args` (the
-  package or module of `npx`/`uvx`/`python -m`-style launchers, never other `args`, `env`, `headers` or
-  `auth`), and `server_name`. A tool converted from a session without a connection
+  package, module or script file name of the launch, never other `args`, `env`, `headers` or `auth`), and
+  `server_name`. A tool converted from a session without a connection
   (`load_mcp_tools(session)`, `MultiServerMCPClient.session()`) takes the server of the MCP SDK
   transport that opened the session (`client_session_server`, shared with Anthropic), named by
   `server_name` when one is given; without a recorded transport it has its server name alone, and
@@ -243,9 +246,8 @@ MCP is enabled. Supported: `langchain-mcp-adapters`
   can change the tool name or arguments sent to the MCP session; those rewrites are not re-evaluated.
 
 MCP connection checks evaluate a client-managed MCP server against the AI Guard policies before a connection
-to it starts. They run only with the private rollout gate `_DD_AI_GUARD_MCP_CONNECTIONS_ENABLED` (off by
-default), with `DD_AI_GUARD_MCP_ENABLED`, and while LangChain is patched. With the gate off at AI Guard start,
-no connection point is wrapped. Each connection attempt makes one `evaluate_policies_auto()` call per server, with the
+to it starts. They run with `DD_AI_GUARD_MCP_ENABLED` and while LangChain is patched. With MCP disabled at AI
+Guard start, no connection point is wrapped. Each connection attempt makes one `evaluate_policies_auto()` call per server, with the
 target of `mcp_connect_target()`: operation `connect` plus the `managed_by`, transport, name, URL, stdio command
 and safe args of the server's `mcp_servers` entry, so the safe-metadata rules above apply unchanged.
 `_check_mcp_connections` runs the checks off the event loop, in the task that connects, before the transport
@@ -295,7 +297,7 @@ take no langgraph runtime). Keep these rules:
   compared with the ToolNode check, evaluated and sent. `langchain-mcp-adapters` passes `copy_arguments`
   False: its keywords hold the injected langgraph runtime.
 
-With the connection checks on, `install_langchain_fastmcp` also hooks `langchain.mcp.adapter`.
+`install_langchain_fastmcp` also hooks `langchain.mcp.adapter`.
 `_fastmcp_connection_servers` lists the servers that entering a fastmcp `Client` or `ClientGroup` connects:
 each member not yet connected (`is_connected()`), under its group alias, with the entry of the tool-call
 checks; a multi-server `MCPConfigTransport` gives each configured server under its key.
@@ -306,6 +308,30 @@ checks; a multi-server `MCPConfigTransport` gives each configured server under i
 - The adapter copies a prebuilt client without an elicitation handler, and the copy opens its own, checked
   connection. A prebuilt client with its own handler is reused: connected before, it is not checked.
 - A bare `FastMCP` instance has no name, URL or command, so its connection is not checked.
+
+LangChain provider-managed MCP (`managed_by: provider`): the MCP calls that OpenAI (remote MCP tools of the
+Responses API) or Anthropic (MCP connector) run for a chat model arrive in its `AIMessage`, and the chat-model
+listeners convert them with the provider integrations' helpers (`_mcp_call_messages`,
+`_mcp_approval_request_message`, `_tool_call_from_block`, `_format_tool_result_block`). Keep these rules:
+- Sources: OpenAI `mcp_call` and `mcp_approval_request` content blocks (`output_version` `responses/v1`, the
+  langchain-openai 1.x default) or `additional_kwargs["tool_outputs"]` (`v0`), and the Anthropic `mcp_tool_use`
+  and `mcp_tool_result` content blocks. A streamed `mcp_tool_use` (merged chunks, also when `invoke()` streams
+  for a callback) keeps `input: {}` and its arguments in `partial_json`. The `v1` standard blocks
+  (`server_tool_call` named `remote_mcp`) are not read.
+- Blocks keep their order, as the provider integrations convert them: text before a call goes on its assistant
+  message, and a reply that ends with a result ends with that tool message. `v0` `tool_outputs` come before the
+  content. Approval requests are tool calls of the last assistant message of the response, only with `DD_AI_GUARD_MCP_ENABLED`; the request history skips them, as the OpenAI
+  before-hook does. With the flag off, calls and results are still evaluated, without `mcp`.
+- Servers are named by `server_label` / `server_name` alone (`transport: unknown`, no URL): the
+  `langchain.chatmodel.generate.*` events do not carry the bound tools. Do not add arguments to
+  `generate.after`: its IAST listener takes exactly (messages, completions).
+- The ToolNode check converts its history with provider servers too, so the provider calls of the history keep
+  their server, and adds the provider calls of the reply that issued the checked call before it. The checked
+  client call gets its server numbered after the provider ones.
+- Known gaps: an approval sent back through LangChain is not checked against the request AI Guard evaluated
+  (`_authorize_mcp_approvals`); the legacy agent check converts provider calls without `mcp`; without stream
+  analysis, LangChain streams and what LangChain reports to callbacks (tokens and `on_llm_end`) are not held,
+  so an approval request can reach the application through them before any evaluation.
 
 ## How AI Guard Works: High-Level Architecture
 
