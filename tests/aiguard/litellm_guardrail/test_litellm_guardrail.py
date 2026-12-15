@@ -1,11 +1,14 @@
 import asyncio
 import copy
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from unittest.mock import Mock
 from unittest.mock import patch
 
+import litellm
+from litellm.exceptions import GuardrailRaisedException
 from litellm.types.llms.openai import ResponsesAPIResponse
 from litellm.types.utils import Delta
 from litellm.types.utils import ModelResponseStream
@@ -25,6 +28,11 @@ from ddtrace.aiguard.integrations.litellm import _REQUEST_CLAIM
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrailException
 from ddtrace.aiguard.integrations.litellm import _call_type_from_route
+from ddtrace.aiguard.integrations.litellm import _check_gateway_tool_call
+from ddtrace.aiguard.integrations.litellm import _check_local_tool_call
+from ddtrace.aiguard.integrations.litellm import _gateway_tool_call
+from ddtrace.aiguard.integrations.litellm import _wrap_mcp_gateway
+from ddtrace.internal.wrapping import is_wrapped_with
 from tests.aiguard.litellm_guardrail.conftest import _AI_GUARD_CONFIG
 from tests.aiguard.litellm_guardrail.conftest import assistant_msg
 from tests.aiguard.litellm_guardrail.conftest import function_msg
@@ -1322,6 +1330,10 @@ async def _pre_call(guardrail, data, call_type="acompletion"):
     return await guardrail.async_pre_call_hook(user_api_key_dict=Mock(), cache=Mock(), data=data, call_type=call_type)
 
 
+async def _moderation(guardrail, data, call_type="acompletion"):
+    return await guardrail.async_moderation_hook(data=data, user_api_key_dict=Mock(), call_type=call_type)
+
+
 async def _post_call_success(guardrail, data):
     response = make_model_response(choices=[make_choice(content="Hi!")])
     return await guardrail.async_post_call_success_hook(data=data, user_api_key_dict=Mock(), response=response)
@@ -2134,3 +2146,363 @@ class TestConversionErrors:
             return result, is_aiguard_context_active()
 
         assert asyncio.run(request()) == (None, False)
+
+
+def _mcp_gateway():
+    try:
+        from litellm.proxy.mcp_server import mcp_server_manager
+    except ImportError:
+        # litellm moved the MCP gateway out of _experimental.
+        from litellm.proxy._experimental.mcp_server import mcp_server_manager
+    return mcp_server_manager
+
+
+class TestMCPGatewayToolCall:
+    """Tests for the tool calls of the MCP gateway: the conversion, the wrap of old litellm versions and the hooks."""
+
+    @staticmethod
+    def _tool_call(server_name, server):
+        manager = _mcp_gateway().global_mcp_server_manager
+        return _gateway_tool_call(manager, "search", {"q": "dogs"}, server_name, server)
+
+    @staticmethod
+    def _server(**fields):
+        from litellm.types.mcp_server.mcp_server_manager import MCPServer
+
+        return MCPServer(server_id="a1b2", name="docs", **fields)
+
+    def test_remote_server(self):
+        server = self._server(
+            alias="docs_alias",
+            url="https://user:secret@mcp.example.com/mcp?token=abc#part",
+            transport="http",
+            authentication_token="secret-token",
+            extra_headers=["Authorization"],
+        )
+
+        messages, servers = self._tool_call("docs_alias", server)
+
+        [tool_call] = messages[0]["tool_calls"]
+        assert messages[0]["role"] == "assistant"
+        assert tool_call["function"] == {"name": "docs_alias-search", "arguments": '{"q": "dogs"}'}
+        assert tool_call["mcp"] == {"server_id": "mcp_1"}
+        # No userinfo, query, fragment, token or header names.
+        assert servers == [
+            {
+                "id": "mcp_1",
+                "managed_by": "client",
+                "transport": "streamable_http",
+                "name": "docs_alias",
+                "url": "https://mcp.example.com/mcp",
+                "tools": {"docs_alias-search": "search"},
+            }
+        ]
+
+    def test_stdio_server_sends_only_the_package(self):
+        server = self._server(
+            transport="stdio",
+            command="/usr/local/bin/npx",
+            args=["-y", "@modelcontextprotocol/server-filesystem", "/home/alice/private"],
+            env={"API_TOKEN": "secret"},
+        )
+
+        _, servers = self._tool_call("docs", server)
+
+        assert servers == [
+            {
+                "id": "mcp_1",
+                "managed_by": "client",
+                "transport": "stdio",
+                "name": "docs",
+                "command": "npx",
+                "args": ["@modelcontextprotocol/server-filesystem"],
+                "tools": {"docs-search": "search"},
+            }
+        ]
+
+    def test_sse_server_called_without_a_prefix(self):
+        server = self._server(url="https://mcp.example.com/sse", transport="sse")
+
+        messages, servers = self._tool_call("", server)
+
+        assert messages[0]["tool_calls"][0]["function"]["name"] == "search"
+        assert servers[0]["transport"] == "sse"
+        assert servers[0]["tools"] == {"search": "search"}
+
+    def test_arguments_changed_by_a_guardrail(self):
+        """The wrap evaluates the arguments that the gateway sends, after the litellm guardrails changed them."""
+        server = self._server(url="https://mcp.example.com/mcp", transport="http")
+        guardrail = self._guardrail(gateway_checked=True)
+        args = (_mcp_gateway().global_mcp_server_manager, "search", {"q": "dogs"}, "docs", None, Mock(), server)
+
+        async def pre_call_tool_check(*args, **kwargs):
+            return {"arguments": {"q": "cats"}}
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(litellm, "callbacks", [guardrail]):
+                with patch.object(guardrail, "_check_mcp_tool_call", AsyncMock()) as check:
+                    asyncio.run(_check_gateway_tool_call(pre_call_tool_check, args, {}))
+
+        messages, servers, dynamic_params = check.call_args[0]
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == '{"q": "cats"}'
+        assert servers[0]["url"] == "https://mcp.example.com/mcp"
+        assert dynamic_params == {}
+
+    def test_wrap_reads_the_named_arguments(self):
+        server = self._server(url="https://mcp.example.com/mcp", transport="http")
+        guardrail = self._guardrail(gateway_checked=True)
+        manager = _mcp_gateway().global_mcp_server_manager
+        kwargs = {"name": "search", "arguments": {"q": "dogs"}, "server_name": "docs", "proxy_logging_obj": Mock()}
+
+        async def pre_call_tool_check(*args, **kwargs):
+            return {}
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(litellm, "callbacks", [guardrail]):
+                with patch.object(guardrail, "_check_mcp_tool_call", AsyncMock()) as check:
+                    asyncio.run(_check_gateway_tool_call(pre_call_tool_check, (manager,), dict(kwargs, server=server)))
+
+        messages, servers, _ = check.call_args[0]
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == '{"q": "dogs"}'
+        assert servers[0]["url"] == "https://mcp.example.com/mcp"
+
+    def test_wrap_returns_the_litellm_result_when_an_argument_is_missing(self):
+        """A litellm signature without these parameters skips the evaluation instead of failing the tool call."""
+        guardrail = self._guardrail(gateway_checked=True)
+        result = {"arguments": {"q": "cats"}}
+
+        async def pre_call_tool_check(*args, **kwargs):
+            return result
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(litellm, "callbacks", [guardrail]):
+                with patch.object(guardrail, "_check_mcp_tool_call", AsyncMock()) as check:
+                    args = (_mcp_gateway().global_mcp_server_manager, "search", {"q": "dogs"})
+                    assert asyncio.run(_check_gateway_tool_call(pre_call_tool_check, args, {})) is result
+
+        check.assert_not_called()
+
+    @staticmethod
+    def _guardrail(
+        gateway_checked, event_hook=("pre_call", "during_call", "pre_mcp_call"), default_on=True, block=True
+    ):
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch("ddtrace.aiguard.integrations.litellm._wrap_mcp_gateway", return_value=gateway_checked):
+                return DatadogAIGuardGuardrail(block=block, event_hook=list(event_hook), default_on=default_on)
+
+    @staticmethod
+    def _hook_data():
+        """The hook data of a gateway tool call on the litellm versions that send the MCP server name."""
+        data = make_request_data([user_msg("Tool: search\nArguments: {'q': 'dogs'}")])
+        data.update(mcp_tool_name="search", mcp_arguments={"q": "dogs"}, mcp_server_name="docs")
+        return data
+
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hook_evaluates_the_tool_call_with_its_server(self, mock_req):
+        mock_req.return_value = mock_evaluate_response("ALLOW")
+        server = self._server(alias="docs", url="https://mcp.example.com/mcp?token=abc", transport="http")
+        guardrail = self._guardrail(gateway_checked=False)
+        data = self._hook_data()
+        manager = _mcp_gateway().global_mcp_server_manager
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(manager, "get_mcp_server_by_name", return_value=server) as lookup:
+                assert asyncio.run(_pre_call(guardrail, data, call_type="call_mcp_tool")) is data
+
+        lookup.assert_called_once_with("docs")
+        attributes = mock_req.call_args[0][1]["data"]["attributes"]
+        [message] = attributes["messages"]
+        assert message["role"] == "assistant"
+        assert message["tool_calls"][0]["function"] == {"name": "docs-search", "arguments": '{"q": "dogs"}'}
+        assert attributes["mcp_servers"] == [
+            {
+                "id": "mcp_1",
+                "managed_by": "client",
+                "transport": "streamable_http",
+                "name": "docs",
+                "url": "https://mcp.example.com/mcp",
+                "tools": {"docs-search": "search"},
+            }
+        ]
+
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hook_blocks_with_the_block_option_of_the_request(self, mock_req):
+        """A request that asks to block turns a monitoring guardrail into a blocking one, also for MCP tool calls."""
+        mock_req.return_value = mock_evaluate_response("DENY")
+        guardrail = self._guardrail(gateway_checked=False, block=False)
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(guardrail, "get_guardrail_dynamic_request_body_params", return_value={"block": True}):
+                with pytest.raises(GuardrailRaisedException):
+                    asyncio.run(_pre_call(guardrail, self._hook_data(), call_type="call_mcp_tool"))
+
+    _MCP_MODES = pytest.mark.parametrize(
+        "mode, hook",
+        [
+            pytest.param("pre_mcp_call", _pre_call, id="pre_mcp_call"),
+            pytest.param("during_mcp_call", _moderation, id="during_mcp_call"),
+        ],
+    )
+
+    @_MCP_MODES
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hook_runs_for_a_guardrail_of_only_an_mcp_mode(self, mock_req, mode, hook):
+        mock_req.return_value = mock_evaluate_response("ALLOW")
+        guardrail = self._guardrail(gateway_checked=False, event_hook=(mode,))
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            asyncio.run(hook(guardrail, self._hook_data(), call_type="call_mcp_tool"))
+            # Not an MCP tool call: the pre_call or during_call mode decides.
+            asyncio.run(hook(guardrail, make_request_data([user_msg("hi")])))
+
+        mock_req.assert_called_once()
+        assert mock_req.call_args[0][1]["data"]["attributes"]["messages"][0]["tool_calls"]
+
+    @pytest.mark.parametrize(
+        "modified_arguments, sent_arguments",
+        [
+            pytest.param({"q": "[REDACTED]"}, '{"q": "[REDACTED]"}', id="changed"),
+            # litellm ignores empty modified arguments and sends the original ones.
+            pytest.param({}, '{"q": "dogs"}', id="empty"),
+        ],
+    )
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hook_evaluates_the_arguments_that_an_earlier_guardrail_changed(
+        self, mock_req, modified_arguments, sent_arguments
+    ):
+        """litellm sends modified_arguments to the MCP server when an earlier guardrail sets them."""
+        mock_req.return_value = mock_evaluate_response("ALLOW")
+        guardrail = self._guardrail(gateway_checked=False)
+        data = self._hook_data()
+        data["modified_arguments"] = modified_arguments
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            asyncio.run(_pre_call(guardrail, data, call_type="call_mcp_tool"))
+
+        [message] = mock_req.call_args[0][1]["data"]["attributes"]["messages"]
+        assert message["tool_calls"][0]["function"]["arguments"] == sent_arguments
+
+    @pytest.mark.parametrize("block", [True, False])
+    def test_unexpected_error_lets_the_tool_call_run(self, block):
+        """Only a blocking verdict stops a gateway tool call."""
+        guardrail = self._guardrail(gateway_checked=True, block=block)
+        messages, servers = self._tool_call("docs", self._server(url="https://mcp.example.com/mcp", transport="http"))
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            with patch.object(guardrail, "_run_ai_guard_check", AsyncMock(side_effect=RuntimeError("boom"))):
+                assert asyncio.run(guardrail._check_mcp_tool_call(messages, servers, {})) is None
+
+    @_MCP_MODES
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hook_of_only_an_mcp_mode_does_not_run_with_mcp_disabled(self, mock_req, mode, hook):
+        guardrail = self._guardrail(gateway_checked=False, event_hook=(mode,))
+        data = self._hook_data()
+
+        with override_ai_guard_config(dict(_AI_GUARD_CONFIG, _ai_guard_mcp_enabled=False)):
+            # The hook would evaluate the synthetic prompt if the MCP mode selected the guardrail.
+            with patch.object(guardrail, "get_guardrails_messages_for_call_type", return_value=data["messages"]):
+                asyncio.run(hook(guardrail, data, call_type="call_mcp_tool"))
+
+        mock_req.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "version, gateway_checked, local_tools_checked",
+        [
+            pytest.param("1.83.14", True, True, id="local_tools_skip_pre_call_tool_check"),
+            pytest.param("1.84.0", True, False, id="local_tools_reach_pre_call_tool_check"),
+            # The hooks get the MCP server and the request context of the call, and evaluate it.
+            pytest.param("1.103.0", False, False, id="hooks_get_the_request_context"),
+            pytest.param("", False, False, id="unknown_version"),
+        ],
+    )
+    def test_gateway_wraps_by_litellm_version(self, monkeypatch, version, gateway_checked, local_tools_checked):
+        class MCPServerManager:
+            async def pre_call_tool_check(
+                self, name, arguments, server_name, user_api_key_auth, proxy_logging_obj, server
+            ):
+                return {}
+
+        async def _handle_local_mcp_tool(name, arguments):
+            return []
+
+        package = "litellm.proxy._experimental.mcp_server"
+        manager_module = SimpleNamespace(MCPServerManager=MCPServerManager)
+        server_module = SimpleNamespace(_handle_local_mcp_tool=_handle_local_mcp_tool)
+        monkeypatch.setitem(sys.modules, "litellm.proxy.proxy_server", Mock())
+        monkeypatch.setitem(
+            sys.modules, package, SimpleNamespace(mcp_server_manager=manager_module, server=server_module)
+        )
+
+        with patch("ddtrace.aiguard.integrations.litellm.get_version_for_package", return_value=version):
+            assert _wrap_mcp_gateway() is gateway_checked
+
+        assert is_wrapped_with(MCPServerManager.pre_call_tool_check, _check_gateway_tool_call) is gateway_checked
+        assert is_wrapped_with(_handle_local_mcp_tool, _check_local_tool_call) is local_tools_checked
+
+    @pytest.mark.parametrize(
+        "event_hook, default_on",
+        [
+            pytest.param(("pre_call", "during_call", "pre_mcp_call"), False, id="selected_by_a_key"),
+            pytest.param(("pre_call", "during_call"), True, id="without_pre_mcp_call"),
+        ],
+    )
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hooks_check_the_synthetic_prompt_of_guardrails_outside_the_gateway_check(
+        self, mock_req, event_hook, default_on
+    ):
+        """The gateway check runs only default_on guardrails of pre_mcp_call; the others keep the hook evaluation."""
+        mock_req.return_value = mock_evaluate_response("ALLOW")
+        messages = [user_msg("Tool: search\nArguments: {'q': 'dogs'}")]
+        guardrail = self._guardrail(gateway_checked=True, event_hook=event_hook, default_on=default_on)
+        # A key, team or request selects the guardrail through the request metadata.
+        data = make_request_data(messages, metadata={"guardrails": [guardrail.guardrail_name]})
+        data["guardrails"] = [guardrail.guardrail_name]
+
+        async def hooks():
+            await _pre_call(guardrail, data, call_type="call_mcp_tool")
+            await guardrail.async_moderation_hook(data=data, user_api_key_dict=Mock(), call_type="call_mcp_tool")
+
+        assert not guardrail._runs_in_mcp_gateway()
+        with patch.object(guardrail, "get_guardrails_messages_for_call_type", return_value=messages):
+            asyncio.run(hooks())
+
+        assert mock_req.call_count == 2
+
+    @pytest.mark.parametrize("call_type", ["mcp_call", "call_mcp_tool"])
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hooks_skip_the_synthetic_prompt(self, mock_req, call_type):
+        messages = [user_msg("Tool: search\nArguments: {'q': 'dogs'}")]
+        data = make_request_data(messages)
+        guardrail = self._guardrail(gateway_checked=True)
+
+        async def hooks():
+            assert await _pre_call(guardrail, data, call_type=call_type) is data
+            assert (
+                await guardrail.async_moderation_hook(data=data, user_api_key_dict=Mock(), call_type=call_type) is data
+            )
+
+        # Recent litellm versions give the synthetic prompt to the hooks.
+        with patch.object(guardrail, "get_guardrails_messages_for_call_type", return_value=messages):
+            asyncio.run(hooks())
+        mock_req.assert_not_called()
+
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hooks_check_the_synthetic_prompt_without_the_gateway_check(self, mock_req):
+        """Without the gateway check, for example when the wrap fails, the hooks evaluate the synthetic prompt."""
+        mock_req.return_value = mock_evaluate_response("ALLOW")
+        messages = [user_msg("Tool: search\nArguments: {'q': 'dogs'}")]
+        guardrail = self._guardrail(gateway_checked=False)
+
+        with patch.object(guardrail, "get_guardrails_messages_for_call_type", return_value=messages):
+            asyncio.run(_pre_call(guardrail, make_request_data(messages), call_type="call_mcp_tool"))
+
+        mock_req.assert_called_once()
+
+    def test_no_gateway_check_outside_the_proxy(self, monkeypatch):
+        """The litellm SDK has no MCP gateway, and the guardrail does not import the proxy modules of the gateway."""
+        monkeypatch.delitem(sys.modules, "litellm.proxy.proxy_server", raising=False)
+
+        with patch("ddtrace.aiguard.integrations.litellm.get_version_for_package") as get_version:
+            assert _wrap_mcp_gateway() is False
+
+        get_version.assert_not_called()

@@ -1110,7 +1110,7 @@ def re_findall_aspect(
             string = args[0]
             ranges = get_tainted_ranges(string)
             if ranges:
-                result = copy_ranges_to_iterable_with_strings(result, ranges)
+                result = copy_ranges_to_iterable_with_strings(result, ranges, type(result))
     except Exception as e:
         iast_propagation_error_log("re_findall_aspect", e)
 
@@ -1332,7 +1332,7 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
         return result
 
     try:
-        return copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+        return copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
     except Exception as e:
         iast_propagation_error_log("re_groups_aspect", e)
         return result
@@ -1355,7 +1355,7 @@ def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
 
     try:
         if isinstance(result, tuple):
-            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
         else:
             result = copy_ranges_to_string(result, get_ranges(self))
     except Exception as e:
