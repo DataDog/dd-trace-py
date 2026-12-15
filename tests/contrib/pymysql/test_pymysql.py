@@ -504,14 +504,18 @@ unpatch()
     assert status == 0, (out, err)
 
 
-@pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": "full"})
+@pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": None})
 def test_manual_patch_gets_dbm_from_tracing_activation():
+    import os
     from unittest.mock import Mock
 
     import pymysql
 
+    import ddtrace  # noqa: F401
     from ddtrace.contrib.internal.pymysql.patch import patch
 
+    # Set after tracing starts, as an application sitecustomize would; the first query still gets a comment.
+    os.environ["DD_DBM_PROPAGATION_MODE"] = "full"
     raw = Mock()
     raw.host = "localhost"
     raw.port = 3306

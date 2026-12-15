@@ -945,6 +945,32 @@ def test_explicit_none_config_propagator_disables_adapter(dbm_state, tracer, tes
     raw.execute.assert_called_once_with("SELECT 1")
 
 
+@pytest.fixture
+def dbm_activation(dbm_state, monkeypatch):
+    """Tracing's pending first-operation DBM activation, with DBM's own registration mocked."""
+    from ddtrace._trace import _registration
+
+    def clear():
+        for event_name in _registration._DBM_ACTIVATION_EVENTS:
+            core.reset_listeners(event_name, _registration._activate_dbm_on_first_operation)
+
+    def set_mode(mode, source="env"):
+        if source == "env":
+            monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", mode)
+        else:
+            config = _registration.LOCAL_CONFIG if source == "local" else _registration.FLEET_CONFIG
+            monkeypatch.setitem(config, "DD_DBM_PROPAGATION_MODE", mode)
+
+    monkeypatch.delenv("DD_DBM_PROPAGATION_MODE", raising=False)
+    for config in (_registration.FLEET_CONFIG, _registration.LOCAL_CONFIG):
+        monkeypatch.delitem(config, "DD_DBM_PROPAGATION_MODE", raising=False)
+    clear()
+    with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
+        _registration.register_subscribers(())
+        yield set_mode, register
+    clear()
+
+
 @pytest.mark.parametrize(
     "sources,activated",
     [
@@ -959,21 +985,54 @@ def test_explicit_none_config_propagator_disables_adapter(dbm_state, tracer, tes
         ({"env": "disabled", "local": "full"}, False),
     ],
 )
-def test_tracing_activates_dbm_only_when_propagation_is_enabled(dbm_state, monkeypatch, sources, activated):
+def test_first_database_operation_activates_dbm_when_enabled(dbm_activation, tracer, sources, activated):
+    set_mode, register = dbm_activation
+    # The mode is read on the first operation, so it can be set after tracing starts (e.g. by sitecustomize).
+    for source, mode in sources.items():
+        set_mode(mode, source)
+    register.assert_not_called()
+    cursor, _ = configured_cursor()
+    cursor.execute("SELECT 1")
+    assert register.called is activated
+
+
+@pytest.mark.parametrize("source", ["env", "local", "fleet"])
+def test_dbm_enabled_at_tracing_start_activates_immediately(dbm_state, monkeypatch, source):
     from ddtrace._trace import _registration
 
     monkeypatch.delenv("DD_DBM_PROPAGATION_MODE", raising=False)
     for config in (_registration.FLEET_CONFIG, _registration.LOCAL_CONFIG):
         monkeypatch.delitem(config, "DD_DBM_PROPAGATION_MODE", raising=False)
-    for source, mode in sources.items():
-        if source == "env":
-            monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", mode)
-        else:
-            config = _registration.LOCAL_CONFIG if source == "local" else _registration.FLEET_CONFIG
-            monkeypatch.setitem(config, "DD_DBM_PROPAGATION_MODE", mode)
+    if source == "env":
+        monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "full")
+    else:
+        config = _registration.LOCAL_CONFIG if source == "local" else _registration.FLEET_CONFIG
+        monkeypatch.setitem(config, "DD_DBM_PROPAGATION_MODE", "full")
+    for event_name in _registration._DBM_ACTIVATION_EVENTS:
+        core.reset_listeners(event_name, _registration._activate_dbm_on_first_operation)
     with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
         _registration.register_subscribers(())
-    assert register.called is activated
+    # Active before any operation, so even a first pymongo command is commented.
+    register.assert_called_once_with()
+
+
+def test_dbm_activation_is_decided_once(dbm_activation, tracer):
+    set_mode, register = dbm_activation
+    cursor, _ = configured_cursor()
+    cursor.execute("SELECT 1")
+    set_mode("full")
+    cursor.execute("SELECT 1")
+    register.assert_not_called()
+
+
+def test_dbm_activation_on_first_pymongo_command_keeps_command(dbm_activation):
+    set_mode, register = dbm_activation
+    set_mode("full")
+    command = (IntegrationConfig(Config(), "pymongo"), mock.Mock(), ("spec",), {})
+    result = core.dispatch_with_results("pymongo.execute", command).result
+    # The activation listener never supplies the result pymongo reads, so the command is left unchanged.
+    assert not result
+    register.assert_called_once_with()
 
 
 def test_activation_modes_match_dbm_config():

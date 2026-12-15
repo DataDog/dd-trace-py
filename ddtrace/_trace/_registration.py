@@ -2,6 +2,7 @@
 
 import sys
 
+from ddtrace.internal import core
 from ddtrace.internal.core.subscriber import SubscriberBundle
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._core import FLEET_CONFIG
@@ -60,11 +61,17 @@ RAY_SUBSCRIBERS = SubscriberBundle(
 )
 
 
-# Database Monitoring comments every database integration's queries, so it is activated once here rather than by each
-# integration. Its module, and its validated config, load only when propagation is enabled; any other value of
-# DD_DBM_PROPAGATION_MODE, including an invalid one, leaves DBM off without failing tracing startup.
+# Database Monitoring comments every database integration's queries, so tracing activates it once rather than each
+# integration doing so. When propagation is not yet enabled at tracing start, the decision is repeated on the first
+# database operation, so a mode set after startup (by an application sitecustomize, or by the application before it
+# queries) still applies. DBM's module, and its validated config, load only when propagation is enabled; any other
+# value of DD_DBM_PROPAGATION_MODE, including an invalid one, leaves DBM off without failing anything.
 # Like the other tracing bundles, DBM stays activated for the life of the process; unpatching does not remove it.
 _DBM_INJECTION_MODES = frozenset(("full", "service", "dynamic_service"))
+# DB-API operations start their context before preparing the query, so DBM is listening by the time the first query
+# is prepared. pymongo has no earlier event: when the mode is set only after startup, the command that triggers
+# activation is not commented. The listener uses its own result name so it never replaces the result pymongo reads.
+_DBM_ACTIVATION_EVENTS = ("context.started.database.operation", "pymongo.execute")
 
 
 def _dbm_propagation_mode() -> str:
@@ -81,6 +88,13 @@ DATABASE_MONITORING_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace.propagation._database_monitoring",
     subscribers=("DatabaseMonitoringSubscriber",),
 )
+
+
+def _activate_dbm_on_first_operation(*_args: object) -> None:
+    for event_name in _DBM_ACTIVATION_EVENTS:
+        core.reset_listeners(event_name, _activate_dbm_on_first_operation)
+    if _dbm_propagation_mode() in _DBM_INJECTION_MODES:
+        DATABASE_MONITORING_SUBSCRIBERS.register()
 
 
 SPAN_EXCEPTION_SUBSCRIBERS = SubscriberBundle(
@@ -112,6 +126,9 @@ def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bund
 
     if _dbm_propagation_mode() in _DBM_INJECTION_MODES:
         DATABASE_MONITORING_SUBSCRIBERS.register()
+    else:
+        for event_name in _DBM_ACTIVATION_EVENTS:
+            core.on(event_name, _activate_dbm_on_first_operation, "dbm_activation")
 
     # Restore SDK-dependent listeners only after the patch module finishes loading.
     # Modules appear in sys.modules before their SDK imports and configuration complete.

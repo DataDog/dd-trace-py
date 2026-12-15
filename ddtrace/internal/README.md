@@ -253,8 +253,9 @@ initialization, when the subscriber package loads. With global tracer initializa
 importing the subscriber package alone does not activate the web request bundle.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
-Its `register_subscribers()` helper activates every declared bundle, and also the Database
-Monitoring bundle whenever DBM propagation is enabled, whichever bundles it is passed. Product startup
+Its `register_subscribers()` helper activates every declared bundle. Whichever bundles it is passed, it also
+activates the Database Monitoring bundle when DBM propagation is enabled, checking again on the first
+database operation if it was not enabled yet. Product startup
 calls this helper directly. Normal `ddtrace` initialization activates the remaining
 bundles at the end of the subscriber package itself, which loads together with contrib.
 Registering there avoids registering against partially initialized subscriber bases
