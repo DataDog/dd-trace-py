@@ -155,9 +155,8 @@ def get_content_type(headers: object) -> Optional[str]:
 
     Like http.client, this accepts any object with an items() method, such as a dict or an
     HTTPMessage. Header names and values may be str or bytes; a bytes value is decoded as
-    latin-1. Returns None when the header is missing or its value is neither str nor bytes.
-    Callers often pass headers taken from a customer's call, so anything without items() also
-    returns None.
+    latin-1. Returns None when headers has no items(), the header is missing, or its value is
+    neither str nor bytes.
     """
     items = getattr(headers, "items", None)
     if not callable(items):
