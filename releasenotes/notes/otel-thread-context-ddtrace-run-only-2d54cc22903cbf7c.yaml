@@ -1,0 +1,7 @@
+---
+upgrade:
+  - |
+    tracing: OpenTelemetry thread context records are now published only when the application is
+    run with ``ddtrace-run`` or imports ``ddtrace.auto``. Applications that only ``import ddtrace``
+    no longer publish them; switch to ``ddtrace-run`` or ``import ddtrace.auto`` to keep external
+    readers such as the OpenTelemetry eBPF Profiler correlating samples with traces.

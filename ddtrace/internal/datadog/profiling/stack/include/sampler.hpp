@@ -72,6 +72,10 @@ class Sampler
     std::mutex thread_exit_mutex;
     std::condition_variable thread_exit_cv;
 
+    // Set when stop() timed out and left the native call registry to the sampling thread that was still running.
+    // A forked child inherits it: its registry holds the same entries and its next start() clears them.
+    std::atomic<bool> native_call_registry_reset_pending_{ false };
+
     // Pause synchronization — allows the faulthandler wrapper to temporarily
     // suspend sampling so signal handlers can be safely swapped without racing
     // with in-flight safe_memcpy calls.
@@ -113,8 +117,9 @@ class Sampler
     void adapt_sampling_interval();
 
     // Captures one sampling cycle across all threads (or a reservoir-sampled subset thereof
-    // when max_threads_per_sample is set).
-    void capture_samples(microsecond_t wall_time_us);
+    // when max_threads_per_sample is set). Returns the number of threads sampled successfully;
+    // the caller records it with the other end-of-cycle stats.
+    size_t capture_samples(microsecond_t wall_time_us);
 
     // Rolling window for p_stable: ring buffer of process_delta values (us CPU per adapt window).
     // p_stable is the p-th percentile of this buffer, giving a stable estimate of app CPU usage
@@ -153,8 +158,11 @@ class Sampler
     // Accessor for EchionSampler
     EchionSampler& get_echion() { return *echion; }
 
+    // Returns false without launching a thread if the previous sampling thread is still running.
     bool start();
-    void stop();
+    // Returns false if the sampling thread did not exit within the timeout. It keeps running until its
+    // current cycle ends, so the caller must not free state that the thread reads.
+    [[nodiscard]] bool stop();
     PauseResult pause();
     void resume();
     void register_fork_cleanup();
@@ -184,6 +192,7 @@ class Sampler
     [[nodiscard]] size_t max_frames() const;
     [[nodiscard]] size_t frame_cache_capacity() const;
     bool is_running() const { return thread_running.load(); }
+    void set_native_call_registry_reset_pending(bool value) { native_call_registry_reset_pending_.store(value); }
 
     // Returns the error that terminated the sampling thread, clearing it so it is
     // reported at most once.
@@ -193,8 +202,11 @@ class Sampler
     void set_target_overhead(double value) { target_overhead = value; }
     void set_max_sampling_period(microsecond_t max_interval_us)
     {
-        max_sampling_period_us = std::max(max_interval_us, static_cast<microsecond_t>(g_min_sampling_period_us));
+        max_sampling_period_us = std::clamp(max_interval_us,
+                                            static_cast<microsecond_t>(g_min_sampling_period_us),
+                                            static_cast<microsecond_t>(g_max_sampling_period_us));
     }
+    [[nodiscard]] microsecond_t max_sampling_period() const { return max_sampling_period_us; }
     void set_max_threads_per_sample(unsigned int value) { max_threads_per_sample = value; }
     void set_max_tasks_per_sample(unsigned int value);
     void set_gc_enabled(bool value) { gc_tracking_enabled_ = value; }

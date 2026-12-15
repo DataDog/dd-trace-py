@@ -5,6 +5,7 @@ from ddtrace import config
 from ddtrace.contrib.internal.redis_utils import ROW_RETURNING_COMMANDS
 from ddtrace.contrib.internal.redis_utils import _instrument_redis_cmd
 from ddtrace.contrib.internal.redis_utils import _instrument_redis_execute_pipeline
+from ddtrace.contrib.internal.redis_utils import _make_cluster_pipeline_accessor
 from ddtrace.contrib.internal.redis_utils import determine_row_count
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.internal import core
@@ -47,17 +48,22 @@ def patch():
 
     if redis.VERSION < (3, 0, 0):
         _w("redis", "StrictRedis.execute_command", instrumented_execute_command(config.redis))
-        _w("redis.client", "BasePipeline.execute", instrumented_execute_pipeline(config.redis, False))
+        _w("redis.client", "BasePipeline.execute", instrumented_execute_pipeline(config.redis))
         _w("redis.client", "BasePipeline.immediate_execute_command", instrumented_execute_command(config.redis))
     else:
         _w("redis", "Redis.execute_command", instrumented_execute_command(config.redis))
-        _w("redis.client", "Pipeline.execute", instrumented_execute_pipeline(config.redis, False))
+        _w("redis.client", "Pipeline.execute", instrumented_execute_pipeline(config.redis))
         _w("redis.client", "Pipeline.immediate_execute_command", instrumented_execute_command(config.redis))
         if redis.VERSION >= (4, 1):
             # Redis v4.1 introduced support for redis clusters and rediscluster package was deprecated.
             # https://github.com/redis/redis-py/commit/9db1eec71b443b8e7e74ff503bae651dc6edf411
+            _cluster_accessor = _make_cluster_pipeline_accessor()
             _w("redis.cluster", "RedisCluster.execute_command", instrumented_execute_command(config.redis))
-            _w("redis.cluster", "ClusterPipeline.execute", instrumented_execute_pipeline(config.redis, True))
+            _w(
+                "redis.cluster",
+                "ClusterPipeline.execute",
+                instrumented_execute_pipeline(config.redis, _cluster_accessor),
+            )
         # Avoid mypy invalid syntax errors when parsing Python 2 files
         if redis.VERSION >= (4, 2, 0):
             from .asyncio_patch import instrumented_async_execute_command
@@ -73,9 +79,14 @@ def patch():
             _w("redis.asyncio.cluster", "RedisCluster.execute_command", instrumented_async_execute_command)
 
             if redis.VERSION >= (4, 3, 2):
-                from .asyncio_patch import instrumented_async_execute_cluster_pipeline
+                from .asyncio_patch import make_instrumented_async_execute_cluster_pipeline
 
-                _w("redis.asyncio.cluster", "ClusterPipeline.execute", instrumented_async_execute_cluster_pipeline)
+                _async_cluster_accessor = _make_cluster_pipeline_accessor(is_async=True)
+                _w(
+                    "redis.asyncio.cluster",
+                    "ClusterPipeline.execute",
+                    make_instrumented_async_execute_cluster_pipeline(_async_cluster_accessor),
+                )
 
 
 def unpatch():
@@ -133,12 +144,12 @@ def instrumented_execute_command(integration_config):
     return _instrumented_execute_command
 
 
-def instrumented_execute_pipeline(integration_config, is_cluster=False):
+def instrumented_execute_pipeline(integration_config, cluster_accessor=None):
     def _instrumented_execute_pipeline(func, instance, args, kwargs):
-        if is_cluster:
+        if cluster_accessor is not None:
             cmds = [
                 stringify_cache_args(c.args, cmd_max_len=integration_config.cmd_max_length)
-                for c in instance.command_stack
+                for c in cluster_accessor(instance)
             ]
         else:
             cmds = [

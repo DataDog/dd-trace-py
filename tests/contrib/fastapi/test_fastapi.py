@@ -85,7 +85,7 @@ def test_mounted_apps_finish_child_before_parent(fastapi_tracer, streaming):
     reason="Starlette < 0.15 uses run_in_executor instead of AnyIO workers",
 )
 @pytest.mark.skipif(sys.platform != "linux", reason="OTel thread context is only published on Linux")
-def test_sync_handlers_publish_and_clear_native_thread_context(fastapi_tracer):
+def test_sync_handlers_publish_and_clear_native_thread_context(fastapi_tracer, otel_thread_context):
     """Sync handlers publish request context and clear it when a worker becomes idle."""
     handler_states = []
     application = fastapi.FastAPI()

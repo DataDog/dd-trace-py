@@ -6,17 +6,27 @@ import pytest
 import responses
 import snowflake.connector
 
+from ddtrace.contrib.internal.snowflake.patch import get_version
 from ddtrace.contrib.internal.snowflake.patch import patch
 from ddtrace.contrib.internal.snowflake.patch import unpatch
+from ddtrace.internal.utils.version import parse_version
+from tests.contrib.snowflake.proxy_mock import SnowflakeProxyMock
 from tests.utils import override_config
 from tests.utils import snapshot
 
 
-if snowflake.connector.VERSION >= (2, 3, 0):
+SNOWFLAKE_VERSION = parse_version(get_version())
+if SNOWFLAKE_VERSION >= (5, 0, 0):
+    req_mock = SnowflakeProxyMock()
+elif SNOWFLAKE_VERSION >= (2, 3, 0):
     req_mock = responses.RequestsMock(target="snowflake.connector.vendored.requests.adapters.HTTPAdapter.send")
 else:
     req_mock = responses.RequestsMock(target="snowflake.connector.network.HTTPAdapter.send")
 
+
+# SELECT: 5.x reports rowcount from total only for known statement types.
+SELECT_STATEMENT_TYPE_ID = 4096
+MOCK_SESSION_ID = 1234
 
 SNOWFLAKE_TYPES = {
     "TEXT": {
@@ -34,7 +44,8 @@ def add_snowflake_response(
     url, method=responses.POST, data=None, success=True, status=200, content_type="application/json"
 ):
     body = {
-        "code": status,
+        # 5.x parses code as a string error code.
+        "code": None if SNOWFLAKE_VERSION >= (5, 0, 0) else status,
         "success": success,
     }
     if data is not None:
@@ -47,14 +58,19 @@ def add_snowflake_query_response(rowtype, rows, total=None):
     if total is None:
         total = len(rows)
     data = {
-        "queryResponseFormat": "json",
+        "queryResultFormat": "json",
         "rowtype": [SNOWFLAKE_TYPES[t] for t in rowtype],
         "rowset": rows,
         "total": total,
+        "statementTypeId": SELECT_STATEMENT_TYPE_ID,
         "queryId": "mocksfqid-29244a72-90a0-4309-9168-9dcf67721f6d",
     }
 
     add_snowflake_response(url="https://mock-account.snowflakecomputing.com:443/queries/v1/query-request", data=data)
+
+
+def _connect_kwargs():
+    return req_mock.connect_kwargs() if SNOWFLAKE_VERSION >= (5, 0, 0) else {}
 
 
 @contextlib.contextmanager
@@ -67,7 +83,7 @@ def _client():
                 "token": "mock-token",
                 "masterToken": "mock-master-token",
                 "id_token": "mock-id-token",
-                "sessionId": "mock-session-id",
+                "sessionId": MOCK_SESSION_ID,
                 "sessionInfo": {
                     "databaseName": "mock-db-name",
                     "schemaName": "mock-schema-name",
@@ -76,7 +92,9 @@ def _client():
                 },
             },
         )
-        ctx = snowflake.connector.connect(user="mock-user", password="mock-password", account="mock-account")
+        ctx = snowflake.connector.connect(
+            user="mock-user", password="mock-password", account="mock-account", **_connect_kwargs()
+        )
     try:
         yield ctx
     finally:
@@ -104,7 +122,7 @@ def test_snowflake_fetchone(client):
 
 
 @req_mock.activate
-def test_snowflake_execute_accepts_command_keyword(client):
+def test_snowflake_execute_accepts_command_keyword(client, test_spans):
     add_snowflake_query_response(
         rowtype=["TEXT"],
         rows=[("4.30.2",)],
@@ -113,6 +131,13 @@ def test_snowflake_execute_accepts_command_keyword(client):
         res = cur.execute(command="select current_version();")
         assert res == cur
         assert cur.fetchone() == ("4.30.2",)
+
+    assert len(test_spans.spans) == 1
+    span = test_spans.spans[0]
+    assert span.finished
+    assert span.resource == "select current_version();"
+    assert span.get_metric("db.row_count") == 1
+    assert span.get_tag("sfqid") == "mocksfqid-29244a72-90a0-4309-9168-9dcf67721f6d"
 
 
 @snapshot()
@@ -276,6 +301,9 @@ if __name__ == "__main__":
         env["DD_TRACE_SPAN_ATTRIBUTE_SCHEMA"] = schema
     env["DD_TRACE_REQUESTS_ENABLED"] = "false"
     env["DD_TRACE_BOTOCORE_ENABLED"] = "false"
+    # snowflake-connector-python 5.x on Python 3.14 can crash at interpreter exit when its platform-detection
+    # probe logs during shutdown (https://github.com/snowflakedb/drivers/issues/1390). Remove once fixed upstream.
+    env["SNOWFLAKE_DISABLE_PLATFORM_DETECTION"] = "1"
     out, err, status, _ = ddtrace_run_python_code_in_subprocess(code, env=env)
     assert status == 0, (err.decode(), out.decode())
     assert err == b"", err.decode()

@@ -1,3 +1,4 @@
+from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
 import csv
@@ -6,11 +7,11 @@ from dataclasses import field
 import functools
 import inspect
 import math
+import re
 import sys
 import time
 from typing import Any
 from typing import Callable
-from typing import Iterator
 from typing import Literal
 from typing import Optional
 from typing import TypeVar
@@ -31,9 +32,12 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import git
 from ddtrace.ext import http
 from ddtrace.ext import net
+from ddtrace.ext import user
 from ddtrace.internal import atexit
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
+from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
+from ddtrace.internal.constants import MAX_UINT_64BITS
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
@@ -59,6 +63,16 @@ from ddtrace.llmobs._constants import AGENT_MANIFEST
 from ddtrace.llmobs._constants import AGENT_VERSION
 from ddtrace.llmobs._constants import AGENT_VERSION_TAG_KEY
 from ddtrace.llmobs._constants import ANNOTATIONS_CONTEXT_ID
+from ddtrace.llmobs._constants import BAGGAGE_AGENT_NAME_MAX_ENCODED_BYTES
+from ddtrace.llmobs._constants import BAGGAGE_LLMOBS_TRACE_ID_KEY
+from ddtrace.llmobs._constants import BAGGAGE_ML_APP_KEY
+from ddtrace.llmobs._constants import BAGGAGE_PARENT_AGENT_ID_KEY
+from ddtrace.llmobs._constants import BAGGAGE_PARENT_AGENT_NAME_KEY
+from ddtrace.llmobs._constants import BAGGAGE_PARENT_ID_KEY
+from ddtrace.llmobs._constants import BAGGAGE_SAMPLE_RATE_KEY
+from ddtrace.llmobs._constants import BAGGAGE_SAMPLING_DECISION_KEY
+from ddtrace.llmobs._constants import BAGGAGE_SESSION_ID_KEY
+from ddtrace.llmobs._constants import BAGGAGE_VALUE_MAX_ENCODED_BYTES
 from ddtrace.llmobs._constants import CACHED_LLMOBS_EVENT_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_EXPORT_MODE_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_ROUTING_CTX_KEY
@@ -95,9 +109,11 @@ from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_SPAN_KIND_TAG_KEY
 from ddtrace.llmobs._constants import LLMOBS_SAMPLING
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._constants import LLMOBS_SUBMITTED_TAG_KEY
+from ddtrace.llmobs._constants import LLMOBS_TRACE_ID_HEX_CTX_KEY
 from ddtrace.llmobs._constants import ML_APP
 from ddtrace.llmobs._constants import PARENT_AGENT_VERSION
 from ddtrace.llmobs._constants import PROMPT_TRACKING_INSTRUMENTATION_METHOD
+from ddtrace.llmobs._constants import PROPAGATED_KEY_TO_BAGGAGE_KEY
 from ddtrace.llmobs._constants import PROPAGATED_LLMOBS_TRACE_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_ML_APP_KEY
 from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_ID_KEY
@@ -109,6 +125,7 @@ from ddtrace.llmobs._constants import PROPAGATED_SESSION_ID_KEY
 from ddtrace.llmobs._constants import ROOT_PARENT_ID
 from ddtrace.llmobs._constants import SESSION_ID
 from ddtrace.llmobs._constants import SPAN_START_WHILE_DISABLED_WARNING
+from ddtrace.llmobs._constants import SUBJECT_IDENTIFIER_TAG
 from ddtrace.llmobs._constants import SUPPORTED_LLMOBS_INTEGRATIONS
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_NAME
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
@@ -154,6 +171,7 @@ from ddtrace.llmobs._integration_api import register_llmobs_service
 from ddtrace.llmobs._integrations.agent_manifest import build_manual_agent_manifest
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import on_bidirectional_stream
 from ddtrace.llmobs._integrations.elevenlabs import create_conversation_state
+from ddtrace.llmobs._model_ab import resolve as model_ab_resolve
 from ddtrace.llmobs._processor import LLMObsProcessor
 from ddtrace.llmobs._prompt_optimization import PromptOptimization
 from ddtrace.llmobs._prompt_optimization import validate_dataset
@@ -231,10 +249,19 @@ from ddtrace.llmobs.utils import Documents
 from ddtrace.llmobs.utils import Messages
 from ddtrace.llmobs.utils import extract_tool_definitions
 from ddtrace.propagation.http import HTTPPropagator
+from ddtrace.propagation.http import _BaggageHeader
 from ddtrace.version import __version__
 
 
 log = get_logger(__name__)
+
+
+def start_model_ab() -> None:
+    try:
+        model_ab_resolve.start()
+    except Exception:
+        log.debug("model A/B: failed to start the Feature Flags provider", exc_info=True)
+
 
 _F = TypeVar("_F", bound=Callable[..., None])
 
@@ -385,14 +412,53 @@ class LLMObsSubmitEvaluationError(Exception):
     pass
 
 
+_CANONICAL_HEX_TRACE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _is_canonical_trace_id(value: str) -> bool:
+    """Whether value is in the form format_trace_id produces, which the baggage contract requires:
+    32 lowercase hex characters, or a decimal number from 1 to 2**64 - 1 without leading zeros.
+
+    The ASCII and length checks run before int(): str.isdigit() accepts Unicode digits that int()
+    rejects, and int() raises on values over the interpreter's digit limit. 2**64 - 1 has 20 digits.
+    """
+    if _CANONICAL_HEX_TRACE_ID_RE.match(value):
+        return True
+    return (
+        value.isascii() and value.isdigit() and value[0] != "0" and len(value) <= 20 and int(value) <= MAX_UINT_64BITS
+    )
+
+
+def _encoded_baggage_size(value: str) -> int:
+    return len(urllib.parse.quote(value, safe=_BaggageHeader.SAFE_CHARACTERS_VALUE))
+
+
+def _truncate_to_encoded_bytes(value: str, max_bytes: int) -> str:
+    """Cut value at a code point boundary so that it percent-encodes to at most max_bytes."""
+    size = 0
+    for index, char in enumerate(value):
+        size += _encoded_baggage_size(char)
+        if size > max_bytes:
+            return value[:index]
+    return value
+
+
+def _baggage_value(value: object) -> Optional[str]:
+    """The string to send for one llmobs.* baggage item, or None to not send it.
+
+    A blank value is not sent: the encoder strips it to nothing, and an empty member makes the
+    receiving extractor reject the whole header. An oversized value is not sent either.
+    """
+    if value is None:
+        return None
+    text = str(value)
+    if not text.strip() or _encoded_baggage_size(text.strip()) > BAGGAGE_VALUE_MAX_ENCODED_BYTES:
+        return None
+    return text
+
+
 class LLMObsInjectDistributedHeadersError(Exception):
     """Error raised when injecting distributed headers."""
-
-    pass
-
-
-class LLMObsActivateDistributedHeadersError(Exception):
-    """Error raised when activating distributed headers."""
 
     pass
 
@@ -610,6 +676,8 @@ def _normalize_llmobs_meta(
 class LLMObs(Service):
     _instance: "LLMObs"
     enabled = False
+    # Set by post_preload when Remote Config may enable LLMObs later; see _start_model_ab.
+    _model_ab_preloaded: bool = False
     _app_key: str = _env.get("DD_APP_KEY", "")
     _project_name: str = _env.get("DD_LLMOBS_PROJECT_NAME", DEFAULT_PROJECT_NAME)
     _git_repository_url: str = ""
@@ -685,6 +753,14 @@ class LLMObs(Service):
                 span._set_ctx_item(GATEWAY, gateway)
             telemetry.record_span_started()
             self._do_annotations(span)
+
+    @classmethod
+    def _start_span_as_llm(cls, span: Span) -> None:
+        """Make an unfinished APM span an LLM span, for an integration that decides it after the span started."""
+        if not cls.enabled or span.finished:
+            return
+        span.span_type = SpanTypes.LLM
+        cls._instance._on_span_start(span)
 
     def _on_span_finish(self, span: Span) -> None:
         if not self.enabled or span.span_type != SpanTypes.LLM:
@@ -900,6 +976,12 @@ class LLMObs(Service):
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
+        # Read at finish: set_user writes usr.id on the local root, often after this span started.
+        user_id = (span._local_root or span).get_tag(user.ID)
+        if user_id:
+            llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
+            # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
+            llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)
         if export_mode == LLMObsExportMode.APM_AGENTLESS:
             # APM agentless ingestion treats dots in tag keys as nested-path separators;
             # replace them with underscores before encoding.
@@ -965,6 +1047,9 @@ class LLMObs(Service):
         session_id = get_llmobs_session_id(span)
         if session_id:
             llmobs_span_event["session_id"] = session_id
+        usr = llmobs_data.get(LLMOBS_STRUCT.USR)
+        if usr:
+            llmobs_span_event["usr"] = usr
         span_links = get_llmobs_span_links(span) or []
         if span_links:
             llmobs_span_event["span_links"] = span_links
@@ -1047,7 +1132,7 @@ class LLMObs(Service):
         core.reset_listeners("http.span_inject", self._inject_llmobs_context)
         core.reset_listeners(
             "http.activate_distributed_headers",
-            self._activate_llmobs_distributed_context_soft_fail,
+            self._activate_llmobs_distributed_context,
         )
         core.reset_listeners("elevenlabs.conversation.start", create_conversation_state)
         core.reset_listeners("threading.submit", self._on_threading_submit)
@@ -1211,6 +1296,10 @@ class LLMObs(Service):
                 sampling_resolver=cls._instance._sampling_resolver,
             )
             cls._instance.start()
+            # Automatic enables run in ddtrace-run's preload, before module cloning, or on the Remote Config
+            # thread; neither may import openfeature. The product's post_preload starts it under ddtrace-run.
+            if not _auto:
+                start_model_ab()
             LLM_SUBSCRIBERS.register()
 
             core.on("aws_sdk_bedrock_runtime.bidirectional_stream", cls._instance._on_bidirectional_stream)
@@ -1221,7 +1310,7 @@ class LLMObs(Service):
             core.on("http.span_inject", cls._inject_llmobs_context)
             core.on(
                 "http.activate_distributed_headers",
-                cls._activate_llmobs_distributed_context_soft_fail,
+                cls._activate_llmobs_distributed_context,
             )
             core.on("elevenlabs.conversation.start", create_conversation_state, "state")
             core.on("threading.submit", cls._instance._on_threading_submit, "llmobs_ctx")
@@ -2067,6 +2156,32 @@ class LLMObs(Service):
 
     @classmethod
     @_serialized
+    def _start_model_ab(cls) -> None:
+        """Start model A/B's Feature Flags provider if LLMObs is enabled. Called from the product's post_preload.
+
+        Serialized with Remote Config activation: an enable that landed between the check and setting the
+        preload marker would see no marker, and nothing would start model A/B afterwards.
+        """
+        if cls.enabled:
+            start_model_ab()
+        elif config._remote_config_enabled and model_ab_resolve.can_start():
+            # Remote Config may enable LLMObs later, on its own thread. Import openfeature now, on the main
+            # thread after module cloning, so that enabling then does not perform the first import itself.
+            import openfeature.api  # noqa: F401
+
+            cls._model_ab_preloaded = True
+
+    @classmethod
+    def _start_model_ab_after_activation(cls) -> None:
+        """Start model A/B once Remote Config enabled LLMObs, if post_preload prepared it on the main thread.
+
+        product start() reconciles too, before module cloning; nothing is preloaded then, so nothing starts.
+        """
+        if cls.enabled and cls._model_ab_preloaded:
+            start_model_ab()
+
+    @classmethod
+    @_serialized
     def _reconcile_enabled(cls) -> None:
         """Enable or disable LLMObs to match config._llmobs_enabled.
 
@@ -2076,6 +2191,7 @@ class LLMObs(Service):
         if config._llmobs_enabled and not cls.enabled:
             log.debug("Enabling LLMObs to match configuration (ml_app=%r)", config._llmobs_ml_app)
             cls.enable(ml_app=config._llmobs_ml_app, _auto=True)
+            cls._start_model_ab_after_activation()
         elif not config._llmobs_enabled and cls.enabled:
             log.debug("Disabling LLMObs to match configuration")
             cls.disable(_auto=True)
@@ -2087,7 +2203,7 @@ class LLMObs(Service):
         dd_api_key: Optional[str] = None,
         dd_site: Optional[str] = None,
         targets: Optional[list[dict[str, Any]]] = None,
-    ) -> Iterator[None]:
+    ) -> Generator[None, None, None]:
         """Send LLMObs data created in this context to other Datadog organizations.
 
         Pass ``dd_api_key`` to route to a single organization: spans and evaluation metrics
@@ -2684,8 +2800,11 @@ class LLMObs(Service):
             context = active.context.copy(active.trace_id, active.span_id)
             context._meta = dict(context._meta)
             # We store LLMObs trace ID on span context as decimal strings for distributed context propagation
-            wire_trace_id = _trace_id_to_wire(get_llmobs_trace_id(active)) or str(active.trace_id)
+            hex_trace_id = get_llmobs_trace_id(active)
+            wire_trace_id = _trace_id_to_wire(hex_trace_id) or str(active.trace_id)
             context._meta[PROPAGATED_LLMOBS_TRACE_ID_KEY] = wire_trace_id
+            if hex_trace_id:
+                context._meta[LLMOBS_TRACE_ID_HEX_CTX_KEY] = hex_trace_id
             context._meta[PROPAGATED_PARENT_ID_KEY] = str(active.span_id)
             ml_app = get_llmobs_ml_app(active)
             if ml_app:
@@ -2764,8 +2883,10 @@ class LLMObs(Service):
                 sampling_state = llmobs_parent._get_ctx_item(LLMOBS_SAMPLING)
             else:
                 parent_ctx = llmobs_parent
-                # We store LLMObs trace ID on span context as decimal strings for distributed context propagation
-                llmobs_trace_id = _normalize_wire_trace_id_to_hex(parent_ctx._meta.get(PROPAGATED_LLMOBS_TRACE_ID_KEY))
+                # Prefer the private canonical hex; only the decimal wire value needs normalizing.
+                llmobs_trace_id = parent_ctx._meta.get(LLMOBS_TRACE_ID_HEX_CTX_KEY) or _normalize_wire_trace_id_to_hex(
+                    parent_ctx._meta.get(PROPAGATED_LLMOBS_TRACE_ID_KEY)
+                )
                 ml_app = parent_ctx._meta.get(PROPAGATED_ML_APP_KEY)
                 session_id = parent_ctx._meta.get(PROPAGATED_SESSION_ID_KEY)
                 sample_rate = parent_ctx._meta.get(PROPAGATED_SAMPLE_RATE)
@@ -3800,7 +3921,20 @@ class LLMObs(Service):
         return cls._instance._api_client.get_spans(base_params)
 
     @classmethod
-    def _inject_llmobs_context(cls, span_context: Context, request_headers: dict[str, str]) -> None:
+    def _inject_llmobs_context(
+        cls,
+        span_context: Context,
+        request_headers: dict[str, str],
+        extra_baggage: Optional[dict[str, Optional[str]]] = None,
+    ) -> None:
+        """Stamp the active LLMObs context onto an outbound request.
+
+        Written to both carriers: `_dd.p.llmobs_*` tags on span_context._meta (legacy, rides
+        x-datadog-tags) and `llmobs.*` baggage items, which survive if APM trace headers are dropped.
+        The baggage items go into `extra_baggage`, which the propagator merges into this request's
+        header only: span_context's baggage is shared by the whole trace and by concurrent
+        injections, so a request-scoped parent ID must never be stored there.
+        """
         if cls.enabled is False:
             return
 
@@ -3813,7 +3947,8 @@ class LLMObs(Service):
         if isinstance(active_span, Span):
             # meta_struct holds canonical hex so have to convert to decimal wire format
             ml_app = get_llmobs_ml_app(active_span)
-            wire_trace_id = _trace_id_to_wire(get_llmobs_trace_id(active_span))
+            hex_trace_id = get_llmobs_trace_id(active_span)
+            wire_trace_id = _trace_id_to_wire(hex_trace_id)
             # The headers must carry a real sampling decision, so force one now and freeze it. Tags set on
             # the root after this point can no longer change it.
             sample_rate, sampling_decision = cls._instance._resolve_sampling(active_span)
@@ -3821,11 +3956,22 @@ class LLMObs(Service):
             # Context._meta always holds decimal wire format so we can read directly
             ml_app = resolve_ml_app(active_context._meta.get(PROPAGATED_ML_APP_KEY))
             wire_trace_id = active_context._meta.get(PROPAGATED_LLMOBS_TRACE_ID_KEY) or str(generate_128bit_trace_id())
+            hex_trace_id = active_context._meta.get(LLMOBS_TRACE_ID_HEX_CTX_KEY) or _normalize_wire_trace_id_to_hex(
+                wire_trace_id
+            )
             sample_rate = active_context._meta.get(PROPAGATED_SAMPLE_RATE)
             sampling_decision = active_context._meta.get(PROPAGATED_SAMPLING_DECISION)
+            # After a baggage-only hop the session exists only on the LLMObs context: the APM context
+            # was extracted without x-datadog-tags, so it has no _dd.p.llmobs_sid to forward.
+            # First writer wins, as in _start_span, so a trace-level session is never replaced.
+            session_id = active_context._meta.get(PROPAGATED_SESSION_ID_KEY)
+            if session_id and span_context._meta.get(PROPAGATED_SESSION_ID_KEY) is None:
+                span_context._meta[PROPAGATED_SESSION_ID_KEY] = session_id
         else:
+            new_trace_id = generate_128bit_trace_id()
             ml_app = resolve_ml_app()
-            wire_trace_id = str(generate_128bit_trace_id())
+            wire_trace_id = str(new_trace_id)
+            hex_trace_id = format_trace_id(new_trace_id)
             sample_rate = None
             sampling_decision = None
 
@@ -3837,16 +3983,40 @@ class LLMObs(Service):
             span_context._meta[PROPAGATED_ML_APP_KEY] = ml_app
         if sample_rate is not None:
             span_context._meta[PROPAGATED_SAMPLE_RATE] = sample_rate
-        if sampling_decision is not None:
-            span_context._meta[PROPAGATED_SAMPLING_DECISION] = (
-                sampling_decision.value if hasattr(sampling_decision, "value") else sampling_decision
-            )
+        # Kept local for the baggage below: span_context._meta is shared by the whole APM trace, so
+        # reading it back can return another LLMObs trace's decision.
+        decision: Optional[str] = getattr(sampling_decision, "value", sampling_decision)
+        if decision is not None:
+            span_context._meta[PROPAGATED_SAMPLING_DECISION] = decision
 
         # Propagate the nearest agent so spans in the downstream process attribute correctly.
         # Stamped last so the budget check sees the full tagset; degrades to id-only (or drops)
         # rather than overflowing x-datadog-tags.
         parent_agent_name, parent_agent_span_id, _ = _resolve_parent_agent(active_span)
         _stamp_agent_attribution(span_context._meta, parent_agent_name, parent_agent_span_id)
+
+        if extra_baggage is None:
+            return
+        # Same values as the tags above, but baggage is not subject to the x-datadog-tags budget.
+        baggage_values: dict[str, Optional[str]] = {
+            BAGGAGE_PARENT_ID_KEY: parent_id,
+            # Baggage wire contract is to use hex trace IDs (Decimal wire format is legacy)
+            BAGGAGE_LLMOBS_TRACE_ID_KEY: hex_trace_id,
+            BAGGAGE_ML_APP_KEY: ml_app,
+            BAGGAGE_SESSION_ID_KEY: span_context._meta.get(PROPAGATED_SESSION_ID_KEY),
+            BAGGAGE_SAMPLE_RATE_KEY: sample_rate,
+            BAGGAGE_SAMPLING_DECISION_KEY: decision,
+            BAGGAGE_PARENT_AGENT_ID_KEY: parent_agent_span_id,
+            BAGGAGE_PARENT_AGENT_NAME_KEY: (
+                _truncate_to_encoded_bytes(parent_agent_name, BAGGAGE_AGENT_NAME_MAX_ENCODED_BYTES)
+                if parent_agent_name is not None
+                else None
+            ),
+        }
+        # None drops the key from this request, so inbound `llmobs.*` items are never forwarded
+        # alongside (or instead of) ours. Without an LLMObs context there is nothing to send.
+        for baggage_key, value in baggage_values.items():
+            extra_baggage[baggage_key] = _baggage_value(value) if active_context is not None else None
 
     @classmethod
     def inject_distributed_headers(cls, request_headers: dict[str, str], span: Optional[Span] = None) -> dict[str, str]:
@@ -3880,87 +4050,116 @@ class LLMObs(Service):
         finally:
             telemetry.record_inject_distributed_headers(error)
 
-    @classmethod
-    def _activate_llmobs_distributed_context_soft_fail(cls, request_headers: dict[str, str], context: Context) -> None:
-        cls._activate_llmobs_distributed_context(request_headers, context, _soft_fail=True)
+    @staticmethod
+    def _select_propagated_carrier(context: Context) -> tuple[Optional[str], str]:
+        """Pick the carrier to read all inbound LLMObs fields from: "baggage", "tags", or None.
+
+        Baggage is the primary carrier. A tag parent that differs from the baggage parent means a
+        tag-only hop (older dd-trace-py, or an SDK without the baggage carrier) sat in between and
+        forwarded stale baggage, so the tags win. Reading every field from one carrier keeps two
+        hops' contexts from being spliced together.
+
+        Also returns the decision for telemetry: "baggage", "tags" (no baggage parent),
+        "stale_baggage" (the tags won over a different baggage parent), or "none".
+        """
+        tag_parent = context._meta.get(PROPAGATED_PARENT_ID_KEY)
+        # `restart` severs the inbound trace but keeps baggage; honor the boundary for LLMObs too.
+        if config._propagation_behavior_extract == _PROPAGATION_BEHAVIOR_RESTART:
+            baggage_parent = None
+        else:
+            baggage_parent = context.get_baggage_item(BAGGAGE_PARENT_ID_KEY)
+        if baggage_parent is None:
+            return ("tags", "tags") if tag_parent is not None else (None, "none")
+        if tag_parent not in (None, ROOT_PARENT_ID) and baggage_parent != tag_parent:
+            return "tags", "stale_baggage"
+        return "baggage", "baggage"
 
     @classmethod
-    def _activate_llmobs_distributed_context(
-        cls, request_headers: dict[str, str], context: Context, _soft_fail: bool = False
-    ) -> None:
+    def _activate_llmobs_distributed_context(cls, request_headers: dict[str, str], context: Context) -> None:
         error = None
+        carrier_decision = None
         try:
             if cls.enabled is False:
                 return
-            if not context.trace_id or not context.span_id:
-                error = "missing_context"
-                if _soft_fail:
-                    log.warning("Failed to extract trace/span ID from request headers.")
-                    return
-                raise LLMObsActivateDistributedHeadersError("Failed to extract trace/span ID from request headers.")
-            _parent_id = context._meta.get(PROPAGATED_PARENT_ID_KEY)
+            carrier, carrier_decision = cls._select_propagated_carrier(context)
+            # Both carriers name the same parent, so one hop wrote them and a field missing from
+            # baggage can come from the tags.
+            tags_match = carrier == "baggage" and context._meta.get(
+                PROPAGATED_PARENT_ID_KEY
+            ) == context.get_baggage_item(BAGGAGE_PARENT_ID_KEY)
+            if carrier == "baggage":
+
+                def read(propagated_key: str) -> Optional[str]:
+                    value = context.get_baggage_item(PROPAGATED_KEY_TO_BAGGAGE_KEY[propagated_key])
+                    if value is None and tags_match:
+                        return context._meta.get(propagated_key)
+                    return str(value) if value is not None else None
+
+            else:
+
+                def read(propagated_key: str) -> Optional[str]:
+                    return context._meta.get(propagated_key)
+
+            _parent_id = read(PROPAGATED_PARENT_ID_KEY) if carrier is not None else None
             if _parent_id is None or _parent_id == ROOT_PARENT_ID:
                 error = "missing_parent_id"
                 log.debug("Failed to extract LLMObs parent ID from request headers.")
+                # A request without LLMObs context starts a new trace: clear the context an earlier
+                # request on this thread or task activated, so it is not taken as the parent.
+                cls._instance._llmobs_context_provider.activate(None)
                 return
             try:
                 parent_id = int(_parent_id)
             except ValueError:
                 error = "invalid_parent_id"
                 log.warning("Failed to parse LLMObs parent ID from request headers.")
+                cls._instance._llmobs_context_provider.activate(None)
                 return
-            parent_llmobs_trace_id = context._meta.get(PROPAGATED_LLMOBS_TRACE_ID_KEY)
-            propagated_sample_rate = context._meta.get(PROPAGATED_SAMPLE_RATE)
-            propagated_sampling_decision = context._meta.get(PROPAGATED_SAMPLING_DECISION)
-            propagated_session_id = context._meta.get(PROPAGATED_SESSION_ID_KEY)
-            propagated_ml_app = context._meta.get(PROPAGATED_ML_APP_KEY)
-            # The hand-built llmobs_context below does not inherit inbound _dd.p.* tags, so
-            # the agent attribution keys must be copied onto it explicitly (mirrors trace_id).
-            propagated_agent_id = context._meta.get(PROPAGATED_PARENT_AGENT_ID_KEY)
-            propagated_agent_name = context._meta.get(PROPAGATED_PARENT_AGENT_NAME_KEY)
-            # `PROPAGATED_LLMOBS_TRACE_ID_KEY` on `Context._meta` is wire-format (decimal).
-            # Store the inbound value as-is and defer normalization to the reader
-            # (`_activate_llmobs_span`, Context-parent branch) so we never apply
-            # `_normalize_wire_trace_id_to_hex` more than once on the same value.
-            if parent_llmobs_trace_id is None:
-                log.debug(
-                    "Failed to extract LLMObs trace ID from request headers. Expected string, got None. "
-                    "Defaulting to the corresponding APM trace ID."
+            # Read explicitly, not through read(): baggage carries the canonical form, the tag carries decimal.
+            hex_llmobs_trace_id = None
+            if carrier == "baggage":
+                hex_llmobs_trace_id = context.get_baggage_item(BAGGAGE_LLMOBS_TRACE_ID_KEY)
+                if hex_llmobs_trace_id is not None and not _is_canonical_trace_id(hex_llmobs_trace_id):
+                    log.debug("Ignoring a non-canonical LLMObs trace ID in baggage: %r", hex_llmobs_trace_id)
+                    hex_llmobs_trace_id = None
+            if hex_llmobs_trace_id is not None:
+                parent_llmobs_trace_id = _trace_id_to_wire(hex_llmobs_trace_id)
+            else:
+                parent_llmobs_trace_id = (
+                    context._meta.get(PROPAGATED_LLMOBS_TRACE_ID_KEY) if carrier == "tags" or tags_match else None
                 )
-                llmobs_context = Context(trace_id=context.trace_id, span_id=parent_id)
-                llmobs_context._meta[PROPAGATED_LLMOBS_TRACE_ID_KEY] = str(context.trace_id)
-                if propagated_ml_app is not None:
-                    llmobs_context._meta[PROPAGATED_ML_APP_KEY] = propagated_ml_app
-                if propagated_sample_rate is not None:
-                    llmobs_context._meta[PROPAGATED_SAMPLE_RATE] = propagated_sample_rate
-                if propagated_sampling_decision is not None:
-                    llmobs_context._meta[PROPAGATED_SAMPLING_DECISION] = propagated_sampling_decision
-                if propagated_session_id is not None:
-                    llmobs_context._meta[PROPAGATED_SESSION_ID_KEY] = propagated_session_id
-                if propagated_agent_id is not None:
-                    llmobs_context._meta[PROPAGATED_PARENT_AGENT_ID_KEY] = propagated_agent_id
-                if propagated_agent_name is not None:
-                    llmobs_context._meta[PROPAGATED_PARENT_AGENT_NAME_KEY] = propagated_agent_name
-                cls._instance._llmobs_context_provider.activate(llmobs_context)
+            if parent_llmobs_trace_id is None:
                 error = "missing_parent_llmobs_trace_id"
-                return
+                if context.trace_id:
+                    log.debug(
+                        "Failed to extract LLMObs trace ID from request headers. Expected string, got None. "
+                        "Defaulting to the corresponding APM trace ID."
+                    )
+                    parent_llmobs_trace_id = str(context.trace_id)
+                else:
+                    log.debug(
+                        "Failed to extract LLMObs trace ID from request headers and no APM trace ID is "
+                        "available. A new LLMObs trace ID will be generated."
+                    )
             llmobs_context = Context(trace_id=context.trace_id, span_id=parent_id)
-            llmobs_context._meta[PROPAGATED_LLMOBS_TRACE_ID_KEY] = str(parent_llmobs_trace_id)
-            if propagated_ml_app is not None:
-                llmobs_context._meta[PROPAGATED_ML_APP_KEY] = propagated_ml_app
-            if propagated_sample_rate is not None:
-                llmobs_context._meta[PROPAGATED_SAMPLE_RATE] = propagated_sample_rate
-            if propagated_sampling_decision is not None:
-                llmobs_context._meta[PROPAGATED_SAMPLING_DECISION] = propagated_sampling_decision
-            if propagated_session_id is not None:
-                llmobs_context._meta[PROPAGATED_SESSION_ID_KEY] = propagated_session_id
-            if propagated_agent_id is not None:
-                llmobs_context._meta[PROPAGATED_PARENT_AGENT_ID_KEY] = propagated_agent_id
-            if propagated_agent_name is not None:
-                llmobs_context._meta[PROPAGATED_PARENT_AGENT_NAME_KEY] = propagated_agent_name
+            if parent_llmobs_trace_id is not None:
+                llmobs_context._meta[PROPAGATED_LLMOBS_TRACE_ID_KEY] = parent_llmobs_trace_id
+            if hex_llmobs_trace_id is not None:
+                llmobs_context._meta[LLMOBS_TRACE_ID_HEX_CTX_KEY] = hex_llmobs_trace_id
+            for propagated_key in (
+                PROPAGATED_ML_APP_KEY,
+                PROPAGATED_SAMPLE_RATE,
+                PROPAGATED_SAMPLING_DECISION,
+                PROPAGATED_SESSION_ID_KEY,
+                PROPAGATED_PARENT_AGENT_ID_KEY,
+                PROPAGATED_PARENT_AGENT_NAME_KEY,
+            ):
+                value = read(propagated_key)
+                if value is not None:
+                    llmobs_context._meta[propagated_key] = value
             cls._instance._llmobs_context_provider.activate(llmobs_context)
         finally:
-            telemetry.record_activate_distributed_headers(error)
+            telemetry.record_activate_distributed_headers(error, carrier=carrier_decision)
 
     @classmethod
     def activate_distributed_headers(cls, request_headers: dict[str, str]) -> None:
@@ -3978,7 +4177,7 @@ class LLMObs(Service):
         # HTTPPropagator.extract is untyped; ddtrace.propagation.http is still exempt in mypy.ini.
         context = HTTPPropagator.extract(request_headers)  # type: ignore[no-untyped-call]
         cls._instance.tracer.context_provider.activate(context)
-        cls._instance._activate_llmobs_distributed_context(request_headers, context, _soft_fail=False)
+        cls._instance._activate_llmobs_distributed_context(request_headers, context)
 
 
 # Initialize the default LLMObs instance before exposing the service to integrations.

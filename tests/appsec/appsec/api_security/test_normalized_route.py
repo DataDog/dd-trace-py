@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from ddtrace.appsec._api_security._normalized_route import normalize_route
@@ -376,8 +378,10 @@ def test_normalize_route_django_fast_path_skips_non_eligible_shapes(route):
         ("/files/<path:fp>/", "/files/{fp}/"),
         # `any()` converter — stripped to param name uniformly
         ("/section/<any(v1,v2):section>", "/section/{section}"),
-        # Converter with `:` in args; backtracking in [^>]+ finds the correct split point.
+        # Converter with `:` in args; backtracking in [^<>]+ finds the correct split point.
         ("/x/<custom_conv([a:b]+):slug>", "/x/{slug}"),
+        # Converter with `<` in args; the name after the last `:` is still the parameter.
+        ("/x/<custom_conv(a<b):slug>", "/x/{slug}"),
         # Param named "path" with no converter: NOT a catch-all (no ``path:`` prefix), fast path.
         ("/files/<path>", "/files/{path}"),
     ],
@@ -398,6 +402,12 @@ def test_normalize_route_flask_happy_path(route, expected):
 )
 def test_normalize_route_flask_returns_none_on_invalid(route):
     assert normalize_route_flask(route) is None
+
+
+def test_normalize_route_flask_takes_linear_time():
+    start = time.perf_counter()
+    normalize_route_flask("/<" + "<=" * 30_000 + "'")
+    assert time.perf_counter() - start < 1
 
 
 def test_normalize_route_flask_path_params_accepted_but_unused():
@@ -503,6 +513,25 @@ def test_normalize_route_flask_dm_assembly_via_handler():
 )
 def test_normalize_route_django_rejects_brace_quantifier_on_regex_routes(route):
     assert normalize_route_django(route) is None
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        # A top-level \d / \w / \s matches a class of characters, not the escaped letter, so emitting
+        # /api/vd/users/ would be inaccurate — omit the tag instead.
+        r"^api/v\d/users/$",
+        r"^year/\d\d\d\d/$",
+        r"^(?P<id>[0-9]+)/\w$",
+        r"^a\sb$",
+    ],
+)
+def test_normalize_route_django_rejects_regex_shorthand_on_regex_routes(route):
+    assert normalize_route_django(route) is None
+
+
+def test_normalize_route_django_escaped_punctuation_is_literal_on_regex_routes():
+    assert normalize_route_django(r"^robots\.txt$") == "/robots.txt"
 
 
 @pytest.mark.parametrize(

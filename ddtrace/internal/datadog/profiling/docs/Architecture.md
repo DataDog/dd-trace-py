@@ -103,7 +103,7 @@ Each upload creates a new exporter.
 
 ## Fork, gevent, uWSGI and Gunicorn
 
-General fork-safety rules are in the "Fork Safety" section of [`ddtrace/internal/README.md`](../../../../../ddtrace/internal/README.md#fork-safety).
+General fork-safety rules are in [`docs/contributing-architecture.rst`](../../../../../docs/contributing-architecture.rst) and the "Fork Safety" section of [`ddtrace/internal/README.md`](../../../../../ddtrace/internal/README.md#fork-safety).
 
 Native code resets its state with `pthread_atfork` handlers.
 These run on every `fork()`, including forks that skip Python's fork hooks, such as uWSGI workers.
@@ -170,6 +170,12 @@ memalloc's hooks run inside CPython's allocator, where Python code could release
 So the hooks read frames through direct struct field reads and thread IDs through C APIs.
 A thread-local guard skips nested calls, and on Python 3.10 and 3.11 the GC is disabled while a traceback is collected.
 
+**Allocator hooks are uninstalled only while they are on top.**
+PEP 445 hooks form a chain in which each wrapper forwards to the allocator it saved, so restoring an allocator out of order drops the wrappers installed after it, such as tracemalloc.
+`_memalloc.stop()` disables tracking and restores the saved allocator only if the hooks are still the current allocator.
+Otherwise the hooks stay installed and keep forwarding to the saved allocator.
+A later `start()` doesn't re-install the hooks left installed, since saving the allocator on top of them could make them call themselves; if a third party removed them from the chain, the memory profile misses allocations until the process restarts.
+
 ## CPython internals
 
 The stack sampler and memalloc read CPython internal structures (`Py_BUILD_CORE`), so each new CPython version needs a check.
@@ -177,4 +183,4 @@ Use the `find-cpython-usage` and `compare-cpython-versions` skills in `.agents/s
 
 ## Building and testing
 
-See [Standalone.md](Standalone.md).
+See [Testing.md](Testing.md) for all build, local, and CI checks, and [Standalone.md](Standalone.md) for `build_standalone.sh`.

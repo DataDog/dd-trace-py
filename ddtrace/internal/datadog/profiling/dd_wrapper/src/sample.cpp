@@ -9,6 +9,7 @@
 
 #include "sample.hpp"
 
+#include "constants.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_state.hpp"
 #include "pymacro.hpp"
@@ -108,7 +109,7 @@ Datadog::internal::StringArena::insert(std::string_view s)
 }
 
 Datadog::Sample::Sample(SampleType _type_mask, unsigned int _max_nframes)
-  : max_nframes{ _max_nframes }
+  : max_nframes{ std::min(_max_nframes, g_backend_max_nframes) }
   , type_mask{ _type_mask }
 {
     // Initialize values
@@ -128,13 +129,13 @@ Datadog::Sample::push_frame_impl(std::string_view name, std::string_view filenam
     // Skip the frame if interning failed (for example, the dictionary is gone).
     // Count it once even when both strings failed to intern.
     if (!maybe_name_id || !maybe_filename_id) {
-        ProfilerStats::incr_intern_failed_count();
+        ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
         return;
     }
 
     auto maybe_func_id = intern_function(*maybe_name_id, *maybe_filename_id);
     if (!maybe_func_id) {
-        ProfilerStats::incr_intern_failed_count();
+        ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
         return;
     }
 
@@ -266,8 +267,8 @@ Datadog::Sample::push_pyframes(PyFrameObject* frame)
 
 // Increments the dropped-frame counter. During export_sample(), if dropped_frames > 0,
 // a single synthetic "<N frame(s) omitted>" location is appended to the sample.
-// The indicator is added at most once, even if export_sample() is called multiple times
-// (guarded by has_dropped_frames_indicator).
+// We try that append at most once per sample (dropped_frames_indicator_attempted), and
+// only count it in kept_frames when it actually landed (has_dropped_frames_indicator).
 void
 Datadog::Sample::incr_dropped_frames(size_t count)
 {
@@ -345,7 +346,10 @@ Datadog::Sample::clear()
     labels.clear();
     locations.clear();
     dropped_frames = 0;
+    dropped_frames_indicator_attempted = false;
     has_dropped_frames_indicator = false;
+    pushed_types = 0;
+    walk_ns = 0;
     endtime_ns = 0;
     string_storage.reset();
 }
@@ -361,15 +365,35 @@ Datadog::Sample::flush_sample()
     return ret;
 }
 
+std::optional<Datadog::FrameCollector>
+Datadog::Sample::frame_collector() const
+{
+    // A memalloc sample carries allocation values on its first export; reset_alloc()
+    // then clears them and later exports only carry heap values.
+    if (0U != (pushed_types & SampleType::Allocation)) {
+        return FrameCollector::alloc;
+    }
+    if (0U != (pushed_types & SampleType::Heap)) {
+        return FrameCollector::heap;
+    }
+    return std::nullopt;
+}
+
 bool
 Datadog::Sample::export_sample()
 {
-    // Handle dropped frames by adding them to locations if needed
-    if (dropped_frames > 0 && !has_dropped_frames_indicator) {
+    const size_t kept_frames = locations.size() - (has_dropped_frames_indicator && !locations.empty() ? 1 : 0);
+
+    // Handle dropped frames by adding them to locations if needed.
+    // Attempted and appended are separate: a failed intern must not retry on a later
+    // heap() export (no try/catch there), and must not pretend the marker is on the stack.
+    if (dropped_frames > 0 && !dropped_frames_indicator_attempted) {
         const std::string name =
           "<" + std::to_string(dropped_frames) + " frame" + (1 == dropped_frames ? "" : "s") + " omitted>";
+        const size_t before = locations.size();
         Sample::push_frame_impl(name, "", 0, 0);
-        has_dropped_frames_indicator = true;
+        dropped_frames_indicator_attempted = true;
+        has_dropped_frames_indicator = locations.size() > before;
     }
 
     const ddog_prof_Sample2 sample = {
@@ -378,8 +402,19 @@ Datadog::Sample::export_sample()
         .labels = { labels.data(), labels.size() },
     };
 
+    std::optional<Profile::FrameRecord> frames;
+    if (auto collector = frame_collector()) {
+        frames = Profile::FrameRecord{
+            .collector = *collector,
+            .kept_frames = kept_frames,
+            .dropped_frames = dropped_frames,
+            .max_frames = max_nframes,
+            .memalloc_walk_ns = *collector == FrameCollector::alloc ? walk_ns : 0,
+        };
+    }
+
     // Export to profile without clearing buffers
-    return ProfilerState::get().profile_state.collect(sample, endtime_ns);
+    return ProfilerState::get().profile_state.collect(sample, endtime_ns, frames);
 }
 
 bool
@@ -481,6 +516,7 @@ Datadog::Sample::push_alloc(int64_t size, int64_t count) // NOLINT (bugprone-eas
     if (0U != (type_mask & SampleType::Allocation)) {
         values[ProfilerState::get().profile_state.val().alloc_space] += size;
         values[ProfilerState::get().profile_state.val().alloc_count] += count;
+        pushed_types |= SampleType::Allocation;
         return true;
     }
     if (!already_warned) {
@@ -507,6 +543,7 @@ Datadog::Sample::push_heap(int64_t size, int64_t count)
     if (0U != (type_mask & SampleType::Heap)) {
         values[ProfilerState::get().profile_state.val().heap_space] += size;
         values[ProfilerState::get().profile_state.val().heap_count] += count;
+        pushed_types |= SampleType::Heap;
         return true;
     }
     if (!already_warned) {
@@ -526,6 +563,7 @@ Datadog::Sample::reset_alloc()
             values[alloc_space_idx] = 0;
             values[alloc_count_idx] = 0;
         }
+        pushed_types &= static_cast<std::uint16_t>(~SampleType::Allocation);
     }
 }
 
