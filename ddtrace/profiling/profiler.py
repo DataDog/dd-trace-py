@@ -16,6 +16,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal import service
 from ddtrace.internal import uwsgi
 from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings import env as _env
@@ -318,14 +319,18 @@ class _ProfilerInstance(service.Service):
             )
 
         # Configure before mutating the process-wide sample mask so a failed setup
-        # does not leave GC columns enabled for a later non-GC start.
+        # does not leave GC columns enabled for a later non-GC start — except when the
+        # env still opts into GC Time. Remote all-off can suppress this instance's
+        # collector while another collector (e.g. PyTorch) still starts the exporter;
+        # reserve GC columns then so a later resume is not rejected after schema fix.
         _apply_ddup_config()
-        if self._gc_collector_enabled:
+        reserve_gc_sample_types: bool = self._gc_collector_enabled or bool(profiling_config.gc_time.enabled)
+        if reserve_gc_sample_types:
             # Profile columns are fixed on the first ddup.start(). A later profiler
             # that turns GC on after a non-GC start cannot add gc-time columns; skip
             # the collector so the tracker does not drain pauses that never export.
             gc_sample_types_ready: bool = ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
-            if not gc_sample_types_ready:
+            if self._gc_collector_enabled and not gc_sample_types_ready:
                 LOG.warning(
                     "[profiling] GC Time sample types were rejected after the exporter "
                     "schema was fixed; disabling the GC collector for this profiler"
@@ -368,8 +373,8 @@ class _ProfilerInstance(service.Service):
             except Exception:
                 LOG.error("[profiling] Failed to start ExceptionCollector, disabling.", exc_info=True)
 
-        if self._gc_collector_enabled and not gc_collector.gc_pause.is_available:
-            LOG.debug("[profiling] GCCollector unavailable: %s", gc_collector.gc_pause.failure_msg)
+        if self._gc_collector_enabled and not gc_pause.is_available:
+            LOG.debug("[profiling] GCCollector unavailable: %s", gc_pause.failure_msg)
             self._gc_collector_enabled = False
 
         if self._gc_collector_enabled:

@@ -103,9 +103,10 @@ def _profilers_from_env() -> dict[str, bool]:
 # read once, when this module is imported. profiling_config.parsed cannot be used instead: it holds the values from
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
-# GC Time is env-only (not supported in remote config). Snapshot it so bootstrap and manual Profiler()
-# keep the env opt-in visible. Remote all-off sets _GC_BOOTSTRAP_SUPPRESSED.
-_GC_TIME_FROM_ENV = bool(profiling_config.gc_time.enabled)
+# GC Time is env-only (not supported in remote config). Snapshot it so bootstrap and
+# manual Profiler() keep the env opt-in visible; remote all-off sets
+# _GC_BOOTSTRAP_SUPPRESSED instead of clearing profiling_config.gc_time.enabled.
+_GC_TIME_FROM_ENV: bool = profiling_config.gc_time.enabled
 # When True, sitecustomize must not start a GC-only (or GC-inclusive) bootstrap from the env opt-in after remote
 # all-off. Manual Profiler() still reads profiling_config.gc_time.enabled unchanged.
 _GC_BOOTSTRAP_SUPPRESSED: bool = False
@@ -506,6 +507,8 @@ def _restart_profiler(
     # TODO: This runs in the remote config thread, and stopping the profiler uploads the last profile
     #   synchronously. That delays the other remote config products, and forks too, since the before-fork
     #   hook joins the remote config thread. Move the restart off the remote config thread.
+    # Capture before stop: a settings-only change must restart a GC-only profiler that was running.
+    gc_was_running: bool = _gc_bootstrap_profiler_running()
     lifecycle.stop_profiler()
 
     # Applied even when no profiler starts, so that a profiler started later uses the settings too, and profiling_config
@@ -521,9 +524,13 @@ def _restart_profiler(
     # that I'm OK with for the time being.
     # Note: this does not check for Native Heap, but Native Heap is never uninstalled/stopped,
     #   so it does not need to be checked here.
-    # GC is not started here: remote all-off must stop it too (suppress flags bootstrap), and a
-    # settings-only update must not start a GC-only profiler.
-    if not any(wanted.values()):
+    # GC is not in wanted. Explicit all-off stops without restart (suppress flags bootstrap).
+    # A settings-only update must not *start* a GC-only profiler from nothing, but must
+    # *restart* one that was already running so the new settings apply.
+    restart_gc_only: bool = bool(
+        not any(wanted.values()) and gc_was_running and not suppress_gc_bootstrap and _GC_TIME_FROM_ENV
+    )
+    if not any(wanted.values()) and not restart_gc_only:
         return
 
     from ddtrace.profiling.profiler import Profiler
@@ -534,6 +541,7 @@ def _restart_profiler(
         return
 
     try:
+        # restart_gc_only: Profiler() reads profiling_config.gc_time.enabled (kept from env).
         new_profiler = Profiler(**wanted)
         new_profiler.start()
     except Exception:

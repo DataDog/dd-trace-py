@@ -1094,6 +1094,74 @@ def test_handle_profiling_configs_settings_noop_keeps_gc_only_profiler(
     assert calls == []
 
 
+def test_handle_profiling_configs_settings_change_restarts_gc_only_profiler(
+    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
+) -> None:
+    # A settings-only payload that *changes* a setting must restart so the new value
+    # applies, without treating the all-false collectors as a stop of GC-only.
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+
+    calls: list[dict[str, bool]] = []
+    settings_seen: list[dict[str, t.Any]] = []
+
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
+        calls.append(dict(wanted))
+        settings_seen.append(dict(settings))
+
+    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+
+    applied: dict[str, t.Any] = remoteconfig._settings_from_env()
+    new_depth: int = int(applied["maxStackDepth"]) + 1
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        callback.handle_profiling_configs([{"settings": {"maxStackDepth": new_depth}}])
+
+    assert calls == [_collectors()]
+    assert settings_seen[-1]["maxStackDepth"] == new_depth
+
+
+def test_restart_profiler_settings_change_keeps_gc_only_profiler(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]]
+) -> None:
+    # _restart_profiler always stops first. When a GC-only profiler was running and the
+    # payload is settings-only (not an explicit all-off), rebuild so GC stays on.
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+
+    settings: dict[str, t.Any] = {**remoteconfig._settings_from_env(), "maxStackDepth": 32}
+    remoteconfig._restart_profiler(_collectors(), settings, configs=[{"settings": {"maxStackDepth": 32}}])
+
+    assert len(created_profilers) == 1
+    assert profiling_config.max_frames == 32
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
+
+
+def test_restart_profiler_all_off_does_not_restart_gc_only_profiler(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # Explicit all-off must still stop GC-only without starting it again.
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    remoteconfig._restart_profiler(
+        _collectors(),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, profilers_off)],
+    )
+
+    assert created_profilers == []
+    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is True
+
+
 def test_handle_profiling_configs_unknown_profiler_keeps_gc_only_profiler(
     monkeypatch: pytest.MonkeyPatch, tracer_identity: None
 ) -> None:

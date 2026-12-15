@@ -646,10 +646,7 @@ class ProfilingConfigGCTime(DDConfig):
         "enabled",
         default=False,
         help_type="Boolean",
-        help=(
-            "Whether to record CPython garbage collection pause samples. "
-            "Disabled by default; enable with DD_PROFILING_GC_TIME_ENABLED=true."
-        ),
+        help="Whether to record CPython garbage collection pause samples.",
     )
 
 
