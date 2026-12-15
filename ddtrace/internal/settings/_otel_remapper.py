@@ -339,3 +339,13 @@ def parse_otel_setting(
         if on_invalid is not None:
             on_invalid(otel_env, source[otel_env])
     return None
+
+
+def configured_exporter(otel_env: str) -> Optional[str]:
+    """The exporter an OTEL_{TRACES,METRICS,LOGS}_EXPORTER setting selects, read like parse_otel_setting, without
+    logging the entries of the list it ignores.
+    """
+    for source in _sources_setting(otel_env):
+        if (exporter := select_exporter(otel_env, source[otel_env])) is not None:
+            return exporter
+    return None

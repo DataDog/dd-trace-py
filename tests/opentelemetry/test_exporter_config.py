@@ -465,3 +465,47 @@ def test_otlp_compression_from_stable_config_exports(
         )
     assert status == 0, (stdout, stderr)
     _assert_exported_probe(requests, signal, "http/protobuf", "gzip")
+
+
+@pytest.mark.parametrize("signal", ["logs", "metrics"])
+@pytest.mark.parametrize(
+    "source,env_headers,expected_source",
+    [
+        ("local", None, "local"),
+        # The environment variable takes precedence over the local stable configuration
+        ("local", "x-source=env", "env"),
+        # and the fleet stable configuration takes precedence over the environment variable
+        ("fleet", "x-source=env", "fleet"),
+    ],
+)
+def test_otlp_endpoint_and_headers_from_stable_config_export(
+    signal, source, env_headers, expected_source, tmp_path, ddtrace_run_python_code_in_subprocess
+):
+    """The OpenTelemetry SDK exporters, which read their settings from the environment, export to the endpoint and
+    with the headers of the stable configuration files.
+    """
+    from tests.opentelemetry.utils import capture_otlp_signal
+
+    env = _otlp_test_env(signal, "http/protobuf")
+    endpoint = env.pop("OTEL_EXPORTER_OTLP_ENDPOINT") + "/v1/" + signal
+    config_file = tmp_path / (source + ".yaml")
+    config_file.write_text(
+        "apm_configuration_default:\n"
+        f"  OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT: {endpoint}\n"
+        f"  OTEL_EXPORTER_OTLP_HEADERS: x-source={source}\n"
+    )
+    if env_headers is not None:
+        env["OTEL_EXPORTER_OTLP_HEADERS"] = env_headers
+    env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
+    env["_DD_SC_LOCAL_FILE_OVERRIDE"] = str(tmp_path / "local.yaml")
+    env["_DD_SC_MANAGED_FILE_OVERRIDE"] = str(tmp_path / "fleet.yaml")
+    with capture_otlp_signal(signal, "http/protobuf") as requests:
+        stdout, stderr, status, _ = ddtrace_run_python_code_in_subprocess(
+            code=f"from tests.opentelemetry.test_exporter_config import _export_signal\n_export_signal({signal!r})",
+            env=env,
+        )
+    assert status == 0, (stdout, stderr)
+    _assert_exported_probe(requests, signal, "http/protobuf")
+    for _, headers, _ in requests:
+        headers = {key.lower(): value for key, value in headers.items()}
+        assert headers.get("x-source") == expected_source, headers
