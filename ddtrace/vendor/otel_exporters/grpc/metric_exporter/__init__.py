@@ -1,76 +1,54 @@
 # Copyright The OpenTelemetry Authors
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from collections.abc import Sequence as TypingSequence
 from dataclasses import replace
 from logging import getLogger
 from os import environ
-from typing import Iterable, List, Tuple, Union
-from typing import Sequence as TypingSequence
 
-from opentelemetry.exporter.otlp.proto.common._internal.metrics_encoder import (
-    OTLPMetricExporterMixin,
-)
-from opentelemetry.exporter.otlp.proto.common.metrics_encoder import (
-    encode_metrics,
-)
-from ddtrace.vendor.otel_exporters.grpc.exporter import (  # noqa: F401
-    ChannelCredentials,
-    Compression,
-    OTLPExporterMixin,
-    _get_credentials,
-    environ_to_compression,
-    get_resource_data,
-)
-from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
-    ExportMetricsServiceRequest,
-    ExportMetricsServiceResponse,
-)
-from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
-    InstrumentationScope,
-)
+from opentelemetry.exporter.otlp.proto.common._internal.metrics_encoder import OTLPMetricExporterMixin
+from opentelemetry.exporter.otlp.proto.common.metrics_encoder import encode_metrics
+from opentelemetry.metrics import MeterProvider
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceResponse
+from opentelemetry.proto.common.v1.common_pb2 import InstrumentationScope  # noqa: F401
 from opentelemetry.proto.metrics.v1 import metrics_pb2 as pb2  # noqa: F401
-from opentelemetry.sdk.environment_variables import (
-    _OTEL_PYTHON_EXPORTER_OTLP_GRPC_METRICS_CREDENTIAL_PROVIDER,
-    OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE,
-    OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE,
-    OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY,
-    OTEL_EXPORTER_OTLP_METRICS_COMPRESSION,
-    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT,
-    OTEL_EXPORTER_OTLP_METRICS_HEADERS,
-    OTEL_EXPORTER_OTLP_METRICS_INSECURE,
-    OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
-)
+from opentelemetry.sdk.environment_variables import _OTEL_PYTHON_EXPORTER_OTLP_GRPC_METRICS_CREDENTIAL_PROVIDER
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_COMPRESSION
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_HEADERS
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_INSECURE
+from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_TIMEOUT
 from opentelemetry.sdk.metrics._internal.aggregation import Aggregation
-from opentelemetry.sdk.metrics.export import (  # noqa: F401
-    AggregationTemporality,
-    DataPointT,
-    Gauge,
-    Metric,
-    MetricExporter,
-    MetricExportResult,
-    MetricsData,
-    ResourceMetrics,
-    ScopeMetrics,
-    Sum,
-)
-from opentelemetry.sdk.metrics.export import (  # noqa: F401
-    ExponentialHistogram as ExponentialHistogramType,
-)
-from opentelemetry.sdk.metrics.export import (  # noqa: F401
-    Histogram as HistogramType,
-)
+from opentelemetry.sdk.metrics.export import AggregationTemporality  # noqa: F401
+from opentelemetry.sdk.metrics.export import DataPointT  # noqa: F401
+from opentelemetry.sdk.metrics.export import ExponentialHistogram as ExponentialHistogramType  # noqa: F401
+from opentelemetry.sdk.metrics.export import Gauge  # noqa: F401
+from opentelemetry.sdk.metrics.export import Histogram as HistogramType  # noqa: F401
+from opentelemetry.sdk.metrics.export import Metric  # noqa: F401
+from opentelemetry.sdk.metrics.export import MetricExporter  # noqa: F401
+from opentelemetry.sdk.metrics.export import MetricExportResult  # noqa: F401
+from opentelemetry.sdk.metrics.export import MetricsData  # noqa: F401
+from opentelemetry.sdk.metrics.export import ResourceMetrics  # noqa: F401
+from opentelemetry.sdk.metrics.export import ScopeMetrics  # noqa: F401
+from opentelemetry.sdk.metrics.export import Sum  # noqa: F401
+from opentelemetry.semconv._incubating.attributes.otel_attributes import OtelComponentTypeValues
+
+from ddtrace.vendor.otel_exporters.grpc import _timeout_from_env
+from ddtrace.vendor.otel_exporters.grpc.exporter import ChannelCredentials
+from ddtrace.vendor.otel_exporters.grpc.exporter import Compression
+from ddtrace.vendor.otel_exporters.grpc.exporter import OTLPExporterMixin  # noqa: F401
+from ddtrace.vendor.otel_exporters.grpc.exporter import StatusCode
+from ddtrace.vendor.otel_exporters.grpc.exporter import _get_credentials  # noqa: F401
+from ddtrace.vendor.otel_exporters.grpc.exporter import environ_to_compression  # noqa: F401
+from ddtrace.vendor.otel_exporters.grpc.exporter import get_resource_data  # noqa: F401
+
 
 _logger = getLogger(__name__)
 
@@ -99,24 +77,22 @@ class OTLPMetricExporter(
         endpoint: str | None = None,
         insecure: bool | None = None,
         credentials: ChannelCredentials | None = None,
-        headers: Union[TypingSequence[Tuple[str, str]], dict[str, str], str]
-        | None = None,
+        headers: TypingSequence[tuple[str, str]] | dict[str, str] | str | None = None,
         timeout: float | None = None,
         compression: Compression | None = None,
-        preferred_temporality: dict[type, AggregationTemporality]
-        | None = None,
+        preferred_temporality: dict[type, AggregationTemporality] | None = None,
         preferred_aggregation: dict[type, Aggregation] | None = None,
         max_export_batch_size: int | None = None,
-        channel_options: Tuple[Tuple[str, str]] | None = None,
+        channel_options: tuple[tuple[str, str]] | None = None,
+        retryable_error_codes: Iterable[StatusCode] | None = None,
+        *,
+        meter_provider: MeterProvider | None = None,
     ):
         insecure_metrics = environ.get(OTEL_EXPORTER_OTLP_METRICS_INSECURE)
         if insecure is None and insecure_metrics is not None:
             insecure = insecure_metrics.lower() == "true"
 
-        if (
-            not insecure
-            and environ.get(OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE) is not None
-        ):
+        if not insecure and environ.get(OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE) is not None:
             credentials = _get_credentials(
                 credentials,
                 _OTEL_PYTHON_EXPORTER_OTLP_GRPC_METRICS_CREDENTIAL_PROVIDER,
@@ -125,33 +101,29 @@ class OTLPMetricExporter(
                 OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE,
             )
 
-        environ_timeout = environ.get(OTEL_EXPORTER_OTLP_METRICS_TIMEOUT)
-        environ_timeout = (
-            float(environ_timeout) if environ_timeout is not None else None
-        )
+        environ_timeout = _timeout_from_env(OTEL_EXPORTER_OTLP_METRICS_TIMEOUT)
 
         compression = (
-            environ_to_compression(OTEL_EXPORTER_OTLP_METRICS_COMPRESSION)
-            if compression is None
-            else compression
+            environ_to_compression(OTEL_EXPORTER_OTLP_METRICS_COMPRESSION) if compression is None else compression
         )
 
-        self._common_configuration(
-            preferred_temporality, preferred_aggregation
-        )
+        self._common_configuration(preferred_temporality, preferred_aggregation)
 
         OTLPExporterMixin.__init__(
             self,
             response_type=ExportMetricsServiceResponse,
             result=MetricExportResult,
-            endpoint=endpoint
-            or environ.get(OTEL_EXPORTER_OTLP_METRICS_ENDPOINT),
+            endpoint=endpoint or environ.get(OTEL_EXPORTER_OTLP_METRICS_ENDPOINT),
             insecure=insecure,
             credentials=credentials,
             headers=headers or environ.get(OTEL_EXPORTER_OTLP_METRICS_HEADERS),
             timeout=timeout or environ_timeout,
             compression=compression,
             channel_options=channel_options,
+            retryable_error_codes=retryable_error_codes,
+            component_type=OtelComponentTypeValues.OTLP_GRPC_METRIC_EXPORTER,
+            signal="metrics",
+            meter_provider=meter_provider,
         )
 
         self._max_export_batch_size: int | None = max_export_batch_size
@@ -160,6 +132,16 @@ class OTLPMetricExporter(
         self, data: MetricsData
     ) -> ExportMetricsServiceRequest:
         return encode_metrics(data)
+
+    def _count_data(self, data: MetricsData):
+        num_items = 0
+
+        for resource_metrics in data.resource_metrics:
+            for scope_metrics in resource_metrics.scope_metrics:
+                for metric in scope_metrics.metrics:
+                    num_items += len(metric.data.data_points)
+
+        return num_items
 
     def export(
         self,
@@ -186,10 +168,10 @@ class OTLPMetricExporter(
     ) -> Iterable[MetricsData]:
         assert self._max_export_batch_size is not None
         batch_size: int = 0
-        split_resource_metrics: List[ResourceMetrics] = []
+        split_resource_metrics: list[ResourceMetrics] = []
 
         for resource_metrics in metrics_data.resource_metrics:
-            split_scope_metrics: List[ScopeMetrics] = []
+            split_scope_metrics: list[ScopeMetrics] = []
             split_resource_metrics.append(
                 replace(
                     resource_metrics,
@@ -197,7 +179,7 @@ class OTLPMetricExporter(
                 )
             )
             for scope_metrics in resource_metrics.scope_metrics:
-                split_metrics: List[Metric] = []
+                split_metrics: list[Metric] = []
                 split_scope_metrics.append(
                     replace(
                         scope_metrics,
@@ -205,7 +187,7 @@ class OTLPMetricExporter(
                     )
                 )
                 for metric in scope_metrics.metrics:
-                    split_data_points: List[DataPointT] = []
+                    split_data_points: list[DataPointT] = []
                     split_metrics.append(
                         replace(
                             metric,
@@ -221,9 +203,7 @@ class OTLPMetricExporter(
                         batch_size += 1
 
                         if batch_size >= self._max_export_batch_size:
-                            yield MetricsData(
-                                resource_metrics=split_resource_metrics
-                            )
+                            yield MetricsData(resource_metrics=split_resource_metrics)
                             # Reset all the variables
                             batch_size = 0
                             split_data_points = []
@@ -266,6 +246,9 @@ class OTLPMetricExporter(
 
     def shutdown(self, timeout_millis: float = 30_000, **kwargs) -> None:
         OTLPExporterMixin.shutdown(self, timeout_millis=kwargs.get("timeout", timeout_millis))
+
+    def set_meter_provider(self, meter_provider: MeterProvider):
+        return self._set_meter_provider(meter_provider)
 
     @property
     def _exporting(self) -> str:

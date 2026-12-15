@@ -1,16 +1,5 @@
 # Copyright The OpenTelemetry Authors
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# SPDX-License-Identifier: Apache-2.0
 
 
 """
@@ -43,7 +32,7 @@ You can configure the exporter with the following environment variables:
 .. code:: python
 
     from opentelemetry import trace
-    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+    from ddtrace.vendor.otel_exporters.grpc.trace_exporter import OTLPSpanExporter
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -70,18 +59,55 @@ API
 ---
 """
 
+from __future__ import annotations
+
 from ipaddress import ip_address
 from ipaddress import ip_network
+from logging import getLogger
 from os import environ
+from typing import overload
 from urllib.parse import urlparse
 
 from .version import __version__
+
+
+_logger = getLogger(__name__)
 
 _USER_AGENT_HEADER_VALUE = "OTel-OTLP-Exporter-Python/" + __version__
 _OTLP_GRPC_CHANNEL_OPTIONS = [
     # this will appear in the http User-Agent header
     ("grpc.primary_user_agent", _USER_AGENT_HEADER_VALUE)
 ]
+
+
+@overload
+def _timeout_from_env(*environ_keys: str, default: float) -> float: ...
+
+
+@overload
+def _timeout_from_env(*environ_keys: str, default: None = None) -> float | None: ...
+
+
+def _timeout_from_env(*environ_keys: str, default: float | None = None) -> float | None:
+    """Return the first environment variable in ``environ_keys`` holding a
+    valid float, or ``default`` if none does.
+
+    Unset or empty variables are skipped silently; variables with a
+    non-numeric value are skipped with a warning.
+    """
+    for environ_key in environ_keys:
+        value = environ.get(environ_key)
+        if value is None or not value.strip():
+            continue
+        try:
+            return float(value)
+        except ValueError:
+            _logger.warning(
+                "Invalid value %r for environment variable %s, ignoring it.",
+                value,
+                environ_key,
+            )
+    return default
 
 
 def grpc_proxy_required(target: str) -> bool:

@@ -78,13 +78,14 @@ Notes:
 otel_exporters
 --------------
 
-Source: https://github.com/open-telemetry/opentelemetry-python/tree/760e0248edbd01ae817941c1dfa61c07241b0727/exporter
-Version: 1.41.1
+Source: https://github.com/open-telemetry/opentelemetry-python/tree/3838fe8af0d5e4a557df9db8f07f489b2f143926/exporter
+Version: 1.46.1
 License: Apache License 2.0 (see otel_exporters/LICENSE)
 
 Notes:
-  - Only HTTP/gRPC metrics and logs exporters are vendored; SDK and proto-common
-    encoders remain external dependencies.
+  - HTTP/gRPC metrics and logs exporters, shared exporter helpers and the HTTP
+    transport interface are vendored. SDK and proto-common encoders remain external
+    dependencies. This copy requires Python 3.10+ and matched SDK/proto-common 1.46.1.
   - HTTP uses ddtrace's HTTPClient with stdlib SSL for custom certificates. gRPC
     uses grpclib with synchronous, fork-safe lifecycle handling.
   - Custom-certificate HTTP requests reject redirects. gRPC bounds outstanding DNS
@@ -95,7 +96,7 @@ Notes:
     Use SDK background exporting; offload explicit force_flush/collect with asyncio.to_thread.
   - Keep exporter traffic outside application tracing and context propagation,
     including custom TLS connections and tasks on the private gRPC loop.
-  - Transport changes live in HTTP _common and the grpc package. Upstream owns
+  - Transport changes live in HTTP _transport/_common and the grpc package. Upstream owns
     encoding, batching, compression, and retry policy; keep upgrades close to it.
   - Exporter selection and Datadog telemetry stay outside the vendored package.
     Do not introduce mandatory requests or grpcio dependencies.

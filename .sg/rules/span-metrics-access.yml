@@ -11,6 +11,9 @@ ignores:
   - "ddtrace/_trace/context.py"
   - "ddtrace/internal/openfeature/_flageval_metrics.py"
   - "ddtrace/internal/writer/writer.py"
+  - "ddtrace/vendor/otel_exporters/grpc/exporter.py"
+  - "ddtrace/vendor/otel_exporters/http/log_exporter/__init__.py"
+  - "ddtrace/vendor/otel_exporters/http/metric_exporter/__init__.py"
 rule:
   pattern: $X._metrics
 constraints:

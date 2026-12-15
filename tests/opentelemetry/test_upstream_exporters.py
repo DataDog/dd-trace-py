@@ -17,8 +17,8 @@ import pytest
 
 
 pytest.importorskip("opentelemetry.sdk")
-if tuple(map(int, version("opentelemetry-sdk").split(".")[:2])) < (1, 41):
-    pytest.skip("The vendored exporters require OpenTelemetry SDK 1.41.1 or later", allow_module_level=True)
+if tuple(map(int, version("opentelemetry-sdk").split(".")[:2])) < (1, 46):
+    pytest.skip("The vendored exporters require OpenTelemetry SDK 1.46.1 or later", allow_module_level=True)
 pytest.importorskip("grpclib")
 
 
@@ -41,6 +41,7 @@ def receiver(
     protocol,
     signal,
     retry=False,
+    retry_status=503,
     tls=None,
     reject=False,
     status=200,
@@ -70,8 +71,10 @@ def receiver(
                         "path": self.path,
                     }
                 )
-                self.send_response(400 if reject else 503 if retry and len(received) == 1 else status)
+                self.send_response(400 if reject else retry_status if retry and len(received) == 1 else status)
                 self.send_header("Content-Length", "1" if incomplete else "0")
+                if retry:
+                    self.send_header("Retry-After", "0")
                 if redirect:
                     self.send_header("Location", redirect)
                 if incomplete:
@@ -146,7 +149,7 @@ def receiver(
 
 
 def exporter_type(signal, protocol):
-    module = "metric_exporter" if signal == "metrics" else "_log_exporter"
+    module = "metric_exporter" if signal == "metrics" else "log_exporter"
     name = "OTLPMetricExporter" if signal == "metrics" else "OTLPLogExporter"
     return getattr(import_module(f"ddtrace.vendor.otel_exporters.{protocol}.{module}"), name)
 
@@ -210,6 +213,35 @@ def test_export_payload_and_result(monkeypatch, protocol, signal, outcome):
     assert received[-1]["headers"]["x-exporter-test"] == "configured"
     if protocol == "http":
         assert received[-1]["path"] == f"/v1/{signal}"
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+@pytest.mark.parametrize("max_request_size", [1, 0])
+def test_http_request_size_limit(signal, max_request_size):
+    with receiver("http", signal) as (endpoint, received), export_payload(signal) as payload:
+        exporter = exporter_type(signal, "http")(endpoint=endpoint, max_request_size=max_request_size)
+        try:
+            assert exporter.export(payload).name == ("FAILURE" if max_request_size else "SUCCESS")
+        finally:
+            exporter.shutdown()
+    assert len(received) == (0 if max_request_size else 1)
+    if received:
+        assert_exported(received[0], signal)
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_http_rate_limit_retry(signal):
+    with (
+        receiver("http", signal, retry=True, retry_status=429) as (endpoint, received),
+        export_payload(signal) as payload,
+    ):
+        exporter = exporter_type(signal, "http")(endpoint=endpoint, timeout=5)
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 2
+    assert_exported(received[-1], signal)
 
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
