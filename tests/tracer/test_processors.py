@@ -32,6 +32,7 @@ from ddtrace.trace import Context
 from ddtrace.trace import Span
 from tests.utils import DummyWriter
 from tests.utils import override_global_config
+from tests.utils import skip_if_native_buffer
 
 
 class DummyProcessor(TraceProcessor):
@@ -1135,6 +1136,10 @@ def test_register_unregister_span_processor(tracer):
 
 
 @pytest.mark.parametrize("agentless", [False, True])
+@skip_if_native_buffer(
+    "the unstarted-exporter release is a NativeWriter mechanism. The native trace buffer reclaims its"
+    " workers through _discard_buffer, which test_native_trace_buffer.py covers"
+)
 def test_configure_agentless_writer_releases_an_unstarted_exporter(agentless):
     """Swapping away from a writer that never started must still release its native exporter.
 

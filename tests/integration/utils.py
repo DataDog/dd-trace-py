@@ -3,6 +3,8 @@ from unittest import mock
 
 import pytest
 
+from tests.utils import skip_if_native_buffer as skip_if_native_buffer
+
 
 AGENT_VERSION = os.environ.get("AGENT_VERSION")
 
@@ -58,18 +60,6 @@ def skip_if_testagent(f):
     return pytest.mark.skipif(
         AGENT_VERSION == "testagent", reason="FIXME: Test agent doesn't support this for some reason."
     )(f)
-
-
-def skip_if_native_buffer(reason):
-    """Skip when _DD_TRACE_NATIVE_BUFFER_ENABLED is opted in via the venv's env, not just the default.
-
-    Use for tests whose mechanism (encoder/client swapping, dogstatsd wiring) has no NativeTraceBuffer
-    equivalent yet, rather than duplicating assertions that would otherwise need per-writer branches.
-    """
-    return pytest.mark.skipif(
-        os.environ.get("_DD_TRACE_NATIVE_BUFFER_ENABLED", "").lower() in ("1", "true", "yes"),
-        reason=reason,
-    )
 
 
 def log_native_errors_to_a_file():
