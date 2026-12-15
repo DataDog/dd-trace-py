@@ -1,6 +1,14 @@
 from functools import wraps
-from typing import Any
+import sys
 from typing import Callable
+from typing import Optional
+from typing import TypeVar
+
+
+if sys.version_info >= (3, 10):
+    from typing import ParamSpec
+else:
+    from typing_extensions import ParamSpec  # Python < 3.10
 
 from ddtrace import config as ddconfig
 from ddtrace.internal.logger import get_logger
@@ -13,13 +21,17 @@ def _noop_decorator(func):
     return func
 
 
-def _catch_and_log_exceptions(func: Callable[..., Any]) -> Callable[..., Any]:
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _catch_and_log_exceptions(func: Callable[_P, _R]) -> Callable[_P, Optional[_R]]:
     """This decorator is meant to be used around all methods of the Test Visibility classes.
     No uncaught errors should ever reach the integration-side, and potentially cause crashes.
     """
 
     @wraps(func)
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> Optional[_R]:
         try:
             return func(*args, **kwargs)
         except Exception:  # noqa: E722
@@ -28,6 +40,7 @@ def _catch_and_log_exceptions(func: Callable[..., Any]) -> Callable[..., Any]:
                 getattr(func, "__name__", str(func)),
                 exc_info=True,
             )
+            return None
 
     return wrapper
 

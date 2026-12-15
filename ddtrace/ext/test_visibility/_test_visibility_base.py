@@ -1,6 +1,5 @@
 import abc
 import dataclasses
-from enum import Enum
 from pathlib import Path
 from typing import Generic
 from typing import Optional
@@ -108,13 +107,7 @@ class _TestVisibilityAPIBase(abc.ABC):
 
     @staticmethod
     @abc.abstractmethod
-    def finish(
-        item_id: _TestVisibilityRootItemIdBase,
-        override_status: Optional[Enum],
-        force_finish_children: bool = False,
-        *args,
-        **kwargs,
-    ):
+    def finish(*args, **kwargs):
         pass
 
 
