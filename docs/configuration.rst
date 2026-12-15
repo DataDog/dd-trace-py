@@ -508,6 +508,22 @@ Traces
          mode is enabled (``DD_LLMOBS_AGENTLESS_ENABLED=true``). In agent mode, this value should not
          exceed the EVP proxy max event size configured in the Datadog Agent.
 
+   DD_LLMOBS_MODEL_AB_ENABLED:
+     type: Boolean
+     default: True
+
+     description: |
+         Enables model A/B Online Experiments for OpenAI chat completion, completion and responses
+         calls. When an experiment runs on an ML app's model, eligible calls are sent with the
+         assigned model, falling back to the original model if the call with the assigned one fails.
+         Requires ``DD_ENV`` and the ``openfeature-sdk`` package (``pip install "ddtrace[openfeature]"``),
+         and is not available in agentless mode (``DD_LLMOBS_AGENTLESS_ENABLED=true``). Set to
+         ``False`` to turn it off.
+
+         Model flags share the process's Feature Flags ``flag_selection``: model flags outside it
+         are not loaded, and if model evaluation starts first, which it does under ``ddtrace-run``,
+         the application's selection is not sent.
+
    DD_LLMOBS_SAMPLE_RATE:
      type: Float
      default: 1.0
@@ -944,6 +960,48 @@ AI Guard
        set ``DD_AI_GUARD_ANTHROPIC_ENABLED=false``. To stop AI Guard for a LangChain app regardless of
        provider, set ``DD_AI_GUARD_ENABLED=false``.
 
+   DD_AI_GUARD_LITELLM_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+       Per-integration kill switch for AI Guard auto-instrumentation of the LiteLLM SDK. When set to
+       ``True`` (default) and AI Guard is enabled, the calls of ``litellm.completion``,
+       ``litellm.acompletion``, ``litellm.text_completion`` and ``litellm.atext_completion`` are
+       covered across model providers, including calls made by a LiteLLM ``Router``. Before the provider
+       request, the SDK hook evaluates a chat prompt only if its last converted message has the ``user``
+       or ``tool`` role. For text completions, it evaluates only string prompts. For non-streamed calls,
+       the hook evaluates the answer together with any prompt messages it can convert. The hook skips
+       streamed answers and ``litellm.responses``. With the ``fallbacks`` argument, each attempt is
+       evaluated with its own request, so a prompt can be evaluated once per attempt. With
+       the global ``litellm.model_fallbacks`` instead, the attempts run under the evaluation of the
+       first call, so the messages that a dict fallback replaces are not evaluated. A call with the
+       ``model_list`` argument is still evaluated more than once per direction: LiteLLM makes its inner
+       calls in other threads, and each inner call is evaluated too. Before LiteLLM 1.110.0, a
+       synchronous ``Router.completion`` call made while an event loop runs in the same thread also
+       makes its LiteLLM calls in another thread, so if another AI Guard integration, for example
+       LangChain, makes the call, both that integration and this one can evaluate it. The LiteLLM
+       integration must be enabled, as ``ddtrace-run`` does by default.
+
+       A block raises ``ddtrace.aiguard.AIGuardAbortError``. It derives from ``BaseException``, so an
+       ``except Exception`` clause does not catch it, and LiteLLM does not retry or wrap it. When an
+       asynchronous chat or text completion passes the Datadog AI Guard guardrail in the ``guardrails``
+       argument, the guardrail checks what it covers with its own settings, and this integration checks
+       the rest with the guardrail's ``block`` settings: the prompt of a text completion, a cached chat
+       answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
+       guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
+       proxy are left to the Datadog AI Guard guardrail.
+
+       Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
+       Guard guardrail of the LiteLLM proxy does not change. The OpenAI integration can still evaluate
+       prompts for chat requests that LiteLLM sends through the OpenAI SDK's ``create`` method. This
+       includes OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except for
+       o-series models starting with 1.108.1. With ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true``,
+       the OpenAI integration can also buffer streamed chat answers and evaluate them with the prompt,
+       whether LiteLLM sent the request with ``create`` or ``post``. It can block these answers when
+       blocking is enabled. Set ``DD_AI_GUARD_OPENAI_ENABLED=false`` to disable both OpenAI evaluation
+       paths. The Datadog AI Guard guardrail keeps checking the asynchronous calls that pass it in
+       ``guardrails``.
+
    DD_AI_GUARD_MCP_ENABLED:
      type: Boolean
      default: True
@@ -969,8 +1027,8 @@ AI Guard
        OpenAI model, the check is the evaluation of the model response that requests the call, with
        the conversation and the call's MCP server; calls that evaluation does not cover, for example
        those of a streamed response that AI Guard does not evaluate, are checked on their own. For
-       stdio servers only the command and the package or module it launches are sent, never other
-       arguments or the environment.
+       stdio servers only the command and the package, module or script file name it launches are sent,
+       never other arguments or the environment.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that
@@ -986,16 +1044,50 @@ AI Guard
        ``beta.messages.tool_runner`` of Anthropic SDK versions before 2.2.0: it calls
        ``beta.messages.parse``, which is not instrumented, so only its MCP tool calls are checked. The
        server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
-       or SSE server, or the command and package or module name of a stdio server. Headers, environment
-       variables and other command arguments are never sent. Calls of sessions on in-memory or
-       unrecognized transports, or on a transport opened before the Anthropic integration was patched, are
-       checked as ordinary tool calls, without MCP server details.
+       or SSE server, or the command and package, module or script file name of a stdio server. Headers,
+       environment variables and other command arguments are never sent. Calls of sessions on in-memory or
+       unrecognized transports, or on a transport opened before AI Guard wrapped the MCP SDK transports
+       (when the Anthropic or LangChain integration is enabled), are checked as ordinary tool calls,
+       without MCP server details.
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
        evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
-       the command and package or module name, and the tools called through it. Calls made outside an
-       agent are evaluated before the MCP request is sent. Headers, environment variables and other
-       command arguments are never sent.
+       the command and package, module or script file name, and the tools called through it. Tools loaded
+       from a session take these details from the MCP SDK client transport of that session, as for Anthropic;
+       on an in-memory or unrecognized transport they have the server name alone, or are checked as
+       ordinary tool calls without one. Calls made outside an agent are evaluated before the MCP request
+       is sent. Headers, environment variables and other command arguments are never sent.
+
+       LangChain tools converted by the beta ``langchain.mcp`` namespace (``MCPAdapter`` and
+       ``as_langchain_tool``, langchain 1.4.0 or later with ``fastmcp`` 4.x) are evaluated the same way,
+       including calls made outside an agent. For a call made outside an agent, the MCP server receives a
+       copy of the evaluated arguments, so changes that the application makes to its own argument objects
+       do not reach the server. The server is identified from the ``fastmcp`` client transport: the URL of
+       a streamable HTTP or SSE server, or the command and package, module or script file name of a stdio
+       server. Tools of a ``ClientGroup`` report the group key of their server as its name, and tools of a
+       client built from an MCP configuration with one server report its configuration key. A group member
+       or configured server that runs in the application process reports the ``in_process`` transport. This includes a
+       server entry with ``tools``, ``include_tags`` or ``exclude_tags``: ``fastmcp`` runs it through an
+       in-process proxy, so it reports the proxy's tool names and URL or command policies do not match it.
+       The client name and the name and version that the server reports are never sent. Tools of a single
+       in-process client, of a client built from an MCP configuration with several servers, and tools
+       converted before AI Guard started carry no MCP server details: agents evaluate
+       their calls as ordinary tool calls, and calls made outside an agent are not checked.
+
+       A script run by ``node`` or ``python`` is identified by its file name alone, never its folder, so a
+       policy for ``node server.js`` applies to every ``server.js``. MCP checks are not applied to stdio
+       servers that run neither a package with ``npx`` or ``uvx``, a module with ``python -m``, nor a script
+       as the first argument of ``node`` or ``python``, for example ``docker``, ``uv run`` or
+       ``python -u server.py``. This includes a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock``
+       on, its default, which passes ``--prefer-offline`` before the package.
+
+       MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
+       a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
+       identified by the name of their MCP server. A blocking verdict withholds the response: the provider
+       has already run its calls, but an approval request does not reach the application. For streamed
+       responses, and for what LangChain reports to callbacks (tokens and the end of the run), this
+       requires DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED. Chat models that use the v1 output version of
+       LangChain are not covered.
 
 Code Security
 -------------
@@ -1174,15 +1266,24 @@ Test Visibility
      version_added:
         v4.17.0:
 
+   DD_CIVISIBILITY_CODE_COVERAGE_ENABLED:
+     type: Boolean
+     default: None
+
+     description: |
+        Overrides per-test coverage collection for a pytest run. Set to ``true`` to collect coverage or
+        ``false`` to disable it. When unset, this option does not override Test Impact Analysis settings.
+        It does not change test skipping, Test Visibility, or separate coverage report uploads.
+
    DD_CIVISIBILITY_ITR_ENABLED:
      type: Boolean
      default: True
 
      description: |
-        Configures the ``CIVisibility`` service to query the Datadog API to decide whether to enable the Datadog `Test
-        Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_ (formerly Intelligent Test
-        Runner). Setting the variable to ``false`` will skip querying the API and disable code coverage collection and
-        test skipping.
+        Controls Datadog `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_
+        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables test skipping and,
+        by default, per-test coverage collection without disabling Test Visibility. The plugin still fetches
+        settings for other Test Optimization features.
 
      version_added:
         v1.13.0:

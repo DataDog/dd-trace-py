@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where an asyncio task sample could show a truncated coroutine stack directly
+    under the event loop frames when the task resumed or finished during sampling.
