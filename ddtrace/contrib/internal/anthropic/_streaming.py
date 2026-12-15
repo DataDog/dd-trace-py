@@ -154,6 +154,10 @@ def _on_message_start_chunk(chunk, message):
                 message["usage"]["cache_creation_input_tokens"] = cache_write_tokens
             if cache_read_tokens is not None:
                 message["usage"]["cache_read_input_tokens"] = cache_read_tokens
+            # The per-TTL cache write breakdown is only sent in message_start, not in message_delta.
+            cache_creation = _get_attr(chunk_usage, "cache_creation", None)
+            if cache_creation is not None:
+                message["usage"]["cache_creation"] = cache_creation
 
     return message
 
