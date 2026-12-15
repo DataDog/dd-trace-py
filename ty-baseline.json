@@ -919,14 +919,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_iast/_taint_tracking/_taint_objects.py": [
-      {
-        "rule": "too-many-positional-arguments",
-        "startColumn": 25,
-        "endColumn": 35,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/_taint_tracking/aspects.py": [
       {
         "rule": "unused-type-ignore-comment",
