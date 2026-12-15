@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.machinery
 import importlib.util
 from pathlib import Path
@@ -36,3 +37,22 @@ def test_cp315_requires_linux_and_macos_not_windows(validator: ModuleType) -> No
     assert filtered == required
     assert "win32" not in filtered
     assert "win_amd64" not in filtered
+
+
+def test_macos_smoke_requires_selected_versions(validator: ModuleType) -> None:
+    version = "4.0.0"
+    full = validator.build_expected_set(version, argparse.Namespace(mode="main"))
+    smoke = validator.build_expected_set(version, argparse.Namespace(mode="macos-smoke"))
+
+    required_macos = {
+        (version, "cp312", "macosx_14_0_x86_64", ""),
+        (version, "cp310", "macosx_14_0_arm64", ""),
+        (version, "cp312", "macosx_14_0_arm64", ""),
+        (version, "cp314", "macosx_14_0_arm64", ""),
+    }
+    assert {wheel for wheel in full if wheel[2].startswith("macosx_")} == {
+        (version, python_tag, platform, "")
+        for python_tag in ("cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315")
+        for platform in ("macosx_14_0_x86_64", "macosx_14_0_arm64")
+    }
+    assert smoke == {wheel for wheel in full if not wheel[2].startswith("macosx_")} | required_macos

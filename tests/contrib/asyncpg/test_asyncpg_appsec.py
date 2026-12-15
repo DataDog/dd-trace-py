@@ -8,11 +8,11 @@ from ddtrace.appsec import _asm_request_context
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._contrib.dbapi.subscribers import AppSecDbApiSubscriber
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.asyncpg.patch import patch
 from ddtrace.contrib.internal.asyncpg.patch import unpatch
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.database import DbQueryEvent
 from tests.appsec.rules import RULES_EXPLOIT_PREVENTION_BLOCKING
 from tests.appsec.utils import asm_context
 from tests.appsec.utils import is_blocked
