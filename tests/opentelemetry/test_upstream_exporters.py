@@ -213,6 +213,26 @@ def test_export_payload_and_result(monkeypatch, protocol, signal, outcome):
 
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
+def test_sdk_log_provider_flush_and_shutdown(protocol):
+    from opentelemetry._logs import LogRecord
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+    from opentelemetry.sdk.resources import Resource
+
+    with receiver(protocol, "logs") as (endpoint, received):
+        exporter = exporter_type("logs", protocol)(endpoint=endpoint, timeout=2)
+        provider = LoggerProvider(resource=Resource.create({"service.name": "exporter-test"}), shutdown_on_exit=False)
+        provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+        try:
+            provider.get_logger("application").emit(LogRecord(body="vendor-test"))
+            assert provider.force_flush()
+        finally:
+            provider.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
+
+
+@pytest.mark.parametrize("protocol", ["http", "grpc"])
 def test_metric_batching_preserves_data(protocol):
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import InMemoryMetricReader

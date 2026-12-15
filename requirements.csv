@@ -11,6 +11,9 @@ opentelemetry-api,">=1,<2",
 wrapt,">=1,!=2.2.0,<3",
 grpclib,">=0.4.8,<0.5",
 googleapis-common-protos,~=1.52,
-opentelemetry-exporter-otlp-proto-common,~=1.41.1,
-opentelemetry-sdk,~=1.41.1,
+opentelemetry-exporter-otlp-proto-common,~=1.41.1,python_version<'3.10'
+opentelemetry-sdk,~=1.41.1,python_version<'3.10'
+opentelemetry-exporter-otlp-proto-common,">=1.46.1,<2",python_version>='3.10'
+opentelemetry-sdk,">=1.46.1,<2",python_version>='3.10'
+opentelemetry-instrumentation-logging,">=0.19b0,<1",
 openfeature-sdk,">=0.8,<1",

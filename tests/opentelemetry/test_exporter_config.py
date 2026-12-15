@@ -350,18 +350,14 @@ def _export_with_compression_override(signal, protocol):
 
     exporter = getattr(exporters, f"get_{signal}_exporter")(protocol, compression="gzip")(compression="gzip")
     if signal == "logs":
-        from logging import ERROR
-        from logging import LogRecord
-
+        from opentelemetry._logs import LogRecord
         from opentelemetry.sdk._logs import LoggerProvider
-        from opentelemetry.sdk._logs import LoggingHandler
         from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
 
         provider = LoggerProvider()
         provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
-        handler = LoggingHandler(logger_provider=provider)
         try:
-            handler.handle(LogRecord("configuration-test", ERROR, __file__, 0, OTLP_EXPORT_PROBE, (), None))
+            provider.get_logger("configuration-test").emit(LogRecord(body=OTLP_EXPORT_PROBE))
             provider.force_flush()
         finally:
             provider.shutdown()

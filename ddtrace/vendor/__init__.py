@@ -97,6 +97,7 @@ Notes:
     including custom TLS connections and tasks on the private gRPC loop.
   - Transport changes live in HTTP _common and the grpc package. Upstream owns
     encoding, batching, compression, and retry policy; keep upgrades close to it.
+    Keep lifecycle signatures compatible with the supported external SDK versions.
   - Exporter selection and Datadog telemetry stay outside the vendored package.
     Do not introduce mandatory requests or grpcio dependencies.
   - Preserve upstream credential-provider contracts through the optional installed
