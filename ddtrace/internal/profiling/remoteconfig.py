@@ -361,7 +361,7 @@ class ProfilingRCCallback(RCCallback):
             if any(wanted.values()) or not (gc_bootstrap_pending or gc_running) or not profilers_disabled:
                 # Withdrawal of all-off (no explicit disable in this payload) lifts suppress
                 # so a later bootstrap can honor the env GC opt-in again.
-                if lifecycle.current_profiler() is None and not profilers_disabled:
+                if not profilers_disabled:
                     _GC_BOOTSTRAP_SUPPRESSED = False
                 log.debug(
                     "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
