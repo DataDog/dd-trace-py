@@ -846,15 +846,12 @@ def test_operation_tags_override_connection_tags(tracer, test_spans):
 
 @pytest.fixture
 def dbm_state(monkeypatch):
-    was_activated = dbm._activated
     with monkeypatch.context() as state:
         state.setattr(dbm, "_propagators", {})
         state.setattr(dbm.dbm_config, "propagation_mode", "full")
         dbm.DatabaseMonitoringSubscriber.unregister()
         yield dbm
         dbm.DatabaseMonitoringSubscriber.unregister()
-    if was_activated:
-        dbm.DatabaseMonitoringSubscriber.register()
 
 
 def configured_cursor(name="pymysql"):
@@ -910,18 +907,16 @@ def test_activation_is_idempotent(dbm_state, tracer, test_spans):
         assert raw.execute.call_args.args[0].count("/*") == 1
 
 
-def test_legacy_unlisten_preserves_activated_listeners(dbm_state, tracer, test_spans):
+def test_registered_listeners_follow_mode_changes(dbm_state, tracer, test_spans):
     cursor, raw = configured_cursor("pymysql")
     dbm_state.DatabaseMonitoringSubscriber.register()
-    # Legacy listen/unlisten (e.g. tests.utils.override_dbm_config) must not tear down the listeners tracing
-    # activated; nothing would re-register them.
-    dbm_state.listen()
-    dbm_state.unlisten()
-    cursor.execute("SELECT 1")
-    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-    dbm_state.DatabaseMonitoringSubscriber.unregister()
+    # The mode is checked per query, so turning propagation off needs no listener teardown.
+    dbm_state.dbm_config.propagation_mode = "disabled"
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args == ("SELECT 1",)
+    dbm_state.dbm_config.propagation_mode = "full"
+    cursor.execute("SELECT 1")
+    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
 
 
 def test_legacy_cursor_propagator_never_exposes_adapter(dbm_state, tracer, test_spans):

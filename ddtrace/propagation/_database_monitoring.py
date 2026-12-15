@@ -76,7 +76,6 @@ class _DBM_Propagator:
         peer_service_tag="peer.service",
         *,
         _adapter: Optional[DatabaseQueryAdapter] = None,
-        _activate_listener: bool = True,
     ):
         self.sql_pos = sql_pos
         self.sql_kw = sql_kw
@@ -86,9 +85,6 @@ class _DBM_Propagator:
         self.peer_db_name_tag = peer_db_name_tag
         self.peer_service_tag = peer_service_tag
         self._adapter = _adapter
-        # Direct construction is the legacy activation path; integration hooks own their lifecycle.
-        if _activate_listener:
-            listen()
 
     def inject(self, dbspan, args, kwargs):
         # run sampling before injection to propagate correct sampling priority
@@ -174,6 +170,9 @@ class _DBM_Propagator:
 
 
 def handle_dbm_injection(int_config, span, args, kwargs):
+    # Checked per query, before injection samples the trace, so the listeners can stay registered across mode changes.
+    if dbm_config.propagation_mode not in _DBM_INJECTION_MODES:
+        return span, args, kwargs
     # An explicit _dbm_propagator on the config is the legacy interface and wins over the declared adapter,
     # including None, which disables propagation for that integration.
     if "_dbm_propagator" in int_config:
@@ -201,8 +200,6 @@ def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
 # Propagators built from integration adapters, owned here rather than stored on the integration config. Adapters are
 # frozen, and equal adapters share one stateless propagator.
 _propagators: dict[DatabaseQueryAdapter, _DBM_Propagator] = {}
-# Set while tracing has DBM activated, so a legacy unlisten() restores its listeners instead of leaving DBM off.
-_activated = False
 
 
 def _propagator_for(adapter: DatabaseQueryAdapter) -> _DBM_Propagator:
@@ -215,32 +212,8 @@ def _propagator_for(adapter: DatabaseQueryAdapter) -> _DBM_Propagator:
             adapter.inject,
             generator,
             _adapter=adapter,
-            _activate_listener=False,
         )
     return propagator
-
-
-def _register_listeners() -> None:
-    if dbm_config.propagation_mode in _DBM_INJECTION_MODES:
-        core.on(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
-        core.on("pymongo.execute", handle_dbm_injection, "result")
-
-
-def _unregister_listeners() -> None:
-    core.reset_listeners(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
-    core.reset_listeners("pymongo.execute", handle_dbm_injection)
-
-
-def listen() -> None:
-    _register_listeners()
-
-
-def unlisten() -> None:
-    # Preserve explicit legacy teardown, even when the caller restored the propagation mode first.
-    _unregister_listeners()
-    if _activated:
-        # Tracing still has DBM activated; re-register under the current propagation mode.
-        _register_listeners()
 
 
 class DatabaseMonitoringSubscriber:
@@ -248,12 +221,10 @@ class DatabaseMonitoringSubscriber:
 
     @classmethod
     def register(cls) -> None:
-        global _activated
-        _activated = True
-        _register_listeners()
+        core.on(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
+        core.on("pymongo.execute", handle_dbm_injection, "result")
 
     @classmethod
     def unregister(cls) -> None:
-        global _activated
-        _activated = False
-        _unregister_listeners()
+        core.reset_listeners(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
+        core.reset_listeners("pymongo.execute", handle_dbm_injection)

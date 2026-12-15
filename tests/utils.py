@@ -53,8 +53,7 @@ from ddtrace.internal.utils.formats import parse_tags_str
 from ddtrace.internal.writer import AgentWriterInterface
 from ddtrace.internal.writer import HTTPWriter
 from ddtrace.internal.writer import NativeWriter
-from ddtrace.propagation._database_monitoring import listen as dbm_config_listen
-from ddtrace.propagation._database_monitoring import unlisten as dbm_config_unlisten
+from ddtrace.propagation._database_monitoring import DatabaseMonitoringSubscriber
 from ddtrace.propagation.http import _DatadogMultiHeader
 from ddtrace.trace import Span
 from ddtrace.trace import Tracer
@@ -412,13 +411,13 @@ def override_dbm_config(values):
         if key in config_keys:
             setattr(dbm_config, key, value)
     try:
-        dbm_config_listen()
+        # DBM checks the mode on each query, so its listeners can stay registered after the override.
+        DatabaseMonitoringSubscriber.register()
         yield
     finally:
         # Reset all to their original values
         for key, value in originals.items():
             setattr(dbm_config, key, value)
-        dbm_config_unlisten()
 
 
 @contextlib.contextmanager
