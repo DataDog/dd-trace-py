@@ -115,9 +115,10 @@ class ScribeCapture:
                     self.audio.clear()
                 else:
                     self.bytes_sent += len(chunk)
-                    if len(self.audio) + len(chunk) > RAW_AUDIO_LIMIT:
-                        self.audio.clear()
-                    self.audio.extend(chunk)
+                    overflow = len(self.audio) + len(chunk) - RAW_AUDIO_LIMIT
+                    if overflow > 0:
+                        del self.audio[:overflow]
+                    self.audio.extend(chunk[-RAW_AUDIO_LIMIT:])
         if message.get("commit") is True and self.strategy == "manual" and self.manual_boundaries:
             if self.manual_ends:
                 # Multiple in-flight manual commits cannot be disambiguated
@@ -161,7 +162,7 @@ class ScribeCapture:
 
     def _commit(self, message: dict[str, Any]) -> None:
         text = message.get("text")
-        if not isinstance(text, str) or not text:
+        if not isinstance(text, str):
             return
         now = time.time_ns()
         offsets = None
@@ -174,6 +175,9 @@ class ScribeCapture:
         else:
             # Even manual mode may auto-commit on the server.
             self.manual_boundaries = False
+        if not text:
+            self.segment_start = None
+            return
         self.segment_count += 1
         index = message.get("segment_index")
         segment = _Segment(

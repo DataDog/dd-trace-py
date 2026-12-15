@@ -68,6 +68,12 @@ def _event(operation: str, instance: Any, args: tuple[Any, ...], kwargs: dict[st
             "entity_redaction",
         )
     }
+    request_options = kwargs.get("request_options")
+    if operation != _TTS + "convert_realtime" and isinstance(request_options, dict):
+        query_params = request_options.get("additional_query_parameters")
+        enable_logging = query_params.get("enable_logging") if isinstance(query_params, dict) else None
+        if enable_logging is False or (isinstance(enable_logging, str) and enable_logging.lower() == "false"):
+            params["enable_logging"] = False
     model = params.get("model_id")
     if not isinstance(model, str):
         model = DEFAULT_TTS_MODEL if operation.startswith(_TTS) else None
@@ -76,7 +82,7 @@ def _event(operation: str, instance: Any, args: tuple[Any, ...], kwargs: dict[st
         if params.get("output_format") in (None, Ellipsis):
             params["output_format"] = "mp3_44100_128"
         params["voice_id"] = args[0] if args else params.get("voice_id")
-    if operation == _TTS + "convert_realtime":
+    if operation == _TTS + "convert_realtime" or params.get("enable_logging") is False:
         params.pop("text", None)
     # Only a flag is needed for remote sources. URLs may contain signed credentials.
     storage_url = params.pop("cloud_storage_url", None)

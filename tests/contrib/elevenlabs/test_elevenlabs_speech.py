@@ -19,7 +19,9 @@ from websockets.frames import Close
 from ddtrace.contrib.internal.elevenlabs.patch import patch
 from ddtrace.contrib.internal.elevenlabs.patch import unpatch
 from ddtrace.llmobs import LLMObs
+from ddtrace.llmobs._integrations import elevenlabs_scribe
 from ddtrace.llmobs._integrations import elevenlabs_speech
+from ddtrace.llmobs._prompts.prompt import ManagedPrompt
 from tests.contrib.elevenlabs.test_elevenlabs_llmobs import rows
 
 
@@ -153,6 +155,60 @@ async def test_batch_stt_shapes_and_cursor(test_spans, asynchronous):
     assert "secret" not in json.dumps(queued)
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"enable_logging": False},
+        {"enable_logging": True, "request_options": {"additional_query_parameters": {"enable_logging": False}}},
+        {"request_options": {"additional_query_parameters": {"enable_logging": "false"}}},
+    ],
+)
+def test_http_logging_opt_out_excludes_audio_transcripts_and_managed_prompt(test_spans, options):
+    def transport(request):
+        assert request.url.params["enable_logging"] == "false"
+        return _http(request)
+
+    client = ElevenLabs(api_key="test", httpx_client=httpx.Client(transport=httpx.MockTransport(transport)))
+    prompt = ManagedPrompt(id="tts-prompt", version="1", label=None, source="registry", template="Say {{name}}")
+    assert list(
+        client.text_to_speech.stream(
+            "voice", text=prompt.format(name="private-value"), output_format="pcm_16000", **options
+        )
+    ) == [PCM]
+    assert client.speech_to_text.convert(model_id="scribe_v2", file=_wav(), **options).text == "hello"
+
+    events = [row["meta"] for _, row in rows(test_spans)]
+    assert len(events) == 2
+    for meta in events:
+        assert "messages" not in meta.get("input", {})
+        assert "messages" not in meta.get("output", {})
+        assert "audio_parts" not in json.dumps(meta)
+        assert "tts-prompt" not in json.dumps(meta)
+        assert "private-value" not in json.dumps(meta)
+        assert "hello" not in json.dumps(meta)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "encoded", "sample"), [("ulaw_8000", b"\xff", b"\x00\x00"), ("alaw_8000", b"\xd5", b"\x08\x00")]
+)
+def test_telephony_audio_decodes_in_bounded_chunks(monkeypatch, fmt, encoded, sample):
+    sizes = []
+    decode = elevenlabs_speech.g711_to_pcm16
+
+    def tracked_decode(data, codec):
+        sizes.append(len(data))
+        return decode(data, codec)
+
+    monkeypatch.setattr(elevenlabs_speech, "g711_to_pcm16", tracked_decode)
+    sample_count = 32769
+    part = elevenlabs_speech.audio_part(encoded * sample_count, fmt)
+    assert part["mime_type"] == "audio/wav"
+    with wave.open(io.BytesIO(base64.b64decode(part["content"])), "rb") as wav:
+        assert wav.getframerate() == 8000
+        assert wav.readframes(wav.getnframes()) == sample * sample_count
+    assert len(sizes) > 1 and max(sizes) <= 16 * 1024
+
+
 def test_stream_no_consumption_early_close_unpatch_and_failure(test_spans):
     transport = httpx.MockTransport(_http)
     client = ElevenLabs(api_key="test", httpx_client=httpx.Client(transport=transport))
@@ -259,7 +315,12 @@ def test_realtime_tts_observes_text_and_audio_lazily(monkeypatch, test_spans):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("timed", [False, True])
-async def test_realtime_stt_sdk_commits_identical_segments(test_spans, timed):
+@pytest.mark.parametrize("leading_empty", [False, True])
+async def test_realtime_stt_sdk_commits_identical_segments(monkeypatch, test_spans, timed, leading_empty):
+    monkeypatch.setattr(elevenlabs_scribe, "RAW_AUDIO_LIMIT", len(PCM) * 3 // 2)
+    half_audio = base64.b64encode(PCM[: len(PCM) // 2]).decode()
+    transcripts = ["", "hello", "hello"] if leading_empty else ["hello", "hello"]
+
     async def provider(socket):
         await socket.send(
             json.dumps(
@@ -275,16 +336,17 @@ async def test_realtime_stt_sdk_commits_identical_segments(test_spans, timed):
             message = json.loads(raw)
             if not message["commit"]:
                 continue
-            await socket.send(json.dumps({"message_type": "partial_transcript", "text": "he"}))
-            await socket.send(json.dumps({"message_type": "committed_transcript", "text": "hello"}))
+            text = transcripts[count]
+            await socket.send(json.dumps({"message_type": "partial_transcript", "text": text[:2]}))
+            await socket.send(json.dumps({"message_type": "committed_transcript", "text": text}))
             if timed:
                 await socket.send(
                     json.dumps(
                         {
                             "message_type": "committed_transcript_with_timestamps",
-                            "text": "hello",
+                            "text": text,
                             "language_code": "eng",
-                            "words": [{"start": count / 100, "end": (count + 1) / 100}],
+                            "words": [{"start": count / 100, "end": (count + 1) / 100}] if text else [],
                         }
                     )
                 )
@@ -307,10 +369,11 @@ async def test_realtime_stt_sdk_commits_identical_segments(test_spans, timed):
             connection.on(
                 "committed_transcript_with_timestamps" if timed else "committed_transcript", delivered.put_nowait
             )
-            for _ in range(2):
-                await connection.send({"audio_base_64": ENCODED})
+            for text in transcripts:
+                await connection.send({"audio_base_64": half_audio})
+                await connection.send({"audio_base_64": half_audio})
                 await connection.commit()
-                assert (await asyncio.wait_for(delivered.get(), 2))["text"] == "hello"
+                assert (await asyncio.wait_for(delivered.get(), 2))["text"] == text
                 assert LLMObs._instance._current_span() is parent
             await connection.close()
     captured = rows(test_spans)
@@ -327,6 +390,7 @@ async def test_realtime_stt_sdk_commits_identical_segments(test_spans, timed):
         assert row["session_id"] == "app-session"
         assert row["meta"]["output"]["messages"][0]["content"] == "hello"
         _assert_wav(row["meta"]["input"]["messages"][0])
+        assert row["meta"]["metadata"]["audio_timing_source"] == "manual_commit"
         if timed:
             assert row["meta"]["metadata"]["language_code"] == "eng"
 

@@ -23,8 +23,8 @@ latency measurements.
 Standalone speech calls record audio and text on model spans. The integration supports:
 
 - Synchronous and asynchronous ``speech_to_text.convert()``, including multichannel results.
-  Webhook requests report the submission. Transcription delivered later to a webhook requires
-  separate instrumentation.
+  Requests with ``webhook=True`` report the submission. Transcription delivered later to the
+  callback requires separate instrumentation.
 - Synchronous and asynchronous ``text_to_speech.convert()`` and ``text_to_speech.stream()``,
   including both timestamp variants.
 - Realtime ``speech_to_text.realtime.connect()`` through either SDK client, with one model span

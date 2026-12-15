@@ -46,7 +46,11 @@ def audio_part(data: bytes, fmt: Any, mime: str = "") -> Optional[AudioPart]:
     if fmt in ("ulaw_8000", "alaw_8000"):
         if len(data) > RAW_AUDIO_LIMIT // 2:
             return None
-        return format_audio_part_with_guard(pcm16_to_wav(g711_to_pcm16(data, fmt.split("_")[0]), 8000), "audio/wav")
+        chunk_size = 16 * 1024
+        pcm = b"".join(
+            g711_to_pcm16(data[start : start + chunk_size], codec) for start in range(0, len(data), chunk_size)
+        )
+        return format_audio_part_with_guard(pcm16_to_wav(pcm, 8000), "audio/wav")
     media_type = _MIME_TYPES.get(codec) or _INPUT_MIME_TYPES.get(mime)
     return format_audio_part_with_guard(data, media_type) if media_type else None
 
