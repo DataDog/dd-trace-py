@@ -308,7 +308,7 @@ pub mod ffe {
                 AssignmentReason::Split => Reason::Split,
                 AssignmentReason::Static => Reason::Static,
                 AssignmentReason::Default => Reason::Default,
-                AssignmentReason::Unknown => Reason::Unknown,
+                _ => Reason::Unknown,
             }
         }
     }
