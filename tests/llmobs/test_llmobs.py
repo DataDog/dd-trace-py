@@ -299,6 +299,15 @@ class TestLLMIOProcessing:
     def test_intent_sent_only_if_processor_assigns_it(self, llmobs, llmobs_enable_opts, expected):
         assert self._intent_of(llmobs) == expected
 
+    def test_redaction_kept_when_processor_deregisters(self, llmobs):
+        def redact_once(span):
+            span.intent = "[redacted]"
+            llmobs.register_processor(None)
+            return span
+
+        llmobs.register_processor(redact_once)
+        assert self._intent_of(llmobs) == "[redacted]"
+
     @pytest.mark.parametrize("llmobs_enable_opts", [dict(span_processor=_keep_intent_processor)])
     def test_processor_sees_intent(self, llmobs, llmobs_enable_opts):
         seen = []

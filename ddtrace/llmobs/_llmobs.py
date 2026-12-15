@@ -978,11 +978,13 @@ class LLMObs(Service):
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
         intent = llmobs_meta.get(LLMOBS_STRUCT.INTENT)
         llmobs_span._intent = str(intent) if intent else None
+        # Read before the processor runs, since it can deregister itself while it runs
+        has_user_processor = self._user_span_processor is not None
         user_processed_span = self._apply_user_span_processor(span, llmobs_span)
         if user_processed_span is None:
             log.debug("LLMObs span %s dropped by user processor", span)
             return False
-        if self._user_span_processor is not None:
+        if has_user_processor:
             # A processor cannot redact a field it does not know about, so the intent is sent only if it assigned one
             llmobs_meta.pop(LLMOBS_STRUCT.INTENT, None)
             processed_intent = user_processed_span._intent
