@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 
 import pytest
 
@@ -677,6 +678,17 @@ def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expec
         assert session_id == "transport-session"
     else:
         assert len(session_id) == 32
+
+
+def test_existing_session_kept_with_enrichment_disabled(mcp_llmobs):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+
+    request = {"params": {"name": "calculator", "arguments": {}, "_meta": {"sessionId": str(uuid.uuid4())}}}
+    with LLMObs.tool(name="calculator", session_id="existing") as span:
+        get_integration("mcp").process_telemetry_argument(
+            span, request, "transport-session", None, _Session("codex-mcp-client")
+        )
+        assert get_llmobs_session_id(span) == "existing"
 
 
 def test_client_conversation_id_is_stable():
