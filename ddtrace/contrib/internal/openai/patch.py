@@ -1,6 +1,5 @@
 import asyncio
 import importlib
-import sys
 
 import openai
 from openai import version
@@ -10,6 +9,7 @@ from ddtrace.contrib._events.llm import LlmRequestSendEvent
 from ddtrace.contrib.internal._sdk_streams import OPENAI_STREAM_CREATED
 from ddtrace.contrib.internal._sdk_streams import traced_stream_events
 from ddtrace.contrib.internal.openai import _endpoint_hooks
+from ddtrace.contrib.internal.openai import _live
 from ddtrace.contrib.internal.openai import _realtime
 from ddtrace.contrib.internal.openai._constants import COMPONENT
 from ddtrace.contrib.internal.openai.utils import set_default_client
@@ -18,6 +18,7 @@ from ddtrace.contrib.trace_utils import unwrap
 from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
+from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import deep_getattr
@@ -153,6 +154,7 @@ def patch():
                 wrap(openai, async_method, _patched_endpoint_async(endpoint_hook))
 
     _realtime.patch_realtime()
+    _live.patch_live()
 
     openai.__datadog_patch = True
 
@@ -208,6 +210,7 @@ def unpatch():
                 unwrap(async_resource, method_name)
 
     _realtime.unpatch_realtime()
+    _live.unpatch_live()
 
 
 def traced_client_init(func, instance, args, kwargs):
@@ -253,7 +256,7 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
 
         # Record any error information
         if err is not None:
-            span.set_exc_info(*sys.exc_info())
+            core.dispatch_event(ContextExceptionEvent(context=ctx, exc_info=(type(err), err, err.__traceback__)))
 
         # Pass the response and the error to the hook
         try:

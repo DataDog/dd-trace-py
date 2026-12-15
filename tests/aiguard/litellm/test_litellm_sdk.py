@@ -11,12 +11,14 @@ import pytest
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClientError
 from ddtrace.aiguard import _listener
+from ddtrace.aiguard import new_ai_guard_client
 from ddtrace.aiguard._context import aiguard_context
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard.integrations._litellm import LiteLLMCallSubscriber
 from ddtrace.contrib._events.llm import LlmCallEvent
 from ddtrace.contrib.internal.litellm.utils import _litellm_sends_openai_chat_with_post
 from ddtrace.internal import core
+from tests.aiguard.litellm.conftest import _AI_GUARD_CONFIG
 from tests.aiguard.litellm.conftest import ANSWER
 from tests.aiguard.litellm.conftest import FAILING_MODEL
 from tests.aiguard.litellm.conftest import PROMPT
@@ -402,3 +404,42 @@ async def test_call_event_of_another_integration_is_ignored(evaluations):
         assert not is_aiguard_context_active()
 
     assert evaluations == []
+
+
+async def test_switch_off_registers_no_listener(caplog):
+    with (
+        override_ai_guard_config(dict(_ai_guard_litellm_enabled=False)),
+        mock.patch.object(core, "on") as on,
+        caplog.at_level(logging.DEBUG, logger="ddtrace"),
+    ):
+        _listener._litellm_listen(mock.Mock())
+
+    on.assert_not_called()
+    assert "DD_AI_GUARD_LITELLM_ENABLED=false" in caplog.text
+
+
+@pytest.fixture
+def hook_switched_off():
+    """Register the listeners with DD_AI_GUARD_LITELLM_ENABLED=false, then register them again for the next tests."""
+    LiteLLMCallSubscriber.unregister()
+    try:
+        with override_ai_guard_config(dict(_ai_guard_litellm_enabled=False)):
+            _listener._litellm_listen(mock.Mock())
+        yield
+    finally:
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            _listener._litellm_listen(new_ai_guard_client())
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("name", ["openai", "azure"])
+async def test_switch_off_leaves_litellm_calls_to_the_other_integrations(
+    provider, evaluations, hook_switched_off, name, is_async
+):
+    await _completion(is_async, messages=MESSAGES, **_chat_args(provider, name, is_async))
+
+    # The OpenAI listener evaluates the prompt when litellm uses the create method of the OpenAI SDK.
+    # From litellm 1.108.1, litellm sends OpenAI chat with the post method, and Azure chat still with create.
+    uses_create = name == "azure" or not _litellm_sends_openai_chat_with_post()
+    assert evaluations == ([("openai", "prompt")] if uses_create else [])
+    assert provider.claimed == [False]

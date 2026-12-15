@@ -134,6 +134,15 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  datastreams_hooks:
+    paths:
+      - '@bootstrap'
+      - '@core'
+      - '@datastreams'
+      - benchmarks/datastreams_hooks/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
   wsgi_traced_iterable:
     paths:
       - ddtrace/_trace/trace_handlers.py
@@ -384,6 +393,13 @@ suites:
       - ddtrace/profiling/collector/_sampling_gap.h
       - ddtrace/profiling/collector/exception.py
       - benchmarks/exception_profiler_monitoring/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+  gc_pause_callback:
+    paths:
+      - ddtrace/internal/datadog/profiling/gc_pause/*
+      - benchmarks/gc_pause_callback/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
