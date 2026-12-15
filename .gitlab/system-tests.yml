@@ -90,6 +90,7 @@ system-tests parametric:
     - echo -e "\e[0Ksection_end:`date +%s`:run_parametric\r\e[0K"
   variables:
     PYTEST_XDIST_AUTO_NUM_WORKERS: "8"
+    USE_IMAGE_MIRROR: "1"
   artifacts:
     when: always
     paths:
