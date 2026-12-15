@@ -1096,7 +1096,7 @@ Sampler::track_greenlet(uintptr_t greenlet_id, TaskName name, PyObject* frame)
 
 // Removes child from the children of parent, so that parent stops being treated as a parent once it has none.
 static void
-release_greenlet_parent(
+remove_child_from_parent(
   std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>>& greenlet_parent_children,
   GreenletInfo::ID parent,
   GreenletInfo::ID child)
@@ -1121,7 +1121,7 @@ Sampler::untrack_greenlet(uintptr_t greenlet_id)
     auto& greenlet_parent_map = echion->greenlet_parent_map();
     auto& greenlet_parent_children = echion->greenlet_parent_children();
     if (auto link = greenlet_parent_map.find(greenlet_id); link != greenlet_parent_map.end()) {
-        release_greenlet_parent(greenlet_parent_children, link->second, greenlet_id);
+        remove_child_from_parent(greenlet_parent_children, link->second, greenlet_id);
         greenlet_parent_map.erase(link);
     }
     // If the greenlet is a parent, remove its children's links too: it can finish while greenlets it joined still run
@@ -1153,7 +1153,7 @@ Sampler::link_greenlets(uintptr_t parent, uintptr_t child)
             return;
         }
         // A greenlet joined again (e.g. after a join timed out) moves to its new parent.
-        release_greenlet_parent(greenlet_parent_children, link->second, child);
+        remove_child_from_parent(greenlet_parent_children, link->second, child);
         link->second = parent;
     }
     greenlet_parent_children[parent].insert(child);
