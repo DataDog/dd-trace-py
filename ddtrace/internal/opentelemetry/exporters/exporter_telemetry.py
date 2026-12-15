@@ -50,7 +50,7 @@ class _MetricsExporterTelemetry:
     def export(self, metrics_data: Any, timeout_millis: Any = 10_000, *args: Any, **kwargs: Any) -> Any:
         record_metrics_export_attempt(self._protocol)
         log.debug("Exporting OpenTelemetry Metrics with %s protocol and protobuf encoding", self._protocol)
-        result = super().export(metrics_data, timeout_millis, *args, **kwargs)  # type: ignore[misc]
+        result = super().export(metrics_data, timeout_millis, *args, **kwargs)  # type: ignore[misc]  # ty: ignore[missing-attribute]
         record_metrics_export_result(result, self._protocol)
         return result
 
@@ -61,7 +61,7 @@ class _LogsExporterTelemetry:
     def export(self, batch: Any, *args: Any, **kwargs: Any) -> Any:
         record_log_records(len(batch), self._protocol)
         log.debug("Exporting %d OpenTelemetry Logs with %s protocol and protobuf encoding", len(batch), self._protocol)
-        return super().export(batch, *args, **kwargs)  # type: ignore[misc]
+        return super().export(batch, *args, **kwargs)  # type: ignore[misc]  # ty: ignore[missing-attribute]
 
 
 @cache
@@ -70,13 +70,13 @@ def exporter_with_telemetry(
 ) -> type[Any]:
     telemetry = _MetricsExporterTelemetry if signal == "metrics" else _LogsExporterTelemetry
 
-    class Exporter(telemetry, exporter_class):  # type: ignore[misc, valid-type]
+    class Exporter(telemetry, exporter_class):  # type: ignore[misc, valid-type]  # ty: ignore[unsupported-base]
         _protocol = protocol
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             compression = kwargs.get("compression")
             if compression is None:
-                compression = getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")
+                compression = getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")  # ty: ignore[missing-attribute]
             if isinstance(compression, str):
                 compression = compression_type[
                     {"none": "NoCompression", "gzip": "Gzip", "deflate": "Deflate"}[compression.lower()]

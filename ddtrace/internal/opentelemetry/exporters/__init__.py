@@ -116,7 +116,7 @@ def _custom_transport_configured(protocol: str, signal: str) -> bool:
 
 def _grpc_compression_configured(signal: str, compression: Any = None) -> bool:
     configured = (
-        compression if compression is not None else getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")
+        compression if compression is not None else getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")  # ty: ignore[missing-attribute]
     )
     name = str(getattr(configured, "name", configured)).strip().lower()
     return name not in ("", "none", "nocompression")

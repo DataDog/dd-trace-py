@@ -154,7 +154,7 @@ def _initialize_logging(exporter_class, protocol, resource):
 
     _prepare_agentless_export("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", protocol, "logs")
     if "OTEL_EXPORTER_OTLP_ENDPOINT" not in env and "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env:
-        env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = otel_config.exporter.LOGS_ENDPOINT
+        env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = otel_config.exporter.LOGS_ENDPOINT  # ty: ignore[missing-attribute]
     provider.add_log_record_processor(BatchLogRecordProcessor(exporter_class()))
     # Older SDKs also routed their legacy events API through this provider.
     if API_VERSION < (1, 46, 0):
@@ -172,7 +172,7 @@ def _initialize_logging(exporter_class, protocol, resource):
 
     def basic_config(wrapped, instance, args, kwargs):
         # Match basicConfig's lock so concurrent calls cannot leave the handler detached.
-        with logging._lock:  # type: ignore[attr-defined]
+        with logging._lock:  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
             installed = handler in root.handlers
             root.removeHandler(handler)
             try:
