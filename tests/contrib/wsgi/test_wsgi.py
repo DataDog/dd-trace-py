@@ -870,6 +870,37 @@ def test_wsgi_response_setup_error_survives_failing_close_lookup(tracer: Any, te
     assert spans["wsgi.application"].error == 0
 
 
+def test_wsgi_response_setup_error_survives_failing_traceback_lookup(tracer: Any, test_spans: Any) -> None:
+    class Failure(Exception):
+        @property  # type: ignore[override]
+        def __traceback__(self) -> Any:
+            raise RuntimeError("traceback lookup failed")
+
+    failure = Failure("response setup failed")
+    closed: list[None] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            raise failure
+
+        def close(self) -> None:
+            closed.append(None)
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    with pytest.raises(Failure) as raised:
+        DDWSGIMiddleware(app)(_environ(), lambda *args: None)
+    # Cleanup and reporting still run, and the server sees the setup failure.
+    assert raised.value is failure
+    assert closed == [None]
+    spans = {span.name: span for span in test_spans.pop()}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.request"].error == 1
+    assert spans["wsgi.response"].error == 1
+
+
 def test_wsgi_disconnect_skips_failing_response_modifier(tracer: Any, test_spans: Any) -> None:
     disconnect = StopIteration()
     modified: list[Any] = []

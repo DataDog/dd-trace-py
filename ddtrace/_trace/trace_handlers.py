@@ -577,9 +577,11 @@ def _on_request_complete(
         return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
     except BaseException as exc:
         # No iterable will finish the spans, so a failure while building it is reported on both.
-        resp_span.set_exc_info(type(exc), exc, exc.__traceback__)
+        # The traceback comes from sys.exc_info(): an exception may override __traceback__.
+        exc_tb = sys.exc_info()[2]
+        resp_span.set_exc_info(type(exc), exc, exc_tb)
         resp_span.finish()
-        req_span.set_exc_info(type(exc), exc, exc.__traceback__)
+        req_span.set_exc_info(type(exc), exc, exc_tb)
         req_span.finish()
         # The server never receives an iterable to close, so close the application's response here.
         # Looking up close() runs application code too, so it is guarded with the call to keep
