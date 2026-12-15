@@ -554,9 +554,11 @@ def _restart_profiler(
     # TODO: This runs in the remote config thread, and stopping the profiler uploads the last profile
     #   synchronously. That delays the other remote config products, and forks too, since the before-fork
     #   hook joins the remote config thread. Move the restart off the remote config thread.
-    # Capture before stop: GC may be running alone or with RC collectors. Withdrawal of a temporary
-    # RC enable must still restart GC-only; explicit all-off uses suppress_gc_bootstrap instead.
+    # Capture before stop. GC may be alone (local GC-only) or mixed with RC collectors. Only local
+    # GC-only counts as a reason to restore GC after a temporary RC enable; GC that first appeared
+    # as a side-effect of Profiler() reading the env opt-in under an RC-started collector must not.
     gc_was_running: bool = _gc_bootstrap_profiler_running()
+    had_rc_collectors: bool = any(_running_collectors().values())
     lifecycle.stop_profiler()
 
     # Applied even when no profiler starts, so that a profiler started later uses the settings too, and profiling_config
@@ -567,9 +569,14 @@ def _restart_profiler(
         configs is not None and _configs_set_profilers(configs) and not any(wanted.values()) and _GC_TIME_FROM_ENV
     )
     _apply_collectors(wanted, suppress_gc_bootstrap=suppress_gc_bootstrap)
+    remembered_local_gc_override: bool = False
     if suppress_gc_bootstrap and gc_was_running:
         # Bootstrap already ran; withdrawal must restart GC-only rather than only clearing suppress.
         _GC_RESUME_ON_WITHDRAWAL = True
+    elif any(wanted.values()) and gc_was_running and not had_rc_collectors:
+        # RC is adding collectors over a local GC-only profiler; remember to restore GC-only on withdraw.
+        _GC_RESUME_ON_WITHDRAWAL = True
+        remembered_local_gc_override = True
 
     # This will ignore the PyTorch profiler being enabled locally on its own. It's an edge case
     # that I'm OK with for the time being.
@@ -578,12 +585,13 @@ def _restart_profiler(
     # GC is not in wanted. Explicit all-off stops without restart (suppress flags bootstrap).
     # A settings-only update must not *start* a GC-only profiler from nothing, but must
     # *restart* one that was already running so the new settings apply. Withdrawal after
-    # remote stopped GC-only sets _GC_RESUME_ON_WITHDRAWAL and must resume the same way.
+    # remote stopped GC-only, or after RC temporarily overrode local GC-only, resumes via
+    # _GC_RESUME_ON_WITHDRAWAL. Mixed RC+GC without that flag stops on withdraw.
     restart_gc_only: bool = bool(
         not any(wanted.values())
         and not suppress_gc_bootstrap
         and _GC_TIME_FROM_ENV
-        and (gc_was_running or _GC_RESUME_ON_WITHDRAWAL)
+        and (_GC_RESUME_ON_WITHDRAWAL or (gc_was_running and not had_rc_collectors))
     )
     if not any(wanted.values()) and not restart_gc_only:
         return
@@ -609,6 +617,8 @@ def _restart_profiler(
         return
 
     lifecycle.set_profiler(new_profiler)
-    # Clear only after a running replacement is registered. A failed or blocked start must
-    # keep the pending resume so a later eligible update can still restore GC-only.
-    _GC_RESUME_ON_WITHDRAWAL = False
+    # Clear pending resume after a GC-only restore, or after an RC start that did not
+    # override local GC-only (so an earlier all-off resume no longer applies). Keep the
+    # flag when this start is exactly that override — withdraw still needs it.
+    if restart_gc_only or (any(wanted.values()) and not remembered_local_gc_override):
+        _GC_RESUME_ON_WITHDRAWAL = False

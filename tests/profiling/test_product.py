@@ -646,7 +646,11 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
 
         def __init__(self, **kwargs: bool) -> None:
             created.append(kwargs)
-            self._profiler: types.SimpleNamespace = types.SimpleNamespace(status=ServiceStatus.STOPPED, **kwargs)
+            # Empty _collectors so _gc_bootstrap_profiler_running can scan a restarted fake
+            # without AttributeError (real Profiler always has the list).
+            self._profiler: types.SimpleNamespace = types.SimpleNamespace(
+                status=ServiceStatus.STOPPED, _collectors=[], **kwargs
+            )
             # The real Profiler reads the settings from profiling_config when it is built.
             self.settings: dict[str, t.Any] = remoteconfig._applied_settings()
 
@@ -1231,13 +1235,23 @@ def test_restart_profiler_unavailable_heap_does_not_start_gc_only(
 def test_restart_profiler_withdraw_temporary_enable_keeps_gc(
     monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
 ) -> None:
-    # Stack+GC running after a temporary RC cpuTime enable. Withdrawal restores all-false
-    # wanted without an explicit all-off; GC must restart alone.
+    # Local GC-only, then a temporary RC cpuTime enable, then withdraw. Withdrawal must
+    # restart GC-only because local GC was running before the policy.
     monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
     monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
     monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
 
+    remoteconfig._restart_profiler(
+        _collectors(stack=True),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {"cpuTime": True})],
+    )
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
+    created_profilers.clear()
+
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
     remoteconfig._restart_profiler(
         _collectors(),
         remoteconfig._settings_from_env(),
@@ -1247,6 +1261,38 @@ def test_restart_profiler_withdraw_temporary_enable_keeps_gc(
     assert len(created_profilers) == 1
     assert created_profilers[0] == _collectors()
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+
+
+def test_restart_profiler_withdraw_rc_started_profiler_stops_side_effect_gc(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # Auto profiling off: nothing local was running. RC starts CPU (Profiler also arms env
+    # GC). Withdrawing that policy must stop everything — GC was only a side-effect.
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+
+    remoteconfig._restart_profiler(
+        _collectors(stack=True),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {"cpuTime": True})],
+    )
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+    created_profilers.clear()
+
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
+    remoteconfig._restart_profiler(
+        _collectors(),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {})],
+    )
+
+    assert created_profilers == []
+    assert lifecycle.current_profiler() is None
     assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
 
 
