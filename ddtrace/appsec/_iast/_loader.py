@@ -68,6 +68,7 @@ def _exec_iast_patched_module(module_watchdog: "_ImportHookChainedLoader", modul
                 module_watchdog.loader.exec_module(module)
             else:
                 iast_compiling_debug_log(f"Module loader is not available, cannot execute module {module}")
+                raise
     elif module_watchdog.loader is not None:
         try:
             iast_compiling_debug_log(f"DEFAULT CODE. executing {module}")
