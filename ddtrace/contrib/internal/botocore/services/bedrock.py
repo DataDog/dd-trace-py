@@ -193,10 +193,11 @@ def _anthropic_usage(usage: Any) -> dict[str, int]:
     """
     Returns the token counts in an Anthropic Messages API ``usage`` object.
 
-    InvokeModel returns the Anthropic response body as-is. The cache read and write counts, and the
-    split of cache writes by TTL, are only in this body: the ``x-amzn-bedrock-*-token-count`` headers
-    and ``amazon-bedrock-invocationMetrics`` give input and output tokens only. ``input_tokens``
-    excludes cached tokens; ``normalize_input_tokens`` adds them back.
+    InvokeModel returns the Anthropic response body as-is. The ``x-amzn-bedrock-*-token-count`` headers
+    have no cache counts, and ``amazon-bedrock-invocationMetrics`` (streamed only) has cache read and
+    write counts but not the split of cache writes by TTL, so the body is the only complete source.
+    ``input_tokens`` (like the input token header) excludes cached tokens; ``normalize_input_tokens``
+    adds them back.
     """
     if not isinstance(usage, dict):
         return {}
