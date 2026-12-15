@@ -1,17 +1,14 @@
 //! Projection of a finished trace into the libdatadog v1 wire chunk.
 //!
-//! `write()` calls this on the application thread that ran `Span.finish()`, the same place the
-//! v0.4 projection in [`super::wire`] runs. Every string in the chunk is a [`PyBackedString`], so
-//! the worker thread reads the whole chunk without the GIL, which is the property that lets the
-//! send overlap application threads.
-//!
-//! The v1 format carries the trace id, the origin, the sampling priority and the decision maker on
-//! the chunk rather than on every span, and replaces the v0.4 meta/metrics split with one typed
-//! attributes map. The projection lifts the chunk fields off the spans and merges the v0.4 maps
-//! into the one attributes map, so the export hook sends the buffered chunks as they are.
+//! This logic encodes `SpanData` into a v1 native span. Every string in the chunk is a
+//! [`PyBackedString`], so the worker thread reads the whole chunk without the GIL.
 
 use pyo3::prelude::*;
 
+use libdd_trace_model::{
+    COMPONENT_KEY, DECISION_MAKER_KEY, ENV_KEY, ORIGIN_KEY, SAMPLING_PRIORITY_KEY, SPAN_KIND_KEY,
+    VERSION_KEY,
+};
 use libdd_trace_utils::span::v04::{
     AttributeAnyValue, AttributeArrayValue, SpanEvent as NativeSpanEvent,
     SpanLink as NativeSpanLink,
@@ -26,34 +23,16 @@ use super::wire::wire_str;
 use super::SpanData;
 use crate::py_string::{PyBackedString, PyTraceData};
 
-/// Wire key for the trace-level origin tag. Mirrors `_ORIGIN_KEY` in
-/// `ddtrace/internal/constants.py`.
-const ORIGIN_KEY: &str = "_dd.origin";
-/// Keys the v1 format promotes off the root span onto the chunk. Mirror `PROMOTED_CHUNK_TAGS` of
-/// `libdd_trace_model`, minus the origin.
-const SAMPLING_PRIORITY_KEY: &str = "_sampling_priority_v1";
-const DECISION_MAKER_KEY: &str = "_dd.p.dm";
-/// Keys the v1 format promotes off the span attributes. Mirror `PROMOTED_SPAN_TAGS` of
-/// `libdd_trace_model`: these tags live in dedicated v1 fields, never in the attributes map.
-const SPAN_KIND_KEY: &str = "span.kind";
-const ENV_KEY: &str = "env";
-const VERSION_KEY: &str = "version";
-const COMPONENT_KEY: &str = "component";
-
 /// Build the v1 wire chunk for one finished trace.
 ///
-/// Every span of one chunk shares the trace id, which `write()` enqueues as one chunk. The origin
-/// comes from the trace-level `dd_origin` when the tracer set one. Otherwise the first `_dd.origin`
-/// tag, which is where a user-set origin travels in the v0.4 wire, moves onto the chunk. The
-/// sampling priority and the decision maker sit on the root span as the `_sampling_priority_v1`
-/// metric and the `_dd.p.dm` tag. Lift all of them onto the chunk, which is their v1 home and
-/// where the exporter's stats computation reads them. A value of the wrong shape stays on the
-/// span as an attribute rather than being dropped.
+/// The chunk carries the trace id, the origin, the sampling priority and the sampling mechanism
+/// in its own fields. The origin comes from the trace-level `dd_origin`, otherwise from the first
+/// `_dd.origin` tag. The other three come from span attributes. A value of the wrong shape stays
+/// on the span as a plain attribute.
 ///
 /// Like [`super::wire::build_wire_span`], this reads the spans and never drains them, because
-/// reading a finished span from Python is public API: `get_tag`, `_get_links`, `_get_struct_tag`
-/// and `__repr__` all still work after a span reaches the writer. It never raises: one lost
-/// attribute costs less than one lost span.
+/// reading a finished span from Python is public API. It never raises: one lost attribute costs
+/// less than one lost span.
 pub(crate) fn build_wire_chunk_v1(
     py: Python<'_>,
     spans: &[PyRef<'_, SpanData>],
@@ -64,20 +43,7 @@ pub(crate) fn build_wire_chunk_v1(
     // tag that reaches the chunk once the parameter is empty.
     let mut origin = dd_origin.map(|origin| origin.clone_ref(py));
     for span in spans {
-        let mut wire_span = build_wire_span_v1(py, span, &mut chunk, &mut origin);
-        // Certify every attributes map as deduped, so the exporter's `dedup()` is a no-op and
-        // drops its per-map HashSet. The sources are Python dicts and hash maps, so one key holds
-        // one value. One accepted exception: truncation is not injective, so two keys longer than
-        // MAX_SPAN_META_VALUE_LEN that differ only past the cut point collapse to one key, and the
-        // map then carries it twice. A 25000-character tag key is already pathological, so that
-        // case does not justify a dedup scan of every span.
-        wire_span.attributes.mark_deduped();
-        for link in &mut wire_span.span_links {
-            link.attributes.mark_deduped();
-        }
-        for event in &mut wire_span.span_events {
-            event.attributes.mark_deduped();
-        }
+        let wire_span = build_wire_span_v1(py, span, &mut chunk, &mut origin);
         chunk.spans.push(wire_span);
     }
     chunk.trace_id = spans
@@ -105,11 +71,8 @@ fn build_wire_span_v1(
     let mut out = V1Span {
         span_id: span.span_id,
         parent_id: span.parent_id,
-        // The Cython encoder clamps a negative start or duration to 0. Keep the same wire values.
         start: span.start.max(0),
         duration: span.duration.unwrap_or(0).max(0),
-        // v1 carries error as a boolean. The v1→v0.4 downgrade sends 1/0, which is what the v0.4
-        // wire carries for the 0/1 values dd-trace-py sets.
         error: span.error != 0,
         name: wire_str(py, span.name.clone_ref(py)),
         service: wire_str(py, span.service.clone_ref(py)),
@@ -118,9 +81,6 @@ fn build_wire_span_v1(
         ..Default::default()
     };
 
-    // The value variant picks the attributes map entry: Str, Int and Float each keep their type.
-    // v1 has a native Int, so an integer no longer detours through f64 or a decimal string the way
-    // the v0.4 metrics map forces.
     for (key, value) in &span.attributes {
         // A key carrying lone surrogates has no valid UTF-8 wire form. Skip it rather than emit
         // bytes that the msgpack payload cannot legally carry.
@@ -129,12 +89,9 @@ fn build_wire_span_v1(
         };
         let key_str = wire_key.as_ref();
         if key_str == ORIGIN_KEY {
-            // The chunk's origin is already decided when the tracer's parameter or an earlier
-            // span's tag holds it. The reserved key wins over the user tag then, as in the v0.4
-            // wire, so the tag leaves the span. Otherwise a string tag is the origin's only
-            // carrier to the v0.4 wire, so lift it. A non-string value with no origin yet falls
-            // through and stays a plain attribute.
-            if origin.is_some() || lift_origin(py, value, origin) {
+            // The tracer's parameter or an earlier span's tag wins, so a later `_dd.origin` tag
+            // leaves the span. A non-string value with no origin yet stays a plain attribute.
+            if origin.is_some() || promote_origin(py, value, origin) {
                 continue;
             }
         }
@@ -214,12 +171,23 @@ fn build_wire_span_v1(
         .map(|e| wire_event_v1(py, e))
         .collect();
 
+    // Certify every attributes map as deduped, so the exporter's `dedup()` is a no-op. The
+    // sources hold one value per key. Truncation can collapse two over-long keys into one, and
+    // that rare case does not justify a dedup scan of every span.
+    out.attributes.mark_deduped();
+    for link in &mut out.span_links {
+        link.attributes.mark_deduped();
+    }
+    for event in &mut out.span_events {
+        event.attributes.mark_deduped();
+    }
+
     out
 }
 
-/// Move a string `_dd.origin` tag into the chunk's origin carrier. Return whether the value left
-/// the span's attributes.
-fn lift_origin(
+/// Promote a string `_dd.origin` tag into the chunk's origin carrier. Return whether the value
+/// left the span's attributes.
+fn promote_origin(
     py: Python<'_>,
     value: &AttributeValue,
     origin: &mut Option<PyBackedString>,
@@ -234,10 +202,6 @@ fn lift_origin(
 }
 
 /// Project one span link.
-///
-/// The v0.4 link splits a 128-bit trace id into low and high halves. v1 carries the full id as 16
-/// big-endian bytes. The flags field keeps the explicit-set sentinel bit. That bit is wire data
-/// that every non-JSON format keeps raw.
 fn wire_link_v1(py: Python<'_>, link: &NativeSpanLink<PyTraceData>) -> V1SpanLink<PyTraceData> {
     V1SpanLink {
         trace_id: (((link.trace_id_high as u128) << 64) | link.trace_id as u128).to_be_bytes(),
@@ -270,9 +234,7 @@ fn wire_event_v1(py: Python<'_>, event: &NativeSpanEvent<PyTraceData>) -> V1Span
     }
 }
 
-/// Project one event attribute. The v0.4 event value distinguishes a single value from an array
-/// of values. The v1 value type holds both, and its Array variant cannot nest, so every array
-/// member is a scalar.
+/// Project one event attribute.
 fn wire_attr_v1(
     py: Python<'_>,
     value: &AttributeAnyValue<PyTraceData>,
@@ -306,6 +268,8 @@ fn parse_decision_maker(value: &str) -> Option<u32> {
         .and_then(|digits| digits.parse::<u32>().ok())
 }
 
+/// Read a sampling priority out of a float attribute. Priorities are small integers. A float is
+/// accepted when exactly integral.
 /// Read a sampling priority out of a float attribute. Priorities are small integers. A float is
 /// accepted when exactly integral.
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
