@@ -1,6 +1,5 @@
 import abc
 from typing import Any  # noqa:F401
-from typing import Callable
 from typing import Optional  # noqa:F401
 
 from ddtrace import config
@@ -64,14 +63,7 @@ class BaseLLMIntegration:
             return
         _annotate_llmobs_span_data(span, tags={LLMOBS_STRUCT.INTEGRATION: self._integration_name})
 
-    def trace(
-        self,
-        operation_id: str,
-        submit_to_llmobs: bool = False,
-        *,
-        initialize_llmobs: Optional[Callable[[_LLMObsSpan], None]] = None,
-        **kwargs: Any,
-    ) -> _LLMObsSpan:
+    def trace(self, operation_id: str, submit_to_llmobs: bool = False, **kwargs: Any) -> _LLMObsSpan:
         """
         Start a LLM request span.
         Reuse the service of the application since we'll tag downstream request spans with the LLM name.
@@ -85,12 +77,9 @@ class BaseLLMIntegration:
             span_name,
             child_of=parent_context,
             resource=operation_id,
-            span_type=span_type if initialize_llmobs is None else None,
+            span_type=span_type,
             activate=kwargs.get("activate", True),
         )
-        if span_type == SpanTypes.LLM and initialize_llmobs is not None:
-            # Deferred tool annotations are applied to this span only.
-            initialize_llmobs(span)
         service = int_service(None, self.integration_config) or ""
         set_service_and_source(span, service, self.integration_config)
 

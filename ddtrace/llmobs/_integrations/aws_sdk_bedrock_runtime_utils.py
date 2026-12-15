@@ -780,7 +780,7 @@ class SonicState:
                     },
                     captured_user=captured_user,
                     strip_apm_tags=self.routing_context is not None,
-                    defer_annotation_cleanup=root is not None,
+                    defer_finish_on_error=root is not None,
                     annotations=self.annotations,
                 )
         except Exception:

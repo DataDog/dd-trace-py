@@ -32,6 +32,7 @@ from ddtrace.internal import core
 from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.settings.standalone import standalone_config
 from ddtrace.llmobs import LLMObs
+from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._constants import PROPAGATED_LLMOBS_TRACE_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_ML_APP_KEY
@@ -770,6 +771,7 @@ def test_tool_export_after_turn_flush(monkeypatch, llmobs, tracer, scenario):
         assert apm_tool.parent_id == chunks[0][0].span_id
         assert apm_tool.span_type is None
         assert apm_tool._get_struct_tag(LLMOBS_STRUCT.KEY) is None
+        assert apm_tool.get_metric(LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY) == 1
         assert apm_tool.get_tag(PROPAGATED_PARENT_AGENT_NAME_KEY) is None
         assert apm_tool.get_tag("_dd.p.other") == "apm-value"
         return
@@ -783,6 +785,7 @@ def test_tool_export_after_turn_flush(monkeypatch, llmobs, tracer, scenario):
         assert [len(chunk) for chunk in chunks] == [4, 1]
         apm_tool = chunks[1][0]
         assert apm_tool.name == "lookup"
+        assert apm_tool.get_metric(LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY) == 1
         assert apm_tool.parent_id == chunks[0][0].span_id
         assert apm_tool.get_tag(PROPAGATED_PARENT_AGENT_NAME_KEY) is None
         assert apm_tool.get_tag("_dd.p.other") == "apm-value"

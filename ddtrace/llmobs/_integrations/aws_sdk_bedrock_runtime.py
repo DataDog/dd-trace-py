@@ -9,6 +9,7 @@ from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
 from ddtrace.llmobs._constants import CAPTURED_USER
+from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY
 from ddtrace.llmobs._constants import LLMOBS_PROPAGATION_TAG_PREFIXES
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._context import LLMObsContextProvider
@@ -48,27 +49,15 @@ class AwsSdkBedrockRuntimeIntegration(BaseLLMIntegration):
         metadata: Optional[dict[str, Any]] = None,
         captured_user: Optional[dict[str, str]] = None,
         strip_apm_tags: bool = False,
-        defer_annotation_cleanup: bool = False,
+        defer_finish_on_error: bool = False,
         annotations: tuple[dict[str, Any], ...] = (),
     ) -> Any:
         initialize = self.initialize_tool_span if kind == "tool" else None
-        initialization_error: Optional[Exception] = None
-
-        def initialize_llmobs(span: Any) -> None:
-            nonlocal initialization_error
-            if initialize is not None:
-                try:
-                    initialize(span, annotations)
-                except Exception as exc:
-                    # Keep the span handle so cleanup follows the turn's normal finish order.
-                    initialization_error = exc
-
         span = self.trace(
             name,
             span_name=name,
             model=model,
-            submit_to_llmobs=True,
-            initialize_llmobs=initialize_llmobs if initialize is not None else None,
+            submit_to_llmobs=initialize is None,
             activate=False,
             parent_context=parent,
         )
@@ -77,8 +66,12 @@ class AwsSdkBedrockRuntimeIntegration(BaseLLMIntegration):
             if strip_apm_tags:
                 # A partial APM chunk can copy shared trace tags again at export.
                 core.dispatch_event(SpanContextTagExclusion(span, LLMOBS_PROPAGATION_TAG_PREFIXES))
-            if initialization_error is not None:
-                raise initialization_error
+            if initialize is not None:
+                enabled = self.llmobs_enabled
+                span._set_attribute(LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY, int(enabled))
+                if enabled:
+                    initialize(span, annotations)
+                    self._annotate_integration_tag(span)
             _annotate_llmobs_span_data(
                 span,
                 name=name,
@@ -94,7 +87,7 @@ class AwsSdkBedrockRuntimeIntegration(BaseLLMIntegration):
             # An unfinished child would keep its entire APM trace buffered.
             span._remove_struct_tag(LLMOBS_STRUCT.KEY)
             span.span_type = None
-            if not defer_annotation_cleanup:
+            if not defer_finish_on_error:
                 span.finish()
                 raise
             # The caller still needs this handle to finish the child after the

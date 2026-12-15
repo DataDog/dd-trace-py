@@ -45,8 +45,6 @@ class _LLMObsSpan(Protocol):
 
     def _set_attribute(self, key: str, value: Union[str, int, float]) -> None: ...
 
-    def _remove_attribute(self, key: str) -> None: ...
-
     def set_exc_info(
         self,
         exc_type: type[BaseException],
