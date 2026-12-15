@@ -56,6 +56,13 @@ Datadog::update_fast_copy_process_flags()
     process_stats.set(ProcessStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
     process_stats.set(ProcessStats::Flag::fast_copy_memory_enabled, fast_copy_active);
     process_stats.set(ProcessStats::Flag::fast_copy_memory_desired, fast_copy_desired);
+#if defined PL_LINUX
+    // Without a safe copy method the collector gives up before calling start(), so record the stop here.
+    // Only a successful start() clears the flag.
+    if (failed_safe_copy) {
+        process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
+    }
+#endif
 }
 
 // Helper class for spawning a std::thread with control over its default stack size

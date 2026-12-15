@@ -124,3 +124,37 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
 
     Py_DECREF(stack_module);
 }
+
+#if defined PL_LINUX
+TEST(SamplerStoppedFlag, SetFastCopyWithoutSafeCopyMarksSamplerStopped)
+{
+    Py_Initialize();
+    PyObject* stack_module = PyInit__stack();
+    ASSERT_NE(stack_module, nullptr);
+
+    const bool saved_safe_memcpy_initialized = safe_memcpy_initialized;
+    const bool saved_process_vm_readv_available = process_vm_readv_available;
+    const bool saved_failed_safe_copy = failed_safe_copy;
+    const bool saved_fast_copy_user_disabled = fast_copy_user_disabled;
+    const bool saved_fast_copy_desired = fast_copy_desired;
+
+    // Leave no copy method: the collector then gives up after set_fast_copy() without calling start().
+    safe_memcpy_initialized = false;
+    process_vm_readv_available = false;
+    auto& process_stats = ProfilerState::get().process_stats;
+    process_stats.set(ProcessStats::Flag::stack_sampler_stopped, false);
+
+    PyObject* result = PyObject_CallMethod(stack_module, "set_fast_copy", "O", Py_False);
+    ASSERT_NE(result, nullptr);
+    Py_DECREF(result);
+    EXPECT_TRUE(failed_safe_copy);
+    EXPECT_EQ(process_stats.get(ProcessStats::Flag::stack_sampler_stopped), true);
+
+    safe_memcpy_initialized = saved_safe_memcpy_initialized;
+    process_vm_readv_available = saved_process_vm_readv_available;
+    failed_safe_copy = saved_failed_safe_copy;
+    fast_copy_user_disabled = saved_fast_copy_user_disabled;
+    fast_copy_desired = saved_fast_copy_desired;
+    Py_DECREF(stack_module);
+}
+#endif
