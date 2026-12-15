@@ -171,10 +171,10 @@ fn build_wire_span_v1(
         .map(|e| wire_event_v1(py, e))
         .collect();
 
-    // Certify every attributes map as deduped, so the exporter's `dedup()` is a no-op. The
-    // sources hold one value per key. Truncation can collapse two over-long keys into one, and
-    // that rare case does not justify a dedup scan of every span.
-    out.attributes.mark_deduped();
+    // The attributes map merges two sources, tags and meta_struct, so a same-named tag and
+    // struct tag can collide. Dedup for real: the struct value wins as the later insert.
+    // The link and event maps have one source, so marking them deduped is sound.
+    out.attributes.dedup();
     for link in &mut out.span_links {
         link.attributes.mark_deduped();
     }
