@@ -575,12 +575,11 @@ def _on_request_complete(
     try:
         modifier(resp_span, closing_iterable)
         return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
-    except BaseException:
+    except BaseException as exc:
         # No iterable will finish the spans, so a failure while building it is reported on both.
-        exc_info = sys.exc_info()
-        resp_span.set_exc_info(*exc_info)
+        resp_span.set_exc_info(type(exc), exc, exc.__traceback__)
         resp_span.finish()
-        req_span.set_exc_info(*exc_info)
+        req_span.set_exc_info(type(exc), exc, exc.__traceback__)
         req_span.finish()
         # The server never receives an iterable to close, so close the application's response here.
         # Looking up close() runs application code too, so it is guarded with the call to keep
@@ -591,7 +590,7 @@ def _on_request_complete(
         except Exception:
             log.debug("Failed to close WSGI response after setup failure", exc_info=True)
         # The middleware re-raises only this failure; other listener errors stay contained.
-        ctx.set_item("wsgi.response_setup_exception", exc_info[1])
+        ctx.set_item("wsgi.response_setup_exception", exc)
         raise
 
 
