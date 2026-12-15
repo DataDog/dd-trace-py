@@ -281,6 +281,20 @@ def test_file_upload_failure_reasons() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_config_tag_with_bytes_key_and_str_value() -> None:
+    import os
+    import tempfile
+
+    from ddtrace.internal.datadog.profiling import ddup
+
+    # libdatadog rejects a trailing ":", so a failed build shows that the tag reached the uploader
+    ddup.config(service="test", tags={b"key": "bad:"}, output_filename=os.path.join(tempfile.mkdtemp(), "profile"))
+    ddup.start()
+    assert ddup.upload()[1] == "build"
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/dev/full is Linux only")
 @pytest.mark.subprocess(out=None, err=None)
 def test_file_upload_reports_write_failure_at_close() -> None:

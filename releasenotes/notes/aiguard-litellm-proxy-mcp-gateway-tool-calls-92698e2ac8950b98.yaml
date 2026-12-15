@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    AI Guard: The LiteLLM proxy guardrail now evaluates the tool calls of the LiteLLM MCP gateway before they run,
+    including the tools that the gateway makes from an OpenAPI spec, when its ``mode`` includes ``pre_mcp_call``, and
+    a blocking verdict returns a guardrail error. This is enabled by default; set ``DD_AI_GUARD_MCP_ENABLED=false`` to
+    disable it.
