@@ -4,9 +4,11 @@ import logging
 import os
 import pickle
 from unittest import mock
+import urllib.parse
 
 import pytest
 
+from ddtrace import config
 from ddtrace._trace._span_link import SpanLink
 from ddtrace._trace.span import _get_64_lowest_order_bits_as_int
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_IGNORE
@@ -3244,6 +3246,59 @@ def test_baggageheader_inject(span_context, expected_headers):
     assert headers == expected_headers
 
 
+_ENCODE_CASES = [
+    "",
+    "   ",
+    " padded ",
+    "user.key3",
+    "value-12-3_abc",
+    "a@b.com",
+    "2026-11-25T00:31:40Z",
+    "100%",
+    "already%20encoded",
+    "Acme Corp",
+    "a,b;c",
+    'q"uote\\',
+    "k=v",
+    "{json}",
+    "Amélie",
+    "日本語",
+    "emoji \U0001f600",
+    "tab\tnewline\n",
+    '",;\\()/:<=>?@[]{}',
+]
+
+
+@pytest.mark.parametrize("text", _ENCODE_CASES)
+def test_baggageheader_encode_matches_quote(text):
+    """The safe-character fast paths must be exactly equivalent to urllib.parse.quote."""
+    expected_key = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
+    expected_value = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
+    _BaggageHeader._key_cache.clear()
+    assert _BaggageHeader._encode_key(text) == expected_key
+    # The first encode stored the result, and a repeat is served from the cache.
+    assert _BaggageHeader._key_cache[text] == expected_key
+    assert _BaggageHeader._encode_key(text) == expected_key
+    assert _BaggageHeader._encode_value(text) == expected_value
+    _BaggageHeader._key_cache.clear()
+
+
+def test_baggageheader_encode_key_cache_is_bounded():
+    cache = _BaggageHeader._key_cache
+    cache.clear()
+    for i in range(_BaggageHeader._KEY_CACHE_MAX_SIZE * 3 + 5):
+        assert _BaggageHeader._encode_key(f"key {i}") == f"key%20{i}"
+        assert len(cache) <= _BaggageHeader._KEY_CACHE_MAX_SIZE
+    cache.clear()
+
+
+def test_baggageheader_inject_size_limit_counts_encoded_bytes_for_caller_members():
+    # A caller-supplied non-ASCII member is sized in UTF-8 bytes, not characters.
+    headers = {"baggage": "caller=" + "é" * 3}
+    _BaggageHeader._inject(Context(baggage={"k": "v"}), headers, extra_items={"x": "1"})
+    assert headers["baggage"] == "x=1,k=v,caller=ééé"
+
+
 def test_baggageheader_maxitems_inject():
     import urllib.parse
 
@@ -3713,3 +3768,151 @@ def test_tracestate_does_not_import_under_restricted_builtins():
 
     assert isinstance(ts, str)
     assert "dd=" in ts
+
+
+def test_extract_first_stops_after_first_matching_style(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    headers = {
+        **DATADOG_HEADERS_VALID_MATCHING_TRACE_CONTEXT_VALID_TRACE_ID,
+        **TRACECONTEXT_HEADERS_VALID_64_bit,
+        _HTTP_HEADER_BAGGAGE: "user.id=123,k=v",
+    }
+    with (
+        override_global_config(
+            dict(
+                _propagation_style_extract=[
+                    PROPAGATION_STYLE_DATADOG,
+                    _PROPAGATION_STYLE_W3C_TRACECONTEXT,
+                    _PROPAGATION_STYLE_BAGGAGE,
+                ]
+            )
+        ),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        context = HTTPPropagator.extract(headers)
+
+    assert context.trace_id == _get_64_lowest_order_bits_as_int(TRACE_ID)
+    assert context.span_id == 5678
+    assert context._span_links == []
+    assert W3C_TRACESTATE_KEY not in context._meta
+    assert context.get_all_baggage_items() == {"user.id": "123", "k": "v"}
+    assert context._meta.get("baggage.user.id") == "123"
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", PROPAGATION_STYLE_DATADOG),
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
+    ]
+
+
+def test_extract_first_falls_back_and_misses(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    styles = [PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT, PROPAGATION_STYLE_B3_MULTI]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles, _propagation_http_baggage_enabled=True)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_fallback = HTTPPropagator.extract(
+            {
+                **DATADOG_HEADERS_INVALID,
+                **TRACECONTEXT_HEADERS_VALID,
+                **B3_HEADERS_VALID,
+                _HTTP_HEADER_B3_TRACE_ID: "1" * 32,
+                f"{_HTTP_BAGGAGE_PREFIX}foo": "bar",
+            }
+        )
+
+    assert ctx_fallback.trace_id == TRACE_ID
+    assert ctx_fallback.span_id == 67667974448284343
+    assert ctx_fallback._span_links == []
+    assert ctx_fallback.get_baggage_item("foo") == "bar"
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
+    ]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles, _propagation_http_baggage_enabled=True)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_miss = HTTPPropagator.extract({"x-unrelated": "value", f"{_HTTP_BAGGAGE_PREFIX}foo": "bar"})
+
+    assert isinstance(ctx_miss, Context)
+    assert ctx_miss == Context()
+    assert mock_telemetry.call_args_list == []
+
+
+def test_extract_first_baggage_first_style(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    styles = [_PROPAGATION_STYLE_BAGGAGE, PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_both = HTTPPropagator.extract({**TRACECONTEXT_HEADERS_VALID, _HTTP_HEADER_BAGGAGE: "user.id=42"})
+
+    assert ctx_both.trace_id == TRACE_ID
+    assert ctx_both.span_id == 67667974448284343
+    assert ctx_both.get_all_baggage_items() == {"user.id": "42"}
+    assert ctx_both._meta.get("baggage.user.id") == "42"
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
+    ]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_baggage_only = HTTPPropagator.extract({_HTTP_HEADER_BAGGAGE: "user.id=99"})
+
+    assert isinstance(ctx_baggage_only, Context)
+    assert ctx_baggage_only.trace_id is None
+    assert ctx_baggage_only.span_id is None
+    assert ctx_baggage_only.get_all_baggage_items() == {"user.id": "99"}
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
+    ]
+
+
+def test_extract_first_behavior_restart(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    styles = [PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT, _PROPAGATION_STYLE_BAGGAGE]
+
+    with override_global_config(
+        dict(_propagation_style_extract=styles, _propagation_behavior_extract=_PROPAGATION_BEHAVIOR_RESTART)
+    ):
+        ctx_hit = HTTPPropagator.extract({**TRACECONTEXT_HEADERS_VALID, _HTTP_HEADER_BAGGAGE: "k=v"})
+
+    assert ctx_hit.trace_id is None
+    assert ctx_hit.span_id is None
+    assert ctx_hit.get_all_baggage_items() == {"k": "v"}
+    assert ctx_hit._span_links == [
+        SpanLink(
+            trace_id=TRACE_ID,
+            span_id=67667974448284343,
+            flags=1,
+            tracestate=TRACECONTEXT_HEADERS_VALID[_HTTP_HEADER_TRACESTATE],
+            attributes={
+                "reason": "propagation_behavior_extract",
+                "context_headers": _PROPAGATION_STYLE_W3C_TRACECONTEXT,
+            },
+        )
+    ]
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_TRACE_PROPAGATION_EXTRACT_FIRST="true",
+        DD_TRACE_PROPAGATION_STYLE_EXTRACT="datadog,tracecontext,baggage",
+    )
+)
+def test_extract_first_env_fallback():
+    from ddtrace.propagation.http import HTTPPropagator
+
+    headers = {
+        "traceparent": "00-80f198ee56343ba864fe8b2a57d3eff7-00f067aa0ba902b7-01",
+        "tracestate": "dd=s:2;o:rum;t.dm:-4;t.usr.id:baz64,congo=t61rcWkgMzE",
+    }
+    context = HTTPPropagator.extract(headers)
+    assert context.trace_id == int("80f198ee56343ba864fe8b2a57d3eff7", 16)
+    assert context.span_id == 67667974448284343
