@@ -103,9 +103,9 @@ def _profilers_from_env() -> dict[str, bool]:
 # read once, when this module is imported. profiling_config.parsed cannot be used instead: it holds the values from
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
-# GC Time is env-only (not supported in remote config). Snapshot it so bootstrap and manual Profiler() keep the env opt-in
-# visible; remote all-off sets _GC_BOOTSTRAP_SUPPRESSED instead of clearing profiling_config.gc_time.enabled.
-_GC_TIME_FROM_ENV: bool = bool(profiling_config.gc_time.enabled)
+# GC Time is env-only (not supported in remote config). Snapshot it so bootstrap and manual Profiler()
+# keep the env opt-in visible. Remote all-off sets _GC_BOOTSTRAP_SUPPRESSED.
+_GC_TIME_FROM_ENV = bool(profiling_config.gc_time.enabled)
 # When True, sitecustomize must not start a GC-only (or GC-inclusive) bootstrap from the env opt-in after remote
 # all-off. Manual Profiler() still reads profiling_config.gc_time.enabled unchanged.
 _GC_BOOTSTRAP_SUPPRESSED: bool = False
@@ -455,21 +455,16 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
 
 
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
-    """True when a payload explicitly disables all available Python collectors.
-
-    Unknown keys such as unknown or gcTime, and profilers that are not available
-    on this runtime (for example exceptions before 3.12), are ignored elsewhere;
-    they must not count as an explicit request that stops a GC-only profiler.
-    """
-    available: dict[str, bool] = _wanted_collectors(dict.fromkeys(_PROFILERS_FROM_ENV, True))
+    """Check that matching policies explicitly disable every available profiler view."""
+    available: set[str] = {name for name in _PROFILERS_FROM_ENV if any(_wanted_collectors({name: True}).values())}
+    explicitly_disabled: set[str] = set()
     for config in configs:
         profilers: t.Any = config.get("profilers")
-        if not isinstance(profilers, dict):
-            continue
-        disabled: dict[str, bool] = {name: True for name, enabled in profilers.items() if enabled is False}
-        if _wanted_collectors(disabled) == available:
-            return True
-    return False
+        if isinstance(profilers, dict):
+            explicitly_disabled.update(name for name, enabled in profilers.items() if enabled is False)
+    # Both callers also require all merged collector values to be off, so a
+    # higher-priority enable prevents a shutdown even if a weaker policy sets false.
+    return available <= explicitly_disabled
 
 
 def _gc_bootstrap_profiler_running() -> bool:
