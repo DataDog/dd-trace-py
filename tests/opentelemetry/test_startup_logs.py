@@ -213,7 +213,9 @@ def test_startup_logs_do_not_wait_for_application_logging():
     process = _startup_process(
         {},
         code=(
-            "import ddtrace.auto\n"
+            "import contextlib, io, ddtrace\n"
+            "with contextlib.redirect_stderr(io.StringIO()):\n"
+            "    import ddtrace.auto\n"
             "import logging, sys\n"
             "logging.basicConfig(level=logging.INFO, stream=sys.stdout)\n"
             "logging.info('application started')\n"

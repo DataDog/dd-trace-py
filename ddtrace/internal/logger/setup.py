@@ -32,12 +32,16 @@ if _startup_logger.level == logging.NOTSET:
 class _DDTraceStreamHandler(_StreamHandler):
     _startup_formatter = logging.Formatter("%(levelname)s:%(name)s:%(message)s")
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._default_stream = self.stream
+
     def emit(self, record: logging.LogRecord) -> None:
         if not getattr(record, "startup_log", False):
             return super().emit(record)
         try:
             msg = self.format(record) if self.formatter else self._startup_formatter.format(record)
-            stream = sys.stdout if self.stream is sys.stderr else self.stream
+            stream = sys.stdout if self.stream is self._default_stream else self.stream
             stream.write(msg + self.terminator)
             stream.flush()
         except RecursionError:
