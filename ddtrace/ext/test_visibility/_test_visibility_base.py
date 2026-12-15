@@ -118,7 +118,8 @@ class _TestVisibilityAPIBase(abc.ABC):
 
         Each item level defines its own signature:
         - TestSession: (force_finish_children, override_status)
-        - TestModule/TestSuite: (item_id, override_status, force_finish_children)
+        - TestModule: (item_id, override_status, force_finish_children)
+        - TestSuite: (item_id, force_finish_children, override_status)
         - Test: (item_id, status, skip_reason, exc_info, final)
         """
         pass
