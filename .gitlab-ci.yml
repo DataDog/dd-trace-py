@@ -8,7 +8,6 @@ stages:
   - benchmarks
   - release
   - shared-pipeline-publish
-  - speedlab-benchmarks
 
 variables:
   REPO_LANG: python # "python" is used everywhere rather than "py"
@@ -115,6 +114,9 @@ include:
   - project: 'DataDog/apm-reliability/speedlab'
     file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
     ref: 'main'
+    inputs:
+      stage: benchmarks
+      speedlab_ref: 'main'
   - local: ".gitlab/macos-wheel-smoke.yml"
     # Keep this include after the speedlab one: a later include overrides the jobs of an earlier one.
     rules:
@@ -357,7 +359,10 @@ apm-sdks-benchmarks:
 # manual by default; override needs so it waits for the wheel upload, and
 # rules so it auto-runs on main and releases.
 speedlab-python-synthetic-profiling:
-  needs: ["upload all"]
+  needs:
+    - job: "upload manylinux2014_x86_64"
+      optional: true
+      artifacts: false
   variables:
     GIT_DEPTH: "0"
   before_script:
@@ -376,8 +381,6 @@ speedlab-python-synthetic-profiling:
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
-    - if: $MACOS_WHEEL_SMOKE == "true"
-      when: never
     - when: manual
       allow_failure: true
 
