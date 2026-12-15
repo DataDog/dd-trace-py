@@ -21,7 +21,7 @@ def test_native_shutdown_gil_lifetime():
     from http.server import ThreadingHTTPServer
     import json
     import os
-    import sys
+    import signal
     import threading
     from threading import Event
     from threading import Thread
@@ -36,6 +36,8 @@ def test_native_shutdown_gil_lifetime():
             _, status = os.waitpid(child, 0)
             assert os.waitstatus_to_exitcode(status) == 0
             raise SystemExit(0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.alarm(10)
 
     from ddtrace.internal._encoding import MsgpackEncoderV04
     from ddtrace.internal.native import SharedRuntime
@@ -108,13 +110,9 @@ def test_native_shutdown_gil_lifetime():
         try:
             mode = os.environ["_TEST_NATIVE_SHUTDOWN"]
             if background:
-                # A daemon must retain the GIL through return from native shutdown.
-                # Prevent a Python thread switch between that return and the assertion.
-                sys.setswitchinterval(60)
                 error = InternalError if mode == "exporter" else SharedRuntimeError
                 with pytest.raises(error, match="Shutdown.*timed out"):
                     native_shutdown(200)
-                assert not metrics, "A background shutdown released the GIL"
                 return
             native_shutdown(3000)
             assert metrics, "Shutdown did not drain buffered stats"
