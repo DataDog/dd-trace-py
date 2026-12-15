@@ -164,31 +164,25 @@ def test_startup_logs_disabled():
     assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "false", "DD_TRACE_DEBUG": "false"}) == []
 
 
-@pytest.mark.parametrize(
-    "app_level,trace_level,handler_level,disabled,expected",
-    [
-        ("INFO", None, "NOTSET", False, True),
-        ("WARNING", None, "NOTSET", False, False),
-        ("INFO", "WARNING", "NOTSET", False, False),
-        ("INFO", None, "WARNING", False, False),
-        ("INFO", None, "NOTSET", True, False),
-    ],
-)
-def test_startup_logs_use_application_logging(app_level, trace_level, handler_level, disabled, expected):
+def test_startup_logs_bypass_logging_levels_and_filters():
     process = _startup_process(
-        {"DD_TRACE_LOG_LEVEL": trace_level},
+        {"DD_TRACE_LOG_LEVEL": "ERROR"},
         code=(
-            "import logging, sys\n"
-            f"logging.basicConfig(level=logging.{app_level}, stream=sys.stdout, format='%(levelname)s:%(message)s')\n"
-            f"logging.getLogger().handlers[0].setLevel(logging.{handler_level})\n"
-            + ("logging.disable(logging.INFO)\n" if disabled else "")
-            + "import ddtrace.auto\n"
+            "import logging, sys, ddtrace\n"
+            "logging.basicConfig(level=logging.CRITICAL, stream=sys.stderr)\n"
+            "logging.disable(logging.CRITICAL)\n"
+            "logger = logging.getLogger('ddtrace._trace.tracer')\n"
+            "logger.disabled = True\n"
+            "logger.addFilter(lambda record: False)\n"
+            "handler = logging.getLogger('ddtrace').handlers[0]\n"
+            "handler.setLevel(logging.CRITICAL)\n"
+            "handler.addFilter(lambda record: False)\n"
+            "import ddtrace.auto\n"
         ),
     )
     records = [line for line in process.stdout.splitlines() if _MARKER in line]
-    assert len(records) == int(expected)
-    if expected:
-        assert records[0].startswith("INFO:")
+    assert len(records) == 1
+    assert records[0].startswith("INFO:")
     assert _MARKER not in process.stderr
 
 
@@ -201,33 +195,13 @@ def test_startup_logs_default_to_info_on_stdout():
     assert "DATADOG TRACER DIAGNOSTIC" in process.stderr
 
 
-def test_startup_logs_respect_explicit_log_level():
-    assert _startup_configurations({"DD_TRACE_LOG_LEVEL": "WARNING"}) == []
-
-
 def test_startup_logs_respect_stream_handler_opt_out():
     assert _startup_configurations({"DD_TRACE_LOG_STREAM_HANDLER": "false"}) == []
 
 
-@pytest.mark.parametrize("accept,default_handler", [(False, False), (True, False), (False, True)])
-def test_startup_logs_respect_application_filters(accept, default_handler):
-    process = _startup_process(
-        {},
-        code=(
-            "import logging, ddtrace\n"
-            "target = logging.getLogger('ddtrace').handlers[0]\n"
-            + ("" if default_handler else "target = logging.getLogger('ddtrace._trace.tracer')\n")
-            + f"target.addFilter(lambda record: {accept!r})\n"
-            "import ddtrace.auto\n"
-        ),
-    )
-    assert (_MARKER in process.stdout) == accept
-    assert _MARKER not in process.stderr
-
-
 def test_startup_logs_do_not_wait_for_application_logging():
     process = _startup_process(
-        {"DD_TRACE_LOG_LEVEL": "WARNING"},
+        {},
         code=(
             "import ddtrace.auto\n"
             "import logging, sys\n"
@@ -235,8 +209,9 @@ def test_startup_logs_do_not_wait_for_application_logging():
             "logging.info('application started')\n"
         ),
     )
-    assert "application started" in process.stdout
-    assert _MARKER not in process.stdout + process.stderr
+    assert process.stdout.count(_MARKER) == 1
+    assert process.stdout.index(_MARKER) < process.stdout.index("application started")
+    assert _MARKER not in process.stderr
 
 
 def test_startup_logs_redact_otlp_credentials():

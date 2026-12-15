@@ -9,6 +9,7 @@ import pytest
 
 import ddtrace
 from ddtrace.internal import debug
+from ddtrace.internal.logger import setup as logger_setup
 from tests.integration.utils import AGENT_VERSION
 from tests.subprocesstest import SubprocessTestCase
 from tests.subprocesstest import run_in_subprocess
@@ -162,17 +163,18 @@ class TestGlobalConfig(SubprocessTestCase):
     )
     def test_tracer_loglevel_info_connection(self):
         logging.basicConfig(level=logging.INFO)
-        with mock.patch.object(logging.Logger, "log") as mock_logger:
+        with (
+            mock.patch.object(logger_setup._ddtrace_stream_handler, "handle") as startup_handler,
+            mock.patch.object(logging.Logger, "log"),
+        ):
             # shove an unserializable object into the config log output
             # regression: this used to cause an exception to be raised
             ddtrace.config.version = object()  # unserializable object to test error handling
             ddtrace.trace.tracer._generate_diagnostic_logs()
-        assert (
-            mock.call(
-                logging.INFO, re_matcher("- DATADOG TRACER CONFIGURATION - "), extra={"_ddtrace_startup_log": True}
-            )
-            in mock_logger.mock_calls
-        ), mock_logger.mock_calls
+        (record,) = startup_handler.call_args.args
+        assert record.levelno == logging.INFO
+        assert record.startup_log is True
+        assert record.getMessage().startswith("- DATADOG TRACER CONFIGURATION - ")
 
     @run_in_subprocess(
         env_overrides=dict(
@@ -182,14 +184,15 @@ class TestGlobalConfig(SubprocessTestCase):
     )
     def test_tracer_loglevel_info_no_connection(self):
         logging.basicConfig(level=logging.INFO)
-        with mock.patch.object(logging.Logger, "log") as mock_logger:
+        with (
+            mock.patch.object(logger_setup._ddtrace_stream_handler, "handle") as startup_handler,
+            mock.patch.object(logging.Logger, "log") as mock_logger,
+        ):
             ddtrace.trace.tracer._generate_diagnostic_logs()
-        assert (
-            mock.call(
-                logging.INFO, re_matcher("- DATADOG TRACER CONFIGURATION - "), extra={"_ddtrace_startup_log": True}
-            )
-            in mock_logger.mock_calls
-        )
+        (record,) = startup_handler.call_args.args
+        assert record.levelno == logging.INFO
+        assert record.startup_log is True
+        assert record.getMessage().startswith("- DATADOG TRACER CONFIGURATION - ")
         assert mock.call(logging.WARNING, re_matcher("- DATADOG TRACER DIAGNOSTIC - ")) in mock_logger.mock_calls
 
     @run_in_subprocess(
