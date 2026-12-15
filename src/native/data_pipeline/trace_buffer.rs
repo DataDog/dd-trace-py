@@ -38,13 +38,12 @@ use crate::span::wire::build_wire_span;
 use crate::span::wire_v1::build_wire_chunk_v1;
 use crate::span::SpanData;
 
-/// The v0.4 wire span: the GIL-free snapshot of one finished span. Every string in it is a Python
-/// object the span keeps alive, so the worker thread reads the whole span without the GIL.
+/// v0.4 span stored in the buffer. Every string in it is a Python object the span
+/// keeps alive, so the worker thread reads the whole span without the GIL.
 type PySpan = Span<PyTraceData>;
-/// The chunk the v0.4 buffer batches: one finished trace, as the trace's list of wire spans.
+/// The chunk of v0.4 spans batched by the buffer.
 type PyChunk = Vec<PySpan>;
-/// The chunk the v1 buffer batches: one finished trace, with the trace id, the origin and the
-/// sampling decision at its own level.
+/// The chunk the v1 buffer batches.
 type PyChunkV1 = V1TraceChunk<PyTraceData>;
 
 type Exporter = TraceExporter<NativeCapabilities, ForkSafeRuntime>;
@@ -113,8 +112,6 @@ impl Export<PyChunk> for SpanExport {
 }
 
 /// Sends Python-backed v1 trace chunks through a [`TraceExporter`].
-///
-/// The reference and the discarding flag follow [`SpanExport`]; only the send call differs.
 #[derive(Debug)]
 struct SpanExportV1 {
     exporter: Weak<Exporter>,
