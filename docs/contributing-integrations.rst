@@ -106,7 +106,7 @@ Check out existing database integrations for examples of using the `dbapi`:
     - `mysql <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/mysql>`_
 
 See the `database event contracts <https://github.com/DataDog/dd-trace-py/blob/main/ddtrace/internal/README.md#database-event-contracts>`_
-for operation lifecycles, query adapters, security ordering, and optional DBM hooks.
+for the operation lifecycle, query adapters, security ordering, and how DBM is activated.
 The `DB-API wrappers <https://github.com/DataDog/dd-trace-py/blob/main/ddtrace/contrib/dbapi.py>`_
 provide the shared implementation.
 
