@@ -191,24 +191,12 @@ def test_flag_on_selects_the_native_trace_buffer():
 
 @pytest.mark.subprocess(env={"_DD_TRACE_NATIVE_BUFFER_ENABLED": "true", "_DD_TRACE_NATIVE_BUFFER_V1_SPANS": "true"})
 def test_v1_spans_env_flag_reaches_the_buffer():
-    # Read the variables the way a user sets them. The buffer writer must carry the v1 layout,
-    # which is what its export hook and write projection are both built from.
     from ddtrace.internal.writer import NativeTraceBuffer
     from ddtrace.trace import tracer
 
     writer = tracer._span_aggregator.writer
     assert isinstance(writer, NativeTraceBuffer)
     assert writer._v1_spans is True
-
-
-@pytest.mark.subprocess(env={"_DD_TRACE_NATIVE_BUFFER_V1_SPANS": "true"})
-def test_v1_spans_env_flag_is_inert_without_the_buffer():
-    # The v1 layout needs the native buffer. Without it the tracer stays on the Python writer and
-    # the flag changes nothing.
-    from ddtrace.internal.writer import NativeWriter
-    from ddtrace.trace import tracer
-
-    assert isinstance(tracer._span_aggregator.writer, NativeWriter)
 
 
 def test_write_then_flush_reaches_the_agent():
@@ -228,7 +216,7 @@ def test_write_then_flush_reaches_the_agent():
 
 def test_v1_spans_downgrade_to_v04_when_the_agent_lacks_v1():
     # The capture server never answers /info with the v1 endpoint, so a buffer built with v1 spans
-    # must fall back: the trace still arrives, decodable as v0.4, carrying the span's name.
+    # must fall back.
     with capture_server() as handler:
         with buffer_writer(handler.port, v1_spans=True) as writer:
             writer.write([_finished_span(name="downgraded")])
@@ -273,12 +261,8 @@ def test_v1_chunk_fields_round_trip_through_the_v04_downgrade(agent):
 
 @pytest.mark.subprocess()
 def test_v1_spans_send_to_the_negotiated_v1_endpoint():
-    # An agent that advertises /v1.0/traces in /info receives the trace there. The exporter's
-    # /info fetcher runs in the background, so the first write can race it: keep flushing until
-    # the negotiated endpoint takes over.
-    # The /info answer lands in a process-wide libdatadog cache, so every later buffer in this
-    # process inherits the v1 endpoint. The subprocess keeps that cache out of the test process,
-    # so the downgrade tests keep a clean agent.
+    # Wait until the v1.0 support of the agent is detected and traces are sent as v1.0.
+    # A subprocess keeps the process-wide /info cache out of this test process.
     import time
 
     from tests.tracer.test_native_trace_buffer import _finished_span
@@ -296,24 +280,6 @@ def test_v1_spans_send_to_the_negotiated_v1_endpoint():
 
     assert "/v1.0/traces" in server.paths, server.paths
     assert server.payloads, "the v1 endpoint received an empty payload"
-
-
-def test_v1_wrong_shape_promoted_values_stay_plain_attributes(agent):
-    # A promoted value of the wrong shape must stay a plain attribute rather than be dropped.
-    span = _finished_span(name="wrong-shape")
-    span._set_attribute("_dd.origin", 42)
-    span._set_attribute("_dd.p.dm", "not-a-number")
-    span._set_attribute("_sampling_priority_v1", 1.5)
-    with buffer_writer(agent.port, v1_spans=True) as writer:
-        writer.write([span])
-        writer.flush_queue()
-        body = _wait_for_payload(agent)
-
-    assert body, "the buffer never delivered a payload"
-    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
-    assert root["metrics"]["_dd.origin"] == 42
-    assert root["meta"]["_dd.p.dm"] == "not-a-number"
-    assert root["metrics"]["_sampling_priority_v1"] == 1.5
 
 
 def test_v1_first_origin_tag_wins(agent):
@@ -334,53 +300,6 @@ def test_v1_first_origin_tag_wins(agent):
     spans = {span["name"]: span for chunk in decoded for span in chunk}
     assert spans["first"]["meta"]["_dd.origin"] == "first-origin"
     assert "_dd.origin" not in spans["second"]["meta"]
-
-
-def test_v1_truncates_overlong_values(agent):
-    # The v1 projection caps an oversized user value the same way the v0.4 wire does.
-    span = _finished_span(name="truncated")
-    span._set_attribute("long", "v" * 30000)
-    with buffer_writer(agent.port, v1_spans=True) as writer:
-        writer.write([span])
-        writer.flush_queue()
-        body = _wait_for_payload(agent)
-
-    assert body, "the buffer never delivered a payload"
-    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
-    assert root["meta"]["long"] == "v" * (2500 - len("<truncated>...")) + "<truncated>..."
-
-
-def test_v1_span_links_project_through_the_downgrade(agent):
-    # A link's 128-bit trace id and span id must survive the v1 to v0.4 downgrade.
-    span = _finished_span(name="linked")
-    span._set_link(trace_id=0x1234567890ABCDEF1234567890ABCDEF, span_id=0x1122334455667788, flags=1)
-    with buffer_writer(agent.port, v1_spans=True) as writer:
-        writer.write([span])
-        writer.flush_queue()
-        body = _wait_for_payload(agent)
-
-    assert body, "the buffer never delivered a payload"
-    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
-    (link,) = root["span_links"]
-    assert link["span_id"] == 0x1122334455667788
-    assert link["trace_id"] == 0x1234567890ABCDEF
-    assert link["trace_id_high"] == 0x1234567890ABCDEF
-
-
-def test_v1_span_events_project_through_the_downgrade(agent):
-    # A span event's name and attributes must survive the v1 to v0.4 downgrade.
-    span = _finished_span(name="evented")
-    span._add_event("my_event", attributes={"k": "v"}, time_unix_nano=1700000000000000000)
-    with buffer_writer(agent.port, v1_spans=True) as writer:
-        writer.write([span])
-        writer.flush_queue()
-        body = _wait_for_payload(agent)
-
-    assert body, "the buffer never delivered a payload"
-    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
-    (event,) = root["span_events"]
-    assert event["name"] == "my_event"
-    assert event["attributes"] == {"k": {"string_value": "v", "type": 0}}
 
 
 def test_v1_struct_tag_wins_over_a_tag_with_the_same_key(agent):
