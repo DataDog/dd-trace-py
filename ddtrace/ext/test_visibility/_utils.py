@@ -1,14 +1,11 @@
+from __future__ import annotations
+
 from functools import wraps
 import sys
+from typing import TYPE_CHECKING
 from typing import Callable
 from typing import Optional
 from typing import TypeVar
-
-
-if sys.version_info >= (3, 10):
-    from typing import ParamSpec
-else:
-    from typing_extensions import ParamSpec  # Python < 3.10
 
 from ddtrace import config as ddconfig
 from ddtrace.internal.logger import get_logger
@@ -17,11 +14,21 @@ from ddtrace.internal.logger import get_logger
 log = get_logger(__name__)
 
 
+if TYPE_CHECKING:
+    if sys.version_info >= (3, 10):
+        from typing import ParamSpec
+    else:
+        from typing_extensions import ParamSpec  # Python < 3.10
+
+    # Only referenced from (lazily-evaluated) annotations, so py3.9
+    # environments without typing_extensions can still import this module.
+    _P = ParamSpec("_P")
+
+
 def _noop_decorator(func):
     return func
 
 
-_P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
