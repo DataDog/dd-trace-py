@@ -180,6 +180,8 @@ class Sample
 
     // Locks the profile and returns its stats. Works before the profile is created, so stats set early are kept.
     static Borrow<ProfilerStats> borrow_profiler_stats();
+    static void postfork_child();
+    static void cleanup();
     Sample(SampleType _type_mask, unsigned int _max_nframes);
 
     friend class SampleManager;

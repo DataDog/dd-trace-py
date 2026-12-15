@@ -151,11 +151,10 @@ Datadog::Profile::borrow_stats()
     return Borrow<ProfilerStats>{ std::unique_lock<std::mutex>(profile_mtx), cur_profiler_stats };
 }
 
-bool
+void
 Datadog::Profile::one_time_init(SampleType type, unsigned int _max_nframes)
 {
     std::call_once(init_once, [this, type, _max_nframes]() { one_time_init_impl(type, _max_nframes); });
-    return cur_profile.has_value();
 }
 
 void
@@ -227,36 +226,38 @@ void
 Datadog::Profile::prefork()
 {
     // Lock the profile mutex before fork to ensure the sampling thread is not
-    // mid-allocation inside add_dictionary_sample when the fork happens. If the sampling
-    // thread is currently inside collect(), this will block until it finishes,
-    // guaranteeing the IndexSet<StackTrace> is in a fully-consistent state
-    // before the child drops the profile.
+    // mid-allocation inside add_dictionary_sample when the fork happens.
+    // If the sampling thread is currently inside collect(), this will block
+    // until it finishes, guaranteeing the IndexSet<StackTrace> is in a
+    // fully-consistent state before the child drops the profile.
     profile_mtx.lock();
 }
 
 void
-Datadog::Profile::unlock()
+Datadog::Profile::postfork_parent()
 {
     profile_mtx.unlock();
 }
 
 void
-Datadog::Profile::reset_after_fork()
+Datadog::Profile::postfork_child()
 {
+    // Reset the profiler stats to clear any samples collected in the parent process
     cur_profiler_stats.reset_state();
     // The parent reports its own failed serializations.
     cur_profiler_stats.clear_serialize_failed_count();
-    cur_profile.reset();
-}
 
-bool
-Datadog::Profile::reinit_after_fork()
-{
+    // Drop the old profile - it references the old (now-released) dictionary
+    cur_profile.reset();
+
+    // Create a new profile with the new dictionary
     auto profile_result = make_profile(samplers, default_period);
     if (const auto* err = Datadog::error_if_any(profile_result)) {
         std::cerr << "Error re-initializing profile after fork: " << err->message << std::endl;
-        return false;
+    } else {
+        cur_profile.emplace(std::move(std::get<rust::Box<ddprof::Profile>>(profile_result)));
     }
-    cur_profile.emplace(std::move(std::get<rust::Box<ddprof::Profile>>(profile_result)));
-    return true;
+
+    // Unlock profile_mtx, which was locked by prefork.
+    profile_mtx.unlock();
 }

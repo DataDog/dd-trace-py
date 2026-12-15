@@ -108,8 +108,8 @@ General fork-safety rules are in [`docs/contributing-architecture.rst`](../../..
 Native code resets its state with `pthread_atfork` handlers.
 These run on every `fork()`, including forks that skip Python's fork hooks, such as uWSGI workers.
 
-- dd_wrapper (`ProfilerState::prefork` and related handlers): before the fork, it cancels an upload in progress, then takes the upload lock, the ProfileDictionary lock and the profile lock. In the child, it releases them, replaces the ProfileDictionary with a new one, and creates a new profile.
-- stack: in the child, the handler from `Sampler::register_fork_cleanup` clears echion state and the list of threads, then registers the current thread. The handler from `Sampler::one_time_setup` then restarts the sampling thread if it was running in the parent. That handler is registered after the dd_wrapper handler, and POSIX runs child handlers in registration order, so the new ProfileDictionary exists before sampling restarts.
+- dd_wrapper (`ProfilerState::prefork` and related handlers): before the fork, it cancels an upload in progress, then takes the upload lock and the profile lock. In the child, it creates new locks, replaces the ProfilesDictionary with a new one, and resets the profile.
+- stack: in the child, the handler from `Sampler::register_fork_cleanup` clears echion state and the list of threads, then registers the current thread. The handler from `Sampler::one_time_setup` then restarts the sampling thread if it was running in the parent. That handler is registered after the dd_wrapper handler, and POSIX runs child handlers in registration order, so the new ProfilesDictionary exists before sampling restarts.
 - memalloc: in the child, it resets the heap tracker.
 
 In Python, `Scheduler` is a `PeriodicService`, which restarts after a fork, and `lifecycle.lock` is a `forksafe.Lock`.

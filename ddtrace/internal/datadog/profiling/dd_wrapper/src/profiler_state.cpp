@@ -71,7 +71,7 @@ void
 ProfilerState::start()
 {
     // init_flag_ is a std::once_flag. We intentionally do NOT reinitialise it after fork:
-    // in the child process, postfork_child() re-creates the ProfileDictionary directly,
+    // in the child process, postfork_child() re-creates the Profiles Dictionary directly,
     // bypassing call_once. The once_flag therefore stays "already called" in the child,
     // which is correct — we don't want a second call to start() to re-run initialization.
     std::call_once(init_flag_, [this]() {
@@ -80,13 +80,8 @@ ProfilerState::start()
             return;
         }
 
-        // TODO: If profile initialization fails after the dictionary is created,
-        // call_once still records this initialization attempt as done. A follow-up
-        // should either clean up partial state here or replace this with a
-        // retryable initialization state machine.
-        if (!profile_state.one_time_init(type_mask, max_nframes)) {
-            return;
-        }
+        // Initialize the Profile object
+        profile_state.one_time_init(type_mask, max_nframes);
 
         // Install fork handlers
         pthread_atfork([]() { ProfilerState::get().prefork(); },
@@ -104,14 +99,10 @@ ProfilerState::start()
 void
 ProfilerState::cleanup()
 {
-    // Mark the profiler unavailable before dropping profile state so callers
-    // that check ddup_is_initialized() will not borrow an empty profile.
-    initialized_.store(false, std::memory_order_release);
-
-    // Clear the profile, decreasing the refcount on the ProfileDictionary
+    // Clear the profile, decreasing the refcount on the Profiles Dictionary
     profile_state.cleanup();
 
-    // Decrease the refcount on the ProfileDictionary
+    // Decrease the refcount on the Profiles Dictionary
     release_profiles_dictionary();
 }
 
@@ -129,48 +120,55 @@ ProfilerState::prefork()
     // upload_lock is now held - will be released in postfork_parent/child
 
     // Lock the profile mutex so the sampling thread cannot be mid-allocation
-    // inside the CXX Profile::add_dictionary_sample path when the child resets profile state.
-    // Both postfork_parent and postfork_child release it via unlock.
+    // inside Profile::add_dictionary_sample when the child drops the profile.
+    // postfork_parent releases it via unlock; postfork_child releases it
+    // via placement-new reinit of profile_mtx (which implicitly creates a fresh
+    // unlocked mutex, consistent with every other mutex's postfork path).
     profile_state.prefork();
 }
 
 void
 ProfilerState::postfork_parent()
 {
-    profile_state.unlock();
+    profile_state.postfork_parent();
     upload_lock.unlock();
 }
 
 void
 ProfilerState::postfork_child()
 {
-    const bool was_initialized = initialized_.exchange(false, std::memory_order_acq_rel);
+    // profile_mtx was locked in prefork; ensure postfork_child is called on
+    // every exit path to unlock it.
+    // We need to call this at the end of the function because the Sampling Thread
+    // needs the ProfilerState to be consistent and waits on the profile_mtx that
+    // postfork_child releases.
+    struct ProfileGuard
+    {
+        ProfilerState& self;
+        ~ProfileGuard() { self.profile_state.postfork_child(); }
+    } guard{ *this };
 
-    // Step 1: Unlock all mutexes in reverse prefork order.
-    // Child is single-threaded — no locks needed after this.
-    profile_state.unlock();
-    upload_lock.unlock();
+    // Re-init the mutex (placement-new to avoid UB with mutex in undefined state after fork)
+    new (&upload_lock) std::mutex();
 
-    // Step 2: Reset state that is invalid in the child.
+    // Re-init the native call registry mutex (data is preserved so forked
+    // children can still see native frames from the parent's warmup phase)
     native_call_registry.postfork_child();
-    profile_state.reset_after_fork();
+
+    // Free our copy of the Profiles Dictionary - its String IDs refer to memory
+    // that doesn't exist in the child process
     release_profiles_dictionary();
+
+    // Reset all caches that depend on the Profiles Dictionary
     reset_key_caches();
 
-    if (!was_initialized) {
-        return;
-    }
-
-    // Step 3: Reinitialize. No locks — child is single-threaded.
+    // Re-initialize the Profiles Dictionary in the child process
     if (!init_profiles_dictionary()) {
         std::cerr << "failed to initialise profiles dictionary in child process, profiler will be disabled"
                   << std::endl;
+        initialized_.store(false, std::memory_order_release);
         return;
     }
-    if (!profile_state.reinit_after_fork()) {
-        return;
-    }
-    initialized_.store(true, std::memory_order_release);
 }
 
 } // namespace Datadog

@@ -816,3 +816,15 @@ Datadog::Sample::borrow_profiler_stats()
 {
     return ProfilerState::get().profile_state.borrow_stats();
 }
+
+void
+Datadog::Sample::postfork_child()
+{
+    ProfilerState::get().profile_state.postfork_child();
+}
+
+void
+Datadog::Sample::cleanup()
+{
+    ProfilerState::get().profile_state.cleanup();
+}
