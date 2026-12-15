@@ -892,10 +892,12 @@ def test_start_profiler_after_remote_config_disabled_all_collectors(
 
     assert profiling_config.gc_time.enabled is True
     assert remoteconfig.gc_bootstrap_enabled() is False
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
     sitecustomize.start_profiler()
 
     assert created_profilers == []
     assert lifecycle.current_profiler() is None
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
 
 
 @pytest.mark.parametrize("only_enabled", ("native_heap", "gc_time"))
@@ -1448,6 +1450,48 @@ def test_handle_profiling_configs_withdraw_all_off_restores_gc_before_bootstrap(
     assert profiling_config.gc_time.enabled is True
     assert remoteconfig.gc_bootstrap_enabled() is True
     assert restarts[-1][1] is False
+
+
+def test_withdraw_all_off_resumes_gc_after_bootstrap_skipped_under_suppress(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # All-off before bootstrap suppresses GC. If sitecustomize then skips, withdrawal
+    # must resume GC-only: clearing suppress alone cannot re-run bootstrap.
+    # start_profiler takes lifecycle.lock itself, so call it outside the with-block.
+    from ddtrace.profiling.bootstrap import sitecustomize
+
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+    monkeypatch.setattr(profiling_config.pytorch, "enabled", False)
+    monkeypatch.setattr(profiling_config.native_heap, "enabled", False)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        lifecycle.stop_profiler()
+        created_profilers.clear()
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
+        assert remoteconfig.gc_bootstrap_enabled() is False
+        assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+
+    sitecustomize.start_profiler()
+    assert created_profilers == []
+    assert lifecycle.current_profiler() is None
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
+
+    with lifecycle.lock:
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {})])
+
+    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is False
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+    assert len(created_profilers) == 1
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
 def test_handle_profiling_configs_withdraw_all_off_resumes_stopped_gc_only(

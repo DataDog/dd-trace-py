@@ -44,6 +44,9 @@ def start_profiler() -> None:
                 profiling_config.native_heap.enabled,
             )
         ):
+            # Remote suppress already ate the GC-only bootstrap path. Withdrawal must
+            # resume GC; clearing suppress alone cannot re-run sitecustomize.
+            remoteconfig.note_gc_bootstrap_skipped_due_to_suppress()
             LOG.debug("[profiling] No collector is enabled, not starting the profiler")
             return
 

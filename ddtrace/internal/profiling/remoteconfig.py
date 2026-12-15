@@ -110,8 +110,9 @@ _GC_TIME_FROM_ENV: bool = profiling_config.gc_time.enabled
 # When True, sitecustomize must not start a GC-only (or GC-inclusive) bootstrap from the env opt-in after remote
 # all-off. Manual Profiler() still reads profiling_config.gc_time.enabled unchanged.
 _GC_BOOTSTRAP_SUPPRESSED: bool = False
-# When True, an explicit remote all-off stopped a running GC bootstrap profiler. Withdrawal must resume
-# GC-only (bootstrap will not run again). Pending pre-bootstrap suppress does not set this.
+# When True, withdrawal must resume GC-only because bootstrap will not run again: either remote
+# stopped a running GC profiler, or sitecustomize already skipped under suppress. Pure pre-bootstrap
+# suppress (before sitecustomize) leaves this False so clearing suppress alone is enough.
 _GC_RESUME_ON_WITHDRAWAL: bool = False
 
 
@@ -187,6 +188,18 @@ def _apply_collectors(wanted: dict[str, bool], *, suppress_gc_bootstrap: bool = 
 def gc_bootstrap_enabled() -> bool:
     """True when bootstrap may start GC from the env opt-in (not suppressed by remote all-off)."""
     return bool(profiling_config.gc_time.enabled) and not _GC_BOOTSTRAP_SUPPRESSED
+
+
+def note_gc_bootstrap_skipped_due_to_suppress() -> None:
+    """Record that sitecustomize already skipped under remote suppress.
+
+    Withdrawal must resume GC-only: clearing _GC_BOOTSTRAP_SUPPRESSED alone is too late once
+    bootstrap has returned without starting a profiler.
+    """
+    global _GC_RESUME_ON_WITHDRAWAL
+
+    if _GC_TIME_FROM_ENV and _GC_BOOTSTRAP_SUPPRESSED:
+        _GC_RESUME_ON_WITHDRAWAL = True
 
 
 def _normalize(name: t.Optional[str]) -> t.Optional[str]:
@@ -352,8 +365,9 @@ class ProfilingRCCallback(RCCallback):
             # _GC_BOOTSTRAP_SUPPRESSED so manual Profiler() keeps the env GC opt-in.
             # Unknown-only keys, unavailable profilers, settings-only updates, and
             # non-GC bootstraps (for example PyTorch-only) must not fall through.
-            # Withdrawal after remote stopped a running GC-only profiler must resume it:
-            # clearing suppress alone is not enough once bootstrap has already completed.
+            # Withdrawal after remote stopped a running GC-only profiler, or after
+            # sitecustomize skipped under suppress, must resume: clearing suppress
+            # alone is not enough once bootstrap has already completed.
             global _GC_BOOTSTRAP_SUPPRESSED
 
             gc_running: bool = _gc_bootstrap_profiler_running()
@@ -461,7 +475,9 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
     memory_wanted: bool = bool(
         profilers.get("heapObjects") or profilers.get("heapSize") or profilers.get("allocations")
     )
-    # DD_PROFILING_HEAP_ENABLED=false leaves sample_size at 0; RC cannot raise it.
+    # TODO: DD_PROFILING_HEAP_ENABLED=false leaves heap.sample_size at 0. Remote config can request
+    # heapSize or allocations, but cannot raise sample_size, so those enables are ignored here
+    # rather than marking the memory collector enabled when it still cannot start.
     if profiling_config.heap.sample_size <= 0:
         memory_wanted = False
     return {
