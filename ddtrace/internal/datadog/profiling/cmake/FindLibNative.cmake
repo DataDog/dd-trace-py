@@ -23,12 +23,8 @@ message(WARNING "LIBRARY_NAME: ${LIBRARY_NAME}")
 
 # We expect the native extension to be built and installed the headers in the following directory. It is configured in
 # setup.py by setting CARGO_TARGET_DIR environment variable.
-if(DEFINED RUST_GENERATED_HEADERS_DIR)
-    set(SOURCE_INCLUDE_DIR ${RUST_GENERATED_HEADERS_DIR})
-else()
-    set(SOURCE_INCLUDE_DIR
-        ${CMAKE_SOURCE_DIR}/../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include)
-endif()
+set(SOURCE_INCLUDE_DIR
+    ${CMAKE_SOURCE_DIR}/../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include)
 
 get_filename_component(SOURCE_NATIVE_TARGET_DIR "${SOURCE_INCLUDE_DIR}/.." ABSOLUTE)
 set(SOURCE_CXXBRIDGE_DIR ${SOURCE_NATIVE_TARGET_DIR}/cxxbridge)
