@@ -139,6 +139,14 @@ CARGO_TARGET_DIR = Path(
         NATIVE_CRATE.absolute() / f"target{sys.version_info.major}.{sys.version_info.minor}",
     )
 ).absolute()
+# libdd-profiling CXX bridge files that CustomBuildRust copies under CARGO_TARGET_DIR for dd_wrapper.
+PROFILING_CXX_BRIDGE_ARTIFACTS = [
+    CARGO_TARGET_DIR / "include" / "datadog" / "profiling.hpp",
+    CARGO_TARGET_DIR / "include" / "libdd-profiling" / "src" / "cxx.rs.h",
+    CARGO_TARGET_DIR / "include" / "rust" / "cxx.h",
+    CARGO_TARGET_DIR / "cxxbridge" / "sources" / "libdd-profiling" / "src" / "cxx.rs.cc",
+    CARGO_TARGET_DIR / "cxxbridge" / "lib" / "libcxxbridge1.a",
+]
 DD_CARGO_ARGS = shlex.split(os.getenv("DD_CARGO_ARGS", ""))
 
 if sys.platform == "win32":
@@ -433,13 +441,7 @@ class ExtensionHashes(build_ext):
                 # the case where Rust extension is not rebuilt but the dd_wrapper
                 # needs to be rebuilt when its sources changed.
                 if isinstance(ext, RustExtension) and "profiling" in ext.features:
-                    for generated in [
-                        CARGO_TARGET_DIR / "include" / "datadog" / "profiling.hpp",
-                        CARGO_TARGET_DIR / "include" / "libdd-profiling" / "src" / "cxx.rs.h",
-                        CARGO_TARGET_DIR / "include" / "rust" / "cxx.h",
-                        CARGO_TARGET_DIR / "cxxbridge" / "sources" / "libdd-profiling" / "src" / "cxx.rs.cc",
-                        CARGO_TARGET_DIR / "cxxbridge" / "lib" / "libcxxbridge1.a",
-                    ]:
+                    for generated in PROFILING_CXX_BRIDGE_ARTIFACTS:
                         entries.append((ext.name, hash_digest, str(generated)))
 
                 # Include any dependencies that might have been built alongside
@@ -1054,17 +1056,7 @@ class CustomBuildExt(build_ext):
                 if src_file.exists():
                     newest_source_time = max(newest_source_time, src_file.stat().st_mtime)
 
-            required_generated_files: list[Path] = []
-            if "profiling" in rust_features:
-                required_generated_files.extend(
-                    [
-                        CARGO_TARGET_DIR / "include" / "datadog" / "profiling.hpp",
-                        CARGO_TARGET_DIR / "include" / "libdd-profiling" / "src" / "cxx.rs.h",
-                        CARGO_TARGET_DIR / "include" / "rust" / "cxx.h",
-                        CARGO_TARGET_DIR / "cxxbridge" / "sources" / "libdd-profiling" / "src" / "cxx.rs.cc",
-                        CARGO_TARGET_DIR / "cxxbridge" / "lib" / "libcxxbridge1.a",
-                    ]
-                )
+            required_generated_files = PROFILING_CXX_BRIDGE_ARTIFACTS if "profiling" in rust_features else []
 
             generated_files_exist = all(path.exists() for path in required_generated_files)
 
