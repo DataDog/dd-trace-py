@@ -83,7 +83,7 @@ struct FrameStats
 };
 
 /*
-ProcessStats holds statistics that describe the process rather than the current profile, reported
+ProcessStats holds statistics that describe the process state, reported
 with every profile. ProfilerState owns the process's instance, so taking or resetting the
 ProfilerStats of a profile leaves them as they are. A forked child keeps the parent's interval and
 flags, but not its serialize failures, which the parent reports (see postfork_child).
