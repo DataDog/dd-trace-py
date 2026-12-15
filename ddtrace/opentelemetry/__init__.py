@@ -170,7 +170,11 @@ Supported Configuration
 -----------------------
 
 The Datadog SDK supports many of the configurations available in the OpenTelemetry SDK.
-The following environment variables are supported:
+The following settings are supported, as environment variables and in the stable configuration files. A setting of
+the fleet configuration file takes precedence over the environment variable, which takes precedence over the setting of
+the local configuration file. In each of these sources, a Datadog setting takes precedence over the OpenTelemetry
+setting mapped onto it, such as ``DD_SERVICE`` over ``OTEL_SERVICE_NAME``. An empty OpenTelemetry setting is unset,
+except that an empty setting of the fleet configuration file still replaces the same setting of the local one.
 
 - ``DD_{LOGS,TRACE,METRICS}_OTEL_ENABLED``
   Enable OpenTelemetry logs, metrics, or traces (default: ``false``).
@@ -178,6 +182,8 @@ The following environment variables are supported:
 
 - ``OTEL_{METRICS,LOGS}_EXPORTER``
   This value defaults to ``otlp``. We can gauge the prevalence of other exporters by observing other values, such as ``prometheus``, ``console``, or ``none``.
+  ``OTEL_METRICS_EXPORTER=none``, from any source, disables runtime metrics and OpenTelemetry metrics, even when
+  ``DD_RUNTIME_METRICS_ENABLED`` or ``DD_METRICS_OTEL_ENABLED`` is ``true``.
 
 - ``OTEL_TRACES_EXPORTER``
   Set this to ``otlp`` to export traces using OTLP instead of the Datadog Agent protocol.
@@ -190,8 +196,8 @@ The following environment variables are supported:
 
 - ``OTEL_SDK_DISABLED``
   Set this to ``true`` to disable tracing, including OTLP trace export, and OpenTelemetry metrics and logs support
-  (default: ``false``). ``DD_TRACE_ENABLED`` takes precedence over this setting for tracing, while this setting
-  takes precedence over ``DD_METRICS_OTEL_ENABLED`` and ``DD_LOGS_OTEL_ENABLED``.
+  (default: ``false``). In the same source, ``DD_TRACE_ENABLED`` takes precedence over this setting for tracing,
+  while this setting, from any source, takes precedence over ``DD_METRICS_OTEL_ENABLED`` and ``DD_LOGS_OTEL_ENABLED``.
 
 - ``OTEL_METRIC_EXPORT_INTERVAL``
   Interval (in milliseconds) between metric exports.
@@ -237,8 +243,7 @@ The following environment variables are supported:
   Compression used for OTLP metrics and logs. Signal-specific configuration takes precedence
   over the global ``OTEL_EXPORTER_OTLP_COMPRESSION`` setting. Supported values include ``none``
   (default) and ``gzip``; HTTP exporters also support ``deflate``. Invalid or unsupported values
-  produce a warning and disable compression for the corresponding signal. Each setting
-  uses fleet configuration first, then environment variables, then local configuration.
+  produce a warning and disable compression for the corresponding signal.
 
 OTLP signals can be routed to any compatible receiver. See `Send OpenTelemetry Data to Datadog <https://docs.datadoghq.com/opentelemetry/setup/>`_ for more details.
 
