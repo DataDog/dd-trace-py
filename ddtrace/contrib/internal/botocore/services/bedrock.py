@@ -60,6 +60,7 @@ def traced_stream_read(traced_stream, original_read, amt=None):
         body = original_read(amt=amt)
         handler.chunks.append(json.loads(body))
         if traced_stream.__wrapped__.tell() == int(traced_stream.__wrapped__._content_length):
+            _set_usage_from_invoke_body(event.request_kwargs, handler.chunks[0])
             formatted_response = _extract_text_and_response_reason(event.request_kwargs, handler.chunks[0])
             _end_request(ctx, event, formatted_response)
         return body
@@ -76,6 +77,7 @@ def traced_stream_readlines(traced_stream, original_readlines):
         lines = original_readlines()
         for line in lines:
             handler.chunks.append(json.loads(line))
+        _set_usage_from_invoke_body(event.request_kwargs, handler.chunks[0])
         formatted_response = _extract_text_and_response_reason(event.request_kwargs, handler.chunks[0])
         _end_request(ctx, event, formatted_response)
         return lines
@@ -185,6 +187,83 @@ def _set_usage(
         usage["cache_write_input_tokens"] = cache_write_tokens
     if usage:
         request["usage"] = usage
+
+
+def _anthropic_usage(usage: Any) -> dict[str, int]:
+    """
+    Returns the token counts in an Anthropic Messages API ``usage`` object.
+
+    InvokeModel returns the Anthropic response body as-is. The cache read and write counts, and the
+    split of cache writes by TTL, are only in this body: the ``x-amzn-bedrock-*-token-count`` headers
+    and ``amazon-bedrock-invocationMetrics`` give input and output tokens only. ``input_tokens``
+    excludes cached tokens; ``normalize_input_tokens`` adds them back.
+    """
+    if not isinstance(usage, dict):
+        return {}
+    counts = {}
+    for usage_key, metric_key in (
+        ("input_tokens", "input_tokens"),
+        ("output_tokens", "output_tokens"),
+        ("cache_read_input_tokens", "cache_read_input_tokens"),
+        ("cache_creation_input_tokens", "cache_write_input_tokens"),
+    ):
+        value = safe_token_count(usage.get(usage_key))
+        if value is not None:
+            counts[metric_key] = value
+    cache_creation = usage.get("cache_creation")
+    if isinstance(cache_creation, dict):
+        for usage_key in (
+            "ephemeral_1h_input_tokens",
+            "ephemeral_5m_input_tokens",
+        ):
+            value = safe_token_count(cache_creation.get(usage_key))
+            if value is not None:
+                counts[usage_key] = value
+    return counts
+
+
+def _merge_anthropic_usage(request: dict[str, Any], counts: dict[str, int]) -> None:
+    """Record Anthropic token counts on the request, in place of the header or invocation-metric counts."""
+    if not counts:
+        return
+    if "cache_write_input_tokens" in counts:
+        has_1h = "ephemeral_1h_input_tokens" in counts
+        has_5m = "ephemeral_5m_input_tokens" in counts
+        if not has_1h and not has_5m:
+            # Responses without the cache_creation breakdown only support the 5 minute TTL.
+            counts["ephemeral_5m_input_tokens"] = counts["cache_write_input_tokens"]
+        counts.setdefault("ephemeral_1h_input_tokens", 0)
+        counts.setdefault("ephemeral_5m_input_tokens", 0)
+    usage = dict(request.get("usage") or {})
+    usage.update(counts)
+    request["usage"] = usage
+
+
+def _set_usage_from_invoke_body(request: dict[str, Any], body: Any) -> None:
+    """Record the token usage in a non-streamed InvokeModel response body, if the model provides it."""
+    if request.get("model_provider") != _ANTHROPIC or not isinstance(body, dict):
+        return
+    _merge_anthropic_usage(request, _anthropic_usage(body.get("usage")))
+
+
+def _anthropic_streamed_usage(streamed_body: list[dict[str, Any]]) -> dict[str, int]:
+    """
+    Returns the token counts in a streamed Anthropic Messages API response.
+
+    ``message_start`` gives the input and cache counts. ``message_delta`` gives the final output count,
+    and can repeat the input and cache counts. Later values replace earlier values.
+    """
+    counts: dict[str, int] = {}
+    for chunk in streamed_body:
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("type") == "message_start":
+            message = chunk.get("message")
+            if isinstance(message, dict):
+                counts.update(_anthropic_usage(message.get("usage")))
+        elif chunk.get("type") == "message_delta":
+            counts.update(_anthropic_usage(chunk.get("usage")))
+    return counts
 
 
 def _extract_request_params_for_converse(params: dict[str, Any]) -> dict[str, Any]:
@@ -415,6 +494,8 @@ def _extract_streamed_response_metadata(request: dict[str, Any], streamed_body: 
         safe_token_count(cache_read_tokens),
         safe_token_count(cache_write_tokens),
     )
+    if provider == _ANTHROPIC:
+        _merge_anthropic_usage(request, _anthropic_streamed_usage(streamed_body))
     return {
         "response.duration": metadata.get("invocationLatency", None),
         "usage.prompt_tokens": input_tokens,

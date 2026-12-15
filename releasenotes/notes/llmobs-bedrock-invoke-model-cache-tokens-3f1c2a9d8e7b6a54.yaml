@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    LLM Observability: AWS Bedrock ``InvokeModel`` and ``InvokeModelWithResponseStream`` LLM spans for Anthropic models
+    now record prompt caching token counts (``cache_read_input_tokens``, ``cache_write_input_tokens``, and the
+    1-hour/5-minute cache write split) from the response body. Before this fix, cache tokens were recorded only for
+    ``Converse`` and ``ConverseStream``, so ``InvokeModel`` spans reported 0 cached tokens and under-counted input
+    tokens on cache hits.

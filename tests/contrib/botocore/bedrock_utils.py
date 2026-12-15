@@ -1,4 +1,5 @@
 from io import BytesIO
+import json
 import os
 
 import boto3
@@ -234,6 +235,63 @@ def get_mock_response_data(provider, stream=False):
                 "x-amzn-bedrock-invocation-latency": "2823",
                 "x-amzn-bedrock-output-token-count": "91",
                 "x-amzn-bedrock-input-token-count": "10",
+            },
+            "RetryAttempts": 0,
+        },
+        "contentType": "application/json",
+        "body": body,
+    }
+
+
+class MockMultiChunkStream:
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    def __iter__(self):
+        for chunk in self.chunks:
+            yield {"chunk": {"bytes": json.dumps(chunk).encode()}}
+
+
+def get_mock_anthropic_invoke_response(usage=None, stream_chunks=None, input_token_header="", output_token_header=""):
+    """
+    Returns a mocked InvokeModel response for an Anthropic Messages API model.
+
+    If stream_chunks is given, returns a mocked InvokeModelWithResponseStream response.
+    """
+    if stream_chunks is not None:
+        body = MockMultiChunkStream(stream_chunks)
+    else:
+        response = json.dumps(
+            {
+                "id": "msg_bdrk_01",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": "A service is a unit of software."}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": usage,
+            }
+        ).encode()
+        body = botocore.response.StreamingBody(
+            urllib3.response.HTTPResponse(
+                body=BytesIO(response),
+                status=200,
+                headers={"Content-Type": "application/json"},
+                preload_content=False,
+            ),
+            len(response),
+        )
+    return {
+        "ResponseMetadata": {
+            "RequestId": "fddf10b3-c895-4e5d-9b21-3ca963708b03",
+            "HTTPStatusCode": 200,
+            "HTTPHeaders": {
+                "content-type": "application/json",
+                "x-amzn-requestid": "fddf10b3-c895-4e5d-9b21-3ca963708b03",
+                "x-amzn-bedrock-invocation-latency": "2823",
+                "x-amzn-bedrock-input-token-count": input_token_header,
+                "x-amzn-bedrock-output-token-count": output_token_header,
             },
             "RetryAttempts": 0,
         },

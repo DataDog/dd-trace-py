@@ -17,6 +17,7 @@ from tests.contrib.botocore.bedrock_utils import BOTO_VERSION
 from tests.contrib.botocore.bedrock_utils import FETCH_CONCEPT_TOOL_DEFINITION
 from tests.contrib.botocore.bedrock_utils import bedrock_converse_args_with_system_and_tool
 from tests.contrib.botocore.bedrock_utils import create_bedrock_converse_request
+from tests.contrib.botocore.bedrock_utils import get_mock_anthropic_invoke_response
 from tests.contrib.botocore.bedrock_utils import get_mock_response_data
 from tests.contrib.botocore.bedrock_utils import get_request_vcr
 from tests.llmobs._utils import assert_llmobs_span_data
@@ -241,6 +242,126 @@ class TestLLMObsBedrock:
             test_spans,
             expected_metrics={"input_tokens": 21, "output_tokens": 22, "total_tokens": 43},
         )
+
+    _ANTHROPIC_CACHE_MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    _ANTHROPIC_CACHE_USAGE = {
+        "input_tokens": 12,
+        "cache_creation_input_tokens": 1500,
+        "cache_read_input_tokens": 2048,
+        "cache_creation": {"ephemeral_5m_input_tokens": 500, "ephemeral_1h_input_tokens": 1000},
+        "output_tokens": 40,
+    }
+    _ANTHROPIC_CACHE_METRICS = {
+        "input_tokens": 3560,
+        "output_tokens": 40,
+        "total_tokens": 3600,
+        "cache_read_input_tokens": 2048,
+        "cache_write_input_tokens": 1500,
+        "ephemeral_1h_input_tokens": 1000,
+        "ephemeral_5m_input_tokens": 500,
+    }
+
+    def _invoke_anthropic_mocked(self, bedrock_client, mock_invoke_model_http, mock_response, stream=False):
+        with mock_patch.object(bedrock_client, "_make_request") as mock_invoke_model_call:
+            mock_invoke_model_call.return_value = mock_invoke_model_http, mock_response
+            body = json.dumps(_REQUEST_BODIES["anthropic_message"])
+            if stream:
+                response = bedrock_client.invoke_model_with_response_stream(
+                    body=body, modelId=self._ANTHROPIC_CACHE_MODEL
+                )
+                for _ in response.get("body"):
+                    pass
+            else:
+                response = bedrock_client.invoke_model(body=body, modelId=self._ANTHROPIC_CACHE_MODEL)
+                json.loads(response.get("body").read())
+
+    def test_llmobs_anthropic_message_invoke_prompt_caching(
+        self, bedrock_client, bedrock_llmobs, test_spans, mock_invoke_model_http
+    ):
+        # The token-count headers have no cache counts; they are only in the Anthropic response body.
+        mock_response = get_mock_anthropic_invoke_response(
+            usage=self._ANTHROPIC_CACHE_USAGE, input_token_header="12", output_token_header="40"
+        )
+        self._invoke_anthropic_mocked(bedrock_client, mock_invoke_model_http, mock_response)
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert _get_llmobs_data_metastruct(spans[0])["metrics"] == self._ANTHROPIC_CACHE_METRICS
+
+    def test_llmobs_anthropic_message_invoke_prompt_caching_no_ttl_breakdown(
+        self, bedrock_client, bedrock_llmobs, test_spans, mock_invoke_model_http
+    ):
+        # Responses without usage.cache_creation only support the 5 minute TTL.
+        usage = {
+            "input_tokens": 11,
+            "cache_creation_input_tokens": 1028,
+            "cache_read_input_tokens": 0,
+            "output_tokens": 9,
+        }
+        mock_response = get_mock_anthropic_invoke_response(
+            usage=usage, input_token_header="11", output_token_header="9"
+        )
+        self._invoke_anthropic_mocked(bedrock_client, mock_invoke_model_http, mock_response)
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert _get_llmobs_data_metastruct(spans[0])["metrics"] == {
+            "input_tokens": 1039,
+            "output_tokens": 9,
+            "total_tokens": 1048,
+            "cache_read_input_tokens": 0,
+            "cache_write_input_tokens": 1028,
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 1028,
+        }
+
+    def test_llmobs_anthropic_message_invoke_stream_prompt_caching(
+        self, bedrock_client, bedrock_llmobs, test_spans, mock_invoke_model_http
+    ):
+        message_start_usage = dict(self._ANTHROPIC_CACHE_USAGE, output_tokens=1)
+        stream_chunks = [
+            {"type": "message_start", "message": {"id": "msg_bdrk_01", "usage": message_start_usage}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "A service."}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 40}},
+            {
+                "type": "message_stop",
+                "amazon-bedrock-invocationMetrics": {
+                    "inputTokenCount": 12,
+                    "outputTokenCount": 40,
+                    "invocationLatency": 1200,
+                    "firstByteLatency": 400,
+                },
+            },
+        ]
+        mock_response = get_mock_anthropic_invoke_response(stream_chunks=stream_chunks)
+        self._invoke_anthropic_mocked(bedrock_client, mock_invoke_model_http, mock_response, stream=True)
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert _get_llmobs_data_metastruct(spans[0])["metrics"] == self._ANTHROPIC_CACHE_METRICS
+
+    def test_llmobs_anthropic_invoke_stream_message_delta_replaces_message_start_usage(self):
+        request = {"model_provider": "anthropic"}
+        streamed_body = [
+            {"type": "message_start", "message": {"usage": dict(self._ANTHROPIC_CACHE_USAGE, output_tokens=1)}},
+            # Newer responses repeat the input and cache counts in message_delta without the TTL breakdown.
+            {
+                "type": "message_delta",
+                "usage": {"input_tokens": 12, "cache_creation_input_tokens": 1500, "output_tokens": 40},
+            },
+            {
+                "type": "message_stop",
+                "amazon-bedrock-invocationMetrics": {"inputTokenCount": 12, "outputTokenCount": 40},
+            },
+        ]
+        _extract_streamed_response_metadata(request, streamed_body)
+        assert request["usage"] == {
+            "input_tokens": 12,
+            "output_tokens": 40,
+            "cache_read_input_tokens": 2048,
+            "cache_write_input_tokens": 1500,
+            "ephemeral_1h_input_tokens": 1000,
+            "ephemeral_5m_input_tokens": 500,
+        }
 
     def test_llmobs_cohere_single_output_invoke_stream(self, bedrock_client, bedrock_llmobs, test_spans):
         self._test_llmobs_invoke_stream(
