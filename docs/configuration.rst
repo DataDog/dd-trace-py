@@ -990,7 +990,8 @@ AI Guard
        answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
        guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
        proxy are left to the Datadog AI Guard guardrail. The OpenAI integration does not evaluate a call
-       that LiteLLM checks.
+       that LiteLLM checks, except a streamed answer when ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED``
+       is true.
 
        Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
        Guard guardrail of the LiteLLM proxy still evaluates, but when only its ``post_call``,

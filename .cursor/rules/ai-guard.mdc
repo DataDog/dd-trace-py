@@ -412,14 +412,17 @@ litellm call made inside another one never releases the outer claim. `on_ended` 
 It does not claim a call when a claim is active, or when the kwargs have `fallbacks`: each fallback
 attempt is its own call, and a dict fallback can replace its messages. For a proxy request (kwargs with
 `proxy_server_request`) it never evaluates, and it claims the model call only when a Datadog guardrail
-runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
+runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). A streamed
+Responses or Messages request counts only the `pre_call` and `during_call` hooks, because the post-call
+hooks skip its answer. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
 has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
 the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the
 guardrail what it checks with its own settings (the `acompletion` prompt in `pre_call`, the answer in
 `post_call`) and checks the rest: a cached chat answer (or text answer, in case litellm caches one),
 which skips the guardrail post-call hook, and an answer that another guardrail earlier in
-`litellm.callbacks` keeps from it. It claims these calls too, so the provider listeners never evaluate
-a call that LiteLLM checks: one AI Guard check for each framework call. For those calls it blocks as the guardrail of the same direction would (its `block` option, else
+`litellm.callbacks` keeps from it. It claims these calls too, so the provider listeners do not evaluate
+a call that LiteLLM checks (one AI Guard check for each framework call), except a streamed answer read
+after the claim ends. For those calls it blocks as the guardrail of the same direction would (its `block` option, else
 `DD_AI_GUARD_BLOCK`; a per-request `block` can only turn blocking on); other calls, synchronous ones
 included, follow `DD_AI_GUARD_BLOCK`. It raises only the bare `AIGuardAbortError`: litellm and its Router
 catch, retry or wrap every `Exception`.

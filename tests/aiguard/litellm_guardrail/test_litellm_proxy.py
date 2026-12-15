@@ -752,6 +752,21 @@ async def test_post_call_only_evaluates_the_messages_answer_with_the_prompt(
     assert evaluated_messages[-1] == MESSAGES_PROMPT + [{"role": "assistant", "content": ANSWER}]
 
 
+async def test_post_call_only_streamed_messages_request_is_left_to_the_openai_integration(
+    litellm_proxy, openai_stub, evaluations, monkeypatch
+):
+    # The post-call hooks skip this streamed answer, so the guardrail checks nothing and does not claim the call.
+    litellm_proxy(event_hook=("post_call",))
+    monkeypatch.setattr(litellm, "use_chat_completions_url_for_anthropic_messages", True, raising=False)
+
+    response = await _post("/v1/messages", {"model": MODEL, **MESSAGES_BODY, "stream": True})
+
+    assert response.status_code == 200, response.text
+    assert openai_stub.paths == ["/v1/chat/completions"]
+    assert evaluations == [("openai", "prompt")]
+    assert not is_aiguard_context_active()
+
+
 async def test_streamed_messages_answer_passes_through(litellm_proxy, openai_stub, evaluations, monkeypatch):
     litellm_proxy()
     monkeypatch.setattr(litellm, "use_chat_completions_url_for_anthropic_messages", True, raising=False)

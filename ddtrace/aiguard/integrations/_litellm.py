@@ -74,15 +74,19 @@ def _answer_reaches(guardrail: Any) -> bool:
     return False
 
 
-def _proxy_guardrail_runs(kwargs: dict[str, Any]) -> bool:
+def _proxy_guardrail_runs(kwargs: dict[str, Any], stream: bool) -> bool:
     """Return True if a Datadog AI Guard guardrail checks this proxy request with any of its hooks."""
     module = sys.modules.get(_GUARDRAIL_MODULE)
     litellm = sys.modules.get("litellm")
     if module is None or litellm is None:
         return False
+    hooks: tuple[str, ...] = ("pre_call", "during_call", "post_call")
+    if stream and module._call_type_from_route(kwargs) in ("aresponses", "anthropic_messages"):
+        # The post-call hooks do not evaluate these streamed answers.
+        hooks = ("pre_call", "during_call")
     return any(
         isinstance(callback, module.DatadogAIGuardGuardrail)
-        and any(_guardrail_runs(callback, kwargs, hook) for hook in ("pre_call", "during_call", "post_call"))
+        and any(_guardrail_runs(callback, kwargs, hook) for hook in hooks)
         for callback in getattr(litellm, "callbacks", None) or ()
     )
 
@@ -209,9 +213,9 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
             return
         kwargs = event.request_kwargs
         if kwargs.get("proxy_server_request"):
-            # The guardrail checks the proxy request, but in the post_call and during_call modes no hook of it runs
-            # before the model call. Claim the call here so that the provider listeners skip it.
-            if not is_aiguard_context_active() and _proxy_guardrail_runs(kwargs):
+            # The guardrail pre-call hook claims only when a post-call hook releases the claim; otherwise claim the
+            # model call here, when the guardrail checks the request, so that the provider listeners skip it.
+            if not is_aiguard_context_active() and _proxy_guardrail_runs(kwargs, event.stream):
                 ctx.set_item(_PROXY, True)
                 _claim_call(ctx)
             return

@@ -519,9 +519,8 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         event_type: GuardrailEventHooks = GuardrailEventHooks.pre_call
         if not self.should_run_guardrail(data=data, event_type=event_type):
             return data
-        # The provider listeners skip the model call of a checked proxy request. Claim it only when a post-call hook
-        # releases it; otherwise the LiteLLM integration claims the model call. Other callers run this hook in
-        # their own task, where a claim stays.
+        # The provider listeners skip a checked proxy request. Claim it only when a post-call hook releases it;
+        # otherwise the LiteLLM integration claims the model call.
         if (
             "proxy_server_request" in data
             and self.should_run_guardrail(data=data, event_type=GuardrailEventHooks.post_call) is True
