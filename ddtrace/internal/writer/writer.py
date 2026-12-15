@@ -927,16 +927,12 @@ def _build_exporter_builder(
     api_key: Optional[str] = None,
     telemetry_shared_worker_active: bool = False,
     agentless_stats_endpoint: Optional[str] = None,
-    v1_spans: bool = False,
 ) -> "native.TraceExporterBuilder":
     """Configure a trace exporter from the tracer's settings, up to but not including the build.
 
     NativeWriter and NativeTraceBuffer share every exporter setting and differ only in what they do
     with the finished builder, so both come through here. A setting applied to one writer and not the
     other changes behaviour the moment `_DD_TRACE_NATIVE_BUFFER_ENABLED` goes on.
-
-    `v1_spans` is only for a NativeTraceBuffer built with v1 spans: it asks libdatadog for the
-    v1 trace endpoint.
     """
     builder = _new_identified_builder(test_session_token)
     _configure_transport(builder, intake_url, api_key, agentless_stats_endpoint)
@@ -947,13 +943,7 @@ def _build_exporter_builder(
         client_side_stats_obfuscation,
         otlp_metrics_enabled=otlp_metrics_endpoint is not None,
     )
-    if v1_spans:
-        # The v1 chunks bypass the exporter's byte-decode input, but the builder still validates
-        # the pair, and libdatadog only negotiates the v1 endpoint when the output format is v1:
-        # pin the input to v0.4, the only compatible one.
-        builder.set_input_format("v0.4").set_output_format("v1")
-    else:
-        builder.set_input_format(api_version).set_output_format(api_version)
+    builder.set_input_format(api_version).set_output_format(api_version)
     _configure_otlp(builder, otlp_endpoint, otlp_metrics_endpoint)
     _configure_telemetry(builder, telemetry_shared_worker_active)
     return builder
@@ -1769,8 +1759,12 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
             otlp_endpoint=self._otlp_endpoint,
             otlp_metrics_endpoint=self._otlp_metrics_endpoint,
             telemetry_shared_worker_active=shared_worker is not None,
-            v1_spans=self._v1_spans,
         )
+        if self._v1_spans:
+            # The v1 chunks bypass the exporter's byte-decode input, but the builder still validates
+            # the pair, and libdatadog only negotiates the v1 endpoint when the output format is
+            # v1: pin the input to v0.4, the only compatible one.
+            builder.set_input_format("v0.4").set_output_format("v1")
         interval = config._trace_writer_interval_seconds
         timeout = agent_config.trace_agent_timeout_seconds
         buffer_cls = native.TraceBufferV1 if self._v1_spans else native.TraceBuffer
