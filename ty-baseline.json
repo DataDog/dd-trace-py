@@ -138,18 +138,6 @@
     "ddtrace/_trace/trace_handlers.py": [
       {
         "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
         "startColumn": 26,
         "endColumn": 34,
         "lineCount": 1
@@ -1574,26 +1562,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 33,
         "endColumn": 84,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/anthropic/_streaming.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 7,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 44,
         "lineCount": 1
       }
     ],
@@ -4635,12 +4603,6 @@
         "lineCount": 1
       },
       {
-        "rule": "not-callable",
-        "startColumn": 39,
-        "endColumn": 99,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 50,
         "endColumn": 62,
@@ -7294,162 +7256,6 @@
       }
     ],
     "ddtrace/llmobs/_integrations/langchain.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 32,

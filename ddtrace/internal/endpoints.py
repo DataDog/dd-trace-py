@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 import dataclasses
 from time import monotonic
+from typing import Any
 from typing import Callable
 from typing import Optional
 
@@ -35,7 +36,7 @@ class Singleton(type):
 
     _instances: dict[type, object] = {}
 
-    def __call__(cls, *args, **kwargs):
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
         if cls not in cls._instances:
             cls._instances[cls] = super().__call__(*args, **kwargs)
         return cls._instances[cls]
