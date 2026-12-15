@@ -190,7 +190,7 @@ Datadog::ProcessStats::take_counters()
 {
     Counts counts{};
     for (size_t i = 0; i < counts.size(); ++i) {
-        counts[i] = take(static_cast<Counter>(i));
+        counts[i] = take(counter_info[i].id);
     }
     return counts;
 }
