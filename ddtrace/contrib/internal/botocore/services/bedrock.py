@@ -479,7 +479,10 @@ def _extract_streamed_response_metadata(request: dict[str, Any], streamed_body: 
     elif streamed_body and isinstance(streamed_body[-1], dict):
         # Bedrock adds the invocation metrics for every provider, including models behind an
         # unresolved inference profile (provider "custom").
-        metadata = streamed_body[-1].get("amazon-bedrock-invocationMetrics") or {}
+        # Treat a non-dict value as absent; otherwise reading it raises into the caller's stream.
+        invocation_metrics = streamed_body[-1].get("amazon-bedrock-invocationMetrics")
+        if isinstance(invocation_metrics, dict):
+            metadata = invocation_metrics
         # The final chunk can carry "metadata": null, so treat a non-dict value as absent.
         stream_metadata = streamed_body[-1].get("metadata")
         if isinstance(stream_metadata, dict) and isinstance(stream_metadata.get("usage"), dict):

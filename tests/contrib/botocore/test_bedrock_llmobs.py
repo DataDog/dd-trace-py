@@ -228,6 +228,13 @@ class TestLLMObsBedrock:
         assert result["usage.completion_tokens"] == 5
         assert request["usage"] == {"input_tokens": 3, "output_tokens": 5}
 
+    @pytest.mark.parametrize("invocation_metrics", [None, "unexpected", ["unexpected"]])
+    def test_llmobs_invoke_stream_non_dict_invocation_metrics(self, invocation_metrics):
+        request = {"model_provider": "custom"}
+        streamed_body = [{"amazon-bedrock-invocationMetrics": invocation_metrics}]
+        result = _extract_streamed_response_metadata(request, streamed_body)
+        assert result == {"response.duration": None, "usage.prompt_tokens": None, "usage.completion_tokens": None}
+
     def test_llmobs_anthropic_invoke_stream(self, bedrock_client, bedrock_llmobs, test_spans):
         self._test_llmobs_invoke_stream(
             "anthropic",
