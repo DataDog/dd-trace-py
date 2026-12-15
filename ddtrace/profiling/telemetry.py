@@ -68,7 +68,6 @@ _SKIPPED_KEYS: frozenset[str] = frozenset(
         "fast_copy_memory_enabled",
         "fast_copy_memory_syscall_fallback",
         "fast_copy_memory_user_disabled",
-        "native_call_registry_full",
         "stack_sampler_stopped",
         # Internal offsets
         "asyncio_interpreter_tasks_head_offset",

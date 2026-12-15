@@ -1,4 +1,3 @@
-#include "native_call_tracker.hpp"
 #include "profiler_stats.hpp"
 
 #include <gtest/gtest.h>
@@ -129,7 +128,6 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     process_stats.set(ProcessFlag::fast_copy_memory_enabled, true);
     process_stats.set(ProcessFlag::fast_copy_memory_syscall_fallback, false);
     process_stats.set(ProcessFlag::fast_copy_memory_user_disabled, false);
-    process_stats.set(ProcessFlag::native_call_registry_full, true);
     process_stats.set(ProcessFlag::stack_sampler_stopped, false);
     stats.set_asyncio_loop_tracked(true);
 
@@ -160,7 +158,6 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
         { "fast_copy_memory_enabled", "true" },
         { "fast_copy_memory_syscall_fallback", "false" },
         { "fast_copy_memory_user_disabled", "false" },
-        { "native_call_registry_full", "true" },
         { "stack_sampler_stopped", "false" },
         { "asyncio_loop_tracked", "true" },
         { "memalloc_walk_ns", "0" },
@@ -299,20 +296,4 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonTakesNothing)
         EXPECT_EQ(fields.count(std::string(info.name)), 0u) << info.name;
         EXPECT_EQ(taken_fields.at(std::string(info.name)), "1") << info.name;
     }
-}
-
-// A call site past the limit is dropped and sets the flag; reset() empties the registry and clears it.
-TEST_F(ProfilerStatsTest, NativeCallRegistryFullFlagSetAtLimitAndClearedByReset)
-{
-    Datadog::ProcessStats process_stats;
-    Datadog::NativeCallRegistry registry(process_stats);
-    for (size_t i = 0; i < Datadog::NativeCallRegistry::max_call_sites; ++i) {
-        registry.register_call_site(i + 1, 0, 1, "name", "module");
-    }
-    EXPECT_EQ(process_stats.get(ProcessFlag::native_call_registry_full), std::nullopt);
-    registry.register_call_site(Datadog::NativeCallRegistry::max_call_sites + 1, 0, 1, "name", "module");
-    EXPECT_EQ(registry.size(), Datadog::NativeCallRegistry::max_call_sites);
-    EXPECT_EQ(process_stats.get(ProcessFlag::native_call_registry_full), true);
-    registry.reset();
-    EXPECT_EQ(process_stats.get(ProcessFlag::native_call_registry_full), false);
 }

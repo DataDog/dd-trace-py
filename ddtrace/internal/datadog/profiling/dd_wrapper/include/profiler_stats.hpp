@@ -156,8 +156,6 @@ class ProcessStats
     X(fast_copy_memory_syscall_fallback)                                                                               \
     /* User opted out of fast copy (env var or set_fast_copy(false)); static per process */                            \
     X(fast_copy_memory_user_disabled)                                                                                  \
-    /* The native call registry dropped a call site at its limit; cleared when the registry is reset */                \
-    X(native_call_registry_full)                                                                                       \
     /* The stack sampling thread exited on an error or could not start (no safe memory copy, thread creation           \
        failed, or the previous thread was still running), including when restarting after a fork. Cleared when         \
        it starts. */                                                                                                   \
