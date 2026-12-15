@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where streamed Anthropic responses reported all cache write tokens as 5-minute cache writes, so estimated costs were too low for streamed requests that used 1-hour prompt caching.

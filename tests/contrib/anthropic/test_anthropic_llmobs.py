@@ -1639,6 +1639,63 @@ class TestLLMObsAnthropic:
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
         )
 
+    @pytest.mark.skipif(ANTHROPIC_VERSION < (0, 66), reason="1h cache TTL not available until 0.66.0, skipping.")
+    def test_completion_stream_prompt_caching_1h_ttl(self, anthropic, anthropic_llmobs, test_spans, request_vcr):
+        """Test that the per-TTL cache write breakdown is kept for streamed completions."""
+        llm = anthropic.Anthropic()
+        large_system_prompt = [
+            {
+                "type": "text",
+                "text": "Software engineering best practices guide: " + "goodbye " * 1024,
+                "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            },
+        ]
+        with request_vcr.use_cassette("anthropic_completion_stream_cache_write_1h_ttl.yaml"):
+            stream = llm.messages.create(
+                model="claude-sonnet-4-20250514",
+                max_tokens=100,
+                system=large_system_prompt,
+                **sampling_kwargs(0.1),
+                messages=[{"role": "user", "content": "What are the key principles for designing scalable systems?"}],
+                stream=True,
+            )
+            for _ in stream:
+                pass
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            span_kind="llm",
+            model_name="claude-sonnet-4-20250514",
+            model_provider="anthropic",
+            input_messages=[
+                {
+                    "content": large_system_prompt[0]["text"],
+                    "role": "system",
+                },
+                {
+                    "content": "What are the key principles for designing scalable systems?",
+                    "role": "user",
+                },
+            ],
+            output_messages=[{"content": mock.ANY, "role": "assistant"}],
+            metadata={
+                **sampling_kwargs(0.1),
+                "max_tokens": 100.0,
+            },
+            metrics={
+                "input_tokens": 1049,
+                "output_tokens": 100,
+                "total_tokens": 1149,
+                "cache_write_input_tokens": 1031,
+                "cache_read_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 1031,
+                "ephemeral_5m_input_tokens": 0,
+            },
+            tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
+        )
+
     def test_completion_stream_prompt_caching(self, anthropic, anthropic_llmobs, test_spans, request_vcr):
         """Test that prompt caching metrics are properly captured for streamed completions."""
         large_system_prompt = [

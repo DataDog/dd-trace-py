@@ -156,6 +156,13 @@ def _on_message_start_chunk(chunk, message):
                 message["usage"]["cache_creation_input_tokens"] = cache_write_tokens
             if cache_read_tokens is not None:
                 message["usage"]["cache_read_input_tokens"] = cache_read_tokens
+            # The per-TTL cache write breakdown is only sent in message_start (message_delta has totals only).
+            cache_creation = _get_attr(chunk_usage, "cache_creation", None)
+            if cache_creation is not None:
+                message["usage"]["cache_creation"] = {
+                    "ephemeral_1h_input_tokens": _get_attr(cache_creation, "ephemeral_1h_input_tokens", None),
+                    "ephemeral_5m_input_tokens": _get_attr(cache_creation, "ephemeral_5m_input_tokens", None),
+                }
 
     return message
 
