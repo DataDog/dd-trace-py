@@ -1,6 +1,5 @@
 #pragma once
 
-#include "borrow.hpp"
 #include "constants.hpp"
 #include "libdatadog_helpers.hpp"
 #include "native_call_tracker.hpp"
@@ -44,12 +43,10 @@ class ProfilerState
     bool is_initialized() const { return initialized_.load(std::memory_order_acquire); }
 
     // ========================================================================
-    // ProfileDictionary state
+    // Profiles Dictionary state
     // ========================================================================
-
-    // Returns nullopt if the dictionary is not initialized.
-    // The lock is held for the lifetime of the returned Borrow.
-    std::optional<Borrow<ddprof::ProfileDictionary>> borrow_dictionary();
+    const ddprof::ProfileDictionary* get_profiles_dictionary();
+    void release_profiles_dictionary();
 
     // ========================================================================
     // Uploader configuration
@@ -116,7 +113,6 @@ class ProfilerState
 
     // Internal helpers
     bool init_profiles_dictionary();
-    void release_profiles_dictionary();
     void reset_key_caches();
 
   private:
@@ -133,9 +129,10 @@ class ProfilerState
     std::atomic<bool> initialized_{ false };
     std::once_flag init_flag_;
 
-    // ProfileDictionary handle
-    std::mutex profiles_dictionary_mtx{};
-    std::optional<rust::Box<ddprof::ProfileDictionary>> profiles_dictionary;
+    // Profiles Dictionary: dict_owner_ owns it, dict_view_ is what other threads read.
+    // The ProfileDictionary methods take &self and are thread-safe.
+    std::optional<rust::Box<ddprof::ProfileDictionary>> dict_owner_;
+    std::atomic<const ddprof::ProfileDictionary*> dict_view_{ nullptr };
 };
 
 } // namespace Datadog

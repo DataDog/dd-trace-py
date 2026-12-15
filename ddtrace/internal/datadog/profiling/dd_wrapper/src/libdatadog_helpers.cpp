@@ -5,14 +5,14 @@
 std::optional<Datadog::string_id>
 Datadog::intern_string(std::string_view s)
 {
-    auto dict = ProfilerState::get().borrow_dictionary();
-    if (!dict.has_value()) {
+    const auto* dict = ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
         return std::nullopt;
     }
 
     // Rust side handles lossy UTF-8 replacement, matching the previous C FFI CONVERT_LOSSY behavior.
     ddprof::DictionaryStringId id{};
-    if (!dict->value.intern_string_lossy(strings::bytes(s), id)) {
+    if (!dict->intern_string_lossy(strings::bytes(s), id)) {
         return std::nullopt;
     }
     return id;
@@ -21,13 +21,13 @@ Datadog::intern_string(std::string_view s)
 std::optional<Datadog::function_id>
 Datadog::intern_function(string_id name, string_id filename)
 {
-    auto dict = ProfilerState::get().borrow_dictionary();
-    if (!dict.has_value()) {
+    const auto* dict = ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
         return std::nullopt;
     }
 
     ddprof::DictionaryFunctionId id{};
-    if (!dict->value.intern_function(
+    if (!dict->intern_function(
           ddprof::DictionaryFunction{
             name,
             {}, // No support for system_name in Python; default string id means empty string.

@@ -40,7 +40,8 @@ void
 intern_string_under_address_space_cap()
 {
     configure("my_test_service", "my_test_env", "0.0.1", "https://127.0.0.1:9126", "cpython", "3.10.6", "3.100", 256);
-    if (!Datadog::ProfilerState::get().borrow_dictionary()) {
+    auto maybe_dict = Datadog::ProfilerState::get().get_profiles_dictionary();
+    if (!maybe_dict) {
         std::_Exit(3);
     }
 

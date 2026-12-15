@@ -24,11 +24,10 @@ ProfilerState::get()
 bool
 ProfilerState::init_profiles_dictionary()
 {
-    // Guard against double-initialization: profiles_dictionary must be empty before we create a new one.
-    // This is guaranteed by call_once in start() for the initial call, and by
-    // profiles_dictionary.reset() being called before this in postfork_child().
-    const std::lock_guard<std::mutex> lock(profiles_dictionary_mtx);
-    if (profiles_dictionary.has_value()) {
+    // Guard against double-initialization: dict_view_ must be null before we create a new one.
+    // This is guaranteed by call_once in start() for the initial call, and by release_profiles_dictionary()
+    // being called before this in postfork_child().
+    if (dict_view_.load(std::memory_order_acquire) != nullptr) {
         std::cerr << "profiles dictionary already initialized" << std::endl;
         return false;
     }
@@ -37,27 +36,27 @@ ProfilerState::init_profiles_dictionary()
     if (!result->check_and_print()) {
         return false;
     }
-    profiles_dictionary.emplace(result->take_value());
-    profiles_dictionary.value()->set_error_policy(ddprof::ErrorPolicy::PrintOncePerOperation);
+    dict_owner_.emplace(result->take_value());
+    dict_owner_.value()->set_error_policy(ddprof::ErrorPolicy::PrintOncePerOperation);
 
+    dict_view_.store(&*dict_owner_.value(), std::memory_order_release);
     return true;
 }
 
-std::optional<Borrow<ddprof::ProfileDictionary>>
-ProfilerState::borrow_dictionary()
+const ddprof::ProfileDictionary*
+ProfilerState::get_profiles_dictionary()
 {
-    std::unique_lock<std::mutex> lk(profiles_dictionary_mtx);
-    if (!profiles_dictionary.has_value()) {
-        return std::nullopt;
-    }
-    return Borrow<ddprof::ProfileDictionary>{ std::move(lk), *profiles_dictionary.value() };
+    return dict_view_.load(std::memory_order_acquire);
 }
 
 void
 ProfilerState::release_profiles_dictionary()
 {
-    const std::lock_guard<std::mutex> lock(profiles_dictionary_mtx);
-    profiles_dictionary.reset();
+    // Atomically clear the view before dropping, so concurrent callers of
+    // get_profiles_dictionary() see nullptr rather than a pointer to freed memory.
+    if (dict_view_.exchange(nullptr, std::memory_order_acq_rel) != nullptr) {
+        dict_owner_.reset();
+    }
 }
 
 void
@@ -131,11 +130,6 @@ ProfilerState::prefork()
 
     upload_cancellation.prefork();
 
-    // Lock the dictionary mutex so no thread is mid-intern when the child
-    // reinitializes the dictionary. Acquired before profile_mtx to match
-    // the temporal order of the sampling path (intern → collect).
-    profiles_dictionary_mtx.lock();
-
     // Lock the profile mutex so the sampling thread cannot be mid-allocation
     // inside the CXX Profile::add_dictionary_sample path when the child resets profile state.
     // Both postfork_parent and postfork_child release it via unlock.
@@ -146,7 +140,6 @@ void
 ProfilerState::postfork_parent()
 {
     profile_state.unlock();
-    profiles_dictionary_mtx.unlock();
     upload_cancellation.postfork_parent();
     upload_lock.unlock();
 }
@@ -159,14 +152,13 @@ ProfilerState::postfork_child()
     // Step 1: Unlock all mutexes in reverse prefork order.
     // Child is single-threaded — no locks needed after this.
     profile_state.unlock();
-    profiles_dictionary_mtx.unlock();
     upload_cancellation.postfork_child();
     upload_lock.unlock();
 
     // Step 2: Reset state that is invalid in the child.
     native_call_registry.postfork_child();
     profile_state.reset_after_fork();
-    profiles_dictionary.reset();
+    release_profiles_dictionary();
     reset_key_caches();
 
     if (!was_initialized) {

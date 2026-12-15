@@ -14,8 +14,8 @@ using ProfileResult = Datadog::Result<rust::Box<Datadog::ddprof::Profile>>;
 ProfileResult
 make_profile(const std::vector<Datadog::ddprof::SampleType>& sample_types, const Datadog::ddprof::Period& period)
 {
-    auto dict = Datadog::ProfilerState::get().borrow_dictionary();
-    if (!dict.has_value()) {
+    const auto* dict = Datadog::ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
         return Datadog::ErrorMessage{ "CXX ProfileDictionary is not initialized" };
     }
 
@@ -23,7 +23,7 @@ make_profile(const std::vector<Datadog::ddprof::SampleType>& sample_types, const
     for (const auto sample_type : sample_types) {
         cxx_sample_types.push_back(sample_type);
     }
-    auto result = Datadog::ddprof::Profile::create_with_dictionary(std::move(cxx_sample_types), period, dict->value);
+    auto result = Datadog::ddprof::Profile::create_with_dictionary(std::move(cxx_sample_types), period, *dict);
     if (!result->ok()) {
         return Datadog::ErrorMessage{ std::string(result->message()) };
     }
@@ -45,8 +45,13 @@ Datadog::Profile::cleanup()
 bool
 Datadog::Profile::reset()
 {
-    // Create the replacement before taking profile_mtx: make_profile() borrows the dictionary,
-    // and prefork() takes the dictionary lock before profile_mtx.
+    const std::lock_guard<std::mutex> lock(profile_mtx);
+    if (!cur_profile.has_value()) {
+        return false;
+    }
+    cur_profiler_stats.reset_state();
+
+    // The CXX Profile has no reset(), so replace it with an empty one that starts now.
     auto profile_result = make_profile(samplers, default_period);
     if (const auto* err = Datadog::error_if_any(profile_result)) {
         static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
@@ -56,12 +61,6 @@ Datadog::Profile::reset()
         }
         return false;
     }
-
-    const std::lock_guard<std::mutex> lock(profile_mtx);
-    if (!cur_profile.has_value()) {
-        return false;
-    }
-    cur_profiler_stats.reset_state();
     cur_profile.emplace(std::move(std::get<rust::Box<ddprof::Profile>>(profile_result)));
     return true;
 }
