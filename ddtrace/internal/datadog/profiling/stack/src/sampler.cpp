@@ -302,7 +302,6 @@ Sampler::capture_samples(const microsecond_t wall_time_us, const uint64_t seq_nu
         for (auto& interp : interpreter_candidates) {
             PyObject* gc_frame = gc_tracking_enabled_ ? GCFrameTracker::get().capture(interp.interp) : nullptr;
             for_each_thread(*echion, interp, [&](PyThreadState* tstate, ThreadInfo& thread) {
-                // for_each_thread cannot stop early: skip the remaining threads instead.
                 if (stop_requested(seq_num)) {
                     return;
                 }

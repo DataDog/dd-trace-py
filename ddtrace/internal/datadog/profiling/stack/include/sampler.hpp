@@ -121,9 +121,7 @@ class Sampler
 
     // Captures one sampling cycle across all threads (or a reservoir-sampled subset thereof
     // when max_threads_per_sample is set). Returns the number of threads sampled successfully;
-    // the caller records it with the other end-of-cycle stats. A stop request for the sampling
-    // thread launched with seq_num skips the threads not sampled yet, so that stop() waits for
-    // one thread's sample rather than the whole cycle.
+    // the caller records it with the other end-of-cycle stats.
     size_t capture_samples(microsecond_t wall_time_us, uint64_t seq_num);
 
     // Rolling window for p_stable: ring buffer of process_delta values (us CPU per adapt window).
