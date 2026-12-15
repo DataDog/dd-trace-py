@@ -6,6 +6,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal.native._native import Context
+from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
 from ddtrace.llmobs._integrations.elevenlabs_speech import RAW_AUDIO_LIMIT
 from ddtrace.llmobs._integrations.elevenlabs_speech import _nonnegative_number
 from ddtrace.llmobs._integrations.elevenlabs_speech import audio_part
@@ -80,6 +81,8 @@ class ScribeCapture:
         self.capture_text = self.capture_audio
         self.bytes_sent = 0
         self.audio = bytearray()
+        self.committed_audio: dict[int, AudioPart] = {}
+        self.audio_budget = LLMOBS_AUDIO_INLINE_MAX_BYTES
         self.valid_audio_clock = True
         self.segment_start: Optional[int] = None
         self.segment_count = 0
@@ -90,7 +93,7 @@ class ScribeCapture:
         self.ordered_enrichment = True
         self.last_error: Optional[str] = None
         self.closed = False
-        _annotate_llmobs_span_data(self.root, kind="workflow", name="elevenlabs realtime transcription")
+        _annotate_llmobs_span_data(self.root, kind="llm", name="elevenlabs realtime transcription")
 
     def send(self, message: dict[str, Any]) -> None:
         if self.closed or message.get("message_type") != "input_audio_chunk":
@@ -278,20 +281,21 @@ class ScribeCapture:
             if isinstance(language, str):
                 metadata["language_code"] = language[:32]
             part, source = self._clip(segment, enriched)
-            if part:
+            # Media belongs on the connection model span. Keep a shared
+            # encoded size budget across all committed clips in that span.
+            if part and len(part["content"]) <= self.audio_budget:
+                self.committed_audio[segment.index] = part
+                self.audio_budget -= len(part["content"])
                 metadata["audio_timing_source"] = source
             elif self.capture_audio:
                 metadata["audio_omitted"] = True
             _annotate_llmobs_span_data(
                 span,
-                kind="llm",
+                kind="workflow",
                 name="elevenlabs realtime speech to text",
-                model_provider="elevenlabs",
-                model_name=self.model or None,
                 session_id=self.app_session or self.provider_session,
                 metadata=metadata,
-                input_messages=[Message(role="user", audio_parts=[part])] if part else None,
-                output_messages=[Message(role="assistant", content=segment.text)] if self.capture_text else None,
+                output_value=segment.text if self.capture_text else None,
             )
         finally:
             span.finish(finish_time=segment.end / 1e9)
@@ -309,10 +313,21 @@ class ScribeCapture:
             if self.last_error or error is not None:
                 self.root.error = 1
                 metadata["error_type"] = self.last_error or type(error).__name__
+            indices = sorted(self.committed_audio)
+            if indices:
+                metadata["audio_segment_indices"] = indices
             _annotate_llmobs_span_data(
-                self.root, session_id=self.app_session or self.provider_session, metadata=metadata
+                self.root,
+                model_provider="elevenlabs",
+                model_name=self.model or None,
+                session_id=self.app_session or self.provider_session,
+                metadata=metadata,
+                input_messages=[Message(role="user", audio_parts=[self.committed_audio[i] for i in indices])]
+                if indices
+                else None,
             )
         finally:
             self.audio.clear()
             self.pending.clear()
+            self.committed_audio.clear()
             self.root.finish()

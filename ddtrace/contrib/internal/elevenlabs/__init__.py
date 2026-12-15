@@ -28,11 +28,11 @@ Standalone speech calls record audio and text on model spans. The integration su
 - Synchronous and asynchronous ``text_to_speech.convert()`` and ``text_to_speech.stream()``,
   including both timestamp variants.
 - Realtime ``speech_to_text.realtime.connect()`` through either SDK client, with one model span
-  per committed transcript inside a session workflow.
+  per connection and a workflow span per committed transcript.
 - Realtime ``text_to_speech.convert_realtime()`` on the synchronous SDK client.
 
 Standalone audio shares the same 4 MiB encoded limit per span. Realtime transcription
-includes audio when the SDK can associate samples with the committed segment. The integration
+attaches attributable audio to the connection span and records transcripts on the segment spans. The integration
 does not fetch remote audio or record raw transcripts for requests with entity redaction enabled.
 Browser and direct WebSocket clients are outside the Python SDK integration.
 """

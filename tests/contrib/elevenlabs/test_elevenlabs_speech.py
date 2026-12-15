@@ -316,8 +316,10 @@ def test_realtime_tts_observes_text_and_audio_lazily(monkeypatch, test_spans):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("timed", [False, True])
 @pytest.mark.parametrize("leading_empty", [False, True])
-async def test_realtime_stt_sdk_commits_identical_segments(monkeypatch, test_spans, timed, leading_empty):
+@pytest.mark.parametrize("clip_limit", [1, 2])
+async def test_realtime_stt_sdk_commits_identical_segments(monkeypatch, test_spans, timed, leading_empty, clip_limit):
     monkeypatch.setattr(elevenlabs_scribe, "RAW_AUDIO_LIMIT", len(PCM) * 3 // 2)
+    monkeypatch.setattr(elevenlabs_scribe, "LLMOBS_AUDIO_INLINE_MAX_BYTES", clip_limit * len(base64.b64encode(_wav())))
     half_audio = base64.b64encode(PCM[: len(PCM) // 2]).decode()
     transcripts = ["", "hello", "hello"] if leading_empty else ["hello", "hello"]
 
@@ -381,6 +383,15 @@ async def test_realtime_stt_sdk_commits_identical_segments(monkeypatch, test_spa
     segments = [(span, row) for span, row in captured if row["name"] == "elevenlabs realtime speech to text"]
     assert session["parent_id"] == str(parent.span_id)
     assert session["meta"]["metadata"]["provider_session_id"] == "stt-session"
+    assert session["meta"]["metadata"]["committed_segments"] == 2
+    assert session["meta"]["span"]["kind"] == "llm"
+    assert session["meta"]["model_provider"] == "elevenlabs"
+    assert session["meta"]["model_name"] == "scribe_v2_realtime"
+    assert session["meta"]["metadata"]["audio_segment_indices"] == list(range(1, clip_limit + 1))
+    clips = session["meta"]["input"]["messages"][0]["audio_parts"]
+    assert len(clips) == clip_limit
+    for clip in clips:
+        _assert_wav({"audio_parts": [clip]})
     assert not root.error
     assert len(segments) == 2
     assert {row["meta"]["metadata"]["segment_index"] for _, row in segments} == {1, 2}
@@ -388,9 +399,15 @@ async def test_realtime_stt_sdk_commits_identical_segments(monkeypatch, test_spa
         assert span.parent_id == root.span_id
         assert row["parent_id"] == str(root.span_id)
         assert row["session_id"] == "app-session"
-        assert row["meta"]["output"]["messages"][0]["content"] == "hello"
-        _assert_wav(row["meta"]["input"]["messages"][0])
-        assert row["meta"]["metadata"]["audio_timing_source"] == "manual_commit"
+        assert row["meta"]["span"]["kind"] == "workflow"
+        assert "model_name" not in row["meta"]
+        assert row["meta"]["output"]["value"] == "hello"
+        assert "messages" not in row["meta"].get("input", {})
+        metadata = row["meta"]["metadata"]
+        if metadata["segment_index"] <= clip_limit:
+            assert metadata["audio_timing_source"] == "manual_commit"
+        else:
+            assert metadata["audio_omitted"]
         if timed:
             assert row["meta"]["metadata"]["language_code"] == "eng"
 
@@ -445,6 +462,7 @@ async def test_realtime_stt_ambiguous_enrichment_and_later_provider_error(test_s
     captured = rows(test_spans)
     [root] = [(span, row) for span, row in captured if row["name"] == "elevenlabs realtime transcription"]
     assert root[0].error
+    assert root[1]["meta"]["span"]["kind"] == "llm"
     assert root[1]["meta"]["metadata"]["error_type"] == "transcriber_error"
     segments = [(span, row) for span, row in captured if row["name"] == "elevenlabs realtime speech to text"]
     assert len(segments) == 2

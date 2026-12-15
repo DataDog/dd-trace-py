@@ -357,8 +357,9 @@ when the SDK starts work and restore the caller context before yielding audio.
 Streaming timestamp responses carry audio_base_64 on their Python objects.
 
 Realtime TTS observes the original text iterator as the SDK pulls it. Realtime
-STT has a connection workflow and one model span per committed segment. The SDK
+STT has one model span per connection and a workflow span per committed segment. The SDK
 may deliver a plain commit and a delayed timestamp event for the same segment.
 Use provider IDs when available and bounded arrival-order pairing when unambiguous.
-Keep a bounded session audio window, attach only attributable audio, and preserve
-completed segments when the transport later closes or fails.
+Keep a bounded session audio window. Attach only attributable audio to the
+connection span within its shared encoded budget, and keep transcript output on
+the segment workflows. Preserve completed segments when the transport later closes or fails.
