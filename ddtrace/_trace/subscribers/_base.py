@@ -44,7 +44,7 @@ def _finish_span(
     if not span:
         return
 
-    if getattr(ctx.event, "resolve_service_on_end", True):
+    if ctx.event.resolve_service_on_end:
         set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
 
     exc_type, exc_value, exc_traceback = exc_info
