@@ -656,12 +656,14 @@ def test_exclude_log_correlation_attributes():
         def _get_attributes(record):
             return dict(vars(record))
 
+    class Resource:
+        attributes = {"service.name": "svc-a", "deployment.environment.name": "env-a", "service.version": "1.0"}
+
     handler = Handler()
-    _exclude_log_correlation_attributes(handler)
+    _exclude_log_correlation_attributes(handler, Resource())
 
-    from ddtrace import config
-
-    local = {"dd.service": config.service or "", "dd.env": config.env or "", "dd.version": config.version or ""}
+    # The values the exported record already carries through its resource.
+    local = {"dd.service": "svc-a", "dd.env": "env-a", "dd.version": "1.0"}
 
     def attributes_for(trace_id, span_id, injection=True, patched=True, sender=None):
         record = logging.LogRecord("test", logging.INFO, __file__, 1, "message", None, None)
@@ -692,6 +694,10 @@ def test_exclude_log_correlation_attributes():
     partial = {k: v for k, v in local.items() if k != "dd.env"}
     attributes = attributes_for("0", "0", sender=partial)
     assert not [key for key in attributes if key.startswith("dd.")], attributes
+    # A service name that differs from the exported resource (for example after config.service changed at runtime)
+    # is information the record doesn't carry, so it is kept.
+    attributes = attributes_for("0", "0", sender={**local, "dd.service": "svc-b"})
+    assert attributes.get("dd.service") == "svc-b" and "dd.env" not in attributes, attributes
     # Injection off, or logging unpatched: ddtrace set nothing, so everything is kept.
     assert attributes_for("0", "0", injection=False)["dd.trace_id"] == "0"
     assert attributes_for("0", "0", patched=False)["dd.trace_id"] == "0"
