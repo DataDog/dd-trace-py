@@ -5,7 +5,6 @@
 #include "native_call_tracker.hpp"
 #include "profile.hpp"
 #include "types.hpp"
-#include "upload_cancellation.hpp"
 
 #include <array>
 #include <atomic>
@@ -15,6 +14,23 @@
 #include <unordered_map>
 
 namespace Datadog {
+
+// Releases a cancellation token so it can be stored in ProfilerState::upload_cancel.
+inline ddprof::CancellationToken*
+into_upload_cancel(rust::Box<ddprof::CancellationToken> token) noexcept
+{
+    return token.into_raw();
+}
+
+// Cancels and drops a token taken out of ProfilerState::upload_cancel. Does nothing for nullptr.
+inline void
+cancel_and_drop(ddprof::CancellationToken* token) noexcept
+{
+    if (token != nullptr) {
+        const auto owned = rust::Box<ddprof::CancellationToken>::from_raw(token);
+        owned->cancel();
+    }
+}
 
 // ProfilerState is a singleton class that holds all Profiler "global" state.
 // Consolidating it here makes lifecycle management (init, cleanup, fork handling) clearer.
@@ -102,7 +118,11 @@ class ProfilerState
     // Upload state
     // ========================================================================
     std::mutex upload_lock{};
-    UploadCancellation upload_cancellation{};
+    // Cancellation token of the in-flight upload, or nullptr. It is a raw pointer rather than a smart pointer
+    // because handing over ownership has to stay a lock-free, fork-safe atomic exchange, and
+    // std::atomic<std::shared_ptr> is not lock-free in libstdc++. Only into_upload_cancel() and
+    // cancel_and_drop() convert it to and from a rust::Box.
+    std::atomic<ddprof::CancellationToken*> upload_cancel{ nullptr };
     std::atomic<uint64_t> upload_seq{ 0 };
 
     // ========================================================================

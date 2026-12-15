@@ -118,17 +118,15 @@ ProfilerState::cleanup()
 void
 ProfilerState::prefork()
 {
-    // Cancel inflight uploads to prevent state leaking to children.
-    upload_cancellation.cancel_inflight();
+    // Cancel inflight uploads to prevent state leaking to children
+    cancel_and_drop(upload_cancel.exchange(nullptr));
 
-    // Keep cancelling and trying to acquire the lock until we succeed.
+    // Keep cancelling and trying to acquire the lock until we succeed
     while (!upload_lock.try_lock()) {
-        upload_cancellation.cancel_inflight();
+        cancel_and_drop(upload_cancel.exchange(nullptr));
         std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
-    // upload_lock is now held - will be released in postfork_parent/child.
-
-    upload_cancellation.prefork();
+    // upload_lock is now held - will be released in postfork_parent/child
 
     // Lock the profile mutex so the sampling thread cannot be mid-allocation
     // inside the CXX Profile::add_dictionary_sample path when the child resets profile state.
@@ -140,7 +138,6 @@ void
 ProfilerState::postfork_parent()
 {
     profile_state.unlock();
-    upload_cancellation.postfork_parent();
     upload_lock.unlock();
 }
 
@@ -152,7 +149,6 @@ ProfilerState::postfork_child()
     // Step 1: Unlock all mutexes in reverse prefork order.
     // Child is single-threaded — no locks needed after this.
     profile_state.unlock();
-    upload_cancellation.postfork_child();
     upload_lock.unlock();
 
     // Step 2: Reset state that is invalid in the child.

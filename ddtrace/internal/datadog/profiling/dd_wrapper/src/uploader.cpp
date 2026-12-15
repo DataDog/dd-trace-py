@@ -139,7 +139,15 @@ Datadog::Uploader::upload_unlocked()
     // failures are reported by Status below; this is not handling a thrown Rust
     // Result<T> from libdatadog.
     try {
-        auto cancel_for_request = ProfilerState::get().upload_cancellation.start_upload();
+        // Before starting a new upload, we need to cancel the current one (if it exists).
+        // To do that, we exchange the current cancellation token with a new one (which will be used for our own
+        // upload). If the current cancellation token was not null, then we use it to cancel the ongoing upload, then
+        // drop it. Other threads can use our own cancellation token to cancel our upload as soon as we have exchanged
+        // it. Note: we need to make (and use) a clone of the new cancellation token for the request, in case another
+        // thread cancels our upload and drops the token.
+        auto new_cancel = ddprof::CancellationToken::create();
+        auto cancel_for_request = new_cancel->clone();
+        cancel_and_drop(ProfilerState::get().upload_cancel.exchange(into_upload_cancel(std::move(new_cancel))));
 
         auto encoded = std::move(*encoded_profile);
         encoded_profile.reset();
@@ -177,5 +185,8 @@ Datadog::Uploader::unlock()
 void
 Datadog::Uploader::cancel_inflight()
 {
-    ProfilerState::get().upload_cancellation.cancel_inflight();
+    // Cancel the current upload if there is one.
+    // We replace the cancellation token with a null token as we don't have anything
+    // else to provide (here, we are not starting a new upload).
+    cancel_and_drop(ProfilerState::get().upload_cancel.exchange(nullptr));
 }
