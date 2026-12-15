@@ -184,7 +184,6 @@ class Sample
 
     static ProfileBorrow profile_borrow();
     static void postfork_child();
-    static void cleanup();
     Sample(SampleType _type_mask, unsigned int _max_nframes);
 
     friend class SampleManager;
