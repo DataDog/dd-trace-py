@@ -37,10 +37,11 @@ Datadog::ProfileBorrow::operator=(ProfileBorrow&& other) noexcept
     return *this;
 }
 
-ddog_prof_Profile&
+Datadog::ddprof::Profile*
 Datadog::ProfileBorrow::profile()
 {
-    return profile_ptr->cur_profile;
+    auto& cur_profile = profile_ptr->cur_profile;
+    return cur_profile.has_value() ? &*cur_profile.value() : nullptr;
 }
 
 Datadog::ProfilerStats&

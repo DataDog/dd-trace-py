@@ -5,7 +5,6 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <sys/resource.h>
 
 #if defined(__has_feature)
@@ -35,9 +34,8 @@ vm_size_bytes()
     return kib * 1024;
 }
 
-// libdatadog reports out-of-memory with a static message, so the status has
-// `flags == 0` and a non-null `err`. Interning must report that as a failure
-// instead of handing back the never-written out-parameter as a string id.
+// Interning must report a dictionary that runs out of memory as a failure
+// instead of handing back an unset string id.
 void
 intern_string_under_address_space_cap()
 {
@@ -65,9 +63,8 @@ intern_string_under_address_space_cap()
         if (!id) {
             std::_Exit(0);
         }
-        ddog_CharSlice out;
-        auto res = ddog_prof_ProfilesDictionary_get_str(&out, *maybe_dict, *id);
-        if (res.err != nullptr || out.len != static_cast<size_t>(n) || std::memcmp(out.ptr, buf, out.len) != 0) {
+        // A null id means the empty string, so it cannot be the id of a non-empty string.
+        if (id->id.is_null()) {
             std::_Exit(2);
         }
     }

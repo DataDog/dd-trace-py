@@ -16,9 +16,7 @@
 #include "python_helpers.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
-#include <datadog/profiling.h>
 #include <string_view>
 
 #include "clock.hpp"
@@ -26,53 +24,37 @@
 std::optional<Datadog::string_id>
 Datadog::intern_string(std::string_view s)
 {
-    auto maybe_dict = ProfilerState::get().get_profiles_dictionary();
-    if (!maybe_dict) {
+    const auto* dict = ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
         return std::nullopt;
     }
 
-    ddog_prof_StringId2 string_id;
-    auto insert_str_res = ddog_prof_ProfilesDictionary_insert_str(
-      &string_id, *maybe_dict, to_slice(s), ddog_prof_Utf8Option::DDOG_PROF_UTF8_OPTION_CONVERT_LOSSY);
-
-    if (status_is_error(insert_str_res)) {
-        // Under memory pressure this fails for every frame, so only report it once.
-        static std::atomic<bool> already_warned{ false };
-        if (!already_warned.exchange(true, std::memory_order_relaxed)) {
-            std::cerr << "Error inserting string: " << insert_str_res.err << std::endl;
-        }
+    string_id id;
+    if (!dict->intern_string_lossy(strings::bytes(s), id.id)) {
         return std::nullopt;
     }
-
-    return string_id;
+    return id;
 }
 
 std::optional<Datadog::function_id>
 Datadog::intern_function(string_id name, string_id filename)
 {
-    auto& state = ProfilerState::get();
-    auto maybe_dict = state.get_profiles_dictionary();
-    if (!maybe_dict) {
+    const auto* dict = ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
         return std::nullopt;
     }
 
-    ddog_prof_Function2 my_function = {
-        .name = name,
-        .system_name = state.cached_empty_string_id, // No support for system_name in Python
-        .file_name = filename,
-    };
-
-    ddog_prof_FunctionId2 function_id;
-    auto insert_function_res = ddog_prof_ProfilesDictionary_insert_function(&function_id, *maybe_dict, &my_function);
-    if (status_is_error(insert_function_res)) {
-        static std::atomic<bool> already_warned{ false };
-        if (!already_warned.exchange(true, std::memory_order_relaxed)) {
-            std::cerr << "Error inserting function: " << insert_function_res.err << std::endl;
-        }
+    ddprof::DictionaryFunctionId id{};
+    if (!dict->intern_function(
+          ddprof::DictionaryFunction{
+            name.id,
+            {}, // No support for system_name in Python; default string id means empty string.
+            filename.id,
+          },
+          id)) {
         return std::nullopt;
     }
-
-    return function_id;
+    return id;
 }
 
 Datadog::internal::StringArena::StringArena()
@@ -146,7 +128,7 @@ void
 Datadog::Sample::push_frame_impl(function_id func_id, uint64_t address, int64_t line)
 {
     locations.push_back({
-      .mapping = nullptr, // No support for mappings in Python
+      .mapping = { nullptr }, // No support for mappings in Python
       .function = func_id,
       .address = address,
       .line = line,
@@ -303,17 +285,16 @@ Datadog::Sample::push_label(const ExportLabelKey key, std::string_view val)
     }
 
     std::string_view val_str = string_storage.insert(val);
-    constexpr std::string_view unit_str = "";
 
     // Otherwise, persist the val string and add the label
     labels.push_back({
       .key = *maybe_key_id,
       // Do not intern this because it could be a memory leak if values are high-cardinality.
       // For example, asyncio Task names are dynamic and only persist for the duration of the Task.
-      .str = to_slice(val_str),
+      .str_bytes = strings::bytes(val_str),
       .num = 0,
       // Do not intern this because it could be a memory leak if values are high-cardinality.
-      .num_unit = to_slice(unit_str),
+      .num_unit = {},
     });
     return true;
 }
@@ -329,12 +310,11 @@ Datadog::Sample::push_label(const ExportLabelKey key, int64_t val)
         return true;
     }
 
-    auto empty_string = to_slice("");
     labels.push_back({
       .key = *maybe_key_id,
-      .str = empty_string,
+      .str_bytes = {},
       .num = val,
-      .num_unit = empty_string,
+      .num_unit = {},
     });
     return true;
 }
@@ -396,7 +376,7 @@ Datadog::Sample::export_sample()
         has_dropped_frames_indicator = locations.size() > before;
     }
 
-    const ddog_prof_Sample2 sample = {
+    const ddprof::DictionarySample sample = {
         .locations = { locations.data(), locations.size() },
         .values = { values.data(), values.size() },
         .labels = { labels.data(), labels.size() },
@@ -875,10 +855,4 @@ void
 Datadog::Sample::postfork_child()
 {
     ProfilerState::get().profile_state.postfork_child();
-}
-
-void
-Datadog::Sample::cleanup()
-{
-    ProfilerState::get().profile_state.cleanup();
 }

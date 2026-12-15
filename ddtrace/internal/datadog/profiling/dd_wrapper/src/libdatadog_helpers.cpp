@@ -4,7 +4,7 @@
 
 namespace Datadog::internal {
 
-std::optional<ddog_prof_StringId2>
+std::optional<ddprof::DictionaryStringId>
 to_interned_string(ExportLabelKey key)
 {
     auto& state = ProfilerState::get();
@@ -16,12 +16,12 @@ to_interned_string(ExportLabelKey key)
 
     // Check cache first (relaxed is fine - benign race, worst case is interning twice)
     auto string_id = state.label_cache[idx].load(std::memory_order_relaxed);
-    if (string_id == nullptr) {
+    if (string_id.handle == nullptr) {
         auto interned = intern_string(to_string(key));
         if (!interned) {
             return std::nullopt;
         }
-        string_id = interned.value();
+        string_id = interned->id;
         state.label_cache[idx].store(string_id, std::memory_order_relaxed);
     }
 

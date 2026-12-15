@@ -26,7 +26,8 @@ class ProfileBorrow
     ProfileBorrow& operator=(ProfileBorrow&& other) noexcept;
 
     // Accessors
-    ddog_prof_Profile& profile();
+    // nullptr when there is no profile (initialization failed or cleanup() ran)
+    ddprof::Profile* profile();
     ProfilerStats& stats();
 };
 

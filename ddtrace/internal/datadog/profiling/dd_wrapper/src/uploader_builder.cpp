@@ -6,6 +6,7 @@
 
 #include <new>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unistd.h>
@@ -136,8 +137,7 @@ Datadog::UploaderBuilder::build()
 {
     auto& state = ProfilerState::get();
 
-    // Setup the ddog_Exporter
-    ddog_Vec_Tag tags = ddog_Vec_Tag_new();
+    rust::Vec<ddprof::Tag> tags;
 
     // Add the tags.  In the average case, the user has a structural problem with
     // one of their tags, but it's really annoying to have to iteratively fix several
@@ -157,62 +157,59 @@ Datadog::UploaderBuilder::build()
 
     for (const auto& [tag, data] : tag_data) {
         if (!data.empty()) {
-            std::string errmsg;
-            if (!add_tag(tags, tag, data, errmsg)) {
-                reasons.push_back(std::string(to_string(tag)) + ": " + errmsg);
+            if (!add_tag(tags, tag, data)) {
+                reasons.push_back(std::string(to_string(tag)) + ": ");
             }
         }
     }
 
     // Add the user-defined tags, if any.
     for (const auto& tag : state.user_tags) {
-        std::string errmsg;
-        if (!add_tag(tags, tag.first, tag.second, errmsg)) {
-            reasons.push_back(std::string(tag.first) + ": " + errmsg);
+        if (!add_tag(tags, tag.first, tag.second)) {
+            reasons.push_back(std::string(tag.first) + ": ");
         }
     }
 
     if (!reasons.empty()) {
-        ddog_Vec_Tag_drop(tags);
         return UploaderBuildError{ UploaderBuildError::Kind::Config,
                                    "Error initializing exporter, missing or bad configuration: " +
                                      join(reasons, ", ") };
     }
 
-    // If we're here, the tags are good, so we can initialize the exporter
-    ddog_prof_ProfileExporter_Result res = ddog_prof_Exporter_new(
-      to_slice("dd-trace-py"),
-      to_slice(state.profiler_version),
-      to_slice(family),
-      &tags,
-      ddog_prof_Endpoint_agent(to_slice(state.url), state.max_timeout_ms, /*use_system_resolver=*/false));
-    ddog_Vec_Tag_drop(tags);
-
-    if (res.tag == DDOG_PROF_PROFILE_EXPORTER_RESULT_ERR_HANDLE_PROFILE_EXPORTER) {
-        auto& err = res.err;
-        std::string errmsg = Datadog::err_to_msg(&err, "Error initializing exporter");
-        ddog_Error_drop(&err); // errmsg contains a copy of err.message
-        return UploaderBuildError{ UploaderBuildError::Kind::Config, std::move(errmsg) };
+    auto exporter_result = ddprof::ProfileExporter::create_agent_exporter(strings::bytes("dd-trace-py"),
+                                                                          strings::bytes(state.profiler_version),
+                                                                          strings::bytes(family),
+                                                                          std::move(tags),
+                                                                          strings::bytes(state.url),
+                                                                          state.max_timeout_ms,
+                                                                          false);
+    if (!exporter_result->ok()) {
+        return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                   "Error initializing exporter (" + std::string(exporter_result->message()) + ")" };
     }
-
-    auto* ddog_exporter = &res.ok;
+    auto profile_exporter = exporter_result->take_value();
 
     // Perform profile encoding before creating the Uploader
     // Also take the stats of the profile, leaving fresh stats for the next one
-    ddog_prof_Profile_SerializeResult encoded;
+    std::optional<rust::Box<ddprof::EncodedProfileResult>> encoded_result;
     ProfilerStats taken_stats;
     {
         // Only keep the lock for the duration of the encoding operation.
         auto borrowed = state.profile_state.borrow();
+        auto* profile = borrowed.profile();
+        if (profile == nullptr) {
+            return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                       "Profile is not available (not initialized or cleaned up)" };
+        }
 
         // Try to encode the Profile (which will also reset it)
-        encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
+        encoded_result.emplace(profile->serialize());
         // Lock-free counts added from here on go to the next profile.
         borrowed.stats().collect_pending();
         taken_stats = std::exchange(borrowed.stats(), ProfilerStats{});
     }
 
-    if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
+    if (!(*encoded_result)->ok()) {
         // The profile is dropped with its stats. Keep them for telemetry, which reports the
         // profiler's overhead whether or not the profile is uploaded. If allocation fails,
         // proceed without telemetry rather than crashing.
@@ -222,11 +219,8 @@ Datadog::UploaderBuilder::build()
             state.last_upload_stats_json.clear();
         }
         state.process_stats.record_serialize_failure();
-        auto err = encoded.err;
-        std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
-        ddog_Error_drop(&err);
-        ddog_prof_Exporter_drop(ddog_exporter);
-        return UploaderBuildError{ UploaderBuildError::Kind::Serialize, std::move(errmsg) };
+        return UploaderBuildError{ UploaderBuildError::Kind::Serialize,
+                                   "Error serializing profile (" + std::string((*encoded_result)->message()) + ")" };
     }
 
     // If allocation fails, upload without internal metadata or telemetry; the serialize failures taken for
@@ -248,15 +242,9 @@ Datadog::UploaderBuilder::build()
         state.last_upload_stats_json.clear();
     }
 
-    // We create a std::variant here instead of creating a temporary Uploader object.
-    // i.e. return Datadog::Uploader{ output_filename, *ddog_exporter, encoded.ok, std::move(internal_metadata_json) }
-    // because above code creates a temporary Uploader object, moves it into the
-    // variant, and then the destructor of the temporary Uploader object is called
-    // when the temporary Uploader object goes out of scope.
-    // This was necessary to avoid double-free from calling ddog_prof_Exporter_drop()
-    // in the destructor of Uploader. See comments in uploader.hpp for more details.
     return std::variant<Datadog::Uploader, UploaderBuildError>{
-        std::in_place_type<Datadog::Uploader>, state.output_filename, *ddog_exporter, encoded.ok,
+        std::in_place_type<Datadog::Uploader>, state.output_filename,
+        std::move(profile_exporter),           (*encoded_result)->take_value(),
         std::move(internal_metadata_json),     state.process_tags
     };
 }

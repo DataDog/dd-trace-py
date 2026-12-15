@@ -33,6 +33,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anstyle"
+version = "1.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55cc3b69f167a1ef2e161439aa98aed94e6028e5f9a59be9a6ffb47aef1651f9"
+
+[[package]]
 name = "anyhow"
 version = "1.0.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -151,7 +157,6 @@ source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb
 dependencies = [
  "cbindgen",
  "serde_json",
- "winresource",
 ]
 
 [[package]]
@@ -261,6 +266,43 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "clap"
+version = "4.5.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b97f376d85a664d5837dbae44bf546e6477a679ff6610010f17276f686d867e8"
+dependencies = [
+ "clap_builder",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.5.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19bc80abd44e4bed93ca373a0704ccbd1b710dc5749406201bb018272808dc54"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_lex"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1462739cb27611015575c0c11df5df7601141071f07518d56fcc1be504cbec97"
+
+[[package]]
+name = "codespan-reporting"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
+dependencies = [
+ "serde",
+ "termcolor",
+ "unicode-width",
 ]
 
 [[package]]
@@ -396,15 +438,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam-queue"
-version = "0.3.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f58bbc28f91df819d0aa2a2c00cd19754769c2fad90579b3592b1c9ba7a3115"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
 name = "crossbeam-utils"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -418,6 +451,68 @@ checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
  "typenum",
+]
+
+[[package]]
+name = "cxx"
+version = "1.0.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbda285ba6e5866529faf76352bdf73801d9b44a6308d7cd58ca2379f378e994"
+dependencies = [
+ "cc",
+ "cxx-build",
+ "cxxbridge-cmd",
+ "cxxbridge-flags",
+ "cxxbridge-macro",
+ "foldhash",
+ "link-cplusplus",
+]
+
+[[package]]
+name = "cxx-build"
+version = "1.0.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af9efde466c5d532d57efd92f861da3bdb7f61e369128ce8b4c3fe0c9de4fa4d"
+dependencies = [
+ "cc",
+ "codespan-reporting",
+ "indexmap",
+ "proc-macro2",
+ "quote",
+ "scratch",
+ "syn 2.0.118",
+]
+
+[[package]]
+name = "cxxbridge-cmd"
+version = "1.0.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3efb93799095bccd4f763ca07997dc39a69e5e61ab52d2c407d4988d21ce144d"
+dependencies = [
+ "clap",
+ "codespan-reporting",
+ "indexmap",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
+]
+
+[[package]]
+name = "cxxbridge-flags"
+version = "1.0.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3092010228026e143b32a4463ed9fa8f86dca266af4bf5f3b2a26e113dbe4e45"
+
+[[package]]
+name = "cxxbridge-macro"
+version = "1.0.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31d72ebfcd351ae404fb00ff378dfc9571827a00722c9e735c9181aec320ba0a"
+dependencies = [
+ "indexmap",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
 ]
 
 [[package]]
@@ -446,7 +541,7 @@ dependencies = [
  "libdd-live-debugger",
  "libdd-log",
  "libdd-otel-thread-ctx",
- "libdd-profiling-ffi",
+ "libdd-profiling",
  "libdd-remote-config",
  "libdd-shared-runtime",
  "libdd-telemetry",
@@ -669,21 +764,6 @@ checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
 ]
-
-[[package]]
-name = "function_name"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1ab577a896d09940b5fe12ec5ae71f9d8211fff62c919c03a3750a9901e98a7"
-dependencies = [
- "function_name-proc-macro",
-]
-
-[[package]]
-name = "function_name-proc-macro"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673464e1e314dd67a0fd9544abc99e8eb28d0c7e3b69b033bcff9b2d00b87333"
 
 [[package]]
 name = "futures"
@@ -1533,28 +1613,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libdd-data-pipeline-ffi"
-version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
-dependencies = [
- "build_common",
- "libdd-capabilities-impl",
- "libdd-data-pipeline",
- "libdd-regex",
- "libdd-shared-runtime",
- "libdd-telemetry",
- "libdd-tinybytes",
- "libdd-trace-obfuscation",
- "libdd-trace-utils",
- "libdd-types",
- "libdd-types-ffi",
- "rmp",
- "serde_json",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
 name = "libdd-ddsketch"
 version = "1.2.0"
 source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
@@ -1647,20 +1705,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libdd-http-client-ffi"
-version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
-dependencies = [
- "build_common",
- "libdd-http-client",
- "libdd-shared-runtime",
- "libdd-types-ffi",
- "tokio-util",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "libdd-ipc"
 version = "2.0.0"
 source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
@@ -1713,19 +1757,6 @@ dependencies = [
  "rmp-serde",
  "serde",
  "yaml_serde",
-]
-
-[[package]]
-name = "libdd-library-config-ffi"
-version = "0.0.2"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
-dependencies = [
- "build_common",
- "constcat",
- "function_name",
- "libdd-library-config",
- "libdd-regex",
- "libdd-types-ffi",
 ]
 
 [[package]]
@@ -1814,16 +1845,6 @@ version = "2.0.1"
 source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
 
 [[package]]
-name = "libdd-otel-thread-ctx-ffi"
-version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
-dependencies = [
- "build_common",
- "libdd-otel-thread-ctx",
- "libdd-types-ffi",
-]
-
-[[package]]
 name = "libdd-process-utils"
 version = "0.1.0"
 source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
@@ -1846,6 +1867,8 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "crossbeam-utils",
+ "cxx",
+ "cxx-build",
  "hashbrown",
  "http 1.4.2",
  "indexmap",
@@ -1867,32 +1890,6 @@ dependencies = [
  "tokio-util",
  "zrip",
  "zstd",
-]
-
-[[package]]
-name = "libdd-profiling-ffi"
-version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
-dependencies = [
- "allocator-api2",
- "anyhow",
- "build_common",
- "function_name",
- "hyper",
- "libc",
- "libdd-data-pipeline-ffi",
- "libdd-http-client-ffi",
- "libdd-library-config-ffi",
- "libdd-networking",
- "libdd-otel-thread-ctx-ffi",
- "libdd-profiling",
- "libdd-regex",
- "libdd-shared-runtime-ffi",
- "libdd-types",
- "libdd-types-ffi",
- "serde_json",
- "thiserror 2.0.18",
- "tokio-util",
 ]
 
 [[package]]
@@ -1965,17 +1962,6 @@ dependencies = [
  "tokio",
  "tracing",
  "wasm-bindgen-futures",
-]
-
-[[package]]
-name = "libdd-shared-runtime-ffi"
-version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
-dependencies = [
- "build_common",
- "libdd-regex",
- "libdd-shared-runtime",
- "tracing",
 ]
 
 [[package]]
@@ -2214,21 +2200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libdd-types-ffi"
-version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
-dependencies = [
- "anyhow",
- "build_common",
- "chrono",
- "crossbeam-queue",
- "function_name",
- "hyper",
- "libdd-types",
- "serde",
-]
-
-[[package]]
 name = "libdd-weak-waker"
 version = "0.1.0"
 source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
@@ -2241,6 +2212,15 @@ name = "libyaml-rs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
+
+[[package]]
+name = "link-cplusplus"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f78c730aaa7d0b9336a299029ea49f9ee53b0ed06e9202e8cb7db9bae7b8c82"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "linux-raw-sys"
@@ -3298,6 +3278,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "scratch"
+version = "1.0.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68f2ec51b097e4c1a75b681a8bec621909b5e91f15bb7b840c4f2f7b01148b2"
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3508,6 +3494,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "strum"
@@ -3744,6 +3736,15 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]
@@ -4118,6 +4119,12 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a1a07cc7db3810833284e8d372ccdc6da29741639ecc70c9ec107df0fa6154c"
 
 [[package]]
 name = "unicode-xid"
@@ -4797,15 +4804,6 @@ name = "winnow"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0592e1c9d151f854e6fd382574c3a0855250e1d9b2f99d9281c6e6391af352f1"
-
-[[package]]
-name = "winresource"
-version = "0.1.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
-dependencies = [
- "version_check",
-]
 
 [[package]]
 name = "winver"

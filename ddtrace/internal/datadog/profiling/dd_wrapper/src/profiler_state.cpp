@@ -8,11 +8,6 @@
 #include <thread>
 #include <unistd.h>
 
-extern "C"
-{
-#include <datadog/profiling.h>
-}
-
 namespace Datadog {
 
 ProfilerState&
@@ -37,25 +32,21 @@ ProfilerState::init_profiles_dictionary()
         return false;
     }
 
-    ddog_prof_ProfilesDictionaryHandle temp = nullptr;
-    auto result = ddog_prof_ProfilesDictionary_new(&temp);
-    if (status_is_error(result)) {
-        std::cerr << "could not initialise profiles dictionary: " << result.err << std::endl;
+    auto result = ddprof::ProfileDictionary::create();
+    if (!result->check_and_print()) {
         return false;
     }
+    dict_owner_.emplace(result->take_value());
+    dict_owner_.value()->set_error_policy(ddprof::ErrorPolicy::PrintOncePerOperation);
 
-    dict_handle_.store(temp, std::memory_order_release);
+    dict_handle_.store(&*dict_owner_.value(), std::memory_order_release);
     return true;
 }
 
-std::optional<ddog_prof_ProfilesDictionaryHandle>
+const ddprof::ProfileDictionary*
 ProfilerState::get_profiles_dictionary()
 {
-    auto handle = dict_handle_.load(std::memory_order_acquire);
-    if (handle == nullptr) {
-        return std::nullopt;
-    }
-    return handle;
+    return dict_handle_.load(std::memory_order_acquire);
 }
 
 void
@@ -63,41 +54,17 @@ ProfilerState::release_profiles_dictionary()
 {
     // Atomically swap out the handle before dropping, so concurrent callers of
     // get_profiles_dictionary() see nullptr rather than a pointer to freed memory.
-    ddog_prof_ProfilesDictionaryHandle temp = dict_handle_.exchange(nullptr, std::memory_order_acq_rel);
-    if (temp != nullptr) {
-        ddog_prof_ProfilesDictionary_drop(&temp);
+    if (dict_handle_.exchange(nullptr, std::memory_order_acq_rel) != nullptr) {
+        dict_owner_.reset();
     }
-}
-
-bool
-ProfilerState::init_interned_strings()
-{
-    auto maybe_dict = get_profiles_dictionary();
-    if (!maybe_dict) {
-        return false;
-    }
-
-    // Intern the empty string, which is used frequently
-    ddog_prof_StringId2 string_id;
-    auto result = ddog_prof_ProfilesDictionary_insert_str(
-      &string_id, maybe_dict.value(), to_slice(""), ddog_prof_Utf8Option::DDOG_PROF_UTF8_OPTION_CONVERT_LOSSY);
-
-    if (status_is_error(result)) {
-        std::cerr << "Error interning empty string: " << result.err << std::endl;
-        return false;
-    }
-    cached_empty_string_id = string_id;
-
-    return true;
 }
 
 void
 ProfilerState::reset_key_caches()
 {
     for (auto& entry : label_cache) {
-        entry.store(nullptr, std::memory_order_relaxed);
+        entry.store({}, std::memory_order_relaxed);
     }
-    cached_empty_string_id = nullptr;
 }
 
 void
@@ -110,11 +77,6 @@ ProfilerState::start()
     std::call_once(init_flag_, [this]() {
         // Initialize the profiles dictionary at process start
         if (!init_profiles_dictionary()) {
-            return;
-        }
-
-        // Initialize cached interned strings (must happen after profiles dictionary is created)
-        if (!init_interned_strings()) {
             return;
         }
 
@@ -148,25 +110,17 @@ void
 ProfilerState::prefork()
 {
     // Cancel inflight uploads to prevent state leaking to children
-    auto current_cancel = upload_cancel.exchange({ .inner = nullptr });
-    if (current_cancel.inner != nullptr) {
-        ddog_CancellationToken_cancel(&current_cancel);
-        ddog_CancellationToken_drop(&current_cancel);
-    }
+    cancel_and_drop(upload_cancel.exchange(nullptr));
 
     // Keep cancelling and trying to acquire the lock until we succeed
     while (!upload_lock.try_lock()) {
-        current_cancel = upload_cancel.exchange({ .inner = nullptr });
-        if (current_cancel.inner != nullptr) {
-            ddog_CancellationToken_cancel(&current_cancel);
-            ddog_CancellationToken_drop(&current_cancel);
-        }
+        cancel_and_drop(upload_cancel.exchange(nullptr));
         std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
     // upload_lock is now held - will be released in postfork_parent/child
 
     // Lock the profile mutex so the sampling thread cannot be mid-allocation
-    // inside ddog_prof_Profile_add2 when the child calls ddog_prof_Profile_drop.
+    // inside Profile::add_dictionary_sample when the child drops the profile.
     // postfork_parent releases it via unlock; postfork_child releases it
     // via placement-new reinit of profile_mtx (which implicitly creates a fresh
     // unlocked mutex, consistent with every other mutex's postfork path).
@@ -212,13 +166,6 @@ ProfilerState::postfork_child()
     if (!init_profiles_dictionary()) {
         std::cerr << "failed to initialise profiles dictionary in child process, profiler will be disabled"
                   << std::endl;
-        initialized_.store(false, std::memory_order_release);
-        return;
-    }
-
-    // Initialize cached interned strings with the new Profiles Dictionary
-    if (!init_interned_strings()) {
-        std::cerr << "failed to initialise interned strings in child process, profiler will be disabled" << std::endl;
         initialized_.store(false, std::memory_order_release);
         return;
     }

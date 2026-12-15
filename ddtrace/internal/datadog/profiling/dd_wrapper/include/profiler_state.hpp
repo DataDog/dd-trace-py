@@ -9,12 +9,28 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
 namespace Datadog {
 
-class Sample;
+// Releases a cancellation token so it can be stored in ProfilerState::upload_cancel.
+inline ddprof::CancellationToken*
+into_upload_cancel(rust::Box<ddprof::CancellationToken> token) noexcept
+{
+    return token.into_raw();
+}
+
+// Cancels and drops a token taken out of ProfilerState::upload_cancel. Does nothing for nullptr.
+inline void
+cancel_and_drop(ddprof::CancellationToken* token) noexcept
+{
+    if (token != nullptr) {
+        const auto owned = rust::Box<ddprof::CancellationToken>::from_raw(token);
+        owned->cancel();
+    }
+}
 
 // ProfilerState is a singleton class that holds all Profiler "global" state.
 // Consolidating it here makes lifecycle management (init, cleanup, fork handling) clearer.
@@ -44,7 +60,7 @@ class ProfilerState
     // ========================================================================
     // Profiles Dictionary state
     // ========================================================================
-    std::optional<ddog_prof_ProfilesDictionaryHandle> get_profiles_dictionary();
+    const ddprof::ProfileDictionary* get_profiles_dictionary();
     void release_profiles_dictionary();
 
     // ========================================================================
@@ -103,23 +119,21 @@ class ProfilerState
     // Upload state
     // ========================================================================
     std::mutex upload_lock{};
-    // ddog_CancellationToken is documented as an opaque type, but we access .inner directly to
-    // zero-initialize it: the C API provides no constructor, and the default value of .inner
-    // is undefined. We check .inner != nullptr as a sentinel for "a token is in flight".
-    std::atomic<ddog_CancellationToken> upload_cancel{ { .inner = nullptr } };
+    // Cancellation token of the in-flight upload, or nullptr. It is a raw pointer rather than a smart pointer
+    // because handing over ownership has to stay a lock-free, fork-safe atomic exchange, and
+    // std::atomic<std::shared_ptr> is not lock-free in libstdc++. Only into_upload_cancel() and
+    // cancel_and_drop() convert it to and from a rust::Box.
+    std::atomic<ddprof::CancellationToken*> upload_cancel{ nullptr };
     std::atomic<uint64_t> upload_seq{ 0 };
 
     // ========================================================================
     // Interned string caches
     // ========================================================================
     static constexpr size_t kNumLabelKeys = static_cast<size_t>(ExportLabelKey::Length_);
-    std::array<std::atomic<ddog_prof_StringId2>, kNumLabelKeys> label_cache{};
-    // Written only during single-threaded init/postfork; read freely after initialized_ is set
-    ddog_prof_StringId2 cached_empty_string_id{ nullptr };
+    std::array<std::atomic<ddprof::DictionaryStringId>, kNumLabelKeys> label_cache{};
 
     // Internal helpers
     bool init_profiles_dictionary();
-    bool init_interned_strings();
     void reset_key_caches();
 
   private:
@@ -136,8 +150,10 @@ class ProfilerState
     std::atomic<bool> initialized_{ false };
     std::once_flag init_flag_;
 
-    // Profiles Dictionary handle
-    std::atomic<ddog_prof_ProfilesDictionaryHandle> dict_handle_{ nullptr };
+    // Profiles Dictionary: dict_owner_ owns it, dict_handle_ is what other threads read.
+    // The ProfileDictionary methods take &self and are thread-safe.
+    std::optional<rust::Box<ddprof::ProfileDictionary>> dict_owner_;
+    std::atomic<const ddprof::ProfileDictionary*> dict_handle_{ nullptr };
 };
 
 } // namespace Datadog

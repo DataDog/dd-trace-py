@@ -5,7 +5,6 @@ build:
     python: "3.10"
     rust: "1.91"
   commands:
-    - cargo install --force --root /home/docs/.asdf --git https://github.com/DataDog/libdatadog --bin dedup_headers tools
     - git fetch --unshallow || true
     - pip install uv==0.12.5
     # Sphinx only imports ddtrace, so build the native extensions without release optimizations, and size build

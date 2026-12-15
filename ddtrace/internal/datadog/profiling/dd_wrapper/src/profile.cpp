@@ -4,7 +4,6 @@
 #include "profiler_state.hpp"
 #include "profiler_stats.hpp"
 
-#include <datadog/profiling.h>
 #include <iostream>
 
 #include <fcntl.h>
@@ -16,27 +15,32 @@
 namespace {
 
 inline bool
-make_profile(const ddog_prof_Slice_SampleType& sample_types,
-             const struct ddog_prof_Period* period,
-             ddog_prof_Profile& profile)
+make_profile(const std::vector<Datadog::ddprof::SampleType>& sample_types,
+             const Datadog::ddprof::Period& period,
+             std::optional<rust::Box<Datadog::ddprof::Profile>>& profile)
 {
-    // Private helper function for creating a ddog_prof_Profile from arguments
+    // Private helper function for creating a profile from arguments
 
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
-    auto maybe_dict = Datadog::ProfilerState::get().get_profiles_dictionary();
-    if (!maybe_dict) {
+    const auto* dict = Datadog::ProfilerState::get().get_profiles_dictionary();
+    if (dict == nullptr) {
         return false;
     }
 
-    auto& dict = maybe_dict.value();
-    auto res = ddog_prof_Profile_with_dictionary(&profile, &dict, sample_types, period);
-    if (Datadog::status_is_error(res)) {
+    rust::Vec<Datadog::ddprof::SampleType> cxx_sample_types;
+    for (const auto sample_type : sample_types) {
+        cxx_sample_types.push_back(sample_type);
+    }
+    auto res = Datadog::ddprof::Profile::create_with_dictionary(std::move(cxx_sample_types), period, *dict);
+    if (!res->ok()) {
         if (!already_warned) {
             already_warned = true;
-            std::cerr << res.err << std::endl;
+            std::cerr << std::string(res->message()) << std::endl;
         }
         return false;
     }
+    profile.emplace(res->take_value());
+    profile.value()->set_error_policy(Datadog::ddprof::ErrorPolicy::PrintOncePerOperation);
     return true;
 }
 
@@ -45,8 +49,29 @@ make_profile(const ddog_prof_Slice_SampleType& sample_types,
 void
 Datadog::Profile::cleanup()
 {
-    // Drop the profile and release its resources
-    ddog_prof_Profile_drop(&cur_profile);
+    const std::lock_guard<std::mutex> lock(profile_mtx);
+    cur_profile.reset();
+}
+
+bool
+Datadog::Profile::reset()
+{
+    const std::lock_guard<std::mutex> lock(profile_mtx);
+    if (!cur_profile.has_value()) {
+        return false;
+    }
+    cur_profiler_stats.reset_state();
+
+    // The CXX Profile has no reset(), so replace it with an empty one that starts now.
+    if (!make_profile(samplers, default_period, cur_profile)) {
+        static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
+        if (!already_warned) {
+            already_warned = true;
+            std::cerr << "Error resetting profile" << std::endl;
+        }
+        return false;
+    }
+    return true;
 }
 
 void
@@ -54,7 +79,7 @@ Datadog::Profile::setup_samplers()
 {
     // TODO propagate error if no valid samplers are defined
     samplers.clear();
-    auto add_sampler = [this](ddog_prof_SampleType sample_type) {
+    auto add_sampler = [this](ddprof::SampleType sample_type) {
         const size_t idx = this->samplers.size();
         this->samplers.push_back(sample_type);
         return idx;
@@ -62,54 +87,54 @@ Datadog::Profile::setup_samplers()
 
     // Check which samplers were enabled by the user
     if (0U != (type_mask & SampleType::CPU)) {
-        val_idx.cpu_time = add_sampler(DDOG_PROF_SAMPLE_TYPE_CPU_TIME);
-        val_idx.cpu_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_CPU_SAMPLES);
+        val_idx.cpu_time = add_sampler(ddprof::SampleType::CpuTime);
+        val_idx.cpu_count = add_sampler(ddprof::SampleType::CpuSamples);
     }
     if (0U != (type_mask & SampleType::Wall)) {
-        val_idx.wall_time = add_sampler(DDOG_PROF_SAMPLE_TYPE_WALL_TIME);
-        val_idx.wall_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_WALL_SAMPLES);
+        val_idx.wall_time = add_sampler(ddprof::SampleType::WallTime);
+        val_idx.wall_count = add_sampler(ddprof::SampleType::WallSamples);
     }
     if (0U != (type_mask & SampleType::Exception)) {
-        val_idx.exception_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_EXCEPTION_SAMPLES);
+        val_idx.exception_count = add_sampler(ddprof::SampleType::ExceptionSamples);
     }
     if (0U != (type_mask & SampleType::LockAcquire)) {
-        val_idx.lock_acquire_time = add_sampler(DDOG_PROF_SAMPLE_TYPE_LOCK_ACQUIRE_WAIT);
-        val_idx.lock_acquire_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_LOCK_ACQUIRE);
+        val_idx.lock_acquire_time = add_sampler(ddprof::SampleType::LockAcquireWait);
+        val_idx.lock_acquire_count = add_sampler(ddprof::SampleType::LockAcquire);
     }
     if (0U != (type_mask & SampleType::LockRelease)) {
-        val_idx.lock_release_time = add_sampler(DDOG_PROF_SAMPLE_TYPE_LOCK_RELEASE_HOLD);
-        val_idx.lock_release_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_LOCK_RELEASE);
+        val_idx.lock_release_time = add_sampler(ddprof::SampleType::LockReleaseHold);
+        val_idx.lock_release_count = add_sampler(ddprof::SampleType::LockRelease);
     }
     if (0U != (type_mask & SampleType::Allocation)) {
-        val_idx.alloc_space = add_sampler(DDOG_PROF_SAMPLE_TYPE_ALLOC_SPACE);
-        val_idx.alloc_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_ALLOC_SAMPLES);
+        val_idx.alloc_space = add_sampler(ddprof::SampleType::AllocSpace);
+        val_idx.alloc_count = add_sampler(ddprof::SampleType::AllocSamples);
     }
     if (0U != (type_mask & SampleType::Heap)) {
-        val_idx.heap_space = add_sampler(DDOG_PROF_SAMPLE_TYPE_HEAP_SPACE);
-        val_idx.heap_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_HEAP_LIVE_SAMPLES);
+        val_idx.heap_space = add_sampler(ddprof::SampleType::HeapSpace);
+        val_idx.heap_count = add_sampler(ddprof::SampleType::HeapLiveSamples);
     }
     if (0U != (type_mask & SampleType::GPUTime)) {
-        val_idx.gpu_time = add_sampler(DDOG_PROF_SAMPLE_TYPE_GPU_TIME);
-        val_idx.gpu_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_GPU_SAMPLES);
+        val_idx.gpu_time = add_sampler(ddprof::SampleType::GpuTime);
+        val_idx.gpu_count = add_sampler(ddprof::SampleType::GpuSamples);
     }
     if (0U != (type_mask & SampleType::GPUMemory)) {
         // In the backend the unit is called 'gpu-space', but maybe for consistency
         // it should be gpu-alloc-space
         // gpu-alloc-samples may be unused, but it's passed along for scaling purposes
-        val_idx.gpu_alloc_space = add_sampler(DDOG_PROF_SAMPLE_TYPE_GPU_SPACE);
-        val_idx.gpu_alloc_count = add_sampler(DDOG_PROF_SAMPLE_TYPE_GPU_ALLOC_SAMPLES);
+        val_idx.gpu_alloc_space = add_sampler(ddprof::SampleType::GpuSpace);
+        val_idx.gpu_alloc_count = add_sampler(ddprof::SampleType::GpuAllocSamples);
     }
     if (0U != (type_mask & SampleType::GPUFlops)) {
         // Technically "FLOPS" is a unit, but we call it a 'count' because no
         // other profiler uses it as a unit.
-        val_idx.gpu_flops = add_sampler(DDOG_PROF_SAMPLE_TYPE_GPU_FLOPS);
-        val_idx.gpu_flops_samples = add_sampler(DDOG_PROF_SAMPLE_TYPE_GPU_FLOPS_SAMPLES);
+        val_idx.gpu_flops = add_sampler(ddprof::SampleType::GpuFlops);
+        val_idx.gpu_flops_samples = add_sampler(ddprof::SampleType::GpuFlopsSamples);
     }
 
     // Whatever the first sampler happens to be is the default "period" for the profile
     // The value of 1 is a pointless default.
     if (!samplers.empty()) {
-        default_period = { .sample_type = samplers[0], .value = 1 };
+        default_period = { .value_type = samplers[0], .value = 1 };
     }
 }
 
@@ -125,12 +150,11 @@ Datadog::Profile::borrow()
     return ProfileBorrow(*this);
 }
 
-ddog_prof_Profile&
+void
 Datadog::Profile::profile_borrow_internal()
 {
     // Note: Caller is responsible for ensuring profile_release() is called
     profile_mtx.lock();
-    return cur_profile;
 }
 
 void
@@ -169,8 +193,7 @@ Datadog::Profile::one_time_init_impl(SampleType type, unsigned int _max_nframes)
     setup_samplers();
 
     // We need to initialize the profiles
-    const ddog_prof_Slice_SampleType sample_types = { .ptr = samplers.data(), .len = samplers.size() };
-    if (!make_profile(sample_types, &default_period, cur_profile)) {
+    if (!make_profile(samplers, default_period, cur_profile)) {
         if (!already_warned) {
             already_warned = true;
             std::cerr << "Error initializing cur_profile" << std::endl;
@@ -185,16 +208,17 @@ Datadog::Profile::val()
 }
 
 bool
-Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns, const std::optional<FrameRecord>& frames)
+Datadog::Profile::collect(const ddprof::DictionarySample& sample,
+                          int64_t endtime_ns,
+                          const std::optional<FrameRecord>& frames)
 {
-    static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     const std::lock_guard<std::mutex> lock(profile_mtx);
-    auto res = ddog_prof_Profile_add2(&cur_profile, sample, endtime_ns);
-    if (status_is_error(res)) {
-        if (!already_warned) {
-            already_warned = true;
-            std::cerr << res.err << std::endl;
-        }
+    if (!cur_profile.has_value()) {
+        return false;
+    }
+    const auto ok = endtime_ns == 0 ? cur_profile.value()->add_dictionary_sample(sample)
+                                    : cur_profile.value()->add_dictionary_sample(sample, endtime_ns);
+    if (!ok) {
         return false;
     }
     if (frames) {
@@ -211,10 +235,10 @@ void
 Datadog::Profile::prefork()
 {
     // Lock the profile mutex before fork to ensure the sampling thread is not
-    // mid-allocation inside ddog_prof_Profile_add2 when the fork happens.
+    // mid-allocation inside add_dictionary_sample when the fork happens.
     // If the sampling thread is currently inside collect(), this will block
     // until it finishes, guaranteeing the IndexSet<StackTrace> is in a
-    // fully-consistent state before the child calls ddog_prof_Profile_drop().
+    // fully-consistent state before the child drops the profile.
     profile_mtx.lock();
 }
 
@@ -233,11 +257,10 @@ Datadog::Profile::postfork_child()
     ProfilerState::get().process_stats.postfork_child();
 
     // Drop the old profile - it references the old (now-released) dictionary
-    ddog_prof_Profile_drop(&cur_profile);
+    cur_profile.reset();
 
     // Create a new profile with the new dictionary
-    const ddog_prof_Slice_SampleType sample_types = { .ptr = samplers.data(), .len = samplers.size() };
-    if (!make_profile(sample_types, &default_period, cur_profile)) {
+    if (!make_profile(samplers, default_period, cur_profile)) {
         std::cerr << "Error re-initializing profile after fork" << std::endl;
     }
 

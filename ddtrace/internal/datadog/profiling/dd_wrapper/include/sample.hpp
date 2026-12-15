@@ -65,9 +65,6 @@ struct StringArena
 
 } // namespace internal
 
-using string_id = ddog_prof_StringId2;
-using function_id = ddog_prof_FunctionId2;
-
 std::optional<function_id>
 intern_function(string_id name, string_id filename);
 
@@ -83,7 +80,7 @@ class Sample
     std::string errmsg;
 
     // Keeps temporary buffer of frames in the stack
-    std::vector<ddog_prof_Location2> locations;
+    std::vector<ddprof::DictionaryLocation> locations;
     size_t dropped_frames = 0;
     // True after export_sample() tries to append the omitted-frames marker, whether or not
     // interning succeeded. Stops a later heap() export from rebuilding the marker string
@@ -103,7 +100,7 @@ class Sample
     std::optional<FrameCollector> frame_collector() const;
 
     // Storage for labels
-    std::vector<ddog_prof_Label2> labels{};
+    std::vector<ddprof::DictionaryLabel> labels{};
 
     // Storage for values
     std::vector<int64_t> values = {};
@@ -159,10 +156,7 @@ class Sample
 
     // Assumes frames are pushed in leaf-order
     void push_frame(std::string_view name, std::string_view filename, uint64_t address, int64_t line);
-    void push_frame(function_id function_id, // for ddog_prof_Location
-                    uint64_t address,        // for ddog_prof_Location
-                    int64_t line             // for ddog_prof_Location
-    );
+    void push_frame(function_id function_id, uint64_t address, int64_t line);
 
     // Explicitly mark that one or more frames were dropped without attempting to push them.
     // This is useful for callers that perform their own frame-limit checks and want to
@@ -190,7 +184,6 @@ class Sample
 
     static ProfileBorrow profile_borrow();
     static void postfork_child();
-    static void cleanup();
     Sample(SampleType _type_mask, unsigned int _max_nframes);
 
     friend class SampleManager;

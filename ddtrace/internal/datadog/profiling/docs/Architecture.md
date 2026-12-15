@@ -45,7 +45,7 @@ flowchart TD
 | Scheduler | `ddtrace/profiling/scheduler.py` | Every `DD_PROFILING_UPLOAD_INTERVAL` (60 s), calls `snapshot()` on each collector, then `ddup.upload()`. On AWS Lambda, `ServerlessScheduler` wakes every second and uploads after 60 wakeups. |
 | Collectors | `ddtrace/profiling/collector/` | See [Collectors](#collectors). |
 | Thread, task and greenlet tracking | `ddtrace/profiling/collector/threading.py`, `ddtrace/profiling/_asyncio.py`, `ddtrace/profiling/_gevent.py`, `ddtrace/profiling/_threading.pyx` | Tell the stack sampler about threads, event loops, links between asyncio tasks, and greenlet switches. |
-| dd_wrapper | `dd_wrapper/` | C++ shared library on top of the libdatadog profiling FFI. Holds the process-global profile. |
+| dd_wrapper | `dd_wrapper/` | C++ shared library on top of the libdatadog profiling CXX bridge (`libdd-profiling`, `cxx` feature). Holds the process-global profile. |
 | ddup | `ddup/` | Cython bindings to dd_wrapper: `config`, `start`, `upload`, `reset` and `SampleHandle`. |
 | stack | `stack/` | Native stack sampler, built on a vendored copy of echion (`stack/echion/`, `stack/src/echion/`). |
 | Code provenance | `code_provenance.py`, `dd_wrapper/src/code_provenance.cpp` | Writes a JSON file that maps source paths to the libraries they belong to. Every upload includes it. |
@@ -93,7 +93,7 @@ Each sample is built in a `Datadog::Sample` (`dd_wrapper/include/sample.hpp`):
 
 memalloc does not use the pool: each sampled allocation keeps its own `Sample`.
 
-All samples go into one `ddog_prof_Profile`, held by `ProfilerState` (`dd_wrapper/src/profiler_state.cpp`).
+All samples go into one libdatadog CXX `Profile` (`rust::Box<datadog::profiling::Profile>`), held by `ProfilerState` (`dd_wrapper/src/profiler_state.cpp`).
 At upload, `UploaderBuilder::build()` holds the profile lock only while it serializes the profile and takes the internal metadata JSON from the profiler stats.
 Serializing also empties the profile for the next interval, and taking the JSON resets the profiler stats.
 Process-wide values (the sampling interval, the fast-copy flags and the count of profiles that failed to serialize) live in `ProcessStats` on `ProfilerState`, which is lock-free and outlives each profile's stats.

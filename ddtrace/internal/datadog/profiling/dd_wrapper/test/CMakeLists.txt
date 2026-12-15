@@ -41,7 +41,7 @@ endif()
 function(dd_wrapper_add_test name)
     add_executable(${name} ${ARGN})
     target_include_directories(${name} PRIVATE ../include $<TARGET_PROPERTY:_native,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_link_libraries(${name} PRIVATE gmock gtest_main dd_wrapper ${Python3_LIBRARIES})
+    target_link_libraries(${name} PRIVATE gmock gtest_main dd_wrapper _native ${Python3_LIBRARIES})
     add_ddup_config(${name})
     if(NOT APPLE)
         target_link_options(${name} PRIVATE -Wl,--no-as-needed)
@@ -55,12 +55,16 @@ function(dd_wrapper_add_test name)
         set(_rpath_prefix "$ORIGIN")
     endif()
 
+    get_target_property(_native_location _native IMPORTED_LOCATION)
+    get_filename_component(_native_dir "${_native_location}" DIRECTORY)
     get_target_property(EXISTING_INSTALL_RPATH ${name} INSTALL_RPATH)
     if(EXISTING_INSTALL_RPATH)
-        set_target_properties(${name} PROPERTIES INSTALL_RPATH "${EXISTING_INSTALL_RPATH};${_rpath_prefix}/.."
-                                                 BUILD_WITH_INSTALL_RPATH TRUE)
+        set_target_properties(
+            ${name} PROPERTIES INSTALL_RPATH "${EXISTING_INSTALL_RPATH};${_rpath_prefix}/..;${_native_dir}"
+                               BUILD_WITH_INSTALL_RPATH TRUE)
     else()
-        set_target_properties(${name} PROPERTIES INSTALL_RPATH "${_rpath_prefix}/.." BUILD_WITH_INSTALL_RPATH TRUE)
+        set_target_properties(${name} PROPERTIES INSTALL_RPATH "${_rpath_prefix}/..;${_native_dir}"
+                                                 BUILD_WITH_INSTALL_RPATH TRUE)
     endif()
 
     gtest_discover_tests(
@@ -79,8 +83,8 @@ dd_wrapper_add_test(test_forking test_forking.cpp)
 dd_wrapper_add_test(test_cleanup_race test_cleanup_race.cpp)
 dd_wrapper_add_test(test_oom test_oom.cpp)
 dd_wrapper_add_test(test_profiler_stats test_profiler_stats.cpp)
-target_link_libraries(test_oom PRIVATE _native)
 if(DO_VALGRIND)
     target_compile_definitions(test_oom PRIVATE DD_VALGRIND)
 endif()
 dd_wrapper_add_test(test_frame_truncation test_frame_truncation.cpp)
+dd_wrapper_add_test(test_utf8_lossy test_utf8_lossy.cpp)

@@ -115,22 +115,8 @@ ddup_reset() // cppcheck-suppress unusedFunction
         Datadog::Uploader::unlock();
     };
 
-    auto borrowed = Datadog::ProfilerState::get().profile_state.borrow();
-    borrowed.stats().reset_state();
-
-    // Drops all samples and sets the profile start time to now.
-    auto res = ddog_prof_Profile_reset(&borrowed.profile());
-    if (res.tag != DDOG_PROF_PROFILE_RESULT_OK) {
-        static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
-        auto err = res.err;
-        if (!already_warned) {
-            already_warned = true;
-            std::cerr << Datadog::err_to_msg(&err, "Error resetting profile") << std::endl;
-        }
-        ddog_Error_drop(&err);
-        return false;
-    }
-    return true;
+    // Drops all samples and stats and sets the profile start time to now.
+    return Datadog::ProfilerState::get().profile_state.reset();
 }
 
 // Pass by value is intentional: the map may be modified concurrently by other threads,
@@ -140,21 +126,13 @@ ddup_profile_set_endpoints(
   // NOLINTNEXTLINE(performance-unnecessary-value-param)
   std::unordered_map<int64_t, std::string_view> span_ids_to_endpoints) // cppcheck-suppress unusedFunction
 {
-    static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     auto borrowed = Datadog::ProfilerState::get().profile_state.borrow();
-    ddog_prof_Profile& profile = borrowed.profile();
+    auto* profile = borrowed.profile();
+    if (profile == nullptr) {
+        return;
+    }
     for (const auto& [span_id, trace_endpoint] : span_ids_to_endpoints) {
-        ddog_CharSlice trace_endpoint_slice = Datadog::to_slice(trace_endpoint);
-        auto res = ddog_prof_Profile_set_endpoint(&profile, span_id, trace_endpoint_slice);
-        if (!res.ok) {
-            auto err = res.err;
-            if (!already_warned) {
-                already_warned = true;
-                const std::string errmsg = Datadog::err_to_msg(&err, "Error setting endpoint");
-                std::cerr << errmsg << std::endl;
-            }
-            ddog_Error_drop(&err);
-        }
+        profile->add_endpoint(static_cast<std::uint64_t>(span_id), Datadog::strings::bytes(trace_endpoint));
     }
 }
 
@@ -165,20 +143,12 @@ ddup_profile_add_endpoint_counts(
   // NOLINTNEXTLINE(performance-unnecessary-value-param)
   std::unordered_map<std::string_view, int64_t> trace_endpoints_to_counts)
 {
-    static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     auto borrowed = Datadog::ProfilerState::get().profile_state.borrow();
-    ddog_prof_Profile& profile = borrowed.profile();
+    auto* profile = borrowed.profile();
+    if (profile == nullptr) {
+        return;
+    }
     for (const auto& [trace_endpoint, count] : trace_endpoints_to_counts) {
-        ddog_CharSlice trace_endpoint_slice = Datadog::to_slice(trace_endpoint);
-        auto res = ddog_prof_Profile_add_endpoint_count(&profile, trace_endpoint_slice, count);
-        if (!res.ok) {
-            auto err = res.err;
-            if (!already_warned) {
-                already_warned = true;
-                const std::string errmsg = Datadog::err_to_msg(&err, "Error adding endpoint count");
-                std::cerr << errmsg << std::endl;
-            }
-            ddog_Error_drop(&err);
-        }
+        profile->add_endpoint_count(Datadog::strings::bytes(trace_endpoint), count);
     }
 }

@@ -1,17 +1,13 @@
 #pragma once
 
 #include "constants.hpp"
+#include "libdatadog_helpers.hpp"
 #include "profiler_stats.hpp"
 #include "types.hpp"
 
 #include <mutex>
 #include <optional>
 #include <vector>
-
-extern "C"
-{
-#include "datadog/profiling.h"
-}
 
 namespace Datadog {
 
@@ -32,7 +28,7 @@ class Profile
     // Configuration
     SampleType type_mask{ 0 };
     unsigned int max_nframes{ g_default_max_nframes };
-    ddog_prof_Period default_period{};
+    ddprof::Period default_period{};
 
     // Sampler setup
     void setup_samplers();
@@ -41,15 +37,15 @@ class Profile
     ValueIndex val_idx{};
 
     // Configuration for the pprof exporter
-    std::vector<ddog_prof_SampleType> samplers{};
+    std::vector<ddprof::SampleType> samplers{};
 
-    // The profile object is initialized here as a skeleton object, but it
-    // cannot be used until it's initialized by libdatadog
-    ddog_prof_Profile cur_profile{};
+    // Active libdatadog profile. Created during initialization and recreated after
+    // reset/fork; empty when initialization fails or after cleanup.
+    std::optional<rust::Box<ddprof::Profile>> cur_profile;
     Datadog::ProfilerStats cur_profiler_stats{};
 
     // Internal access methods - not for direct use
-    ddog_prof_Profile& profile_borrow_internal();
+    void profile_borrow_internal();
     void profile_release();
 
     void one_time_init_impl(SampleType type, unsigned int _max_nframes);
@@ -61,6 +57,10 @@ class Profile
     void prefork();
     void postfork_parent();
     void postfork_child();
+
+    // Replaces the profile with an empty one that starts now and clears its stats.
+    // Returns false if the profile is not available or cannot be recreated.
+    bool reset();
 
     // Getters
     size_t get_sample_type_length();
@@ -81,6 +81,6 @@ class Profile
     };
 
     // collect
-    bool collect(const ddog_prof_Sample2& sample, int64_t endtime_ns, const std::optional<FrameRecord>& frames);
+    bool collect(const ddprof::DictionarySample& sample, int64_t endtime_ns, const std::optional<FrameRecord>& frames);
 };
 } // namespace Datadog
