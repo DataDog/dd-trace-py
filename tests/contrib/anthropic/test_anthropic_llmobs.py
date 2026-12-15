@@ -1652,7 +1652,7 @@ class TestLLMObsAnthropic:
         ]
         with request_vcr.use_cassette("anthropic_completion_stream_cache_write_1h_ttl.yaml"):
             stream = llm.messages.create(
-                model="claude-sonnet-4-20250514",
+                model="claude-sonnet-4-6",
                 max_tokens=100,
                 system=large_system_prompt,
                 **sampling_kwargs(0.1),
@@ -1667,7 +1667,7 @@ class TestLLMObsAnthropic:
         assert_llmobs_span_data(
             _get_llmobs_data_metastruct(spans[0]),
             span_kind="llm",
-            model_name="claude-sonnet-4-20250514",
+            model_name="claude-sonnet-4-6",
             model_provider="anthropic",
             input_messages=[
                 {
@@ -1685,12 +1685,12 @@ class TestLLMObsAnthropic:
                 "max_tokens": 100.0,
             },
             metrics={
-                "input_tokens": 1049,
+                "input_tokens": 1050,
                 "output_tokens": 100,
-                "total_tokens": 1149,
-                "cache_write_input_tokens": 1031,
+                "total_tokens": 1150,
+                "cache_write_input_tokens": 1033,
                 "cache_read_input_tokens": 0,
-                "ephemeral_1h_input_tokens": 1031,
+                "ephemeral_1h_input_tokens": 1033,
                 "ephemeral_5m_input_tokens": 0,
             },
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},

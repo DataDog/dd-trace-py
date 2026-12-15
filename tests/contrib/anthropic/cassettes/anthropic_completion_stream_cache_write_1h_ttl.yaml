@@ -1,9 +1,8 @@
 interactions:
 - request:
-    body: '{"max_tokens": 100, "messages": [{"role": "user", "content": "What are
-      the key principles for designing scalable systems?"}], "model": "claude-sonnet-4-20250514",
-      "stream": true, "system": [{"type": "text", "text": "Software engineering best
-      practices guide: goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye
+    body: '{"max_tokens":100,"messages":[{"role":"user","content":"What are the key
+      principles for designing scalable systems?"}],"model":"claude-sonnet-4-6","stream":true,"system":[{"type":"text","text":"Software
+      engineering best practices guide: goodbye goodbye goodbye goodbye goodbye goodbye
       goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye
       goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye
       goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye
@@ -105,25 +104,22 @@ interactions:
       goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye
       goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye
       goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye
-      goodbye goodbye goodbye goodbye goodbye goodbye ", "cache_control": {"type":
-      "ephemeral", "ttl": "1h"}}], "temperature": 0.1}'
+      goodbye goodbye goodbye goodbye goodbye goodbye goodbye goodbye ","cache_control":{"type":"ephemeral","ttl":"1h"}}]}'
     headers:
       accept:
       - application/json
       accept-encoding:
       - gzip, deflate
       anthropic-version:
-      - '2023-06-01'
+      - '2026-10-21'
       connection:
       - keep-alive
       content-length:
-      - '8528'
+      - '8481'
       content-type:
       - application/json
-      host:
-      - api.anthropic.com
       user-agent:
-      - Anthropic/Python 0.28.1
+      - Anthropic/Python 2.21.0
       x-stainless-arch:
       - arm64
       x-stainless-async:
@@ -133,140 +129,288 @@ interactions:
       x-stainless-os:
       - MacOS
       x-stainless-package-version:
-      - 0.28.1
+      - 2.21.0
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
       x-stainless-runtime:
       - CPython
       x-stainless-runtime-version:
-      - 3.10.13
+      - 3.12.8
+      x-stainless-timeout:
+      - NOT_GIVEN
     method: POST
     uri: https://api.anthropic.com/v1/messages
   response:
     body:
       string: 'event: message_start
 
-        data: {"type":"message_start","message":{"id":"msg_01StreamCacheWrite1hTtl0","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":18,"cache_creation_input_tokens":1031,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1031},"output_tokens":1,"service_tier":"standard"}}    }
+        data: {"type": "message_start", "message": {"model": "claude-sonnet-4-6",
+        "id": "msg_bdrk_wex4yot43uk5wfh7bmmbixlbh323ra3ajnsppyw5wsnzmayzyvpa", "type":
+        "message", "role": "assistant", "content": [], "container": null, "stop_reason":
+        null, "stop_sequence": null, "stop_details": null, "usage": {"input_tokens":
+        17, "cache_creation_input_tokens": 1033, "cache_read_input_tokens": 0, "cache_creation":
+        {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1033}, "output_tokens":
+        1, "service_tier": "standard"}}}
 
 
         event: content_block_start
 
-        data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}          }
-
-
-        event: ping
-
-        data: {"type": "ping"}
+        data: {"type": "content_block_start", "index": 0, "content_block": {"type":
+        "text", "text": ""}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Here"}          }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "#"}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"
-        are the key principles for designing scalable systems:\n\n##"}           }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Key Principles for Designing Scal"}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"
-        1. **Horizontal Scaling (Scale Out)**\n-"}      }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "able Systems"}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"
-        Add more servers rather than upgrading existing hardware\n- Design stateless
-        services that can run"}  }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n\n## "}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"
-        on multiple instances\n- Use load balancers to distribute traffic across instances"}   }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "1. Horizontal"}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\n##
-        2. **Loose Coupling & High Cohesion**\n- Design"} }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " vs"}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"
-        independent, modular components\n- Use APIs and message queues for communication\n-
-        Minimize"}      }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "."}}
 
 
         event: content_block_delta
 
-        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"
-        dependencies"}          }
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Vertical Scaling"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n- **Horizontal ("}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "scale"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " out):** Add"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " more machines/"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "instances"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n- **Vertical (scale up)"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": ":** Add"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " more resources"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " to"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " existing machines\n-"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Prefer"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " horizontal"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " scaling for long"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "-term flexibility"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n\n## 2."}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Stat"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "eless"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "ness"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n- Keep"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " application"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " servers"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " stateless where"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " possible\n- Store"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " state"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " extern"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "ally (databases, caches,"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " sessions"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " stores"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": ")"}}
 
 
         event: content_block_stop
 
-        data: {"type":"content_block_stop","index":0       }
+        data: {"type": "content_block_stop", "index": 0}
 
 
         event: message_delta
 
-        data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"input_tokens":18,"cache_creation_input_tokens":1031,"cache_read_input_tokens":0,"output_tokens":100}            }
+        data: {"type": "message_delta", "delta": {"stop_reason": "max_tokens", "stop_sequence":
+        null, "stop_details": null, "container": null}, "usage": {"input_tokens":
+        17, "cache_creation_input_tokens": 1033, "cache_read_input_tokens": 0, "output_tokens":
+        100}}
 
 
         event: message_stop
 
-        data: {"type":"message_stop"              }
+        data: {"type": "message_stop", "amazon-bedrock-invocationMetrics": {"inputTokenCount":
+        17, "outputTokenCount": 100, "invocationLatency": 1766, "firstByteLatency":
+        779, "cacheReadInputTokenCount": 0, "cacheWriteInputTokenCount": 1033}}
 
 
         '
     headers:
-      CF-RAY:
-      - 959862565fcfc427-EWR
-      Cache-Control:
-      - no-cache
-      Connection:
-      - keep-alive
-      Content-Type:
+      content-type:
       - text/event-stream; charset=utf-8
-      Date:
-      - Thu, 03 Jul 2025 18:18:14 GMT
-      Server:
-      - cloudflare
-      Transfer-Encoding:
+      date:
+      - Tue, 15 Dec 2026 01:11:04 GMT
+      transfer-encoding:
       - chunked
-      X-Robots-Tag:
-      - none
-      anthropic-organization-id:
-      - 4257e925-ee99-4ee8-9c62-8e53716d5203
-      anthropic-ratelimit-input-tokens-limit:
-      - '20000000'
-      anthropic-ratelimit-input-tokens-remaining:
-      - '19998000'
-      anthropic-ratelimit-input-tokens-reset:
-      - '2025-07-03T18:18:12Z'
-      anthropic-ratelimit-output-tokens-limit:
-      - '2500000'
-      anthropic-ratelimit-output-tokens-remaining:
-      - '2500000'
-      anthropic-ratelimit-output-tokens-reset:
-      - '2025-07-03T18:18:12Z'
-      anthropic-ratelimit-tokens-limit:
-      - '22500000'
-      anthropic-ratelimit-tokens-remaining:
-      - '22498000'
-      anthropic-ratelimit-tokens-reset:
-      - '2025-07-03T18:18:12Z'
-      cf-cache-status:
-      - DYNAMIC
-      request-id:
-      - req_011CQkYajyQnyY9eu2Fgbk1o
-      strict-transport-security:
-      - max-age=31536000; includeSubDomains; preload
-      via:
-      - 1.1 google
     status:
       code: 200
       message: OK
