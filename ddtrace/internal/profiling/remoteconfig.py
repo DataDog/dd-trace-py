@@ -456,8 +456,20 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
 
 
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
-    """Check that matching policies explicitly disable every available profiler view."""
-    available: set[str] = {name for name in _PROFILERS_FROM_ENV if any(_wanted_collectors({name: True}).values())}
+    """Check that matching policies explicitly disable every available profiler view.
+
+    A view that cannot start on this process (for example heap views when
+    heap.sample_size is 0) is not required in the disable set.
+    """
+    available: set[str] = set()
+    for name in _PROFILERS_FROM_ENV:
+        collectors: dict[str, bool] = _wanted_collectors({name: True})
+        # DD_PROFILING_HEAP_ENABLED=false leaves sample_size at 0; memory views
+        # cannot start, so they must not block an otherwise complete all-off.
+        if profiling_config.heap.sample_size <= 0:
+            collectors["_memory_collector_enabled"] = False
+        if any(collectors.values()):
+            available.add(name)
     explicitly_disabled: set[str] = set()
     for config in configs:
         profilers: t.Any = config.get("profilers")

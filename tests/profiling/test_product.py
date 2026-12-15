@@ -748,6 +748,35 @@ def test_wanted_collectors_keeps_unavailable_collectors_disabled(monkeypatch: py
     assert remoteconfig._wanted_collectors(profilers) == _collectors(memory=True, lock=True)
 
 
+def test_configs_set_profilers_ignores_unavailable_memory_views(monkeypatch: pytest.MonkeyPatch) -> None:
+    # heap.sample_size == 0 means memory views cannot start; omitting them from an
+    # all-off policy must still count as disabling every available view.
+    monkeypatch.setattr(remoteconfig, "stack_is_available", True)
+    monkeypatch.setattr(remoteconfig, "exception_is_available", True)
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(
+        remoteconfig,
+        "_PROFILERS_FROM_ENV",
+        {
+            "cpuTime": True,
+            "wallTime": True,
+            "heapObjects": True,
+            "heapSize": True,
+            "allocations": True,
+            "exceptions": True,
+            "locks": True,
+        },
+    )
+    # Disable every non-memory view; leave heap* / allocations unset.
+    disabled: dict[str, bool] = {
+        "cpuTime": False,
+        "wallTime": False,
+        "exceptions": False,
+        "locks": False,
+    }
+    assert remoteconfig._configs_set_profilers([{"profilers": disabled}]) is True
+
+
 def test_restart_profiler_starts_wanted_collectors(created_profilers: list[dict[str, bool]]) -> None:
     wanted = _collectors(stack=True, lock=True)
 
