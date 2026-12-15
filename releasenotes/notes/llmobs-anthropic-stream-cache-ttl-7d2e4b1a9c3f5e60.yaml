@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where streamed Anthropic ``messages.create()`` calls reported all
+    prompt cache write tokens as 5-minute TTL writes, even when the request used a 1-hour cache TTL.
+    The ``ephemeral_1h_input_tokens`` and ``ephemeral_5m_input_tokens`` metrics now come from the
+    cache write breakdown in the stream, so the estimated cost of 1-hour cache writes is correct.
