@@ -122,7 +122,7 @@ after the ``with`` block exits. For example::
         return future
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from collections.abc import Mapping
 import contextlib
 import contextvars
@@ -407,7 +407,7 @@ def context_with_event(
 
 
 @contextlib.contextmanager
-def activate_context(ctx: ExecutionContext[Event]) -> Iterator[ExecutionContext[Event]]:
+def activate_context(ctx: ExecutionContext[Event]) -> Generator[ExecutionContext[Event], None, None]:
     """Make an already-started context current without dispatching its started or ended events.
 
     Use this to run code for a context from outside its lifecycle, for example when a deferred
