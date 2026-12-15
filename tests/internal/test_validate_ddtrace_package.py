@@ -1,11 +1,16 @@
-"""Regression checks for .gitlab/validate-ddtrace-package.py expected platforms."""
+"""Regression checks for ddtrace wheel validation and flavor switching."""
 
 from __future__ import annotations
 
 import argparse
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import ModuleType
 from zipfile import ZipFile
 
@@ -13,6 +18,34 @@ import pytest
 
 
 _VALIDATOR = Path(__file__).resolve().parents[2] / ".gitlab" / "validate-ddtrace-package.py"
+_STANDARD = ("ddtrace", "ddtrace-native")
+_SERVERLESS = ("ddtrace-serverless", "ddtrace-native-serverless")
+_NATIVE_VERSION = "0.1.0"
+
+
+def _write_fixture_wheel(
+    directory: Path, name: str, version: str, files: dict[str, str], requirement: str | None = None
+) -> Path:
+    stem = f"{name.replace('-', '_')}-{version}"
+    info = f"{stem}.dist-info"
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+    if requirement is not None:
+        metadata += f"Requires-Dist: {requirement}\n"
+    contents = {
+        **files,
+        f"{info}/METADATA": metadata,
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    wheel_path = directory / f"{stem}-py3-none-any.whl"
+    with ZipFile(wheel_path, "w") as wheel:
+        records = []
+        for path, content in contents.items():
+            data = content.encode()
+            wheel.writestr(path, data)
+            digest = urlsafe_b64encode(sha256(data).digest()).decode().rstrip("=")
+            records.append(f"{path},sha256={digest},{len(data)}\n")
+        wheel.writestr(f"{info}/RECORD", "".join(records) + f"{info}/RECORD,,\n")
+    return wheel_path
 
 
 @pytest.fixture(scope="module")
@@ -44,18 +77,78 @@ def validator() -> ModuleType:
     ],
 )
 def test_native_dependency(validator, tmp_path, flavor, requirement, duplicate, error):
-    wheel_path = tmp_path / "ddtrace.whl"
-    with ZipFile(wheel_path, "w") as wheel:
-        wheel.writestr("ddtrace-4.0.0.dist-info/METADATA", f"Requires-Dist: {requirement}\n")
-        wheel.writestr("ddtrace/internal/native/_threads.py", "")
-        if duplicate is not None:
-            wheel.writestr(duplicate, "")
+    files = {"ddtrace/internal/native/_threads.py": ""}
+    if duplicate is not None:
+        files[duplicate] = ""
+    wheel_path = _write_fixture_wheel(tmp_path, f"ddtrace{flavor.replace('_', '-')}", "4.0.0", files, requirement)
 
     if error is None:
         validator.check_native_dependency(wheel_path, flavor)
     else:
         with pytest.raises(ValueError, match=error):
             validator.check_native_dependency(wheel_path, flavor)
+
+
+_CHECK_INSTALLED_FLAVOR = """\
+from importlib import import_module, metadata, util
+from pathlib import Path
+import sys
+import sysconfig
+
+packages = ("ddtrace", "_ddtrace_native")
+expected = sys.argv[1:]
+installed = {dist.metadata["Name"] for dist in metadata.distributions() if dist.metadata["Name"].startswith("ddtrace")}
+assert installed == set(expected), (installed, expected)
+
+if expected:
+    records = {name: {path.locate().resolve() for path in metadata.distribution(name).files} for name in expected}
+    for package, name in zip(packages, expected):
+        module = import_module(package)
+        assert module.DISTRIBUTION == name, (module.DISTRIBUTION, name)
+        module_path = Path(module.__file__).resolve()
+        owners = [candidate for candidate, paths in records.items() if module_path in paths]
+        assert owners == [name], (module_path, owners, name)
+        missing = [path for path in records[name] if not path.is_file()]
+        assert not missing, missing
+else:
+    for package in packages:
+        assert util.find_spec(package) is None, package
+        assert not (Path(sysconfig.get_path("purelib")) / package).exists()
+"""
+
+
+def test_switching_flavors_uninstalls_both_pairs_before_installing(tmp_path: Path) -> None:
+    # These synthetic pure-Python wheels model shared files and dependency metadata, not native extension loading.
+    for tracer, native in (_STANDARD, _SERVERLESS):
+        _write_fixture_wheel(
+            tmp_path, native, _NATIVE_VERSION, {"_ddtrace_native/__init__.py": f"DISTRIBUTION = {native!r}\n"}
+        )
+        _write_fixture_wheel(
+            tmp_path,
+            tracer,
+            "4.0.0",
+            {"ddtrace/__init__.py": f"import _ddtrace_native\nDISTRIBUTION = {tracer!r}\n"},
+            f"{native}=={_NATIVE_VERSION}",
+        )
+
+    env_dir = tmp_path / "venv"
+    subprocess.run([sys.executable, "-I", "-m", "venv", str(env_dir)], cwd=tmp_path, check=True)
+    python = env_dir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    pip = [str(python), "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
+    pip_env = {**os.environ, "PIP_CONFIG_FILE": os.devnull}
+
+    for tracer, native in (_STANDARD, _SERVERLESS, _STANDARD):
+        subprocess.run(
+            [*pip, "install", "--no-index", "--find-links", str(tmp_path), tracer],
+            cwd=tmp_path,
+            env=pip_env,
+            check=True,
+        )
+        subprocess.run([*pip, "check"], cwd=tmp_path, env=pip_env, check=True)
+        subprocess.run([str(python), "-I", "-c", _CHECK_INSTALLED_FLAVOR, tracer, native], cwd=tmp_path, check=True)
+
+        subprocess.run([*pip, "uninstall", "-y", *_STANDARD, *_SERVERLESS], cwd=tmp_path, env=pip_env, check=True)
+        subprocess.run([str(python), "-I", "-c", _CHECK_INSTALLED_FLAVOR], cwd=tmp_path, check=True)
 
 
 def test_cp315_requires_linux_and_macos_not_windows(validator: ModuleType) -> None:

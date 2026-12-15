@@ -13,13 +13,39 @@ your environment is ready to receive traces.
 Installation
 ------------
 
-Install with :code:`pip`::
+Install the standard distribution with :code:`pip`::
 
-    pip install ddtrace
+    python -m pip install ddtrace
 
 .. important::
 
     pip version 18 and above is required to install the library.
+
+Switching between standard and serverless installations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The standard distribution (``ddtrace``) installs ``ddtrace-native`` as a dependency.
+The serverless distribution (``ddtrace-serverless``) installs ``ddtrace-native-serverless`` instead.
+
+Use a fresh virtual environment for the desired flavor whenever possible. Do not install both
+flavors in the same environment. The tracer distributions share the ``ddtrace`` package files,
+and the native distributions share the ``_ddtrace_native`` package files. Installing one flavor
+on top of the other can overwrite files, and uninstalling just one can remove files the other
+still needs.
+
+To switch flavors in an existing virtual environment, first uninstall both pairs, even if some
+of the distributions are not installed::
+
+    python -m pip uninstall -y ddtrace ddtrace-native ddtrace-serverless ddtrace-native-serverless
+
+Then install **only one** flavor: ``python -m pip install ddtrace`` for standard, or
+``python -m pip install ddtrace-serverless`` for serverless. The matching native dependency is
+installed automatically. Of the four distributions above, only the selected pair should appear
+in ``python -m pip list``. Then check dependencies and import the tracer from outside a source
+checkout::
+
+    python -m pip check
+    python -c "import ddtrace"
 
 
 Quickstart
