@@ -114,17 +114,49 @@ class ResourceTarget(_ResourceTargetRequired, total=False):
     mcp_server: MCPServerTarget
 
 
-class Policy(TypedDict, total=False):
-    id: str
-    version: str
+def _policy_field(value: Any) -> Optional[str]:
+    """A policy id or version as a string. The service can send it as a string or as an integer."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    # An empty string identifies nothing, so it is left out, as an empty reason is.
+    return str(value) if value != "" else None
 
 
-class _PolicyEvaluationRequired(TypedDict):
-    action: Action
-    reason: str
+class Policy:
+    """A policy that the AI Guard service applied, built from one entry of the response results."""
+
+    __slots__ = ("id", "version", "reason")
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        policy = result.get("policy")
+        if not isinstance(policy, dict):
+            policy = {}
+        self.id: Optional[str] = _policy_field(policy.get("id"))
+        self.version: Optional[str] = _policy_field(policy.get("version"))
+        reason = result.get("reason")
+        self.reason: str = reason if isinstance(reason, str) else ""
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Policy):
+            return NotImplemented
+        return (self.id, self.version, self.reason) == (other.id, other.version, other.reason)
+
+    def __repr__(self) -> str:
+        return f"Policy(id={self.id!r}, version={self.version!r}, reason={self.reason!r})"
 
 
-class PolicyEvaluation(_PolicyEvaluationRequired, total=False):
-    """Decision of a policy evaluation. The policy is present when the service identifies it."""
+class PolicyEvaluation:
+    """Decision of a policy evaluation: the global action, and the policies the service reported."""
 
-    policy: Policy
+    __slots__ = ("action", "policies")
+
+    def __init__(self, action: Action, policies: list[Policy]) -> None:
+        self.action = action
+        self.policies = policies
+
+    def _get_policies_reason_str(self) -> str:
+        """The reasons of the policies, joined with commas. A policy without a reason adds nothing."""
+        return ", ".join(policy.reason for policy in self.policies if policy.reason)
+
+    def __repr__(self) -> str:
+        return f"PolicyEvaluation(action={self.action!r}, policies={self.policies!r})"

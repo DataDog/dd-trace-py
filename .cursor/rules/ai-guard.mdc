@@ -132,12 +132,14 @@ answers, without the approval decision cache. Keep these invariants when changin
 server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.
 - It sends one target to `{endpoint}/policies/evaluate`, with the `meta` of `evaluate()` plus
   `profile: custom_agents` inside it.
-- It decides with the top-level `action` and `is_blocking_enabled`, never with a result: the backend
-  combines the results into the global action. A missing or unknown action is a `bad_response` error and
-  never an `ALLOW`. It applies the blocking rule of `evaluate()`.
-- The only result adds its `reason` and `policy`: results follow the order of the targets, without an
-  index. No result, more than one, or one without a known action is a `bad_response` error, whatever
-  the global action.
+- It decides with the top-level `action` and `is_blocking_enabled` alone: the backend combines the
+  policies into the global action. A missing or unknown action is a `bad_response` error and never an
+  `ALLOW`, and its message never quotes the response. It applies the blocking rule of `evaluate()`.
+- It returns a `PolicyEvaluation` with a `Policy` per result object (id, version, reason). Malformed or
+  missing results never fail it. `_get_policies_reason_str()` joins the reasons with commas for the abort
+  error and the reason tag; the policy id and version tags join the ids and the versions the same way.
+- `evaluate()` and `_evaluate_policies()` set `ai_guard.type` on the span and a `type` tag on
+  `ai_guard.requests`: `evaluate` or `policy`.
 - Middlewares do not run for it. It shares only `_copy_request_tags()` with `evaluate()`, for the client
   IP and the anomaly-detection tags.
 - It sends the target as it gets it. The integration builds the target from its sanitized `mcp_servers` entry.

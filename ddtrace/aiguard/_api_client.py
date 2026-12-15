@@ -54,7 +54,6 @@ from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.telemetry import TELEMETRY_NAMESPACE
-from ddtrace.internal.telemetry.constants import MetricTagType
 from ddtrace.internal.utils.http import Response
 from ddtrace.version import __version__
 
@@ -198,15 +197,6 @@ def _status_tag(status: Optional[int]) -> str:
     return str(status) if status in AI_GUARD.STATUSES else AI_GUARD.STATUS_OTHER
 
 
-def _policy_field(policy: Any, key: str) -> Optional[str]:
-    """A field of the result policy as a string. The service can send it as a string or as an integer."""
-    value = policy.get(key) if isinstance(policy, dict) else None
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    # An empty string identifies nothing, so it gives no tag, as an empty reason does.
-    return str(value) if value != "" else None
-
-
 # What replaces an endpoint anywhere it would otherwise be reported.
 _REDACTED = "<endpoint>"
 
@@ -291,8 +281,12 @@ class AIGuardClient:
         return (("source", source), ("integration", integration))
 
     @staticmethod
-    def _add_request_to_telemetry(tags: MetricTagType) -> None:
-        telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.AI_GUARD, AI_GUARD.REQUESTS_METRIC, 1, tags)
+    def _add_request_to_telemetry(
+        tags: tuple[tuple[str, str], ...], request_type: str = AI_GUARD.REQUEST_TYPE_EVALUATE
+    ) -> None:
+        telemetry.telemetry_writer.add_count_metric(
+            TELEMETRY_NAMESPACE.AI_GUARD, AI_GUARD.REQUESTS_METRIC, 1, tags + (("type", request_type),)
+        )
 
     @staticmethod
     def _add_error_to_telemetry(error_type: str, tags: tuple[tuple[str, str], ...], count: int = 1) -> None:
@@ -524,6 +518,7 @@ class AIGuardClient:
                     request_attributes["mcp_servers"] = mcp_servers
                 payload = {"data": {"attributes": request_attributes}}
                 span.set_tag(AI_GUARD.TARGET_TAG, target.value)
+                span.set_tag(AI_GUARD.REQUESTS_TYPE, AI_GUARD.REQUEST_TYPE_EVALUATE)
                 if target is EvaluationTarget.TOOL:
                     # The tool name is best effort: a tool result whose call is not in the
                     # conversation is still a tool target, it just has no name to report.
@@ -730,6 +725,7 @@ class AIGuardClient:
         with tracer.trace(AI_GUARD.RESOURCE_TYPE) as span:
             try:
                 span.set_tag(AI_GUARD.TARGET_TAG, target["type"])
+                span.set_tag(AI_GUARD.REQUESTS_TYPE, AI_GUARD.REQUEST_TYPE_POLICY)
                 span.set_tag(AI_GUARD.SOURCE_TAG, clamped_source)
                 span.set_tag(AI_GUARD.INTEGRATION_TAG, clamped_integration)
                 attributes = {
@@ -782,10 +778,9 @@ class AIGuardClient:
                     blocking_enabled = response_attributes.get("is_blocking_enabled", False)
                 except Exception as e:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
-                    value = json.dumps(body, indent=2)[:500]
+                    # No response body in the message: the policy reasons must not reach span errors and logs.
                     raise AIGuardClientError(
-                        message=f"AI Guard service returned unexpected response format: {value}",
-                        status=response.status,
+                        message="AI Guard service returned no policy verdict", status=response.status
                     ) from e
                 if action not in ACTIONS:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
@@ -801,24 +796,19 @@ class AIGuardClient:
                     )
 
                 span.set_tag(AI_GUARD.ACTION_TAG, action)
-                reason = result.get("reason")
-                if not isinstance(reason, str):
-                    reason = ""
+                # The global action decides: the results only describe the policies that applied.
+                results = response_attributes.get("results")
+                policies = [Policy(r) for r in results if isinstance(r, dict)] if isinstance(results, list) else []
+                evaluation = PolicyEvaluation(action, policies)
+                reason = evaluation._get_policies_reason_str()
                 if reason:
                     span.set_tag(AI_GUARD.REASON_TAG, reason)
-                evaluation = PolicyEvaluation(action=action, reason=reason)
-                policy = Policy()
-                result_policy = result.get("policy")
-                policy_id = _policy_field(result_policy, "id")
-                policy_version = _policy_field(result_policy, "version")
-                if policy_id is not None:
-                    span.set_tag(AI_GUARD.POLICY_ID_TAG, policy_id)
-                    policy["id"] = policy_id
-                if policy_version is not None:
-                    span.set_tag(AI_GUARD.POLICY_VERSION_TAG, policy_version)
-                    policy["version"] = policy_version
-                if policy:
-                    evaluation["policy"] = policy
+                policy_ids = ",".join(policy.id for policy in policies if policy.id is not None)
+                if policy_ids:
+                    span.set_tag(AI_GUARD.POLICY_ID_TAG, policy_ids)
+                policy_versions = ",".join(policy.version for policy in policies if policy.version is not None)
+                if policy_versions:
+                    span.set_tag(AI_GUARD.POLICY_VERSION_TAG, policy_versions)
                 # A copy, so that a later change to the target cannot change what the span reports.
                 span._set_struct_tag(AI_GUARD.STRUCT, {"targets": [deepcopy(target)]})
 
@@ -830,7 +820,8 @@ class AIGuardClient:
                         ("error", "false"),
                         ("skipped", "false"),
                     )
-                    + call_path_tags
+                    + call_path_tags,
+                    AI_GUARD.REQUEST_TYPE_POLICY,
                 )
                 root_span = span_bus.get_root_span()
                 if root_span:
@@ -844,7 +835,9 @@ class AIGuardClient:
 
             # AIGuardAbortError is a BaseException, so a block is not reported as a failure.
             except Exception:
-                self._add_request_to_telemetry((("error", "true"), ("skipped", "false")) + call_path_tags)
+                self._add_request_to_telemetry(
+                    (("error", "true"), ("skipped", "false")) + call_path_tags, AI_GUARD.REQUEST_TYPE_POLICY
+                )
                 error_tags = call_path_tags
                 if error_status is not None:
                     error_tags += (("http_status", _status_tag(error_status)),)

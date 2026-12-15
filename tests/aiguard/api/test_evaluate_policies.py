@@ -42,6 +42,8 @@ TARGET = {
 }
 AUTO = (("source", AI_GUARD.SOURCE_AUTO), ("integration", AI_GUARD.INTEGRATION_OPENAI_AGENTS))
 SDK = (("source", AI_GUARD.SOURCE_SDK), ("integration", AI_GUARD.INTEGRATION_NONE))
+# The requests metric ends with the endpoint of the request.
+POLICY_TYPE = (("type", AI_GUARD.REQUEST_TYPE_POLICY),)
 META = {"service": config.service, "env": config.env}
 # A valid top-level verdict, for the responses whose results are malformed.
 _ALLOWED = {"action": "ALLOW", "is_blocking_enabled": True}
@@ -59,6 +61,10 @@ def _response(status=200, body=None, json_error=None):
 
 def _results(*results, **attributes):
     return _response(body={"data": {"attributes": {**attributes, "results": list(results)}}})
+
+
+def _decision(evaluation):
+    return evaluation.action, evaluation._get_policies_reason_str()
 
 
 def _metrics(add_count_metric, metric):
@@ -120,7 +126,7 @@ def test_blocking_setting_is_read_from_the_top_level(mock_execute_request, ai_gu
         assert (exc_info.value.action, exc_info.value.reason) == ("DENY", "MCP server denied by policy")
     else:
         evaluation = ai_guard_client._evaluate_policies(TARGET, Options(block=True))
-        assert evaluation == {"action": "DENY", "reason": "MCP server denied by policy"}
+        assert _decision(evaluation) == ("DENY", "MCP server denied by policy")
 
 
 @pytest.mark.parametrize(
@@ -144,7 +150,7 @@ def test_global_action_decides_not_the_result(
             ai_guard_client._evaluate_policies(TARGET, Options(block=True))
         assert exc_info.value.action == global_action
     else:
-        assert ai_guard_client._evaluate_policies(TARGET, Options(block=True))["action"] == global_action
+        assert ai_guard_client._evaluate_policies(TARGET, Options(block=True)).action == global_action
     assert find_ai_guard_span(test_spans).get_tag(AI_GUARD.ACTION_TAG) == global_action
 
 
@@ -171,7 +177,7 @@ def test_block_needs_the_remote_and_the_local_settings(
         assert (exc_info.value.action, exc_info.value.reason) == (action, "By policy")
     else:
         evaluation = ai_guard_client._evaluate_policies(TARGET, Options(block=local_block))
-        assert evaluation == {"action": action, "reason": "By policy"}
+        assert _decision(evaluation) == (action, "By policy")
 
     span = find_ai_guard_span(test_spans)
     assert span.get_tag(AI_GUARD.ACTION_TAG) == action
@@ -179,7 +185,7 @@ def test_block_needs_the_remote_and_the_local_settings(
     block_tag = "true" if blocked else "false"
     # Like evaluate, without the redacted tag: a policy evaluation never redacts.
     assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [
-        (("action", action), ("block", block_tag), ("error", "false"), ("skipped", "false")) + SDK
+        (("action", action), ("block", block_tag), ("error", "false"), ("skipped", "false")) + SDK + POLICY_TYPE
     ]
     assert _metrics(add_count_metric, AI_GUARD.ERROR_METRIC) == []
 
@@ -188,7 +194,7 @@ def test_block_needs_the_remote_and_the_local_settings(
 def test_missing_remote_blocking_setting_does_not_block(mock_execute_request, ai_guard_client):
     mock_execute_request.return_value = _results({"action": "DENY"}, action="DENY")
 
-    assert ai_guard_client._evaluate_policies(TARGET)["action"] == "DENY"
+    assert ai_guard_client._evaluate_policies(TARGET).action == "DENY"
 
 
 @patch(EXECUTE_REQUEST)
@@ -211,6 +217,7 @@ def test_span_identifies_the_connection_evaluation(mock_execute_request, ai_guar
     (span,) = [span for span in test_spans.spans if span.name == AI_GUARD.RESOURCE_TYPE]
     assert {key: value for key, value in span.get_tags().items() if key.startswith("ai_guard.")} == {
         AI_GUARD.TARGET_TAG: "mcp_server",
+        AI_GUARD.REQUESTS_TYPE: "policy",
         AI_GUARD.SOURCE_TAG: "auto",
         AI_GUARD.INTEGRATION_TAG: "openai_agents",
         AI_GUARD.ACTION_TAG: "DENY",
@@ -252,10 +259,13 @@ def test_policy_is_reported_when_the_service_identifies_it(
 
     evaluation = ai_guard_client._evaluate_policies(TARGET)
 
-    assert evaluation.get("policy") == expected
+    expected = expected or {}
+    assert [(policy.id, policy.version) for policy in evaluation.policies] == [
+        (expected.get("id"), expected.get("version"))
+    ]
     span = find_ai_guard_span(test_spans)
-    assert span.get_tag(AI_GUARD.POLICY_ID_TAG) == (expected or {}).get("id")
-    assert span.get_tag(AI_GUARD.POLICY_VERSION_TAG) == (expected or {}).get("version")
+    assert span.get_tag(AI_GUARD.POLICY_ID_TAG) == expected.get("id")
+    assert span.get_tag(AI_GUARD.POLICY_VERSION_TAG) == expected.get("version")
 
 
 @pytest.mark.parametrize(
@@ -281,7 +291,9 @@ def test_transport_failures_are_classified_as_in_evaluate(
 
     # Never chained, as in evaluate: the transport failure can quote the endpoint.
     assert exc_info.value.__cause__ is None and exc_info.value.__context__ is None
-    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [(("error", "true"), ("skipped", "false")) + AUTO]
+    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [
+        (("error", "true"), ("skipped", "false")) + AUTO + POLICY_TYPE
+    ]
     assert _metrics(add_count_metric, AI_GUARD.ERROR_METRIC) == [(("type", error_type),) + AUTO]
     _assert_failed_span(test_spans)
 
@@ -314,43 +326,6 @@ def test_transport_failures_are_classified_as_in_evaluate(
         ),
         # The action of the result does not stand in for a missing global action.
         pytest.param(_results({"action": "DENY"}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="no global action"),
-        # The global action decides, but without one valid result for the target the response breaks the contract.
-        pytest.param(
-            _response(200, {"data": {"attributes": {"action": "ALLOW", "is_blocking_enabled": True}}}),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="no results",
-        ),
-        pytest.param(_results(**_ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="empty results"),
-        pytest.param(
-            _response(200, {"data": {"attributes": {**_ALLOWED, "results": {"action": "ALLOW"}}}}),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="results not a list",
-        ),
-        pytest.param(
-            _results("not a result", **_ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="result not an object"
-        ),
-        pytest.param(_results({}, **_ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="result without an action"),
-        pytest.param(
-            _results({"action": "UNKNOWN", "reason": "x"}, **_ALLOWED),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="unknown result action",
-        ),
-        pytest.param(
-            _results({"action": "ALLOW"}, {"action": "ALLOW"}, **_ALLOWED),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="two results for one target",
-        ),
-        # Even a DENY: the caller decides how to handle a response it cannot trust.
-        pytest.param(
-            _results(action="DENY", is_blocking_enabled=True),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="empty results with a deny",
-        ),
     ],
 )
 @patch(ADD_COUNT_METRIC)
@@ -363,7 +338,9 @@ def test_failed_evaluations_are_never_reported_as_allow(
     with pytest.raises(AIGuardClientError):
         _evaluate_auto(ai_guard_client)
 
-    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [(("error", "true"), ("skipped", "false")) + AUTO]
+    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [
+        (("error", "true"), ("skipped", "false")) + AUTO + POLICY_TYPE
+    ]
     extra = (("http_status", http_status),) if http_status else ()
     assert _metrics(add_count_metric, AI_GUARD.ERROR_METRIC) == [(("type", error_type),) + AUTO + extra]
     _assert_failed_span(test_spans)
@@ -391,14 +368,60 @@ def test_transport_failure_does_not_report_the_endpoint(mock_execute_request, ai
 
 
 @patch(EXECUTE_REQUEST)
-def test_invalid_result_error_does_not_quote_the_response(mock_execute_request, ai_guard_client):
+def test_malformed_verdict_error_does_not_quote_the_response(mock_execute_request, ai_guard_client):
     # Results carry free-form reasons, which must not reach span errors and logs through the message.
-    mock_execute_request.return_value = _results({"action": "UNKNOWN", "reason": "do not quote me"}, **_ALLOWED)
+    mock_execute_request.return_value = _results({"action": "DENY", "reason": "do not quote me"})
 
     with pytest.raises(AIGuardClientError) as exc_info:
         ai_guard_client._evaluate_policies(TARGET)
 
     assert "do not quote me" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "response,action",
+    [
+        pytest.param(_response(200, {"data": {"attributes": _ALLOWED}}), "ALLOW", id="no results"),
+        pytest.param(_results(**_ALLOWED), "ALLOW", id="empty results"),
+        pytest.param(
+            _response(200, {"data": {"attributes": {**_ALLOWED, "results": {"action": "DENY"}}}}),
+            "ALLOW",
+            id="results not a list",
+        ),
+        pytest.param(_results("not a result", **_ALLOWED), "ALLOW", id="result not an object"),
+        pytest.param(_results({"action": "UNKNOWN"}, **_ALLOWED), "ALLOW", id="unknown result action"),
+        pytest.param(_results(action="DENY", is_blocking_enabled=False), "DENY", id="deny without results"),
+    ],
+)
+@patch(EXECUTE_REQUEST)
+def test_the_results_never_change_the_decision(mock_execute_request, ai_guard_client, response, action):
+    """The global action decides alone: the results only describe the policies, so they cannot fail it."""
+    mock_execute_request.return_value = response
+
+    evaluation = ai_guard_client._evaluate_policies(TARGET)
+
+    assert evaluation.action == action
+
+
+@patch(EXECUTE_REQUEST)
+def test_every_policy_is_reported(mock_execute_request, ai_guard_client, test_spans):
+    mock_execute_request.return_value = _results(
+        {"action": "DENY", "reason": "Unknown server", "policy": {"id": "policy_1", "version": "3"}},
+        {"action": "DENY", "reason": "", "policy": {"id": "policy_2"}},
+        {"action": "ALLOW", "reason": "Trusted host", "policy": {"id": "policy_3", "version": 7}},
+        action="DENY",
+        is_blocking_enabled=True,
+    )
+
+    with pytest.raises(AIGuardAbortError) as exc_info:
+        ai_guard_client._evaluate_policies(TARGET, Options(block=True))
+
+    # A policy without a reason adds nothing to the joined reasons.
+    assert exc_info.value.reason == "Unknown server, Trusted host"
+    span = find_ai_guard_span(test_spans)
+    assert span.get_tag(AI_GUARD.REASON_TAG) == "Unknown server, Trusted host"
+    assert span.get_tag(AI_GUARD.POLICY_ID_TAG) == "policy_1,policy_2,policy_3"
+    assert span.get_tag(AI_GUARD.POLICY_VERSION_TAG) == "3,7"
 
 
 @patch(EXECUTE_REQUEST)

@@ -337,6 +337,7 @@ def test_extra_tags_absent_leaves_span_unchanged(mock_execute_request, ai_guard_
     assert ai_guard_tags == {
         AI_GUARD.ACTION_TAG,
         AI_GUARD.TARGET_TAG,
+        AI_GUARD.REQUESTS_TYPE,
         AI_GUARD.DIRECTION_TAG,
         AI_GUARD.SOURCE_TAG,
         AI_GUARD.INTEGRATION_TAG,
