@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use libdd_capabilities_impl::{HttpClientCapability, NativeCapabilities};
-use libdd_common::{parse_uri, Endpoint};
 use libdd_remote_config::fetch::{
     AgentlessConfig, ConfigApplyState, ConfigInvariants, ConfigOptions, SingleFetcher,
 };
@@ -26,6 +25,7 @@ use libdd_remote_config::{
     RemoteConfigProduct as RemoteConfigProductNative, Target,
 };
 use libdd_shared_runtime::{BlockingRuntime, ForkSafeRuntime};
+use libdd_types::{parse_uri, Endpoint};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -174,8 +174,8 @@ impl RemoteConfigClient {
         let test_token = test_session_token.map(Cow::Owned);
 
         let mut endpoint = Endpoint::from_slice(&agent_url);
-        endpoint.timeout_ms = timeout_ms;
-        endpoint.test_token = test_token.clone();
+        endpoint.set_timeout_ms(timeout_ms);
+        endpoint.set_test_token(test_token.clone());
 
         let agentless = match api_key {
             Some(api_key) => {
@@ -189,13 +189,11 @@ impl RemoteConfigClient {
                 let url = parse_uri(&format!("https://{site}/")).map_err(|e| {
                     PyValueError::new_err(format!("invalid remote config site '{site}': {e}"))
                 })?;
-                let intake = Endpoint {
-                    url,
-                    api_key: Some(api_key.into()),
-                    timeout_ms,
-                    test_token,
-                    use_system_resolver: true,
-                };
+                let mut intake = Endpoint::from_url(url);
+                intake.set_api_key(Some(api_key.into()));
+                intake.set_timeout_ms(timeout_ms);
+                intake.set_test_token(test_token);
+                intake.set_use_system_resolver(true);
                 let mut agentless = AgentlessConfig::new(hostname.unwrap_or_default(), &intake)
                     .map_err(|e| PyValueError::new_err(e.to_string()))?;
                 // Raw signed TUF root metadata, replacing the root embedded for this site.

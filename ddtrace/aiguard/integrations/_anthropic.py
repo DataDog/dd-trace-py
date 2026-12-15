@@ -70,28 +70,14 @@ def _report_converter_error(message: str, exc: Optional[BaseException] = None) -
 
 
 def _wrap_abort_error(cause: AIGuardAbortError) -> AIGuardAbortError:
-    """Wrap *cause* so it satisfies both ``except AIGuardAbortError`` and
-    ``except anthropic.UnprocessableEntityError``.
+    """Make the abort catchable as ``anthropic.UnprocessableEntityError`` when available."""
 
-    Falls back to *cause* unchanged when the Anthropic SDK is not importable;
-    catch-by-``AIGuardAbortError`` still works either way.
-    """
-    exception_class: type[AIGuardAbortError] = AIGuardAbortError
-    try:
-        # import lazily -- ``_anthropic_errors`` pulls in the optional
-        # Anthropic SDK at import time. Python's import lock guarantees all
-        # concurrent cold imports observe the same class object.
+    def load_error_class() -> type[AIGuardAbortError]:
         from ddtrace.aiguard.integrations._anthropic_errors import AnthropicAIGuardAbortError
 
-        exception_class = AnthropicAIGuardAbortError
-    except ImportError:
-        logger.warning(
-            "AI Guard: failed to import the Anthropic SDK; falling back to bare "
-            "AIGuardAbortError. Install ``anthropic`` to get SDK-hierarchy "
-            "compatibility (``except anthropic.UnprocessableEntityError``)."
-        )
+        return AnthropicAIGuardAbortError
 
-    return wrap_abort_error(cause, exception_class)
+    return wrap_abort_error(cause, load_error_class, logger=logger, sdk_name="Anthropic", sdk_package="anthropic")
 
 
 # ---------------------------------------------------------------------------
