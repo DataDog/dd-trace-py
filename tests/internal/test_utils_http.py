@@ -1,3 +1,4 @@
+from http.client import HTTPMessage
 from unittest import mock
 
 import pytest
@@ -147,3 +148,9 @@ def test_parse_json_bytes_invalid(data, charset, punycode) -> None:
 )
 def test_get_content_type_matches_any_casing_and_bytes(headers, expected) -> None:
     assert get_content_type(headers) == expected
+
+
+def test_get_content_type_accepts_http_message() -> None:
+    message = HTTPMessage()
+    message["Content-Type"] = "application/json"
+    assert get_content_type(message) == "application/json"
