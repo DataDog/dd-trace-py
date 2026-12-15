@@ -659,6 +659,7 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
     monkeypatch.setattr(profiler_module, "Profiler", FakeProfiler)
     monkeypatch.delattr(bootstrap, "profiler", raising=False)
     monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
     # Restore the settings and collectors _restart_profiler applies to profiling_config.
     for path in [*(path for path, _ in remoteconfig._SETTINGS.values()), *remoteconfig._COLLECTOR_ARGUMENTS.values()]:
         owner, name = remoteconfig._setting_owner(path)
@@ -669,6 +670,7 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
         # _restart_profiler may set the module flag after monkeypatch; force-clear so a
         # later GC-only bootstrap test cannot see a leaked suppress under random order.
         remoteconfig._GC_BOOTSTRAP_SUPPRESSED = False
+        remoteconfig._GC_RESUME_ON_WITHDRAWAL = False
         if hasattr(bootstrap, "profiler"):
             del bootstrap.profiler
 
@@ -746,6 +748,15 @@ def test_wanted_collectors_keeps_unavailable_collectors_disabled(monkeypatch: py
 
     profilers = {"cpuTime": True, "wallTime": True, "heapSize": True, "locks": True, "exceptions": True}
     assert remoteconfig._wanted_collectors(profilers) == _collectors(memory=True, lock=True)
+
+
+def test_wanted_collectors_ignores_heap_when_sample_size_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(remoteconfig, "stack_is_available", True)
+    monkeypatch.setattr(remoteconfig, "exception_is_available", True)
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+
+    profilers: dict[str, bool] = {"heapSize": True, "heapObjects": True, "allocations": True}
+    assert remoteconfig._wanted_collectors(profilers) == _collectors()
 
 
 def test_configs_set_profilers_ignores_unavailable_memory_views(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1189,6 +1200,30 @@ def test_restart_profiler_all_off_does_not_restart_gc_only_profiler(
 
     assert created_profilers == []
     assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is True
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
+
+
+def test_restart_profiler_unavailable_heap_does_not_start_gc_only(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # heap.sample_size == 0 means heapSize cannot run. A heapSize-only RC enable must
+    # not start a profiler just to carry the env GC opt-in.
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
+
+    wanted: dict[str, bool] = remoteconfig._wanted_collectors({"heapSize": True})
+    assert wanted == _collectors()
+    remoteconfig._restart_profiler(
+        wanted,
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {"heapSize": True})],
+    )
+
+    assert created_profilers == []
+    assert remoteconfig.gc_bootstrap_enabled() is True
 
 
 def test_handle_profiling_configs_unknown_profiler_keeps_gc_only_profiler(
@@ -1338,6 +1373,41 @@ def test_handle_profiling_configs_withdraw_all_off_restores_gc_before_bootstrap(
     assert profiling_config.gc_time.enabled is True
     assert remoteconfig.gc_bootstrap_enabled() is True
     assert restarts[-1][1] is False
+
+
+def test_handle_profiling_configs_withdraw_all_off_resumes_stopped_gc_only(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # After bootstrap, remote all-off stops a GC-only profiler. Withdrawal must
+    # restart it: clearing _GC_BOOTSTRAP_SUPPRESSED alone is too late for sitecustomize.
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        # Simulate a running GC-only bootstrap profiler (all RC collectors false).
+        _start_bootstrap_profiler(_collectors())
+        monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
+        assert lifecycle.current_profiler() is None
+        assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is True
+        assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
+        created_profilers.clear()
+
+        monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {})])
+
+    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is False
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+    assert len(created_profilers) == 1
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
 def test_handle_profiling_configs_unavailable_profiler_keeps_gc_only_profiler(
