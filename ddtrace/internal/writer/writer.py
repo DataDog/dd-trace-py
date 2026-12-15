@@ -1607,11 +1607,10 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
 class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
     """Trace writer backed by libdatadog's own bounded trace buffer.
 
-    On by default in this branch; opt out with _DD_TRACE_NATIVE_BUFFER_ENABLED=false. Where
-    NativeWriter buffers spans and drives
-    flushing from a Python periodic thread, this writer hands both to libdatadog: the native buffer
-    owns the byte bounds, the flush cadence and the drop policy, and a libdatadog worker performs the
-    send. There is no periodic thread and no Python-side flush scheduling.
+    On by default, and opt-out with _DD_TRACE_NATIVE_BUFFER_ENABLED=false. Where NativeWriter buffers
+    spans and drives flushing from a Python periodic thread, this writer hands both to libdatadog:
+    the native buffer owns the byte bounds, the flush cadence and the drop policy, and a libdatadog
+    worker performs the send. There is no periodic thread and no Python-side flush scheduling.
 
     When `v1_spans` is on, the NativeTraceBuffer sends incoming spans in the v1 wire format.
 
@@ -1624,6 +1623,10 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
     or log-writer configuration returns before that branch, so the flag is inert there and the tracer
     keeps its usual writer.
     """
+
+    # The buffer exists on the agent path only, so the transport is never agentless.
+    # agent_trace_url and the writer swap read it through getattr, and tests read it directly.
+    agentless = False
 
     def __init__(
         self,

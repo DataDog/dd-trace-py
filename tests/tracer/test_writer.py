@@ -43,6 +43,7 @@ from tests.utils import AnyInt
 from tests.utils import BaseTestCase
 from tests.utils import override_env
 from tests.utils import override_global_config
+from tests.utils import skip_if_native_buffer
 
 
 @contextlib.contextmanager
@@ -2642,6 +2643,10 @@ def test_agentless_buffer_cap_overrides_a_larger_request():
     assert tracer._span_aggregator.writer._buffer_size == AGENTLESS_MAX_BUFFER_SIZE
 
 
+@skip_if_native_buffer(
+    "the buffer-size attribute belongs to the Python writer. The native trace buffer reads the same"
+    " setting as its max_buffered_bytes bound"
+)
 @pytest.mark.subprocess(env={"DD_API_KEY": "a-test-api-key"})
 def test_agent_writer_keeps_the_configured_buffer_size():
     from ddtrace.internal.settings._config import config
@@ -2778,6 +2783,9 @@ def test_agentless_stats_take_precedence_over_otlp_trace_metrics():
     assert writer._otlp_metrics_endpoint is None
 
 
+@skip_if_native_buffer(
+    "the agentless stats endpoint belongs to the Python writer. The native trace buffer has no agentless mode"
+)
 @pytest.mark.subprocess(env={"DD_API_KEY": "foobarkey", "DD_TRACE_STATS_COMPUTATION_ENABLED": "true"})
 def test_agent_mode_sends_stats_through_the_agent():
     from ddtrace.trace import tracer

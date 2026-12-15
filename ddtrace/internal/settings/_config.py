@@ -547,7 +547,7 @@ class Config:
         )
         self._trace_writer_log_err_payload = _get_config("_DD_TRACE_WRITER_LOG_ERROR_PAYLOADS", False, asbool)
         # NativeTraceBuffer hands buffering and flush scheduling to libdatadog instead of running
-        # them from a Python periodic thread. On by default in this branch. Set
+        # them from a Python periodic thread. It is on by default. Set
         # _DD_TRACE_NATIVE_BUFFER_ENABLED=false to fall back to NativeWriter.
         self._trace_native_buffer_enabled = _get_config("_DD_TRACE_NATIVE_BUFFER_ENABLED", True, asbool)
         # Toggle the v1 wire format of the native trace buffer that

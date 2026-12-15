@@ -92,6 +92,7 @@ def test_uds_wrong_socket_path():
 
 
 @skip_if_testagent
+@skip_if_native_buffer("payload limits are the buffer's own byte bounds, which test_native_trace_buffer.py exercises")
 @parametrize_with_all_encodings(
     env={
         "DD_TRACE_WRITER_BUFFER_SIZE_BYTES": str(FOUR_KB),
@@ -436,6 +437,9 @@ def test_trace_with_failing_encoder_generates_error_log():
 
 
 @skip_if_testagent
+@skip_if_native_buffer(
+    "the downgrade path swaps the encoder and clients, which the native trace buffer has no equivalent of"
+)
 @pytest.mark.subprocess(err=None)
 def test_api_version_downgrade_generates_no_warning_logs():
     from unittest import mock
