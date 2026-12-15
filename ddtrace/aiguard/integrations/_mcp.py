@@ -13,7 +13,6 @@ from typing import NamedTuple
 from typing import Optional
 import unicodedata
 from urllib import parse
-from weakref import WeakKeyDictionary
 
 from ddtrace.aiguard._types import MCP
 from ddtrace.aiguard._types import Action
@@ -21,13 +20,13 @@ from ddtrace.aiguard._types import MCPManagedBy
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import MCPTransport
 from ddtrace.aiguard._types import Message
+from ddtrace.aiguard._types import ToolCall
 from ddtrace.internal import forksafe
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils.http import url_origin
 from ddtrace.internal.wrapping import is_wrapped_with
-from ddtrace.internal.wrapping import unwrap
 from ddtrace.internal.wrapping import wrap
 
 
@@ -225,7 +224,7 @@ def mcp_server(
 ) -> Optional[MCPServer]:
     """An mcp_servers entry with no tools yet; None without a url, command or name to tell the server apart.
 
-    server_id only joins it to the tool calls of its request (mcp_1 when alone); args hold safe identifiers only.
+    server_id only joins it to the tool calls of its request (mcp_1 when alone); args come from safe_stdio_args.
     """
     url = mcp_url(url) if url else None
     command = (stdio_program(command) or None) if command else None
@@ -247,8 +246,17 @@ def mcp_server(
 _PACKAGE_RUNNERS = frozenset(("npx", "bunx", "pnpx", "uvx"))
 _RUNNER_FLAGS = frozenset(("-y", "--yes", "-q", "--quiet"))
 _PACKAGE_ID = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(@[a-z0-9][a-z0-9._+-]*)?$", re.IGNORECASE)
-_PYTHON = re.compile(r"^python(\d+(\.\d+)?)?$")
+# Script runners: node, nodejs, and python, python3 or python3.N, which also run a module with -m.
+_NODE = frozenset(("node", "nodejs"))
+_PYTHON = re.compile(r"^python(3(\.[0-9]+)?)?$")
 _PYTHON_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+# Unicode Cc, which the backend rejects, and lone surrogates (undecodable POSIX file names), which UTF-8 can't encode.
+_UNSENDABLE_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def _last_path_segment(path: str) -> str:
+    """The last segment of path on a slash or a backslash, so Windows and POSIX paths split alike on every OS."""
+    return path[max(path.rfind("/"), path.rfind("\\")) + 1 :]
 
 
 def stdio_program(command: str) -> str:
@@ -256,7 +264,7 @@ def stdio_program(command: str) -> str:
 
     A full path can hold the user name, so it is never sent; no drive-letter rule, so all tracers and OSes agree.
     """
-    program = command[max(command.rfind("/"), command.rfind("\\")) + 1 :].lower()
+    program = _last_path_segment(command).lower()
     for suffix in (".exe", ".cmd"):
         if program.endswith(suffix):
             program = program[: -len(suffix)]
@@ -264,9 +272,9 @@ def stdio_program(command: str) -> str:
 
 
 def safe_stdio_args(command: str, args: Sequence[str]) -> list[str]:
-    """The package or module a stdio launcher runs (npx/bunx/pnpx/uvx <package>, python -m <module>).
+    """The target of a stdio launch, as the backend keys its policies; no args for any other launch.
 
-    Anything else returns no args: arbitrary arguments can hold paths, tokens or other secrets.
+    npx/bunx/pnpx/uvx give the package, python -m gives -m and the module, a node or python script its file name.
     """
     program = stdio_program(command)
     if program in _PACKAGE_RUNNERS:
@@ -276,14 +284,34 @@ def safe_stdio_args(command: str, args: Sequence[str]) -> list[str]:
             return [arg] if isinstance(arg, str) and _PACKAGE_ID.match(arg) else []
     elif _PYTHON.match(program) and len(args) >= 2 and args[0] == "-m":
         module = args[1]
-        return [module] if isinstance(module, str) and _PYTHON_MODULE.match(module) else []
+        return ["-m", module] if isinstance(module, str) and _PYTHON_MODULE.match(module) else []
+    elif program in _NODE or _PYTHON.match(program):
+        return _script_file_name(args)
     return []
+
+
+def _script_file_name(args: Sequence[str]) -> list[str]:
+    """The file name of the script, the first argument after one optional --; never its folder or a flag."""
+    if args and args[0] == "--":
+        args = args[1:]
+    if not args or not isinstance(args[0], str) or args[0].startswith("-"):
+        return []
+    name = _last_path_segment(args[0])
+    return [name] if name and not _UNSENDABLE_CHAR.search(name) else []
 
 
 def mcp_reference(server: MCPServer, tool_name: str, original_name: str) -> MCP:
     """Record tool_name as a tool of server and return the mcp object of its tool call."""
     server["tools"][tool_name] = original_name
     return MCP(server_id=server["id"])
+
+
+def mcp_servers_for_tool_call(tool_call: ToolCall, server: MCPServer, original_name: str) -> list[MCPServer]:
+    """Link a single call to a request-local server entry containing only its tool."""
+    entry = server.copy()
+    entry["tools"] = {}
+    tool_call["mcp"] = mcp_reference(entry, tool_call["function"]["name"], original_name)
+    return [entry]
 
 
 def referenced_mcp_servers(messages: list[Message], servers: Iterable[MCPServer]) -> Optional[list[MCPServer]]:
@@ -356,13 +384,12 @@ _TRANSPORTS = {
 }
 
 
-# Server of the read stream a transport yielded, which the ClientSession built on it keeps.
-_servers_by_stream: "WeakKeyDictionary[Any, MCPServer]" = WeakKeyDictionary()
-_wrapped_transports: list[tuple[Any, Any]] = []
+# Attribute that carries the server on the read stream a transport yielded, which the ClientSession built on it keeps.
+_SERVER_ATTR = "_dd_ai_guard_mcp_server"
 
 
-def _stream_key(stream: Any) -> Any:
-    # mcp>=2 HTTP transports yield slotted wrappers that cannot be weakly referenced; key on their inner stream.
+def _tagged_stream(stream: Any) -> Any:
+    # mcp>=2 HTTP transports yield slotted wrappers that take no attribute; use their inner stream.
     return getattr(stream, "_inner", stream)
 
 
@@ -403,7 +430,7 @@ class _StreamsRecorder:
     async def __anext__(self) -> Any:
         streams = await self._agen.__anext__()
         try:
-            _servers_by_stream[_stream_key(streams[0])] = self._server
+            setattr(_tagged_stream(streams[0]), _SERVER_ATTR, self._server)
         except Exception:
             logger.debug("AI Guard MCP: failed to record the transport streams", exc_info=True)
         return streams
@@ -444,26 +471,17 @@ def _wrap_transports(module: ModuleType) -> None:
             function, capture = getattr(module, attr), _CAPTURES[attr]
             if not is_wrapped_with(function, capture):
                 wrap(function, capture)
-                _wrapped_transports.append((function, capture))
         except Exception:
             logger.debug("AI Guard MCP: failed to wrap %s.%s", module.__name__, attr, exc_info=True)
 
 
 def capture_mcp_transports() -> None:
-    """Record the server reached by the MCP SDK client transports when their modules are imported."""
+    """Record the server reached by the MCP SDK client transports when their modules are imported.
+
+    Called once when AI Guard starts. The wrappers stay: they only tag the streams they yield.
+    """
     for module in _TRANSPORTS:
         ModuleWatchdog.register_module_hook(module, _wrap_transports)
-
-
-def release_mcp_transports() -> None:
-    for module in _TRANSPORTS:
-        ModuleWatchdog.unregister_module_hook(module, _wrap_transports)
-    while _wrapped_transports:
-        function, capture = _wrapped_transports.pop()
-        try:
-            unwrap(function, capture)
-        except Exception:
-            logger.debug("AI Guard MCP: failed to unwrap %r", function, exc_info=True)
 
 
 def client_session_server(session: Any) -> Optional[MCPServer]:
@@ -474,7 +492,10 @@ def client_session_server(session: Any) -> Optional[MCPServer]:
         stream = getattr(getattr(session, "_dispatcher", None), "_read_stream", None)
     if stream is None:
         return None
-    try:
-        return _servers_by_stream.get(_stream_key(stream))
-    except TypeError:
-        return None
+    server = getattr(_tagged_stream(stream), _SERVER_ATTR, None)
+    # A mock or proxy synthesizes any attribute: only a recorded entry counts.
+    if isinstance(server, dict):
+        from typing import cast
+
+        return cast(MCPServer, server)
+    return None
