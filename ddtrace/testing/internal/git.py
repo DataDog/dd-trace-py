@@ -421,7 +421,7 @@ class Git:
         return shallow.with_name(_UNSHALLOW_LOCK_FILENAME) if shallow is not None else None
 
     @contextlib.contextmanager
-    def _unshallow_lock(self) -> t.Iterator[bool]:
+    def _unshallow_lock(self) -> t.Generator[bool, None, None]:
         """Acquire a cross-process exclusive lock around unshallow operations.
 
         Yields True if the lock was acquired or if locking is unavailable

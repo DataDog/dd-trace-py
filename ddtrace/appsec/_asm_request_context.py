@@ -1,5 +1,5 @@
 from collections.abc import Collection
-from collections.abc import Iterator
+from collections.abc import Generator
 from collections.abc import Mapping
 import contextlib
 import json
@@ -116,7 +116,7 @@ class _TimeBudget:
         return (self._limit_ms - self._elapsed_ms) < 0.001
 
     @contextlib.contextmanager
-    def acquire(self, per_call_ms: float) -> Iterator[Optional[float]]:
+    def acquire(self, per_call_ms: float) -> Generator[Optional[float], None, None]:
         remaining_ms = self._limit_ms - self._elapsed_ms
         if remaining_ms < 0.001:
             yield None
