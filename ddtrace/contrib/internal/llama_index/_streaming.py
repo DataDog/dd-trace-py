@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import inspect
+import sys
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
 from typing import Union
 
 from ddtrace.internal import core
+from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.streaming import AsyncStreamHandler
@@ -27,16 +29,23 @@ class _BaseLlamaIndexStreamHandler:
     which provide the attributes below via BaseStreamHandler.__init__.
     """
 
+    options: dict[str, Any]
     primary_span: Span
     request_args: tuple
     request_kwargs: dict[str, Any]
     chunks: list[Any]
 
-    def finalize_stream(self, exception: Optional[Exception] = None) -> None:
+    def handle_exception(self, exception: Optional[BaseException]) -> None:
+        # Shared callers only pass _RECORDED_STREAM_ERRORS here, always before finalize_stream,
+        # so tracing records the error before LLMObs extracts the partial response.
+        exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
+        core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))
+
+    def finalize_stream(self, exception: Optional[BaseException] = None) -> None:
         """Dispatch the deferred ended event with the constructed response.
 
-        The TracingSubscriber's _on_context_ended will set LLMObs tags
-        (via on_ended) and finish the span automatically.
+        Errors are recorded earlier by handle_exception. The TracingSubscriber's
+        _on_context_ended will set LLMObs tags (via on_ended) and finish the span.
         """
         ctx = self.options["ctx"]
         try:
@@ -44,10 +53,7 @@ class _BaseLlamaIndexStreamHandler:
             ctx.event.response = self.chunks[-1] if self.chunks else None
         except Exception:
             log.warning("Error processing streamed LlamaIndex response.", exc_info=True)
-        if exception:
-            ctx.dispatch_ended_event(type(exception), exception, exception.__traceback__)
-        else:
-            ctx.dispatch_ended_event()
+        ctx.dispatch_ended_event()
 
 
 class LlamaIndexStreamHandler(_BaseLlamaIndexStreamHandler, StreamHandler):
