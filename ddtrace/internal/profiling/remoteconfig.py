@@ -520,7 +520,7 @@ def _restart_profiler(
     #   synchronously. That delays the other remote config products, and forks too, since the before-fork
     #   hook joins the remote config thread. Move the restart off the remote config thread.
     # Capture before stop: a settings-only change must restart a GC-only profiler that was running.
-    gc_was_running: bool = _gc_bootstrap_profiler_running()
+    gc_was_running: bool = not any(_running_collectors().values()) and _gc_bootstrap_profiler_running()
     lifecycle.stop_profiler()
 
     # Applied even when no profiler starts, so that a profiler started later uses the settings too, and profiling_config

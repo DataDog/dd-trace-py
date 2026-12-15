@@ -324,7 +324,9 @@ class _ProfilerInstance(service.Service):
         # collector while another collector (e.g. PyTorch) still starts the exporter;
         # reserve GC columns then so a later resume is not rejected after schema fix.
         _apply_ddup_config()
-        reserve_gc_sample_types: bool = self._gc_collector_enabled or bool(profiling_config.gc_time.enabled)
+        reserve_gc_sample_types: bool = gc_pause.is_available and (
+            self._gc_collector_enabled or bool(profiling_config.gc_time.enabled)
+        )
         if reserve_gc_sample_types:
             # Profile columns are fixed on the first ddup.start(). A later profiler
             # that turns GC on after a non-GC start cannot add gc-time columns; skip
