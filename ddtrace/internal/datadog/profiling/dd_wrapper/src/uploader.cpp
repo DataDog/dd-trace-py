@@ -32,12 +32,12 @@ is_http_status_rejection(const ddprof::Status& status)
 Datadog::Uploader::Uploader(std::string_view _output_filename,
                             rust::Box<ddprof::ProfileExporter> _profile_exporter,
                             rust::Box<ddprof::EncodedProfile> _encoded_profile,
-                            Datadog::ProfilerStats _stats,
+                            std::string _internal_metadata_json,
                             std::string_view _process_tags)
   : output_filename{ _output_filename }
   , profile_exporter{ std::move(_profile_exporter) }
   , encoded_profile{ std::move(_encoded_profile) }
-  , profiler_stats{ _stats }
+  , internal_metadata_json{ std::move(_internal_metadata_json) }
   , process_tags{ _process_tags }
 {
     // Increment the upload sequence number every time we build an uploader.
@@ -53,7 +53,7 @@ Datadog::Uploader::~Uploader()
 }
 
 bool
-Datadog::Uploader::export_to_file(const ddprof::EncodedProfile& encoded, std::string_view internal_metadata_json)
+Datadog::Uploader::export_to_file(const ddprof::EncodedProfile& encoded)
 {
     // Write the profile to a file using the following format for filename:
     // <output_filename>.<process_id>.<sequence_number>
@@ -109,11 +109,8 @@ Datadog::Uploader::upload_unlocked()
         return UploadResult::ExportFailed;
     }
 
-    const auto internal_metadata_json = profiler_stats.get_internal_metadata_json();
-
     if (!output_filename.empty()) {
-        return export_to_file(**encoded_profile, internal_metadata_json) ? UploadResult::Ok
-                                                                         : UploadResult::ExportFailed;
+        return export_to_file(**encoded_profile) ? UploadResult::Ok : UploadResult::ExportFailed;
     }
 
     if (!profile_exporter.has_value()) {
