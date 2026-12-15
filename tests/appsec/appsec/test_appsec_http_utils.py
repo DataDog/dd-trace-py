@@ -125,7 +125,8 @@ def test_parse_http_body(headers, body, is_body_base64, expected_output, mocker)
         ({"set-cookie": None}, {}),
     ],
 )
-# Tests for extract_cookies_from_headers
-def test_extract_cookies_from_headers(input_headers, expected):
-    result = _http_utils.extract_cookies_from_headers(input_headers)
-    assert result == expected
+# Tests for parse_cookies_from_headers
+def test_parse_cookies_from_headers(input_headers, expected):
+    original = dict(input_headers)
+    assert _http_utils.parse_cookies_from_headers(input_headers) == expected
+    assert input_headers == original

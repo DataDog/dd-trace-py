@@ -1,6 +1,5 @@
 import base64
 from collections.abc import Mapping
-from collections.abc import MutableMapping
 from http.cookies import SimpleCookie
 import json
 from typing import Optional
@@ -58,17 +57,16 @@ def parse_http_body(
         return None
 
 
-def extract_cookies_from_headers(
-    normalized_headers: MutableMapping[str, str],
-) -> Optional[dict[str, str]]:
-    """Extract cookies from the WAF headers."""
-    cookie_names = {"cookie", "set-cookie"}
-    for name in cookie_names:
+def parse_cookies_from_headers(normalized_headers: Mapping[str, Optional[str]]) -> Optional[dict[str, str]]:
+    """Parse the cookie header of normalized request headers, or set-cookie of response headers.
+
+    The headers are left untouched: cookies are stripped from the WAF header addresses when those
+    are serialized for the WAF.
+    """
+    for name in ("cookie", "set-cookie"):
         if name in normalized_headers:
-            cookie = SimpleCookie()
-            header = normalized_headers[name]
-            del normalized_headers[name]
-            if header:
+            cookie: SimpleCookie = SimpleCookie()
+            if header := normalized_headers[name]:
                 cookie.load(header)
             return {k: v.value for k, v in cookie.items()}
     return None
