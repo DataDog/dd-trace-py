@@ -8,6 +8,7 @@ from typing import Callable
 from typing import Optional
 
 from ddtrace import config as tracer_config
+from ddtrace.debugging._budget import BudgetSpec
 from ddtrace.debugging._probe.model import DEFAULT_CAPTURE_LIMITS
 from ddtrace.debugging._probe.model import DEFAULT_PROBE_CONDITION_ERROR_RATE
 from ddtrace.debugging._probe.model import DEFAULT_PROBE_RATE
@@ -130,6 +131,7 @@ class LogProbeFactory(ProbeFactory):
             capture_expressions=[CaptureExpression.parse(_) for _ in capture_expressions],
             template=attribs.get("template"),
             segments=[_compile_segment(segment) for segment in attribs.get("segments", [])],
+            budget_spec=BudgetSpec.parse(attribs.get("budget")),
         )
 
 
@@ -287,7 +289,9 @@ class DebuggerRCCallback(RCCallback):
         self._status_logger = status_logger
         self._registry = registry
         self._diagnostics_interval = diagnostics_interval
-        self._last_status_emission = 0.0
+        # Probe events emit their own statuses: the first periodic emission is due
+        # after a full interval.
+        self._last_status_emission = time.time()
         self._configs: dict[str, dict[str, Probe]] = {}
 
     def _dispatch_probe_events(self, prev_probes: dict[str, Probe], next_probes: dict[str, Probe]) -> None:

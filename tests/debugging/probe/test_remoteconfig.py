@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._config import di_config
 from ddtrace.debugging._probe.model import DEFAULT_PROBE_RATE
 from ddtrace.debugging._probe.model import DEFAULT_SNAPSHOT_PROBE_RATE
@@ -15,6 +16,7 @@ from ddtrace.debugging._probe.remoteconfig import InvalidProbeConfiguration
 from ddtrace.debugging._probe.remoteconfig import ProbePollerEvent
 from ddtrace.debugging._probe.remoteconfig import _filter_by_env_and_version
 from ddtrace.debugging._probe.remoteconfig import build_probe
+from ddtrace.debugging._probe.remoteconfig import get_probes
 from ddtrace.debugging._probe.status import ProbeStatusLogger
 from ddtrace.internal.remoteconfig import Payload
 from ddtrace.internal.remoteconfig.client import ConfigMetadata
@@ -686,3 +688,92 @@ def test_expression_compilation_error(rc_poller, mock_config_exc):
         assert status_logger.error.call_args[1]["probe"].probe_id == "error"
     finally:
         di_config.diagnostics_interval = old_interval
+
+
+def test_probe_status_periodic_emission_waits_for_the_interval():
+    # Probe events emit their own statuses, so the periodic emission must not
+    # repeat them as soon as the callback is first called.
+    registry = mock.Mock()
+    callback = DebuggerRCCallback(mock.Mock(), mock.Mock(), registry, diagnostics_interval=60.0)
+
+    callback.periodic()
+    registry.log_probes_status.assert_not_called()
+
+    callback._last_status_emission -= 60.0
+    callback.periodic()
+    registry.log_probes_status.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "invalid_expr",
+    [
+        {"when": {"dsl": "notARealOperator(foo)", "json": {"notARealOperator": [{"ref": "foo"}]}}},
+        {"segments": [{"dsl": "notARealOperator(foo)", "json": {"notARealOperator": [{"ref": "foo"}]}}]},
+    ],
+)
+def test_invalid_expression_rejects_probe(invalid_expr):
+    status_logger = mock.Mock()
+    probes = get_probes(
+        {
+            "id": "invalid-expr",
+            "version": 0,
+            "type": ProbeType.LOG_PROBE,
+            "where": {"typeName": "foo", "methodName": "bar"},
+            "captureSnapshot": True,
+            **invalid_expr,
+        },
+        status_logger,
+    )
+
+    assert probes == []
+    status_logger.error.assert_called_once()
+    assert status_logger.error.call_args[1]["probe"].probe_id == "invalid-expr"
+    error_type, error_message = status_logger.error.call_args[1]["error"]
+    assert error_type == "DDExpressionCompilationError"
+    assert "notARealOperator(foo)" in error_message
+
+
+def _log_probe_config(**attribs):
+    return {
+        "id": "budget-probe",
+        "version": 0,
+        "type": ProbeType.LOG_PROBE,
+        "where": {"typeName": "foo", "methodName": "bar"},
+        "template": "",
+        **attribs,
+    }
+
+
+@pytest.mark.parametrize(
+    "budget,limit,unit",
+    [
+        (None, 10_000, BudgetUnit.HOUR),
+        ({}, 10_000, BudgetUnit.HOUR),
+        ({"limit": 500, "unit": "DAY"}, 500, BudgetUnit.DAY),
+        ({"limit": 100, "unit": "TOTAL"}, 100, BudgetUnit.TOTAL),
+        ({"unit": "DAY"}, 10_000, BudgetUnit.DAY),
+        ({"limit": 42}, 42, BudgetUnit.HOUR),
+    ],
+)
+def test_parse_log_probe_budget(budget, limit, unit):
+    probe = build_probe(_log_probe_config(**({"budget": budget} if budget is not None else {})))
+
+    assert isinstance(probe, LogProbeMixin)
+    assert probe.budget_spec == (limit, unit)
+    assert (probe.budget.limit, probe.budget.unit) == (limit, unit)
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [{"limit": 0}, {"limit": -1}, {"limit": True}, {"limit": 1.5}, {"limit": "10"}, {"unit": "WEEK"}, "10000/h"],
+)
+def test_invalid_budget_rejects_probe(budget):
+    status_logger = mock.Mock()
+
+    assert get_probes(_log_probe_config(budget=budget), status_logger) == []
+
+    status_logger.error.assert_called_once()
+    assert status_logger.error.call_args[1]["probe"].probe_id == "budget-probe"
+    error_type, error_message = status_logger.error.call_args[1]["error"]
+    assert error_type == "ValueError"
+    assert "budget" in error_message

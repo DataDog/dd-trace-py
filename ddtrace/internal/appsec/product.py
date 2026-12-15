@@ -1,42 +1,56 @@
+from ddtrace.internal.appsec import product_subscribers
 from ddtrace.internal.settings.asm import config
 
 
 requires = ["remote-configuration"]
 
 
-def post_preload():
+def post_preload() -> None:
     pass
 
 
-def enabled():
-    return config._asm_enabled or config._asm_can_be_enabled or config._asm_rc_enabled
+def enabled() -> bool:
+    return bool(config._asm_enabled or config._asm_can_be_enabled or config._asm_rc_enabled)
 
 
-def start():
+def activated() -> bool:
+    # Eligibility for remote activation starts the lifecycle but does not make AppSec active.
+    return bool(config._asm_enabled)
+
+
+def start() -> None:
     if config._asm_enabled or config._asm_can_be_enabled:
         # The product owns common-patch setup for both static and remote activation.
         from ddtrace.appsec._listeners import load_common_appsec_modules
 
         load_common_appsec_modules()
 
-    if config._asm_rc_enabled:
-        from ddtrace.appsec._remoteconfiguration import AppSecCallback
-        from ddtrace.appsec._remoteconfiguration import enable_appsec_rc
+    # Load AppSec before subscribing to its remote config products. The first remote
+    # config response can arrive as soon as the rule products are enabled, and a rule
+    # update that reaches the callback before the span processor exists has nowhere to
+    # go, yet it is still acknowledged and never delivered again.
+    try:
+        if config._asm_enabled:
+            from ddtrace.appsec._listeners import load_appsec
 
-        enable_appsec_rc(AppSecCallback(_enable_asm, _disable_asm))
+            load_appsec(reconfigure_tracer=False)
+    finally:
+        # Remote config still applies ASM_FEATURES settings, such as the login tracking
+        # mode, when loading raises after installing the listeners. A libddwaf load
+        # failure clears _asm_rc_enabled, which keeps remote config off in that case.
+        if config._asm_rc_enabled:
+            from ddtrace.appsec._remoteconfiguration import AppSecCallback
+            from ddtrace.appsec._remoteconfiguration import enable_appsec_rc
 
-    if config._asm_enabled:
-        from ddtrace.appsec._listeners import load_appsec
-
-        load_appsec(reconfigure_tracer=False)
+            enable_appsec_rc(AppSecCallback(_enable_asm, _disable_asm))
 
 
-def restart(join=False):
+def restart(join: bool = False) -> None:
     pass
 
 
-def stop(join=False):
-    pass
+def stop(join: bool = False) -> None:
+    product_subscribers.unregister()
 
 
 def _disable_asm() -> None:

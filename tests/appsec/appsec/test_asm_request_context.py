@@ -3,8 +3,8 @@ import logging
 import pytest
 
 from ddtrace.appsec import _asm_request_context
-from ddtrace.appsec._iast_context import _is_iast_taint_source_enabled
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.security._taint_sources import _is_iast_taint_source_enabled
 from ddtrace.internal.settings.asm import config as asm_config
 from tests.appsec.utils import asm_context
 from tests.utils import override_global_config
@@ -33,7 +33,7 @@ def test_iast_source_suppression_does_not_import_iast():
     import sys
 
     from ddtrace.appsec import _asm_request_context
-    from ddtrace.appsec._iast_context import _is_iast_taint_source_enabled
+    from ddtrace.internal.security._taint_sources import _is_iast_taint_source_enabled
     from ddtrace.internal.settings.asm import config as asm_config
 
     assert "ddtrace.appsec._iast" not in sys.modules
@@ -124,6 +124,41 @@ def test_set_get_headers_case_sensitive():
         assert _asm_request_context.get_headers_case_sensitive()
         _asm_request_context.set_headers_case_sensitive(False)
         assert not _asm_request_context.get_headers_case_sensitive()
+
+
+@pytest.mark.parametrize(
+    "accept,expected",
+    [
+        ("", False),
+        ("text/html", True),
+        ("application/json", False),
+        ("text/*", True),
+        ("text/html;q=0.1, application/json;q=0.9", False),
+        ("text/html;q=0.9, application/json;q=0.1", True),
+        # RFC 9110 allows optional whitespace around ";" before the weight
+        ("application/json; q=0.1, text/html", True),
+        ("text/html; q=0.9, application/json; q=0.1", True),
+        ("text/html ;q=0.1, application/json", False),
+        # the weight follows any other media type parameters
+        ("text/html;level=1;q=0.1, application/json;q=0.5", False),
+        ("application/json;charset=utf-8;q=0.1, text/html", True),
+        # the weight parameter name is case-insensitive
+        ("application/json;Q=0.1, text/html", True),
+        # invalid q values fall back to the default weight
+        ("application/json;q=2, text/html;q=0.5", False),
+        ("application/json;q=0.5foo, text/html;q=0.5", False),
+        # irrelevant media ranges with parameters do not interfere
+        ("image/png;a=1;q=0.9, text/html;q=0.5, application/json;q=0.1", True),
+        # semicolons, commas, and escapes inside quoted parameter values are ignored
+        ('text/html;profile="urn:example;q=0;v=1", application/json;q=0.5', True),
+        ('text/html;profile="urn:example;q=0;v=1";q=0.1, application/json;q=0.5', False),
+        ('text/html;profile="a,b;q=0";q=0.1, application/json;q=0.5', False),
+        ('text/html;profile="a\\";q=0;b";q=0.9, application/json;q=0.5', True),
+        ('text/html;profile="a\\\\";q=0.1, application/json;q=0.5', False),
+    ],
+)
+def test_use_html_accept_weights(accept, expected):
+    assert _asm_request_context._use_html({"Accept": accept}) is expected
 
 
 def test_asm_request_context_manager():
@@ -218,3 +253,118 @@ def test_log_waf_callback_rasp_out_of_context(caplog):
     assert len(records) == 1
     assert records[0].levelname == "DEBUG"
     assert not any(r.levelname == "WARNING" for r in caplog.records)
+
+
+_API_SECURITY_CONFIG = {"_asm_enabled": True, "_api_security_enabled": True}
+
+
+@pytest.fixture
+def may_collect_schema(monkeypatch):
+    def set_decision(value=True):
+        monkeypatch.setattr(_asm_request_context, "API_SEC_MAY_COLLECT", lambda env: value)
+
+    return set_decision
+
+
+def _response_body_address():
+    from ddtrace.appsec._constants import SPAN_DATA_NAMES
+
+    env = _asm_request_context.get_active_asm_context()
+    value = env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_BODY)
+    return value() if callable(value) else value
+
+
+def test_response_body_chunks_are_joined(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        for chunk in (b'{"email": ', b'"john@example.com"', b"}", b""):
+            _asm_request_context._set_headers_and_response_chunk(chunk, None)
+        assert _response_body_address() == {"email": "john@example.com"}
+
+
+def test_response_body_chunks_are_not_kept_for_unparsable_content_type(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema(False)
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/octet-stream"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks is None
+        assert not env.api_security_turned_away
+        assert _response_body_address() is None
+
+
+def test_response_body_chunks_are_dropped_over_the_size_limit(may_collect_schema):
+    from ddtrace.appsec._constants import API_SECURITY
+
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": "', None)
+        _asm_request_context._set_headers_and_response_chunk(b"x" * API_SECURITY.MAX_PAYLOAD_SIZE, None)
+        _asm_request_context._set_headers_and_response_chunk(b'"}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks == bytearray()
+        assert _response_body_address() is None
+
+
+def test_response_body_chunks_are_not_kept_when_the_endpoint_is_not_sampled(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema(False)
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks is None
+        assert env.api_security_turned_away
+        assert _response_body_address() is None
+
+
+def test_response_body_chunks_are_ignored_from_sub_app_middlewares(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None, True)
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None, False)
+        assert _response_body_address() == {"a": 1}
+
+
+def test_response_body_chunks_are_not_kept_without_endpoint_key(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema(None)
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks is None
+        assert not env.api_security_turned_away
+
+
+def test_response_body_chunks_are_released_when_the_context_is_finalized(may_collect_schema):
+    from ddtrace.appsec._constants import SPAN_DATA_NAMES
+
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        _asm_request_context.finalize_asm_env(env)
+        assert env.response_body_chunks is None
+        assert SPAN_DATA_NAMES.RESPONSE_BODY not in env.waf_addresses
+
+
+@pytest.mark.parametrize(
+    "content_type,kept",
+    [
+        ("application/problem+json", True),
+        ("Text/XML; charset=utf-8", True),
+        ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", False),
+        ('application/octet-stream; name="report.json"', False),
+        ("application/x-ndjson", False),
+    ],
+)
+def test_response_body_chunks_content_type_gate(may_collect_schema, content_type, kept):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": content_type})
+        _asm_request_context._set_headers_and_response_chunk(b"<a>1</a>", None)
+        env = _asm_request_context.get_active_asm_context()
+        assert (env.response_body_chunks is not None) is kept

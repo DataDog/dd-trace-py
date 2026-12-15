@@ -19,6 +19,7 @@ file. The function will be called automatically when this script is run.
 from collections import defaultdict
 from dataclasses import dataclass
 import importlib
+import json
 import os
 import re
 import shlex
@@ -26,7 +27,8 @@ import typing as t
 
 
 MAX_BENCHMARKS_PER_GROUP = 2
-MAX_TOTAL_TEST_JOBS = 600
+# DEV: Do not edit this without first attempting to find ways to reduce current job count
+MAX_TOTAL_TEST_JOBS = 450
 # Keep VCR-backed and network-behavior tests off the proxy so their behavior stays deterministic.
 NO_PROXY_ADDITIONS = (
     "icanhazdadjoke.com",
@@ -64,6 +66,24 @@ def _wait_lockfile() -> str:
     return str(next(environment.lockfile for environment in environments if environment.python == "3.9"))
 
 
+# tests/wait-for-services.py needs a client library from the wait lockfile to check these services. The script
+# checks the other services over HTTP with the standard library, or skips them if it does not know them.
+_WAIT_CLIENT_LIBRARY_SERVICES = frozenset(
+    ("azuresqledge", "azurite", "cassandra", "mysql", "postgres", "rabbitmq", "redis", "vertica")
+)
+
+
+def _wait_python(services: t.Iterable[str]) -> str:
+    """Return the interpreter command that runs tests/wait-for-services.py for these services."""
+    if _WAIT_CLIENT_LIBRARY_SERVICES.isdisjoint(services):
+        # The environment from the wait lockfile takes seconds to build, and the standard library is enough here.
+        return "python"
+    return (
+        f"uv run --no-project --python 3.9 --no-python-downloads --with-requirements {_wait_lockfile()} "
+        "--no-progress python"
+    )
+
+
 @dataclass
 class BenchmarkSpec:
     name: str
@@ -85,6 +105,7 @@ class JobSpec:
     parallelism: t.Optional[int] = None
     venvs_per_job: t.Optional[int] = None
     retry: t.Optional[int] = None
+    retry_policy: t.Optional[str] = None
     timeout: t.Optional[int] = None
     skip: bool = False
     allow_failure: bool = False
@@ -107,7 +128,8 @@ class JobSpec:
             base += "_snapshot"
 
         lines.append(f"{self.stage}/{self.name.replace('::', '/')}:")
-        lines.append(f"  extends: {base}")
+        extends = f"[{base}, {self.retry_policy}]" if self.retry_policy else base
+        lines.append(f"  extends: {extends}")
 
         # Set stage
         lines.append(f"  stage: {self.stage}")
@@ -153,9 +175,7 @@ class JobSpec:
             if "testagent" in wait_for:
                 wait_environment = 'DD_TRACE_AGENT_URL="http://testagent:9126" AGENT_VERSION="testagent" '
             lines.append(
-                f"    - {wait_environment}uv run --no-project --python 3.9 --no-python-downloads "
-                f"--with-requirements {_wait_lockfile()} --no-progress "
-                f"python tests/wait-for-services.py {' '.join(wait_for)}"
+                f"    - {wait_environment}{_wait_python(wait_for)} tests/wait-for-services.py {' '.join(wait_for)}"
             )
 
         env = dict(self.env or {})
@@ -260,16 +280,26 @@ def collect_all_suite_venv_info(suite_configs: dict[str, dict]) -> dict[str, Sui
 
 
 def calculate_parallelism_from_venvs(
-    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 25
+    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 30
 ) -> int:
-    """Calculate parallelism given a venv count and venvs_per_job packing density."""
+    """Calculate parallelism given a venv count and venvs_per_job packing density.
+
+    A suite that needs more than max_parallelism jobs is an error. Capping it silently would pack the
+    extra venvs onto some shards and make those shards run much longer than the rest.
+    """
     import math
 
     # AIDEV-NOTE: Suitespec owns shard density. Avoid a global minimum job count,
     # which makes small CI runs allocate runners unrelated to their suite timings.
     if venvs_per_job is None:
         return 1
-    return min(math.ceil(venv_count / venvs_per_job), max_parallelism)
+    jobs = math.ceil(venv_count / venvs_per_job)
+    if jobs > max_parallelism:
+        raise ValueError(
+            f"{venv_count} venvs at {venvs_per_job} per job need {jobs} jobs, more than the limit of "
+            f"{max_parallelism} jobs per suite. Increase venvs_per_job."
+        )
+    return jobs
 
 
 def gen_required_suites() -> None:
@@ -279,6 +309,8 @@ def gen_required_suites() -> None:
     suites = suitespec.get_suites()
 
     required_suites: list[str] = []
+    git_selections: set[str] = set()
+    commit_message = os.getenv("CI_COMMIT_MESSAGE", "")
 
     if args.suites:
         # --suite: explicit suite selection, bypass PR/file detection entirely
@@ -305,10 +337,11 @@ def gen_required_suites() -> None:
         from needs_testrun import extract_git_commit_selections
         from needs_testrun import for_each_testrun_needed
 
+        git_selections = extract_git_commit_selections(commit_message)
         for_each_testrun_needed(
             suites=sorted(suites.keys()),
             action=lambda suite: required_suites.append(suite),
-            git_selections=extract_git_commit_selections(os.getenv("CI_COMMIT_MESSAGE", "")),
+            git_selections=git_selections,
         )
 
     # If the ci_visibility suite is in the list of required suites, we need to run all suites
@@ -316,8 +349,43 @@ def gen_required_suites() -> None:
     if any(suite in required_suites for suite in ci_visibility_suites):
         required_suites = sorted(suites.keys())
 
+    if not args.suites:
+        required_suites = _apply_pr_paths(suites, required_suites, git_selections, commit_message)
+
     _gen_tests(suites, required_suites)
     _gen_benchmarks(suites, required_suites)
+
+
+def _apply_pr_paths(
+    suites: dict, required_suites: list[str], git_selections: set[str], commit_message: str
+) -> list[str]:
+    from needs_testrun import pr_matches_patterns
+
+    from tests.suitespec import get_test_environments
+
+    # Apply the narrower PR selection after broad dependency and CI Visibility expansion.
+    # Explicit full runs keep their existing coverage. A failed PR diff lookup also runs the suite.
+    full_run = not args.files and (
+        os.getenv("CI_COMMIT_REF_NAME") == "main"
+        or bool(os.getenv("CI_COMMIT_TAG"))
+        or _get_bool_env("NIGHTLY_BUILD") == "true"
+        or "all" in git_selections
+        or "itr:noskip" in commit_message.lower()
+    )
+    selected = set(required_suites)
+    for suite, config in suites.items():
+        pr_paths = config.get("pr_paths")
+        if pr_paths is None:
+            continue
+        if full_run or suite in git_selections or not pr_paths:
+            selected.add(suite)
+            continue
+        lock_paths = {env.lockfile.as_posix() for env in get_test_environments(nightly=False).get(suite, ())}
+        if pr_matches_patterns(set(pr_paths) | lock_paths, merge_queue_suite=suite):
+            selected.add(suite)
+        else:
+            selected.discard(suite)
+    return sorted(selected)
 
 
 def _gen_benchmarks(suites: dict, required_suites: list[str]) -> None:
@@ -427,18 +495,15 @@ def _gen_tests(suites: dict, required_suites: list[str]) -> None:
 
     required_suites = [a for a in required_suites if a in list(suites.keys())]
 
+    from tests.suitespec import suite_job
+
     # Copy the template file
     TESTS_GEN.write_text((GITLAB / "tests.yml").read_text())
     # Collect stages from suite configurations
     stages = {"setup"}  # setup is always needed
     for suite_name, suite_config in suites.items():
         # Extract stage from suite name prefix if present
-        suite_parts = suite_name.split("::")[-2:]
-        if len(suite_parts) == 2:
-            stage, clean_name = suite_parts
-        else:
-            stage = "core"
-            clean_name = suite_parts[-1]
+        stage, clean_name = suite_job(suite_name)
 
         stages.add(stage)
         # Store the stage in the suite config for later use
@@ -474,7 +539,10 @@ def _gen_tests(suites: dict, required_suites: list[str]) -> None:
         config = suites[suite]
         venvs_per_job = config.get("venvs_per_job")
         if suite in suite_venv_info:
-            final_jobs[suite] = calculate_parallelism_from_venvs(suite_venv_info[suite].venv_count, venvs_per_job)
+            try:
+                final_jobs[suite] = calculate_parallelism_from_venvs(suite_venv_info[suite].venv_count, venvs_per_job)
+            except ValueError as e:
+                raise ValueError(f"{suite}: {e}") from None
         else:
             final_jobs[suite] = 1
 
@@ -503,6 +571,7 @@ def _gen_tests(suites: dict, required_suites: list[str]) -> None:
             clean_name = suite_config.pop("_clean_name", suite)
             suite_config.pop("matrix", None)
             suite_config.pop("integration", None)
+            suite_config.pop("pr_paths", None)
             suite_config["suite"] = suite
 
             if suite_config.get("ddtest"):
@@ -631,7 +700,7 @@ def gen_pre_checks() -> None:
     check(
         name="Check test locks",
         command="scripts/test-requirements check",
-        paths={"**/suitespec.yml", ".riot/requirements/*", "scripts/test-requirements", "tests/suitespec.py"},
+        paths={"**/suitespec.yml", "tests/requirements_locks/*", "scripts/test-requirements", "tests/suitespec.py"},
     )
     check(
         name="Check microbenchmark SLO ownership",
@@ -654,6 +723,11 @@ def gen_pre_checks() -> None:
         paths={"ddtrace/*", "scripts/check_constant_log_message.py", "scripts/lint"},
     )
     check(
+        name="Check regex linearity",
+        command="scripts/lint regex-linearity",
+        paths={"ddtrace/*", "scripts/check_regex_linearity.py", "scripts/lint"},
+    )
+    check(
         name="Check profiling native coverage",
         command="scripts/lint profiling-native-check",
         paths={
@@ -668,7 +742,10 @@ def gen_pre_checks() -> None:
     )
     check(
         name="Check project dependencies",
-        command="scripts/check-dependency-bounds && scripts/check-dependency-ci-coverage.py",
+        command=(
+            "scripts/check-dependency-bounds && scripts/check-dependency-ci-coverage.py"
+            " && scripts/test_check_dependency_ci_coverage.py"
+        ),
         paths={
             "pyproject.toml",
             "tests/suitespec.py",
@@ -679,6 +756,7 @@ def gen_pre_checks() -> None:
             ".gitlab/**/*.yml",
             ".github/workflows/*.yml",
             "scripts/check-dependency-ci-coverage.py",
+            "scripts/test_check_dependency_ci_coverage.py",
         },
     )
     check(
@@ -725,15 +803,31 @@ prechecks:
       echo -e "\\e[0Ksection_end:`date +%s`:pip_cache_info\\r\\e[0K"
         """
         )
-        for i, (name, command) in enumerate(checks):
-            f.write(
-                rf"""
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:section_{i}[collapsed=true]\\r\\e[0K{name}"
-      {command}
-      echo -e "\e[0Ksection_end:`date +%s`:section_{i}\\r\\e[0K"
+        f.write(
             """
-            )
+    - |
+      # Build the shared lint environment once up front: the checks below run
+      # in parallel and would otherwise all queue behind the uv environment
+      # lock while the first one creates .venv-lint.
+      scripts/lint prepare
+    - |
+      # Run the selected checks in parallel. The runner buffers each check's
+      # output and prints it as a collapsible section (failed checks stay
+      # expanded), followed by a summary; it exits non-zero if any check fails.
+      scripts/run-parallel-prechecks.py - <<'EOF'
+"""
+        )
+        # The check list is passed to the runner on stdin, one JSON
+        # object per line: {"name": ..., "command": ...}. The six-space
+        # indent matches the YAML block above so the heredoc body starts
+        # at column zero; the runner strips each line before parsing as
+        # defense against indentation drift.
+        for name, command in checks:
+            f.write("      " + json.dumps({"name": name, "command": command}) + "\n")
+        f.write(
+            """      EOF
+"""
+        )
         f.write(
             """
   cache:

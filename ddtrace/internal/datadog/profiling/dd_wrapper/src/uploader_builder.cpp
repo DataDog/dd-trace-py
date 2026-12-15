@@ -10,6 +10,7 @@
 #include <string_view>
 #include <unistd.h>
 #include <utility>
+#include <variant>
 #include <vector>
 
 void
@@ -131,7 +132,7 @@ join(const std::vector<std::string>& vec, const std::string& delim)
                            });
 }
 
-Datadog::Result<Datadog::Uploader>
+std::variant<Datadog::Uploader, Datadog::UploaderBuildError>
 Datadog::UploaderBuilder::build()
 {
     auto& state = ProfilerState::get();
@@ -172,8 +173,9 @@ Datadog::UploaderBuilder::build()
     }
 
     if (!reasons.empty()) {
-        return Datadog::ErrorMessage{ "Error initializing exporter, missing or bad configuration: " +
-                                      join(reasons, ", ") };
+        return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                   "Error initializing exporter, missing or bad configuration: " +
+                                     join(reasons, ", ") };
     }
 
     auto exporter_result = ddprof::ProfileExporter::create_agent_exporter(strings::bytes(g_library_name),
@@ -184,8 +186,9 @@ Datadog::UploaderBuilder::build()
                                                                           state.max_timeout_ms,
                                                                           false);
     if (!exporter_result->ok()) {
-        return Datadog::ErrorMessage{ std::string("Error initializing CXX exporter: ") +
-                                      std::string(exporter_result->message()) };
+        return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                   std::string("Error initializing CXX exporter: ") +
+                                     std::string(exporter_result->message()) };
     }
     auto profile_exporter = exporter_result->take_value();
 
@@ -197,7 +200,8 @@ Datadog::UploaderBuilder::build()
         // Only keep the lock for the duration of the encoding operation.
         auto maybe_borrowed = state.profile_state.borrow();
         if (!maybe_borrowed.has_value()) {
-            return Datadog::ErrorMessage{ "Profile is not available (not initialized or cleaned up)" };
+            return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                       "Profile is not available (not initialized or cleaned up)" };
         }
         auto& borrowed = *maybe_borrowed;
 
@@ -205,18 +209,36 @@ Datadog::UploaderBuilder::build()
         // We do this first as we still want to reset ProfilerStats if the serialization fails.
         std::swap(stats, borrowed.stats);
         borrowed.stats.copy_fast_copy_metadata_from(stats);
+        // Lock-free counts since the last snapshot belong to this profile. If serialize fails,
+        // this object is destroyed and the counts go with it.
+        stats.collect_pending();
 
+        // Save the telemetry snapshot now, at the swap boundary, so it survives a
+        // serialization failure that returns before the Uploader is created.
+        // Frame truncation rides in this JSON (no separate take handoff).
+        // If allocation fails, proceed without telemetry rather than crashing.
+        try {
+            state.last_upload_stats_json = stats.get_internal_metadata_json();
+        } catch (const std::bad_alloc&) {
+            state.last_upload_stats_json.clear();
+        }
+
+        // Try to encode the Profile (which will also reset it)
         auto encoded_result = borrowed.profile.serialize();
         if (!encoded_result->ok()) {
-            return Datadog::ErrorMessage{ "Error serializing CXX profile: " + std::string(encoded_result->message()) };
+            // The profile is dropped. Count it, with the earlier failures that the swapped-out stats
+            // were holding, in the stats of the next profile so that its upload reports them.
+            borrowed.stats.add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
+            return UploaderBuildError{ UploaderBuildError::Kind::Serialize,
+                                       "Error serializing CXX profile: " + std::string(encoded_result->message()) };
         }
         encoded = encoded_result->take_value();
     }
 
-    return Datadog::Result<Datadog::Uploader>{ std::in_place_type<Datadog::Uploader>,
-                                               state.output_filename,
-                                               std::move(profile_exporter),
-                                               std::move(*encoded),
-                                               stats,
-                                               state.process_tags };
+    return std::variant<Datadog::Uploader, UploaderBuildError>{ std::in_place_type<Datadog::Uploader>,
+                                                                state.output_filename,
+                                                                std::move(profile_exporter),
+                                                                std::move(*encoded),
+                                                                stats,
+                                                                state.process_tags };
 }

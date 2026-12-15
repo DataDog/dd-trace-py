@@ -8,6 +8,7 @@
 #include "uploader_builder.hpp"
 
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -45,7 +46,7 @@ ddup_cleanup()
     Datadog::ProfilerState::get().cleanup();
 }
 
-bool
+UploadOutcome
 ddup_upload() // cppcheck-suppress unusedFunction
 {
     static bool already_warned_uninitialized = false; // cppcheck-suppress threadsafety-threadsafety
@@ -55,7 +56,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
             already_warned_uninitialized = true;
             std::cerr << "ddup_upload() called before ddup_start()" << std::endl;
         }
-        return false;
+        return { UploadResult::NotStarted, {} };
     }
 
     // Acquire the upload lock before building the uploader.
@@ -73,19 +74,48 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
     auto uploader_or_err = Datadog::UploaderBuilder::build();
 
-    if (const auto* err = Datadog::error_if_any(uploader_or_err)) {
+    // last_upload_stats_json was captured at the swap boundary inside build(),
+    // so it survives serialization failures and is available even when build
+    // returns an error after the swap. std::string move is noexcept.
+    auto& state = Datadog::ProfilerState::get();
+    std::string stats_json = std::move(state.last_upload_stats_json);
+    state.last_upload_stats_json.clear();
+
+    if (const auto* build_error = std::get_if<Datadog::UploaderBuildError>(&uploader_or_err)) {
         if (!already_warned_build) {
             already_warned_build = true;
-            std::cerr << "Failed to create uploader: " << err->message << std::endl;
+            std::cerr << "Failed to create uploader: " << build_error->message << std::endl;
         }
-        return false;
+        auto result = build_error->kind == Datadog::UploaderBuildError::Kind::Serialize ? UploadResult::SerializeFailed
+                                                                                        : UploadResult::BuildFailed;
+        return { result, std::move(stats_json) };
     }
 
     // Get the reference to the uploader
     auto& uploader = std::get<Datadog::Uploader>(uploader_or_err);
 
     // Upload while holding the lock (encoding was already done in UploaderBuilder::build).
-    return uploader.upload_unlocked();
+    auto result = uploader.upload_unlocked();
+
+    return { result, std::move(stats_json) };
+}
+
+bool
+ddup_reset() // cppcheck-suppress unusedFunction
+{
+    if (!ddup_is_initialized()) {
+        return false;
+    }
+
+    // Same lock as ddup_upload, so a reset cannot interleave with an upload or a fork.
+    Datadog::Uploader::lock();
+    defer
+    {
+        Datadog::Uploader::unlock();
+    };
+
+    // Drops all samples and stats and sets the profile start time to now.
+    return Datadog::ProfilerState::get().profile_state.reset();
 }
 
 // Pass by value is intentional: the map may be modified concurrently by other threads,

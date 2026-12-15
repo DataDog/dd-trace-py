@@ -47,7 +47,7 @@ class TestKombuPatch(TracerTestCase):
     def test_extract_conn_tags(self):
         result = utils.extract_conn_tags(self.conn)
         assert result["out.host"] == "127.0.0.1"
-        assert result["network.destination.port"] == str(self.TEST_PORT)
+        assert result["network.destination.port"] == self.TEST_PORT
 
     def _publish_consume(self):
         results = []
@@ -230,8 +230,8 @@ class TestKombuSchematization(TracerTestCase):
         assert spans[1].name == "kombu.process", f"Expected kombu.process, got {spans[1].name}"
 
     @TracerTestCase.run_in_subprocess()
-    def test_programmatic_service_config_applied_to_both_pins(self):
-        """config.kombu['service'] set before patch() is reflected in both producer and consumer pins."""
+    def test_programmatic_service_config_applied_to_producer_and_consumer(self):
+        """config.kombu['service'] set before patch() is reflected in both producer and consumer spans."""
         unpatch()
         config.kombu["service"] = "custom-kombu"
         patch()

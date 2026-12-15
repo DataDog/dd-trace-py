@@ -6,6 +6,7 @@ import json
 from typing import Any
 from typing import Literal
 from typing import Optional
+from typing import Sequence
 from typing import Union
 from urllib.parse import quote
 from urllib.parse import urlencode
@@ -13,6 +14,7 @@ from urllib.parse import urlparse
 import warnings
 
 from ddtrace import config
+from ddtrace.internal import feature_flags
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.threads import Lock
 from ddtrace.internal.threads import Thread
@@ -27,7 +29,7 @@ from ddtrace.llmobs._prompts.cache import WarmCache
 from ddtrace.llmobs._prompts.prompt import ManagedPrompt
 from ddtrace.llmobs._prompts.utils import extract_error_detail
 from ddtrace.llmobs._prompts.utils import extract_template
-from ddtrace.llmobs.types import ChatMessage
+from ddtrace.llmobs.types import ChatTemplateItem
 from ddtrace.llmobs.types import DeletedPromptResponse
 from ddtrace.llmobs.types import PromptAPIError
 from ddtrace.llmobs.types import PromptAuthError
@@ -158,8 +160,6 @@ class PromptManager:
         **attributes: Any,
     ) -> ManagedPrompt:
         """Retrieve a prompt template from the registry or by environment resolution."""
-        if not self._headers.get("DD-API-KEY"):
-            raise PromptAuthError(0, "DD_API_KEY is required for prompt operations")
         if version is not None and (label is not None or targeting_key is not None or attributes):
             warnings.warn(
                 "get_prompt() received 'version' alongside 'label', 'targeting_key', or other attributes. "
@@ -299,7 +299,7 @@ class PromptManager:
         """Trigger a background refresh if not already in progress."""
         key = req.key
 
-        def run_refresh():
+        def run_refresh() -> None:
             try:
                 self._background_refresh(req)
             finally:
@@ -359,9 +359,7 @@ class PromptManager:
             if self._ffe_rc_enabled:
                 return
             try:
-                from ddtrace.internal.openfeature._remoteconfiguration import enable_featureflags_rc
-
-                enable_featureflags_rc()
+                feature_flags.enable_remote_config()
                 self._ffe_rc_enabled = True
             except Exception:
                 log.debug("Failed to enable FFE Remote Config for prompt evaluation", exc_info=True)
@@ -372,13 +370,8 @@ class PromptManager:
             if self._ffe_provider_set:
                 return
             try:
-                from openfeature import api
-
-                from ddtrace.internal.openfeature._provider import DataDogProvider
-
-                # Non-blocking: registers for RC callbacks without waiting for config delivery.
                 # Scoped to our own domain so we don't replace the app's default provider.
-                api.set_provider(DataDogProvider(initialization_timeout=0), self._FFE_DOMAIN)
+                feature_flags.set_domain_provider(self._FFE_DOMAIN)
                 self._ffe_provider_set = True
             except Exception:
                 log.debug("Failed to register OpenFeature provider", exc_info=True)
@@ -603,7 +596,7 @@ class PromptManager:
     def create_prompt(
         self,
         prompt_id: str,
-        template: list[ChatMessage],
+        template: Sequence[ChatTemplateItem],
         *,
         title: str = "",
         description: str = "",
@@ -612,7 +605,7 @@ class PromptManager:
         env_ids: Optional[list[str]] = None,
         config: object = _UNSET,
     ) -> PromptResponse:
-        body: dict[str, Any] = {"prompt_id": prompt_id, "template": template}
+        body: dict[str, Any] = {"prompt_id": prompt_id, "template": list(template)}
         if title:
             body["title"] = title
         if description:
@@ -634,7 +627,7 @@ class PromptManager:
     def create_prompt_version(
         self,
         prompt_id: str,
-        template: list[ChatMessage],
+        template: Sequence[ChatTemplateItem],
         *,
         description: str = "",
         user_version: str = "",
@@ -643,7 +636,7 @@ class PromptManager:
         config: object = _UNSET,
     ) -> PromptVersionResponse:
         escaped_id = quote(prompt_id, safe="")
-        body: dict[str, Any] = {"template": template}
+        body: dict[str, Any] = {"template": list(template)}
         if description:
             body["description"] = description
         if user_version:

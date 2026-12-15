@@ -2,6 +2,7 @@ import io
 import json
 from typing import Any
 from typing import Mapping
+from typing import Optional
 from typing import Union
 import uuid
 
@@ -10,6 +11,10 @@ from django.utils.functional import SimpleLazyObject
 from wrapt import FunctionWrapper
 
 from ddtrace import config
+from ddtrace._trace.http_tags import set_instrumentation_resource
+from ddtrace._trace.otel.http.resource import otel_http_resource
+from ddtrace._trace.otel.http.tags import normalize_http_method
+from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.django.compat import get_resolver
@@ -45,19 +50,6 @@ _BODY_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 _quantize_text = Union[str, bytes]
 _quantize_param = Union[_quantize_text, list[_quantize_text], dict[_quantize_text, Any], Any]
-
-
-def resource_from_cache_prefix(resource: str, cache: Any) -> str:
-    """
-    Combine the resource name with the cache prefix (if any)
-    """
-    if getattr(cache, "key_prefix", None):
-        name = " ".join((resource, cache.key_prefix))
-    else:
-        name = resource
-
-    # enforce lowercase to make the output nicer to read
-    return name.lower()
 
 
 def quantize_key_values(keys: _quantize_param) -> str:
@@ -171,9 +163,10 @@ def get_request_uri(request):
     return "".join((urlparts["scheme"], "://", urlparts["netloc"], urlparts["path"]))
 
 
-def _set_resolver_tags(pin, span, request):
+def _set_resolver_tags(span, request):
     # Default to just the HTTP method when we cannot determine a reasonable resource
     resource = request.method
+    route = None
 
     try:
         # Get resolver match result and build resource name pieces
@@ -182,6 +175,9 @@ def _set_resolver_tags(pin, span, request):
             # The request quite likely failed (e.g. 404) so we do the resolution anyway.
             resolver = get_resolver(getattr(request, "urlconf", None))
             resolver_match = resolver.resolve(request.path_info)
+            if config._otel_trace_semantics_enabled:
+                # Early AppSec blocking bypasses Django's resolver assignment.
+                request.resolver_match = resolver_match
 
         if hasattr(resolver_match[0], "view_class"):
             # In django==4.0, view.__name__ defaults to <module>.views.view
@@ -190,7 +186,6 @@ def _set_resolver_tags(pin, span, request):
         else:
             handler = func_name(resolver_match[0])
 
-        route = None
         # In Django >= 2.2.0 we can access the original route or regex pattern
         # TODO: Validate if `resolver.pattern.regex.pattern` is available on django<2.2
         if DJANGO22:
@@ -234,17 +229,27 @@ def _set_resolver_tags(pin, span, request):
             exc_info=True,
         )
     finally:
+        if config._otel_trace_semantics_enabled:
+            set_otel_resource_for_method(span, request.method, route)
         # Only update the resource name if it was not explicitly set
         # by anyone during the request lifetime
-        if span.resource == REQUEST_DEFAULT_RESOURCE:
+        elif span.resource == REQUEST_DEFAULT_RESOURCE:
             span.resource = resource
 
 
-def _before_request_tags(pin, span, request):
+def _initial_otel_resource(request: Any) -> Optional[str]:
+    if not config._otel_trace_semantics_enabled:
+        return None
+
+    normalized_method, _ = normalize_http_method(request.method)
+    return otel_http_resource(normalized_method, None)
+
+
+def _before_request_tags(span, request):
     # DEV: Do not set `span.resource` here, leave it as `None`
     #      until `_set_resolver_tags` so we can know if the user
     #      has explicitly set it during the request lifetime
-    span.service = trace_utils.int_service(pin, config.django)
+    span.service = trace_utils.int_service(None, config.django)
     span.span_type = SpanTypes.WEB
     span._set_attribute(_SPAN_MEASURED_KEY, 1)
 
@@ -302,7 +307,7 @@ def _get_request_headers(request: Any) -> Mapping[str, str]:
     return request_headers
 
 
-def _after_request_tags(pin, span: Span, request, response):
+def _after_request_tags(span: Span, request, response):
     # Response can be None in the event that the request failed
     # We still want to set additional request tags that are resolved
     # during the request.
@@ -333,7 +338,7 @@ def _after_request_tags(pin, span: Span, request, response):
 
         # DEV: Resolve the view and resource name at the end of the request in case
         #      urlconf changes at any point during the request
-        _set_resolver_tags(pin, span, request)
+        _set_resolver_tags(span, request)
         if response:
             status = response.status_code
             span._set_attribute("django.response.class", func_name(response))
@@ -420,7 +425,7 @@ def _after_request_tags(pin, span: Span, request, response):
             core.dispatch("django.after_request_headers.finalize", (content, None))
     finally:
         if span.resource == REQUEST_DEFAULT_RESOURCE:
-            span.resource = request.method
+            set_instrumentation_resource(span, request.method)
 
 
 def _request_path_params(request):

@@ -28,7 +28,12 @@ class InterpreterInfo
     int64_t id = 0;
     void* tstate_head = NULL;
     void* next = NULL;
+#if PY_VERSION_HEX >= 0x030e0000
+    uint64_t code_object_generation = 0;
+#endif
 };
 
-void
+// Records this walk's early stops and skips in the interpreter_walk_* ProfilerStats counters. Failed field reads are
+// counted by copy_memory instead.
+[[nodiscard]] bool
 for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterInfo& interp)>& callback);

@@ -1,3 +1,4 @@
+import contextlib
 import os
 import time
 from unittest import mock
@@ -9,25 +10,29 @@ from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.appsec._remoteconfiguration import AppSecCallback
+from ddtrace.appsec._remoteconfiguration import _update_asm_features
 from ddtrace.appsec._remoteconfiguration import disable_appsec_rc
 from ddtrace.appsec._remoteconfiguration import enable_appsec_rc
 from ddtrace.appsec._utils import get_triggers
 from ddtrace.contrib._events.subprocess import SubprocessCommandEvent
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.internal import core
+from ddtrace.internal import telemetry
+from ddtrace.internal.appsec import product as appsec_product
 from ddtrace.internal.appsec.product import _disable_asm
 from ddtrace.internal.appsec.product import _enable_asm
 from ddtrace.internal.native import RemoteConfigProduct
+from ddtrace.internal.products import ProductManager
 from ddtrace.internal.service import ServiceStatus
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.internal.utils.formats import asbool
 import tests.appsec.rules as rules
 from tests.appsec.utils import asm_context
-from tests.appsec.utils import build_payload
 from tests.appsec.utils import get_waf_addresses
 from tests.utils import override_env
 from tests.utils import override_global_config
+from tests.utils import remote_config_build_payload as build_payload
 
 
 @pytest.fixture
@@ -369,6 +374,62 @@ def test_rc_activation_with_auto_user_appsec_fixed(tracer, rc_poller, auto_user,
     disable_appsec_rc()
 
 
+@pytest.mark.parametrize(
+    "replacement, expected",
+    [
+        (None, {"asm": {"enabled": False}, "auto_user_instrum": {"mode": None}}),
+        ({"asm": {"enabled": True}}, {"asm": {"enabled": True}, "auto_user_instrum": {"mode": None}}),
+        (
+            {"auto_user_instrum": {"mode": "disabled"}},
+            {"asm": {"enabled": False}, "auto_user_instrum": {"mode": "disabled"}},
+        ),
+    ],
+)
+def test_update_asm_features_resets_removed_keys(replacement, expected):
+    cache = {}
+    combined = {"asm": {"enabled": True}, "auto_user_instrum": {"mode": "anonymization"}}
+    _update_asm_features([build_payload("ASM_FEATURES", combined, "config")], cache)
+
+    update = build_payload("ASM_FEATURES", replacement, "config")
+    assert _update_asm_features([update], cache) == expected
+    assert cache == ({} if replacement is None else {update.path: replacement})
+
+
+def test_update_asm_features_removal_restores_last_delivered_surviving_values():
+    cache = {}
+
+    def deliver(path, content):
+        return _update_asm_features([build_payload("ASM_FEATURES", content, path)], cache)
+
+    deliver("first", {"asm": {"enabled": True}})
+    deliver("second", {"auto_user_instrum": {"mode": "identification"}})
+    refreshed = {"asm": {"enabled": True}, "auto_user_instrum": {"mode": "anonymization"}}
+    deliver("first", refreshed)
+    deliver("combined", {"asm": {"enabled": False}, "auto_user_instrum": {"mode": "disabled"}})
+
+    assert deliver("combined", None) == refreshed
+    assert deliver("second", None) == {"auto_user_instrum": refreshed["auto_user_instrum"]}
+    assert deliver("second", None) == {}
+
+
+def test_rc_removal_of_combined_asm_features_restores_local_user_event_mode():
+    callback = AppSecCallback(mock.Mock(), mock.Mock())
+    combined = {"asm": {"enabled": True}, "auto_user_instrum": {"mode": "anonymization"}}
+    with mock.patch.multiple(
+        asm_config,
+        _asm_enabled=True,
+        _asm_can_be_enabled=False,
+        _auto_user_instrumentation_enabled=True,
+        _auto_user_instrumentation_local_mode="identification",
+        _auto_user_instrumentation_rc_mode=None,
+    ):
+        callback([build_payload("ASM_FEATURES", combined, "config")])
+        assert asm_config._user_event_mode == "anonymization"
+
+        callback([build_payload("ASM_FEATURES", None, "config")])
+        assert asm_config._user_event_mode == "identification"
+
+
 def test_rc_activation_ip_blocking_data(tracer, rc_poller, appsec_callback):
     with override_global_config({"_asm_enabled": True}):
         rc_config = {
@@ -453,28 +514,30 @@ def test_rc_activation_ip_blocking_data_not_expired(tracer, rc_poller, appsec_ca
         assert get_waf_addresses("http.request.remote_ip") == "8.8.4.4"
 
 
-def test_rc_activation_does_not_report_appsec_product_when_only_rc_enabled(tracer, rc_poller, appsec_callback):
-    """Regression test: registering RC listeners should not report AppSec as an enabled product in telemetry."""
-    with override_global_config(dict(_asm_enabled=False, _asm_can_be_enabled=True, _remote_config_enabled=True)):
-        with mock.patch("ddtrace.appsec._remoteconfiguration.telemetry_writer") as mock_tw:
+@contextlib.contextmanager
+def _record_product_activated():
+    """Record product telemetry reports from every telemetry_writer binding."""
+    # The shared telemetry_writer fixture replaces the package-level writer, so a module's import-time binding
+    # can be a different instance; patch both so every emitter is observed regardless of test order.
+    product_activated = mock.Mock()
+    with (
+        mock.patch("ddtrace.internal.products.telemetry_writer.product_activated", product_activated),
+        mock.patch("ddtrace.internal.telemetry.telemetry_writer.product_activated", product_activated),
+    ):
+        yield product_activated
+
+
+@pytest.mark.parametrize("asm_enabled", [False, True])
+def test_rc_activation_does_not_report_appsec_product(tracer, rc_poller, appsec_callback, asm_enabled):
+    """Registering RC listeners never reports AppSec state; the product manager reports it after start()."""
+    with override_global_config(
+        dict(_asm_enabled=asm_enabled, _asm_can_be_enabled=not asm_enabled, _remote_config_enabled=True)
+    ):
+        with _record_product_activated() as product_activated:
             enable_appsec_rc(appsec_callback)
 
-            # RC listeners are registered but AppSec is not enabled
             assert rc_poller._client._product_callbacks[RemoteConfigProduct.AsmFeatures]
-            # Telemetry should NOT report AppSec as activated
-            mock_tw.product_activated.assert_not_called()
-
-    disable_appsec_rc()
-
-
-def test_rc_activation_reports_appsec_product_when_enabled(tracer, rc_poller, appsec_callback):
-    """When AppSec is explicitly enabled, enable_appsec_rc should report the product as activated."""
-    with override_global_config(dict(_asm_enabled=True, _remote_config_enabled=True)):
-        tracer.configure(appsec_enabled=True)
-        with mock.patch("ddtrace.appsec._remoteconfiguration.telemetry_writer") as mock_tw:
-            enable_appsec_rc(appsec_callback)
-
-            mock_tw.product_activated.assert_called_once_with(TELEMETRY_APM_PRODUCT.APPSEC, True)
+            product_activated.assert_not_called()
 
     disable_appsec_rc()
 
@@ -505,3 +568,136 @@ def test_disable_asm_reports_telemetry():
         _disable_asm()
 
     product_activated.assert_called_once_with(TELEMETRY_APM_PRODUCT.APPSEC, False)
+
+
+def _start_appsec_product():
+    """Run the real product manager start pass and return every AppSec telemetry report, from any emitter."""
+    # A disabled stub satisfies the remote-configuration requirement so AppSec is not dropped from the ordering.
+    remote_configuration = mock.Mock(requires=[], enabled=mock.Mock(return_value=False))
+
+    manager = ProductManager()
+    manager.__products__ = {"remote-configuration": remote_configuration, "appsec": appsec_product}
+    with _record_product_activated() as product_activated:
+        try:
+            manager.start_products()
+        finally:
+            disable_appsec_rc()
+    return [c.args for c in product_activated.call_args_list]
+
+
+def test_product_start_reports_appsec_inactive_when_only_rc_eligible():
+    """Regression test for APPSEC-70508: one-click eligibility must not report AppSec as enabled."""
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", False),
+        mock.patch.object(asm_config, "_asm_can_be_enabled", True),
+        mock.patch.object(asm_config, "_asm_rc_enabled", True),
+        mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+        mock.patch("ddtrace.appsec._listeners.load_appsec") as load_appsec,
+    ):
+        calls = _start_appsec_product()
+
+    load_appsec.assert_not_called()
+    assert calls == [(TELEMETRY_APM_PRODUCT.APPSEC, False)]
+
+
+@pytest.mark.parametrize("rc_enabled", [False, True])
+def test_product_start_reports_appsec_active_when_enabled(rc_enabled):
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", True),
+        mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+        mock.patch.object(asm_config, "_asm_rc_enabled", rc_enabled),
+        mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+        mock.patch("ddtrace.appsec._listeners.load_appsec") as load_appsec,
+    ):
+        calls = _start_appsec_product()
+
+    load_appsec.assert_called_once_with(reconfigure_tracer=False)
+    assert calls == [(TELEMETRY_APM_PRODUCT.APPSEC, True)]
+
+
+def test_product_start_reports_appsec_inactive_when_load_aborts():
+    """A libddwaf load failure during start() must not be overwritten by a later enabled report."""
+
+    def abort_load(**kwargs):
+        # Mirror the telemetry side of _abort_appsec without its irreversible global teardown.
+        telemetry.telemetry_writer.product_activated(TELEMETRY_APM_PRODUCT.APPSEC, False)
+        asm_config._asm_enabled = False
+
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", True),
+        mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+        mock.patch.object(asm_config, "_asm_rc_enabled", True),
+        mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+        mock.patch("ddtrace.appsec._listeners.load_appsec", side_effect=abort_load),
+    ):
+        calls = _start_appsec_product()
+
+    assert calls
+    assert all(call == (TELEMETRY_APM_PRODUCT.APPSEC, False) for call in calls)
+
+
+def test_product_start_does_not_report_appsec_when_start_fails():
+    """If start() raises after RC registration, AppSec must not be left reported as enabled."""
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", True),
+        mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+        mock.patch.object(asm_config, "_asm_rc_enabled", True),
+        mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+        mock.patch("ddtrace.appsec._listeners.load_appsec", side_effect=RuntimeError("boom")),
+    ):
+        calls = _start_appsec_product()
+
+    assert calls == []
+
+
+def test_product_start_applies_rule_update_delivered_on_rc_registration():
+    """A rule update delivered as soon as the RC products are registered must reach the WAF.
+
+    The first remote config response can arrive before product start returns. The update is
+    acknowledged either way, so a dropped update is never delivered again.
+    """
+    from ddtrace.appsec import _listeners
+
+    was_enabled = asm_config._asm_enabled
+    _listeners.disable_appsec()
+
+    def enable_rc_and_deliver(callback):
+        callback([build_payload("ASM_DD", {"rules": []}, "rules")])
+
+    try:
+        with (
+            mock.patch.object(asm_config, "_asm_enabled", True),
+            mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+            mock.patch.object(asm_config, "_asm_rc_enabled", True),
+            mock.patch.object(asm_config, "_asm_static_rule_file", None),
+            mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+            mock.patch("ddtrace.appsec._remoteconfiguration.enable_appsec_rc", side_effect=enable_rc_and_deliver),
+            mock.patch.object(AppSecSpanProcessor, "_update_rules", autospec=True) as update_rules,
+        ):
+            _start_appsec_product()
+    finally:
+        _listeners.disable_appsec()
+        if was_enabled:
+            _listeners.load_appsec()
+
+    update_rules.assert_called_once()
+    _, removals, updates = update_rules.call_args.args
+    assert removals == []
+    assert [(product, path) for product, path, _ in updates] == [("ASM_DD", "Datadog/1/ASM_DD/rules")]
+
+
+def test_product_start_enables_rc_when_load_appsec_raises():
+    """ASM_FEATURES settings, such as the login tracking mode, still apply when loading raises."""
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", True),
+        mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+        mock.patch.object(asm_config, "_asm_rc_enabled", True),
+        mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+        mock.patch("ddtrace.appsec._listeners.load_appsec", side_effect=OSError("unreadable rules file")),
+        mock.patch("ddtrace.appsec._remoteconfiguration.enable_appsec_rc") as enable_rc,
+    ):
+        calls = _start_appsec_product()
+
+    enable_rc.assert_called_once()
+    assert isinstance(enable_rc.call_args.args[0], AppSecCallback)
+    assert calls == []

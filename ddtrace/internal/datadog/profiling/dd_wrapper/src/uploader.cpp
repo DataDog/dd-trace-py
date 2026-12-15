@@ -6,10 +6,28 @@
 #include <exception>
 #include <fstream> // ofstream
 #include <iostream>
-#include <sstream>  // ostringstream
+#include <sstream> // ostringstream
+#include <string>
+#include <string_view>
 #include <unistd.h> // getpid
 
 using namespace Datadog;
+
+namespace {
+
+// The CXX exporter reports a non-2xx answer from the endpoint as a failed Status whose message starts
+// with this prefix (libdd-profiling src/cxx/profile_exporter.rs). It does not expose the HTTP status
+// code, so the message is the only way to tell a rejected upload from one that could not be sent.
+constexpr std::string_view http_status_rejection_prefix = "Failed to export profile: HTTP ";
+
+bool
+is_http_status_rejection(const ddprof::Status& status)
+{
+    const std::string message(status.message());
+    return std::string_view(message).starts_with(http_status_rejection_prefix);
+}
+
+} // namespace
 
 Datadog::Uploader::Uploader(std::string_view _output_filename,
                             rust::Box<ddprof::ProfileExporter> _profile_exporter,
@@ -52,6 +70,8 @@ Datadog::Uploader::export_to_file(const ddprof::EncodedProfile& encoded, std::st
 
     const auto bytes = encoded.bytes();
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    // Close before checking: a buffered write can fail only when close() flushes it, e.g. on a full disk.
+    out.close();
     if (out.fail()) {
         std::cerr << "Error writing to output file " << pprof_filename << std::endl;
         return false;
@@ -60,6 +80,7 @@ Datadog::Uploader::export_to_file(const ddprof::EncodedProfile& encoded, std::st
     const std::string internal_metadata_filename = base_filename + ".internal_metadata.json";
     std::ofstream out_internal_metadata(internal_metadata_filename);
     out_internal_metadata << internal_metadata_json;
+    out_internal_metadata.close();
     if (out_internal_metadata.fail()) {
         std::cerr << "Error writing to internal metadata file " << internal_metadata_filename << std::endl;
         return false;
@@ -70,6 +91,7 @@ Datadog::Uploader::export_to_file(const ddprof::EncodedProfile& encoded, std::st
         const std::string info_filename = base_filename + ".info.json";
         std::ofstream out_info(info_filename);
         out_info << info_json;
+        out_info.close();
         if (out_info.fail()) {
             std::cerr << "Error writing to info file " << info_filename << std::endl;
             return false;
@@ -79,23 +101,24 @@ Datadog::Uploader::export_to_file(const ddprof::EncodedProfile& encoded, std::st
     return true;
 }
 
-bool
+UploadResult
 Datadog::Uploader::upload_unlocked()
 {
     if (!encoded_profile.has_value()) {
         std::cerr << "No encoded profile available for upload" << std::endl;
-        return false;
+        return UploadResult::ExportFailed;
     }
 
     const auto internal_metadata_json = profiler_stats.get_internal_metadata_json();
 
     if (!output_filename.empty()) {
-        return export_to_file(**encoded_profile, internal_metadata_json);
+        return export_to_file(**encoded_profile, internal_metadata_json) ? UploadResult::Ok
+                                                                         : UploadResult::ExportFailed;
     }
 
     if (!profile_exporter.has_value()) {
         std::cerr << "No profile exporter available for upload" << std::endl;
-        return false;
+        return UploadResult::ExportFailed;
     }
 
     rust::Vec<ddprof::AttachmentFile> files_to_compress;
@@ -130,12 +153,12 @@ Datadog::Uploader::upload_unlocked()
                                                                        strings::bytes(info_json),
                                                                        *cancel_for_request);
         if (!status.check_and_print()) {
-            return false;
+            return is_http_status_rejection(status) ? UploadResult::ExportRejected : UploadResult::ExportFailed;
         }
-        return true;
+        return UploadResult::Ok;
     } catch (const std::exception& err) {
         std::cerr << "Error uploading CXX profile: " << err.what() << std::endl;
-        return false;
+        return UploadResult::ExportFailed;
     }
 }
 

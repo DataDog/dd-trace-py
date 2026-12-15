@@ -23,17 +23,28 @@ Completions, so a tenant's AI Guard rules apply uniformly across both APIs.
 from collections.abc import Mapping
 from typing import Any
 from typing import Optional
+from typing import cast
 
 from ddtrace.aiguard._api_client import AIGuardAbortError
 from ddtrace.aiguard._api_client import AIGuardClient
 from ddtrace.aiguard._api_client import Function
+from ddtrace.aiguard._api_client import MCPServer
 from ddtrace.aiguard._api_client import Message
 from ddtrace.aiguard._api_client import ToolCall
 from ddtrace.aiguard._common import _get
 from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard._types import Action
+from ddtrace.aiguard._types import Evaluation
+from ddtrace.aiguard.integrations._mcp import ApprovalDecision
+from ddtrace.aiguard.integrations._mcp import approval_decisions
+from ddtrace.aiguard.integrations._mcp import mcp_reference
+from ddtrace.aiguard.integrations._mcp import mcp_server
+from ddtrace.aiguard.integrations._mcp import referenced_mcp_servers
 from ddtrace.aiguard.integrations._openai import _wrap_abort_error
+from ddtrace.aiguard.integrations._openai_agents import add_agent_mcp_servers
+from ddtrace.aiguard.integrations._openai_agents import mark_agent_mcp_calls
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.settings.aiguard import aiguard_config
 
@@ -201,7 +212,83 @@ def _function_tool_call_from_item(item: Any) -> ToolCall:
     )
 
 
-def _mcp_call_messages(item: Any) -> list[Message]:
+def _hosted_mcp_servers(tools: Any) -> Optional[dict[str, MCPServer]]:
+    """Map each hosted MCP server_label to its mcp_servers entry, numbered in order; None when the flag is off.
+
+    Only the label and the URL are read.
+    """
+    if not aiguard_config._ai_guard_mcp_enabled:
+        return None
+    servers: dict[str, MCPServer] = {}
+    if not isinstance(tools, (list, tuple)):
+        return servers
+    for tool in tools:
+        label = _get(tool, "server_label")
+        if _get(tool, "type") != "mcp" or not isinstance(label, str) or not label or label in servers:
+            continue
+        url = _get(tool, "server_url")
+        server = mcp_server(
+            AI_GUARD.MCP_MANAGED_BY_PROVIDER,
+            AI_GUARD.MCP_TRANSPORT_UNKNOWN,
+            name=label,
+            url=url if isinstance(url, str) else None,
+            server_id=f"mcp_{len(servers) + 1}",
+        )
+        if server is not None:
+            servers[label] = server
+    return servers
+
+
+def _mcp_servers_payload(
+    messages: list[Message], servers: Optional[dict[str, MCPServer]], tools: Any = None
+) -> Optional[list[MCPServer]]:
+    """The hosted servers the messages reference, then the servers of the openai-agents MCP tools in tools they call.
+
+    The references to the openai-agents servers are written in the messages.
+    """
+    hosted = referenced_mcp_servers(messages, list(servers.values())) if servers else None
+    return add_agent_mcp_servers(messages, hosted, len(servers or ()), tools)
+
+
+def may_request_mcp_approval(tools: Any) -> bool:
+    """Whether a request has a hosted MCP tool that can ask for approval (require_approval not never)."""
+    if not aiguard_config._ai_guard_mcp_enabled or not isinstance(tools, (list, tuple)):
+        return False
+    return any(_get(tool, "type") == "mcp" and _get(tool, "require_approval") != "never" for tool in tools)
+
+
+def _mcp_tool_call(item: Any, call_id: str, mcp_servers: Optional[dict[str, MCPServer]]) -> ToolCall:
+    """Build the ToolCall of an MCP item, referencing its server when MCP metadata is enabled."""
+    name = _get(item, "name", "") or ""
+    tool_call = ToolCall(id=call_id, function=Function(name=name, arguments=_get(item, "arguments") or "{}"))
+    label = _get(item, "server_label")
+    if mcp_servers is None or not name or not isinstance(label, str) or not label:
+        return tool_call
+    server = mcp_servers.get(label)
+    if server is None:
+        # A continuation that does not resend tools identifies the server by its label alone.
+        server = mcp_server(
+            AI_GUARD.MCP_MANAGED_BY_PROVIDER,
+            AI_GUARD.MCP_TRANSPORT_UNKNOWN,
+            name=label,
+            server_id=f"mcp_{len(mcp_servers) + 1}",
+        )
+        if server is None:
+            return tool_call
+        mcp_servers[label] = server
+    # OpenAI exposes hosted MCP tools to the model under their original name.
+    tool_call["mcp"] = mcp_reference(server, name, name)
+    return tool_call
+
+
+def _mcp_approval_request_message(item: Any, mcp_servers: dict[str, MCPServer]) -> Message:
+    """Build the assistant turn of an mcp_approval_request: a tool call OpenAI has not run yet."""
+    message = Message(role="assistant")
+    message["tool_calls"] = [_mcp_tool_call(item, str(_get(item, "id") or ""), mcp_servers)]
+    return message
+
+
+def _mcp_call_messages(item: Any, mcp_servers: Optional[dict[str, MCPServer]] = None) -> list[Message]:
     """Build the AI Guard message pair for an ``mcp_call`` item.
 
     MCP calls are server-mediated tool invocations whose call + result land in
@@ -214,15 +301,7 @@ def _mcp_call_messages(item: Any) -> list[Message]:
     """
     call_id = str(_get(item, "id") or _get(item, "call_id", "") or "")
     assistant = Message(role="assistant")
-    assistant["tool_calls"] = [
-        ToolCall(
-            id=call_id,
-            function=Function(
-                name=_get(item, "name", "") or "",
-                arguments=_get(item, "arguments") or "{}",
-            ),
-        )
-    ]
+    assistant["tool_calls"] = [_mcp_tool_call(item, call_id, mcp_servers)]
     messages = [assistant]
     output_text = _flatten_tool_output(_get(item, "output"))
     if output_text:
@@ -281,7 +360,13 @@ def _flatten_prompt_variables(prompt: Any) -> Optional[str]:
     return "\n".join(parts) if parts else None
 
 
-def _convert_openai_response_input(instructions: Any, input_: Any, prompt: Any = None) -> list[Message]:
+def _convert_openai_response_input(
+    instructions: Any,
+    input_: Any,
+    prompt: Any = None,
+    mcp_servers: Optional[dict[str, MCPServer]] = None,
+    approval_requests: bool = True,
+) -> list[Message]:
     """Convert ``instructions`` + ``input`` (+ optional ``prompt``) to AI Guard ``Message`` list.
 
     ``instructions`` becomes a leading system message when set.
@@ -291,12 +376,16 @@ def _convert_openai_response_input(instructions: Any, input_: Any, prompt: Any =
     message), or a list of items:
       - role messages → straight-through with text content flattened
         (typed parts ``input_text`` / ``output_text`` / ``refusal`` / ``input_image`` / ``input_file``).
-      - ``function_call`` items → assistant message with a single ``tool_calls`` entry.
+      - function_call items → an assistant message with tool_calls; consecutive ones (parallel
+        calls) share it.
       - ``custom_tool_call`` items → same shape as ``function_call`` but with
         arguments under ``input=`` instead of ``arguments=``.
       - ``function_call_output`` items → ``role="tool"`` with ``tool_call_id`` and content.
       - ``mcp_call`` items → assistant ``tool_calls`` turn AND a ``role="tool"`` follow-up
         carrying the server's output (see ``_mcp_call_messages``).
+      - mcp_approval_request items → assistant tool_calls turn, only when mcp_servers is set
+        (DD_AI_GUARD_MCP_ENABLED) and approval_requests is true. mcp_approval_response items carry
+        no content.
       - Items in ``_RESPONSE_SKIPPED_ITEM_TYPES`` are dropped.
       - Unknown / forward-incompatible types are silently dropped (the
         converter fails open so SDK calls don't break on new payload shapes).
@@ -335,6 +424,7 @@ def _convert_openai_response_input(instructions: Any, input_: Any, prompt: Any =
     if not isinstance(input_, (list, tuple)):
         return result
 
+    calls_message: Optional[Message] = None
     for item in input_:
         try:
             if item is None:
@@ -345,10 +435,15 @@ def _convert_openai_response_input(instructions: Any, input_: Any, prompt: Any =
             role = _get(item, "role")
 
             if item_type in ("function_call", "custom_tool_call"):
-                ai_msg = Message(role="assistant")
-                ai_msg["tool_calls"] = [_function_tool_call_from_item(item)]
-                result.append(ai_msg)
+                # Consecutive calls are the parallel calls of one turn: they share an assistant message.
+                tool_call = _function_tool_call_from_item(item)
+                if calls_message is None:
+                    calls_message = Message(role="assistant", tool_calls=[tool_call])
+                    result.append(calls_message)
+                else:
+                    calls_message["tool_calls"].append(tool_call)
                 continue
+            calls_message = None
 
             if item_type == "function_call_output":
                 call_id = _get(item, "call_id") or _get(item, "id", "")
@@ -361,7 +456,12 @@ def _convert_openai_response_input(instructions: Any, input_: Any, prompt: Any =
                 continue
 
             if item_type == "mcp_call":
-                result.extend(_mcp_call_messages(item))
+                result.extend(_mcp_call_messages(item, mcp_servers))
+                continue
+
+            if item_type == "mcp_approval_request":
+                if mcp_servers is not None and approval_requests:
+                    result.append(_mcp_approval_request_message(item, mcp_servers))
                 continue
 
             if not role:
@@ -377,18 +477,23 @@ def _convert_openai_response_input(instructions: Any, input_: Any, prompt: Any =
     return result
 
 
-def _convert_openai_response_output(resp: Any) -> list[Message]:
+def _convert_openai_response_output(resp: Any, mcp_servers: Optional[dict[str, MCPServer]] = None) -> list[Message]:
     """Convert an OpenAI Response object's ``output`` list to AI Guard messages.
 
     Item types handled:
       - ``message`` → role+content
-      - ``function_call`` / ``custom_tool_call`` → assistant ``tool_calls``
+      - function_call / custom_tool_call → assistant tool_calls
       - ``mcp_call`` → assistant ``tool_calls`` + ``role="tool"`` follow-up
         (see ``_mcp_call_messages``)
     Items in ``_RESPONSE_SKIPPED_ITEM_TYPES`` (``reasoning``, ``mcp_list_tools``)
     are dropped — they are not part of the user-visible conversation.
+
+    Function calls, and mcp_approval_request items with mcp_servers set, join the last assistant turn, as Anthropic
+    client calls do: AI Guard applies tool policies to the last message only. They form a new turn after a tool result.
     """
     result: list[Message] = []
+    # Tool calls the answer leaves pending, in order: function calls, and approval requests when mcp_servers is set.
+    pending_tool_calls: list[ToolCall] = []
     output = _get(resp, "output") or []
     for item in output:
         try:
@@ -403,35 +508,135 @@ def _convert_openai_response_output(resp: Any) -> list[Message]:
                     ai_msg["content"] = content
                 result.append(ai_msg)
             elif item_type in ("function_call", "custom_tool_call"):
-                ai_msg = Message(role="assistant")
-                ai_msg["tool_calls"] = [_function_tool_call_from_item(item)]
-                result.append(ai_msg)
+                pending_tool_calls.append(_function_tool_call_from_item(item))
             elif item_type == "mcp_call":
-                result.extend(_mcp_call_messages(item))
+                result.extend(_mcp_call_messages(item, mcp_servers))
+            elif item_type == "mcp_approval_request" and mcp_servers is not None:
+                pending_tool_calls.extend(_mcp_approval_request_message(item, mcp_servers)["tool_calls"])
         except Exception:
             logger.debug("Failed to convert OpenAI response output item", exc_info=True)
+    if pending_tool_calls:
+        last = result[-1] if result else None
+        if last is not None and last.get("role") == "assistant":
+            last["tool_calls"] = list(last.get("tool_calls") or []) + pending_tool_calls
+        else:
+            result.append(Message(role="assistant", tool_calls=pending_tool_calls))
     return result
 
 
-def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]) -> None:
-    """Listener for ``openai.responses.create.before``.
+def _approval_request_ids(output: Any) -> list[str]:
+    """IDs of the mcp_approval_request items of a response output."""
+    if not isinstance(output, (list, tuple)):
+        return []
+    ids = (_get(item, "id") for item in output if _get(item, "type") == "mcp_approval_request")
+    return [approval_id for approval_id in ids if isinstance(approval_id, str) and approval_id]
 
-    Streaming requests are evaluated only when the flag is on (the response is then buffered
-    and evaluated at stream end); otherwise they are skipped.
+
+def _approved_request_ids(input_: Any) -> list[str]:
+    """Approval request IDs that an input approves (mcp_approval_response with approve: true)."""
+    if not isinstance(input_, (list, tuple)):
+        return []
+    ids = (
+        _get(item, "approval_request_id")
+        for item in input_
+        if _get(item, "type") == "mcp_approval_response" and _get(item, "approve") is True
+    )
+    return [approval_id for approval_id in ids if isinstance(approval_id, str) and approval_id]
+
+
+def _evaluate_mcp_approvals(
+    client: AIGuardClient,
+    messages: list[Message],
+    approval_ids: list[str],
+    mcp_servers: Optional[dict[str, MCPServer]],
+    tools: Any = None,
+) -> Evaluation:
+    """Evaluate the conversation ending in pending approval requests and record the decision per ID.
+
+    A block is recorded before it propagates, so the approval sent back is not evaluated again.
     """
-    if kwargs.get("stream") and not aiguard_config._ai_guard_analyze_stream_responses_enabled:
-        logger.debug("AI Guard openai responses before-hook skipped: streaming response evaluation disabled")
-        return None
+    try:
+        evaluation = evaluate_auto(
+            client, messages, AI_GUARD.INTEGRATION_OPENAI, _mcp_servers_payload(messages, mcp_servers, tools)
+        )
+    except AIGuardAbortError as e:
+        # The client raises only for a validated non-ALLOW action; the error itself types it as str.
+        action = cast(Action, e.action)
+        approval_decisions.record(approval_ids, ApprovalDecision(True, action, e.reason, e.tags))
+        raise
+    decision = ApprovalDecision(False, evaluation["action"], evaluation["reason"], evaluation["tags"])
+    approval_decisions.record(approval_ids, decision)
+    return evaluation
 
+
+def _authorize_mcp_approvals(
+    client: AIGuardClient, input_: Any, messages: list[Message], mcp_servers: dict[str, MCPServer], tools: Any = None
+) -> None:
+    """Check approve: true responses: reuse a recorded decision, else evaluate the replayed request.
+
+    An approval with no recorded decision and no replayed request is let through fail-open.
+    """
+    for approval_id in _approved_request_ids(input_):
+        decision = approval_decisions.get(approval_id)
+        if decision is not None:
+            if decision.blocked:
+                raise _wrap_abort_error(AIGuardAbortError(decision.action, decision.reason, decision.tags))
+            continue
+        index = next(
+            (
+                i
+                for i, message in enumerate(messages)
+                if any(tool_call["id"] == approval_id for tool_call in message.get("tool_calls") or [])
+            ),
+            None,
+        )
+        if index is None:
+            logger.debug("AI Guard openai responses: MCP approval with no recorded decision let through")
+            continue
+        try:
+            _evaluate_mcp_approvals(client, messages[: index + 1], [approval_id], mcp_servers, tools)
+        except AIGuardAbortError as e:
+            raise _wrap_abort_error(e)
+        except Exception:
+            logger.debug("Failed to evaluate OpenAI MCP approval", exc_info=True)
+
+
+def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]) -> None:
+    """Listener for openai.responses.create.before; evaluates request inputs, streaming included.
+
+    Streamed response evaluation is gated separately by _openai_stream_created.
+    MCP approvals are checked whenever DD_AI_GUARD_MCP_ENABLED is on, because they authorize a tool call.
+    """
     if is_aiguard_context_active():
         logger.debug("AI Guard openai responses before-hook skipped: framework context active")
         return None
 
+    try:
+        mcp_servers = _hosted_mcp_servers(kwargs.get("tools"))
+    except Exception:
+        logger.debug("Failed to read OpenAI hosted MCP servers", exc_info=True)
+        mcp_servers = None
+    if mcp_servers is not None:
+        try:
+            history = _convert_openai_response_input(
+                kwargs.get("instructions"), kwargs.get("input"), prompt=kwargs.get("prompt"), mcp_servers=mcp_servers
+            )
+            _authorize_mcp_approvals(client, kwargs.get("input"), history, mcp_servers, kwargs.get("tools"))
+        except AIGuardAbortError:
+            raise
+        except Exception:
+            logger.debug("Failed to authorize OpenAI MCP approvals", exc_info=True)
+
+    # Replayed approval requests are history for the approvals above, never the prompt's evaluation
+    # target, so fresh prompt variables or user input stay last and are evaluated whatever the approval.
     messages = _convert_openai_response_input(
         kwargs.get("instructions"),
         kwargs.get("input"),
         prompt=kwargs.get("prompt"),
+        mcp_servers=mcp_servers,
+        approval_requests=False,
     )
+
     if not messages:
         logger.debug("AI Guard openai responses before-hook skipped: no convertible input messages")
         return None
@@ -445,7 +650,12 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
 
     logger.debug("AI Guard openai responses before-hook evaluating %d message(s)", len(messages))
     try:
-        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_OPENAI)
+        evaluate_auto(
+            client,
+            messages,
+            AI_GUARD.INTEGRATION_OPENAI,
+            _mcp_servers_payload(messages, mcp_servers, kwargs.get("tools")),
+        )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
@@ -453,24 +663,44 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
     return None
 
 
-def _openai_response_create_after(client: AIGuardClient, kwargs: dict[str, Any], resp: Any) -> None:
-    """Listener for ``openai.responses.create.after``.
+def _openai_response_create_after(
+    client: AIGuardClient,
+    kwargs: dict[str, Any],
+    resp: Any,
+    approvals_only: bool = False,
+    *,
+    buffered: bool = False,
+) -> None:
+    """Listener for openai.responses.create.after; evaluates input + output, skipped under a framework context.
 
-    Evaluates the full conversation (input + output) after the Responses API
-    returns. ``.after`` only fires on non-streaming responses (the contrib
-    patch gates the dispatch on ``not stream``); when a framework evaluation
-    is already active we skip to avoid double-evaluation.
+    Fires for non-streaming responses, and at stream end when stream response evaluation is enabled.
+    approvals_only (MCP-only buffered streams) evaluates only responses holding MCP approval requests.
+    buffered: a stream whose buffer decided on its first read that no framework owns the call.
     """
-    if is_aiguard_context_active():
+    if not buffered and is_aiguard_context_active():
         logger.debug("AI Guard openai responses after-hook skipped: framework context active")
+        return None
+
+    tools = kwargs.get("tools")
+    try:
+        if not isinstance(tools, (list, tuple)):
+            # A saved prompt resolves its tools server-side; the response echoes them.
+            tools = _get(resp, "tools")
+        mcp_servers = _hosted_mcp_servers(tools)
+        approval_ids = _approval_request_ids(_get(resp, "output")) if mcp_servers is not None else []
+    except Exception:
+        logger.debug("Failed to read OpenAI hosted MCP servers or approval requests", exc_info=True)
+        mcp_servers, approval_ids = None, []
+    if approvals_only and not approval_ids:
         return None
 
     request_messages = _convert_openai_response_input(
         kwargs.get("instructions"),
         kwargs.get("input"),
         prompt=kwargs.get("prompt"),
+        mcp_servers=mcp_servers,
     )
-    response_messages = _convert_openai_response_output(resp)
+    response_messages = _convert_openai_response_output(resp, mcp_servers)
 
     if not response_messages:
         logger.debug("AI Guard openai responses after-hook skipped: no convertible response messages")
@@ -478,10 +708,20 @@ def _openai_response_create_after(client: AIGuardClient, kwargs: dict[str, Any],
 
     all_messages = request_messages + response_messages
 
+    evaluation: Optional[Evaluation] = None
     try:
-        evaluate_auto(client, all_messages, AI_GUARD.INTEGRATION_OPENAI)
+        if approval_ids:
+            evaluation = _evaluate_mcp_approvals(client, all_messages, approval_ids, mcp_servers, tools)
+        else:
+            evaluation = evaluate_auto(
+                client,
+                all_messages,
+                AI_GUARD.INTEGRATION_OPENAI,
+                _mcp_servers_payload(all_messages, mcp_servers, tools),
+            )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
         logger.debug("Failed to evaluate OpenAI responses response", exc_info=True)
+    mark_agent_mcp_calls(all_messages, evaluation)
     return None

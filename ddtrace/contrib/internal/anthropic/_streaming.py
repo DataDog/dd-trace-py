@@ -1,15 +1,19 @@
 from functools import partial
+import sys
 from typing import Any
+from typing import Optional
 
 import anthropic
 
+from ddtrace.internal import core
+from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
-from ddtrace.llmobs._integrations.base_stream_handler import AsyncStreamHandler
-from ddtrace.llmobs._integrations.base_stream_handler import StreamHandler
-from ddtrace.llmobs._integrations.base_stream_handler import make_traced_stream
-from ddtrace.llmobs._utils import _get_attr
-from ddtrace.llmobs._utils import safe_load_json
+from ddtrace.internal.utils.formats import _get_attr
+from ddtrace.internal.utils.formats import safe_load_json
+from ddtrace.internal.utils.streaming import AsyncStreamHandler
+from ddtrace.internal.utils.streaming import StreamHandler
+from ddtrace.internal.utils.streaming import make_traced_stream
 
 
 log = get_logger(__name__)
@@ -37,7 +41,7 @@ async def _consume_async_stream(traced_stream: Any) -> None:
         pass
 
 
-def handle_streamed_response(integration, resp, args, kwargs, ctx):
+def handle_streamed_response(resp, args, kwargs, ctx):
     """
     Creates a traced stream with callbacks that route SDK-owned stream consumers
     through the tracing proxy.
@@ -57,24 +61,34 @@ def handle_streamed_response(integration, resp, args, kwargs, ctx):
     if _is_stream(resp) or _is_stream_manager(resp):
         traced_stream = make_traced_stream(
             resp,
-            AnthropicStreamHandler(integration, span_from_context(ctx), args, kwargs, ctx=ctx),
+            AnthropicStreamHandler(None, span_from_context(ctx), args, kwargs, ctx=ctx),
             on_stream_created=add_text_stream,
         )
         return traced_stream
     elif _is_async_stream(resp) or _is_async_stream_manager(resp):
         traced_stream = make_traced_stream(
             resp,
-            AnthropicAsyncStreamHandler(integration, span_from_context(ctx), args, kwargs, ctx=ctx),
+            AnthropicAsyncStreamHandler(None, span_from_context(ctx), args, kwargs, ctx=ctx),
             on_stream_created=add_async_text_stream,
         )
         return traced_stream
 
 
 class BaseAnthropicStreamHandler:
-    def finalize_stream(self, exception=None):
+    options: dict[str, Any]
+    chunks: list[Any]
+
+    def handle_exception(self, exception: Optional[BaseException]) -> None:
+        # Shared callers only pass _RECORDED_STREAM_ERRORS here, always before finalize_stream,
+        # so GeneratorExit, KeyboardInterrupt and SystemExit do not mark the span as an error.
+        exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
+        core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))
+
+    def finalize_stream(self, exception: Optional[BaseException] = None) -> None:
         """Build the response from chunks, then dispatch the deferred ended event.
 
-        The TracingSubscriber's _on_context_ended will finish the span automatically.
+        Errors are recorded earlier by handle_exception. The TracingSubscriber's
+        _on_context_ended will finish the span automatically.
         """
         ctx = self.options["ctx"]
         try:
@@ -82,10 +96,7 @@ class BaseAnthropicStreamHandler:
             ctx.event.response = resp_message
         except Exception:
             log.warning("Error processing streamed completion/chat response.", exc_info=True)
-        if exception:
-            ctx.dispatch_ended_event(type(exception), exception, exception.__traceback__)
-        else:
-            ctx.dispatch_ended_event()
+        ctx.dispatch_ended_event()
 
 
 class AnthropicStreamHandler(BaseAnthropicStreamHandler, StreamHandler):
@@ -240,6 +251,9 @@ def _on_message_delta_chunk(chunk, message):
             message_usage["cache_creation_input_tokens"] = cache_creation_tokens
         if cache_read_tokens is not None:
             message_usage["cache_read_input_tokens"] = cache_read_tokens
+        server_tool_use = _get_attr(chunk_usage, "server_tool_use", None)
+        if server_tool_use is not None:
+            message_usage["server_tool_use"] = server_tool_use
 
         message["usage"] = message_usage
 

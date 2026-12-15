@@ -1,29 +1,25 @@
+from typing import Any
+from typing import Optional
+
 # 3p
 import kombu
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
 
 # project
-from ddtrace.contrib import trace_utils
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
+from ddtrace.contrib._events.messaging import MessagingConsumeEvent
+from ddtrace.contrib._events.messaging import MessagingProducerEvent
+from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import kombu as kombux
 from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
-from ddtrace.internal.schema import schematize_messaging_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
+from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap
-from ddtrace.propagation.http import HTTPPropagator
-from ddtrace.trace import tracer
 
 from .constants import DEFAULT_SERVICE
 from .utils import HEADER_POS
@@ -46,8 +42,6 @@ config._add(
         "service_name": config.service or env.get("DD_KOMBU_SERVICE", default=DEFAULT_SERVICE),
     },
 )
-
-propagator = HTTPPropagator
 
 
 def _supported_versions() -> dict[str, str]:
@@ -72,21 +66,11 @@ def patch():
     _w("kombu", "Producer._publish", traced_publish)
     _w("kombu", "Consumer.receive", traced_receive)
 
-    # We do not provide a service for producer spans since they represent
-    # external calls to another service.
-    # Instead the service should be inherited from the parent.
-    if config.service:
-        prod_service = None
-    # DEV: backwards-compatibility for users who set a kombu service
-    else:
-        prod_service = config.kombu.service or DEFAULT_SERVICE
-
-    Pin(
-        service=schematize_service_name(prod_service),
-    ).onto(kombu.messaging.Producer)
-
-    Pin(service=schematize_service_name(config.kombu.service or config.kombu["service_name"])).onto(
-        kombu.messaging.Consumer
+    kombu.messaging.Producer._datadog_service = schematize_service_name(
+        None if config.service else config.kombu.service or DEFAULT_SERVICE
+    )
+    kombu.messaging.Consumer._datadog_service = schematize_service_name(
+        config.kombu.service or config.kombu["service_name"]
     )
 
 
@@ -102,67 +86,69 @@ def unpatch():
 #
 
 
+def _get_service(instance: Any) -> Optional[str]:
+    # Used instances retain their service when unpatching and repatching changes the class default.
+    service: Optional[str] = instance.__dict__.setdefault("_datadog_service", instance._datadog_service)
+    return service
+
+
 def traced_receive(func, instance, args, kwargs):
-    pin = Pin.get_from(instance)
-    if not pin or not pin.enabled():
+    service = _get_service(instance)
+    if not is_tracing_enabled():
         return func(*args, **kwargs)
 
     # Signature only takes 2 args: (body, message)
     message = get_argument_value(args, kwargs, 1, "message")
+    exchange = message.delivery_info["exchange"]
 
-    trace_utils.activate_distributed_headers(tracer, request_headers=message.headers, int_config=config.kombu)
+    event = MessagingConsumeEvent(
+        messaging_operation=kombux.RECEIVE_NAME,
+        provider="kombu",
+        direction=SpanDirection.PROCESSING,
+        request_headers=message.headers,
+        activate_distributed_headers=True,
+        component=config.kombu.integration_name,
+        integration_config=config.kombu,
+        service=service,
+        resource=exchange,
+        tags={
+            kombux.EXCHANGE: exchange,
+            kombux.ROUTING_KEY: message.delivery_info["routing_key"],
+            **extract_conn_tags(message.channel.connection),
+        },
+    )
 
-    with tracer.trace(
-        schematize_messaging_operation(kombux.RECEIVE_NAME, provider="kombu", direction=SpanDirection.PROCESSING),
-        span_type=SpanTypes.WORKER,
-    ) as s:
-        set_service_and_source(s, pin.service, config.kombu)
-        s._set_attribute(COMPONENT, config.kombu.integration_name)
-
-        # set span.kind to the type of operation being performed
-        s._set_attribute(SPAN_KIND, SpanKind.CONSUMER)
-
-        s._set_attribute(_SPAN_MEASURED_KEY, 1)
-        # run the command
-        exchange = message.delivery_info["exchange"]
-        s.resource = exchange
-        s._set_attribute(kombux.EXCHANGE, exchange)
-
-        s.set_tags(extract_conn_tags(message.channel.connection))
-        s._set_attribute(kombux.ROUTING_KEY, message.delivery_info["routing_key"])
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
         result = func(*args, **kwargs)
-        core.dispatch("kombu.amqp.receive.post", (instance, message, s))
+        core.dispatch("kombu.amqp.receive.post", (instance, message, span))
         return result
 
 
 def traced_publish(func, instance, args, kwargs):
-    pin = Pin.get_from(instance)
-    if not pin or not pin.enabled():
+    service = _get_service(instance)
+    if not is_tracing_enabled():
         return func(*args, **kwargs)
 
-    with tracer.trace(
-        schematize_messaging_operation(kombux.PUBLISH_NAME, provider="kombu", direction=SpanDirection.OUTBOUND),
-        span_type=SpanTypes.WORKER,
-    ) as s:
-        set_service_and_source(s, pin.service, config.kombu)
-        s._set_attribute(COMPONENT, config.kombu.integration_name)
+    exchange_name = get_exchange_from_args(args)
+    event = MessagingProducerEvent(
+        messaging_operation=kombux.PUBLISH_NAME,
+        provider="kombu",
+        distributed_headers=args[HEADER_POS],
+        component=config.kombu.integration_name,
+        integration_config=config.kombu,
+        service=service,
+        resource=exchange_name,
+        tags={
+            kombux.EXCHANGE: exchange_name,
+            kombux.ROUTING_KEY: get_routing_key_from_args(args),
+            **extract_conn_tags(instance.channel.connection),
+        },
+    )
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        # Has to happen after trace injection for actual payload size
+        event.tags[kombux.BODY_LEN] = get_body_length_from_args(args)
 
-        # set span.kind to the type of operation being performed
-        s._set_attribute(SPAN_KIND, SpanKind.PRODUCER)
-
-        s._set_attribute(_SPAN_MEASURED_KEY, 1)
-        exchange_name = get_exchange_from_args(args)
-        s.resource = exchange_name
-        s._set_attribute(kombux.EXCHANGE, exchange_name)
-        if pin.tags:
-            s.set_tags(pin.tags)
-        s._set_attribute(kombux.ROUTING_KEY, get_routing_key_from_args(args))
-        s.set_tags(extract_conn_tags(instance.channel.connection))
-        s._set_attribute(kombux.BODY_LEN, get_body_length_from_args(args))
-        # run the command
-        if config.kombu.distributed_tracing_enabled:
-            propagator.inject(s.context, args[HEADER_POS])
-        core.dispatch(
-            "kombu.amqp.publish.pre", (args, kwargs, s)
-        )  # Has to happen after trace injection for actual payload size
+        core.dispatch("kombu.amqp.publish.pre", (args, kwargs, span))
         return func(*args, **kwargs)

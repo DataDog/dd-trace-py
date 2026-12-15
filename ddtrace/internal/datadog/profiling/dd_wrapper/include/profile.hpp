@@ -1,5 +1,6 @@
 #pragma once
 
+#include "borrow.hpp"
 #include "constants.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_stats.hpp"
@@ -54,6 +55,10 @@ class Profile
     void cleanup();
     void prefork();
 
+    // Replaces the profile with an empty one that starts now and clears its stats.
+    // Returns false if the profile is not available or cannot be recreated.
+    bool reset();
+
     // Only safe in single-threaded context (after fork, before threads restart).
     // Access restricted to ProfilerState via friend.
     void unlock();
@@ -67,10 +72,23 @@ class Profile
     // The check is performed under profile_mtx, synchronized with cleanup().
     std::optional<ProfileBorrow> borrow();
 
+    // Borrows only the stats under profile_mtx. Unlike borrow(), this succeeds while there is no profile.
+    Borrow<ProfilerStats> borrow_stats();
+
     // constref getters
     const ValueIndex& val();
 
+    // What a sample contributes to the frame truncation stats
+    struct FrameRecord
+    {
+        FrameCollector collector;
+        size_t kept_frames;
+        size_t dropped_frames;
+        unsigned int max_frames;
+        uint64_t memalloc_walk_ns;
+    };
+
     // collect
-    bool collect(const ddprof::DictionarySample& sample, int64_t endtime_ns);
+    bool collect(const ddprof::DictionarySample& sample, int64_t endtime_ns, const std::optional<FrameRecord>& frames);
 };
 } // namespace Datadog

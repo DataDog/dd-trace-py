@@ -1,4 +1,5 @@
 use pyo3::{
+    exceptions::PyTypeError,
     types::{
         PyAnyMethods as _, PyBool, PyBytes, PyBytesMethods as _, PyDict, PyDictMethods as _,
         PyFloat, PyFloatMethods as _, PyList, PyListMethods as _, PyMapping, PyMappingMethods as _,
@@ -8,8 +9,9 @@ use pyo3::{
 };
 
 use super::attributes::{AttrKey, AttributeMap, AttributeValue};
+use crate::context::Context;
 use crate::ddtrace_utils::flatten_key_value_vec as flatten_key_value_vec_fn;
-use crate::py_string::{PyBackedString, PyTraceData};
+use crate::py_string::{Bytes, PyBackedString, PyTraceData};
 use libdd_trace_utils::span::{
     v04::{
         AttributeAnyValue, AttributeArrayValue, SpanEvent as NativeSpanEvent,
@@ -24,6 +26,10 @@ use super::utils::{
     extract_i64_or_default, extract_time_unix_nano, wall_clock_ns,
 };
 use super::{SpanEvent, SpanLink};
+
+const SAMPLING_DECISION_TRACE_TAG_KEY: &str = "_dd.p.dm";
+const MANUAL_SAMPLING_MECHANISM: i64 = 4;
+const SAMPLING_RATE_KEYS: [&str; 3] = ["_dd.rule_psr", "_dd.agent_psr", "_dd.limit_psr"];
 
 #[pyo3::pyclass(
     name = "SpanData",
@@ -56,9 +62,13 @@ pub struct SpanData {
     /// Populated on first read; invalidated on every write to `trace_id`.
     /// `trace_id` is always the source of truth.
     pub _trace_id_py: Option<Py<PyAny>>,
-    /// Storage for meta_struct values: dict[str, Any].
-    /// None until first use; initialized to an empty dict in __new__.
-    pub meta_struct: Option<Py<PyDict>>,
+    /// meta_struct entries, already encoded as msgpack by the Python `Span` that owns the live
+    /// values. The agent spec types the field `map<string, bytes>`, so this never holds a Python
+    /// object: it cannot form a reference cycle and needs no GC traversal.
+    pub(crate) meta_struct: Vec<(PyBackedString, Bytes)>,
+    /// Ephemeral per-span ctx-item store: dict[str, Any].
+    /// In-memory only (never serialized); allocated lazily on first write and dies with the span.
+    pub(crate) ctx_store: Option<Py<PyDict>>,
     /// The parent `Span` (a `SpanData` subclass), or `None` for a root span.
     /// Set from Python during span creation; read natively by the context
     /// provider when walking the ancestor chain in `_update_active`.
@@ -75,6 +85,10 @@ pub struct SpanData {
     pub _service_entry_span: Option<Py<SpanData>>,
     /// The parent `Context` this span was created under, or `None`.
     pub _parent_context: Option<Py<crate::context::Context>>,
+    /// This span's own `Context`, built eagerly for a root span (in `__new__`, before the
+    /// span is published) and lazily on first read for a child span. `None` on a child means
+    /// "not yet built" — see the `context` getter.
+    pub _context: Option<Py<Context>>,
 }
 
 impl SpanData {
@@ -87,6 +101,29 @@ impl SpanData {
     pub fn set_trace_id_native(&mut self, id: u128) {
         self.trace_id = id;
         self._trace_id_py = None;
+    }
+
+    fn get_or_init_ctx_store(slf: &Bound<'_, Self>) -> PyResult<Py<PyDict>> {
+        let py = slf.py();
+        if let Some(dict) = slf.try_borrow()?.ctx_store.as_ref() {
+            return Ok(dict.clone_ref(py));
+        }
+        // Allocate outside any SpanData borrow: PyDict_New can trigger cyclic GC
+        // (gc.callbacks / __del__ / weakref callbacks) that re-enter this span.
+        let new_dict = PyDict::new(py).unbind();
+        let (dict, unused) = {
+            let mut span = slf.try_borrow_mut()?;
+            match &span.ctx_store {
+                Some(existing) => (existing.clone_ref(py), Some(new_dict)),
+                None => {
+                    let cloned = new_dict.clone_ref(py);
+                    span.ctx_store = Some(new_dict);
+                    (cloned, None)
+                }
+            }
+        };
+        drop(unused);
+        Ok(dict)
     }
 }
 
@@ -202,7 +239,7 @@ impl SpanData {
         span_id=None,
         parent_id=None,
         start=None,
-        context=None,      // placeholder for Span.__init__ positional arg
+        context=None,
         on_finish=None,    // placeholder for Span.__init__ positional arg
         span_api=None,
         *args,
@@ -218,13 +255,13 @@ impl SpanData {
         span_id: Option<&Bound<'p, PyAny>>,
         parent_id: Option<&Bound<'p, PyAny>>,
         start: Option<&Bound<'p, PyAny>>,
-        context: Option<&Bound<'p, PyAny>>, // placeholder, not used
+        context: Option<&Bound<'p, PyAny>>, // parent Context, or None for a root span
         on_finish: Option<&Bound<'p, PyAny>>, // placeholder, not used
         span_api: Option<&Bound<'p, PyAny>>,
         // Accept *args/**kwargs so subclasses don't need to override __new__
         args: &Bound<'p, PyTuple>,
         kwargs: Option<&Bound<'p, PyDict>>,
-    ) -> Self {
+    ) -> PyResult<Self> {
         let mut span = Self::default();
         span.set_name(name);
         match service {
@@ -304,7 +341,15 @@ impl SpanData {
         span.span_api = span_api
             .map(|obj| extract_backed_string_or_default(obj))
             .unwrap_or_else(|| PyBackedString::from_static_str("datadog"));
-        span
+        // `context` is the parent Context, or None for a root span.
+        span._parent_context = context.and_then(|ctx| ctx.extract().ok());
+        if span._parent_context.is_none() {
+            // A root span owns fresh, unshared trace-level state. Building its Context
+            // here, before the span can be published, keeps concurrent first readers from
+            // building divergent state without needing a lock.
+            span._context = Some(Context::new_root(py, span.trace_id, span.span_id as u128)?);
+        }
+        Ok(span)
     }
 
     #[getter]
@@ -691,6 +736,129 @@ impl SpanData {
         };
     }
 
+    /// The trace context for this span.
+    ///
+    /// For a child span this is a copy of the parent context that shares the trace-level
+    /// ``_meta``/``_metrics``/``_baggage`` while carrying this span's own
+    /// ``trace_id``/``span_id``; for a root span it is fresh trace-level state. Child
+    /// contexts are built lazily on first read; root contexts are built eagerly at
+    /// construction (before the span is published) so the build cannot race across threads.
+    ///
+    /// Takes `slf` rather than `&mut self` so no borrow of this span is held while a
+    /// `Context` subclass's Python `copy` override runs.
+    #[getter(context)]
+    pub(crate) fn get_context<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, Context>> {
+        let py = slf.py();
+
+        let this = slf.try_borrow()?;
+        if let Some(ctx) = &this._context {
+            return Ok(ctx.bind(py).clone());
+        }
+        let parent = this._parent_context.as_ref().map(|p| p.bind(py).clone());
+        let (trace_id, span_id) = (this.trace_id, this.span_id as u128);
+        drop(this);
+
+        let new_ctx = match parent {
+            // Fast path for the base class; a Python subclass may override `copy`, so
+            // route through Python dispatch for those.
+            Some(parent) if parent.is_exact_instance_of::<Context>() => {
+                Context::copy_native(&parent, Some(trace_id), Some(span_id))?.into_bound(py)
+            }
+            Some(parent) => parent
+                .call_method1("copy", (trace_id, span_id))?
+                .cast_into()?,
+            None => Context::new_root(py, trace_id, span_id)?.into_bound(py),
+        };
+
+        let old = slf
+            .try_borrow_mut()?
+            ._context
+            .replace(new_ctx.clone().unbind());
+        drop(old);
+        Ok(new_ctx)
+    }
+
+    /// Set the decision-maker tag; callers decide whether an existing value can be replaced.
+    fn _set_sampling_decision_maker(
+        slf: &Bound<'_, Self>,
+        sampling_mechanism: i64,
+    ) -> PyResult<String> {
+        let context = Self::get_context(slf)?;
+        let value = format!("-{}", sampling_mechanism);
+        let meta = context.borrow_mut().get_meta(slf.py());
+        meta.set_item(SAMPLING_DECISION_TRACE_TAG_KEY, &value)?;
+        Ok(value)
+    }
+
+    /// Set the mechanism before publishing the priority so injection sees the intended reason.
+    #[pyo3(signature = (decision, sampling_mechanism=MANUAL_SAMPLING_MECHANISM))]
+    fn _override_sampling_decision(
+        slf: &Bound<'_, Self>,
+        decision: Option<&Bound<'_, PyAny>>,
+        sampling_mechanism: i64,
+    ) -> PyResult<()> {
+        Self::_set_sampling_decision_maker(slf, sampling_mechanism)?;
+        // Metadata callbacks can replace the context, so resolve it again before publishing.
+        let context = Self::get_context(slf)?;
+        if context.is_exact_instance_of::<Context>() {
+            Context::_publish_sampling_decision(&context, decision, 0.0, false)?;
+        } else {
+            context.call_method1("_publish_sampling_decision", (decision, 0.0, false))?;
+        }
+        for key in SAMPLING_RATE_KEYS {
+            let root = Self::get_local_root(slf);
+            let removed = root.borrow_mut().attributes.remove_entry(key);
+            // Attribute keys and values can own Python objects with reentrant finalizers.
+            drop(removed);
+        }
+        Ok(())
+    }
+
+    /// Takes `slf` rather than `&mut self` so the native borrow is released before the old
+    /// value is dropped: `Context` is `weakref`-enabled, so dropping the last strong
+    /// reference can run a weakref callback/finalizer, and one that re-enters this same
+    /// `SpanData` would otherwise hit "already mutably borrowed".
+    ///
+    /// Raises `TypeError` for anything other than a `Context` or `None`: the field is a
+    /// native `Option<Py<Context>>`, and discarding an unrecognized value would make a later
+    /// `context` read fabricate unrelated trace state.
+    #[setter(context)]
+    fn set_context(slf: &Bound<'_, Self>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let new_value: Option<Py<Context>> = value
+            .extract()
+            .map_err(|_| PyTypeError::new_err("context must be a Context instance or None"))?;
+        let old = std::mem::replace(&mut slf.borrow_mut()._context, new_value);
+        drop(old);
+        Ok(())
+    }
+
+    /// Return the context a child span should inherit trace-level state from.
+    ///
+    /// Reuses a context that already holds this trace's shared `_meta`/`_metrics`/
+    /// `_baggage` — this span's own context if it was built, otherwise its (local)
+    /// parent-context — so a deep local trace materializes a single Context instead of
+    /// one per span. A remote parent-context is never handed down: a local child's
+    /// parent-context must stay local so `_is_remote`/reactivation keep their meaning, so
+    /// a distributed entry span materializes its (local) context once here.
+    fn _context_for_child<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, Context>> {
+        let py = slf.py();
+
+        let this = slf.borrow();
+        if let Some(ctx) = &this._context {
+            return Ok(ctx.bind(py).clone());
+        }
+        let local_parent = this
+            ._parent_context
+            .as_ref()
+            .filter(|parent| !parent.bind(py).borrow().is_remote);
+        if let Some(parent) = local_parent {
+            return Ok(parent.bind(py).clone());
+        }
+        drop(this);
+
+        Self::get_context(slf)
+    }
+
     // _is_top_level property (native for performance - avoids Python property hop).
     // A span is top-level if it has no parent, or if its own service is set
     // and differs from its parent's service.
@@ -945,60 +1113,91 @@ impl SpanData {
         }
     }
     // meta_struct methods
+    //
+    // meta_struct maps a key to bytes the product has already encoded, as the agent spec defines
+    // it. The `_set_struct_tag` family on the Python `Span` holds live, mutable dicts instead and
+    // is transitional: the writers encode those dicts into these methods.
 
-    fn _set_struct_tag(
-        &mut self,
-        py: Python<'_>,
-        key: &str,
-        value: &Bound<'_, PyDict>,
-    ) -> pyo3::PyResult<()> {
-        let dict = self
-            .meta_struct
-            .get_or_insert_with(|| PyDict::new(py).unbind())
-            .bind(py);
-        dict.set_item(key, value)
+    fn _set_meta_struct(&mut self, key: &str, value: &Bound<'_, PyBytes>) {
+        let encoded = Bytes::from_owned_bytes(value.as_bytes().to_vec());
+        match self.meta_struct.iter_mut().find(|(k, _)| k.as_ref() == key) {
+            Some((_, slot)) => *slot = encoded,
+            None => self
+                .meta_struct
+                .push((PyBackedString::from_owned(key.to_owned()), encoded)),
+        }
     }
 
-    fn _get_struct_tag<'py>(
-        &self,
+    fn _get_meta_struct<'py>(&self, py: Python<'py>, key: &str) -> Option<Bound<'py, PyBytes>> {
+        self.meta_struct
+            .iter()
+            .find(|(k, _)| k.as_ref() == key)
+            .map(|(_, v)| PyBytes::new(py, v.as_ref()))
+    }
+
+    fn _remove_meta_struct<'py>(
+        &mut self,
         py: Python<'py>,
         key: &str,
-    ) -> pyo3::PyResult<Option<Bound<'py, PyAny>>> {
-        match &self.meta_struct {
+    ) -> Option<Bound<'py, PyBytes>> {
+        let index = self
+            .meta_struct
+            .iter()
+            .position(|(k, _)| k.as_ref() == key)?;
+        // `remove` rather than `swap_remove`: the encoders write the entries in insertion order.
+        let (_, value) = self.meta_struct.remove(index);
+        Some(PyBytes::new(py, value.as_ref()))
+    }
+
+    /// Encode the live struct tags into this span, which the writer calls before it hands the span
+    /// to the Rust encoder. A native span holds no live struct tags, so there is nothing to do;
+    /// the Python `Span` overrides it.
+    fn _encode_struct_tags(&self) {}
+
+    /// Return the struct tags the Python encoders write. A native span holds only encoded tags; the
+    /// Python `Span` overrides it to add the encoding of its live dicts.
+    fn _packed_struct_tags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        self._get_meta_structs(py)
+    }
+
+    fn _has_meta_structs(&self) -> bool {
+        !self.meta_struct.is_empty()
+    }
+
+    fn _get_meta_structs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let out = PyDict::new(py);
+        for (k, v) in &self.meta_struct {
+            out.set_item(k.as_ref(), PyBytes::new(py, v.as_ref()))?;
+        }
+        Ok(out)
+    }
+
+    // --- Ephemeral per-span ctx-item store (in-memory only, never serialized) ---
+
+    fn _set_ctx_item(
+        slf: &Bound<'_, Self>,
+        key: &Bound<'_, PyAny>,
+        val: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        // Release the SpanData borrow before mutating the dict: replacing an existing value can
+        // run `__del__` (or a custom key's `__hash__`/`__eq__`) and re-enter this span.
+        let dict = Self::get_or_init_ctx_store(slf)?;
+        dict.bind(py).set_item(key, val)
+    }
+
+    fn _get_ctx_item<'py>(
+        slf: &Bound<'py, Self>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let py = slf.py();
+        let dict = {
+            let span = slf.try_borrow()?;
+            span.ctx_store.as_ref().map(|d| d.clone_ref(py))
+        };
+        match dict {
             None => Ok(None),
             Some(dict) => dict.bind(py).get_item(key),
-        }
-    }
-
-    fn _remove_struct_tag<'py>(
-        &mut self,
-        py: Python<'py>,
-        key: &str,
-    ) -> pyo3::PyResult<Option<Bound<'py, PyAny>>> {
-        match &self.meta_struct {
-            None => Ok(None),
-            Some(dict) => {
-                let dict = dict.bind(py);
-                let value = dict.get_item(key)?;
-                if value.is_some() {
-                    dict.del_item(key)?;
-                }
-                Ok(value)
-            }
-        }
-    }
-
-    fn _has_meta_structs(&self, py: Python<'_>) -> bool {
-        self.meta_struct
-            .as_ref()
-            .map(|d| !d.bind(py).is_empty())
-            .unwrap_or(false)
-    }
-
-    fn _get_meta_structs<'py>(&self, py: Python<'py>) -> Bound<'py, PyDict> {
-        match &self.meta_struct {
-            None => PyDict::new(py),
-            Some(dict) => dict.bind(py).clone(),
         }
     }
     // --- Span links ---
@@ -1116,19 +1315,19 @@ impl SpanData {
 
     // --- Cyclic GC support ---
     //
-    // Without these, any reference cycle that passes through `meta_struct`
-    // (`Py<PyDict>`) or `_trace_id_py` (`Py<PyAny>`) is invisible to CPython's
+    // Without these, any reference cycle that passes through `_trace_id_py`
+    // (`Py<PyAny>`) or the parent/context links is invisible to CPython's
     // cyclic GC and leaks forever. This was the root cause of a memory
     // regression in 4.x where pure-Python span attributes were migrated to
     // native storage (libdatadog `Span<PyTraceData>`) without preserving the
     // implicit GC traversal that `__slots__` on the Python `Span` class used
-    // to provide. See repro: a span -> meta_struct -> dict -> list -> span
-    // cycle is uncollectable in 4.x but collectable in 3.x.
+    // to provide. The live meta_struct dicts sit in a `Span` slot, which CPython
+    // traverses itself.
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         if let Some(o) = &self._trace_id_py {
             visit.call(o)?;
         }
-        if let Some(d) = &self.meta_struct {
+        if let Some(d) = &self.ctx_store {
             visit.call(d)?;
         }
         // Span relationships close span -> ancestor cycles; `_parent_context`
@@ -1146,6 +1345,9 @@ impl SpanData {
         if let Some(c) = &self._parent_context {
             visit.call(c)?;
         }
+        if let Some(c) = &self._context {
+            visit.call(c)?;
+        }
         // PyBackedString fields hold `Py<PyAny>` storage for str/bytes/None.
         // Atomic types can't form cycles, but visit them for correct refcount
         // accounting.
@@ -1160,6 +1362,13 @@ impl SpanData {
         for (k, v) in self.attributes.iter() {
             k.traverse(&visit)?;
             v.traverse(&visit)?;
+        }
+        // meta_struct values are encoded bytes with no Python references. The keys visit nothing
+        // today either, because `_set_meta_struct` copies them into Rust strings. They are
+        // visited anyway, like every other `PyBackedString`, so that the GC stays correct if the
+        // setter ever keeps the caller's `str` instead of copying it.
+        for (k, _) in self.meta_struct.iter() {
+            k.traverse(&visit)?;
         }
         for link in self.span_links.iter() {
             link.tracestate.traverse(&visit)?;

@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import re
@@ -10,10 +11,12 @@ import pytest
 
 import ddtrace
 from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs import LLMObs as llmobs_service
 from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
+from ddtrace.llmobs._constants import GATEWAY
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._constants import ML_APP
 from ddtrace.llmobs._constants import PROMPT_TRACKING_INSTRUMENTATION_METHOD
@@ -182,7 +185,8 @@ def test_enable_agentless_when_agent_does_not_have_proxy(tracer, agent_missing_p
         llmobs_service.disable()
 
 
-@pytest.mark.subprocess(env={"DD_API_KEY": "<not-a-real-key>"})
+# Feature Flags off: with a fake key, model A/B's provider would get a real HTTP 401 and warn on stderr.
+@pytest.mark.subprocess(env={"DD_API_KEY": "<not-a-real-key>", "DD_FEATURE_FLAGS_ENABLED": "false"})
 def test_configure_agentless_writer_swaps_writer():
     import ddtrace
     from ddtrace.llmobs import LLMObs as llmobs_service
@@ -561,6 +565,37 @@ def test_start_span_while_disabled_logs_warning(llmobs, mock_llmobs_logs):
     mock_llmobs_logs.reset_mock()
     _ = llmobs.agent(name="test_agent")
     mock_llmobs_logs.warning.assert_called_once_with(SPAN_START_WHILE_DISABLED_WARNING)
+
+
+@pytest.mark.parametrize("kind", ["llm", "embedding", "tool", "task", "workflow", "agent", "retrieval"])
+def test_manual_span_sets_apm_shadow_tags(llmobs, kind):
+    with getattr(llmobs, kind)() as span:
+        pass
+    assert span.get_tag("_dd.llmobs.span_kind") == kind
+    assert span.get_metric("_dd.llmobs.enabled") == 1
+
+
+def test_manual_llm_span_sets_apm_shadow_model_tags(llmobs):
+    with llmobs.llm(model_name="test_model", model_provider="test_provider") as span:
+        pass
+    assert span.get_tag("_dd.llmobs.model_name") == "test_model"
+    assert span.get_tag("_dd.llmobs.model_provider") == "test_provider"
+
+
+def test_manual_llm_span_skips_unknown_apm_shadow_model_tags(llmobs):
+    with llmobs.llm() as span:
+        pass
+    assert span.get_tag("_dd.llmobs.model_name") is None
+    assert span.get_tag("_dd.llmobs.model_provider") is None
+
+
+def test_manual_span_sets_apm_shadow_tags_while_disabled(llmobs):
+    llmobs.disable()
+    with llmobs.llm(model_name="test_model", model_provider="test_provider") as span:
+        pass
+    assert span.get_tag("_dd.llmobs.span_kind") == "llm"
+    assert span.get_tag("_dd.llmobs.model_name") == "test_model"
+    assert span.get_metric("_dd.llmobs.enabled") == 0
 
 
 def test_start_span_uses_kind_as_default_name(llmobs):
@@ -1582,18 +1617,6 @@ def test_activate_distributed_headers_calls_httppropagator_extract(llmobs, mock_
         mock_extract.assert_called_once_with({})
 
 
-def test_activate_distributed_headers_no_trace_id_raises(llmobs):
-    with pytest.raises(Exception) as excinfo:
-        llmobs.activate_distributed_headers({})
-    assert str(excinfo.value) == "Failed to extract trace/span ID from request headers."
-
-
-def test_activate_distributed_headers_no_span_id_raises(llmobs):
-    with pytest.raises(Exception) as excinfo:
-        llmobs.activate_distributed_headers({})
-    assert str(excinfo.value) == "Failed to extract trace/span ID from request headers."
-
-
 def test_activate_distributed_headers_no_llmobs_parent_id_does_nothing(llmobs, mock_llmobs_logs):
     with mock.patch("ddtrace.llmobs._llmobs.HTTPPropagator.extract") as mock_extract:
         dummy_context = Context(trace_id=123, span_id=456)
@@ -1754,6 +1777,8 @@ def test_llmobs_fork_recreates_and_restarts_eval_metric_writer():
         # cache for the rescue chain, leaving the buffer empty and defeating the assertions.
         "DD_APM_TRACING_ENABLED": "false",
         "DD_API_KEY": "<not-a-real-key>",
+        # With a fake key, model A/B's Feature Flags provider would get a real HTTP 401 and warn on stderr.
+        "DD_FEATURE_FLAGS_ENABLED": "false",
     }
 )
 def test_llmobs_fork_create_span():
@@ -1884,6 +1909,17 @@ def test_llmobs_with_evaluator_runner(llmobs, mock_llmobs_evaluator_runner):
     assert llmobs._instance._evaluator_runner.enqueue.call_count == 1
 
 
+def test_llmobs_fixture_replaces_stale_enabled_instance(request, tracer):
+    stale_evaluator_runner = mock.MagicMock()
+    with mock.patch("ddtrace.llmobs._llmobs.EvaluatorRunner", return_value=stale_evaluator_runner):
+        with override_global_config(dict(_dd_api_key="<not-a-real-api-key>", _llmobs_ml_app="<ml-app-name>")):
+            llmobs_service.enable(_tracer=tracer, agentless_enabled=False)
+
+    llmobs = request.getfixturevalue("llmobs")
+
+    assert llmobs._instance._evaluator_runner is not stale_evaluator_runner
+
+
 def test_llmobs_with_evaluation_runner_does_not_enqueue_non_llm_spans(mock_llmobs_evaluator_runner, llmobs):
     with llmobs.workflow(name="test"):
         pass
@@ -1993,16 +2029,37 @@ def test_agent_span_sets_agent_version_tag(llmobs):
     assert get_llmobs_tags(span)["agent_version"] == "v3"
 
 
-def test_agent_span_version_not_set_on_children(llmobs):
-    """The version identifies the agent, so it stays on the agent span."""
+def test_agent_span_version_set_on_descendants(llmobs):
     with llmobs.agent(name="test_agent", version="v3"):
         with llmobs.workflow(name="test_workflow") as workflow_span:
             with llmobs.llm(name="test_llm", model_name="test") as llm_span:
                 pass
-            with llmobs.tool(name="test_tool") as tool_span:
-                pass
+        with llmobs.tool(name="test_tool") as tool_span:
+            pass
     for span in (workflow_span, llm_span, tool_span):
+        assert get_llmobs_tags(span)["agent_version"] == "v3"
+
+
+def test_agent_version_not_set_outside_the_agent(llmobs):
+    with llmobs.workflow(name="root") as root_span:
+        with llmobs.agent(name="test_agent", version="v3"):
+            pass
+        with llmobs.tool(name="sibling") as sibling_span:
+            pass
+    for span in (root_span, sibling_span):
         assert "agent_version" not in get_llmobs_tags(span)
+
+
+def test_sibling_agents_version_their_own_subtrees(llmobs):
+    with llmobs.workflow(name="root"):
+        with llmobs.agent(name="flight_agent", version="v1"):
+            with llmobs.tool(name="flight_tool") as flight_tool:
+                pass
+        with llmobs.agent(name="hotel_agent", version="v2"):
+            with llmobs.tool(name="hotel_tool") as hotel_tool:
+                pass
+    assert get_llmobs_tags(flight_tool)["agent_version"] == "v1"
+    assert get_llmobs_tags(hotel_tool)["agent_version"] == "v2"
 
 
 def test_agent_span_without_version_sets_no_tag(llmobs):
@@ -2019,25 +2076,57 @@ def test_nested_agent_spans_each_carry_their_own_version(llmobs):
     assert get_llmobs_tags(inner_span)["agent_version"] == "v3"
 
 
-def test_nested_agent_span_does_not_inherit_ancestor_version(llmobs):
-    """An unversioned sub-agent stays unversioned rather than claiming its parent's version."""
+def test_nested_agent_without_version_inherits_ancestor_version(llmobs):
     with llmobs.agent(name="outer_agent", version="v1"):
         with llmobs.agent(name="inner_agent") as inner_span:
-            pass
-    assert "agent_version" not in get_llmobs_tags(inner_span)
-
-
-def test_annotation_context_sets_agent_tags_on_agent_span_only(llmobs):
-    with llmobs.annotation_context(agent={"version": "v3"}):
-        with llmobs.agent(name="test_agent") as agent_span:
-            with llmobs.llm(name="test_llm", model_name="test") as llm_span:
+            with llmobs.llm(name="inner_llm", model_name="test") as inner_llm:
                 pass
+    assert get_llmobs_tags(inner_span)["agent_version"] == "v1"
+    assert get_llmobs_tags(inner_llm)["agent_version"] == "v1"
+
+
+def test_nested_agent_version_scoped_to_its_subtree(llmobs):
+    with llmobs.agent(name="outer_agent", version="v1"):
+        with llmobs.agent(name="inner_agent", version="v2"):
+            with llmobs.llm(name="inner_llm", model_name="test") as inner_llm:
+                pass
+        with llmobs.llm(name="outer_llm", model_name="test") as outer_llm:
+            pass
+    assert get_llmobs_tags(inner_llm)["agent_version"] == "v2"
+    assert get_llmobs_tags(outer_llm)["agent_version"] == "v1"
+
+
+def test_inherited_agent_version_wins_over_explicit_tag(llmobs):
+    with llmobs.agent(name="test_agent", version="v3"):
+        with llmobs.tool(name="test_tool") as tool_span:
+            llmobs.annotate(span=tool_span, tags={"agent_version": "from_tags"})
+    assert get_llmobs_tags(tool_span)["agent_version"] == "v3"
+
+
+def test_annotation_context_agent_version_reaches_agent_subtrees_only(llmobs):
+    with llmobs.annotation_context(agent={"version": "v3"}):
+        with llmobs.workflow(name="test_workflow") as workflow_span:
+            with llmobs.agent(name="test_agent") as agent_span:
+                with llmobs.llm(name="test_llm", model_name="test") as llm_span:
+                    pass
     assert get_llmobs_tags(agent_span)["agent_version"] == "v3"
-    assert "agent_version" not in get_llmobs_tags(llm_span)
+    assert get_llmobs_tags(llm_span)["agent_version"] == "v3"
+    assert "agent_version" not in get_llmobs_tags(workflow_span)
+
+
+def test_agent_version_option_wins_over_annotation_context(llmobs):
+    with llmobs.annotation_context(agent={"version": "from_context"}):
+        with llmobs.agent(name="test_agent", version="from_option") as agent_span:
+            with llmobs.tool(name="test_tool") as tool_span:
+                pass
+    for span in (agent_span, tool_span):
+        assert get_llmobs_tags(span)["agent_version"] == "from_option"
 
 
 def test_user_supplied_agent_version_tag_is_left_alone(llmobs):
-    """`tags` is an arbitrary user namespace, so an app already using this key keeps it."""
+    """`tags` is an arbitrary user namespace, so an app already using this key keeps it when no
+    versioned agent is above the span.
+    """
     with llmobs.annotation_context(tags={"agent_version": "mine-v1"}):
         with llmobs.workflow(name="test_workflow") as workflow_span:
             pass
@@ -2340,6 +2429,169 @@ def test_a_forged_dd_metadata_key_does_not_break_the_merge(llmobs, forged):
     }
 
 
+@contextlib.contextmanager
+def _gateway_request_context(gateway="litellm"):
+    """Do what the LLMObs subscriber does for a request that a gateway serves."""
+    with core.context_with_data("test.gateway_request") as ctx:
+        ctx.set_item(GATEWAY, gateway)
+        yield
+
+
+def _gateway(span):
+    metadata_dd = (get_llmobs_metadata(span) or {}).get("_dd")
+    return metadata_dd.get("gateway") if isinstance(metadata_dd, dict) else None
+
+
+def _write_metadata(llmobs, span, writer, metadata):
+    if writer == "annotate":
+        llmobs.annotate(span=span, metadata=metadata)
+    else:
+        # Integrations write metadata that they copy from the request or from user data.
+        _annotate_llmobs_span_data(span, metadata=metadata)
+
+
+def test_gateway_marker_on_llm_span_in_gateway_request(llmobs, llmobs_events):
+    with _gateway_request_context():
+        with llmobs.llm(model_name="gpt-4o") as span:
+            pass
+
+    assert _gateway(span) == "litellm"
+    assert len(llmobs_events) == 1
+    assert llmobs_events[0]["meta"]["metadata"]["_dd"] == {"gateway": "litellm"}
+    # The marker is internal metadata, not a tag.
+    assert not [tag for tag in llmobs_events[0]["tags"] if "gateway" in tag.split(":", 1)[0]]
+    assert not [key for key in get_llmobs_tags(span) if "gateway" in key]
+    assert not [key for key in span.get_tags() if "gateway" in key]
+
+
+def test_gateway_marker_absent_outside_gateway_request(llmobs):
+    with llmobs.llm(model_name="gpt-4o") as span:
+        pass
+
+    assert "_dd" not in (get_llmobs_metadata(span) or {})
+
+
+def test_gateway_marker_on_streamed_span_that_finishes_after_the_request_context(llmobs):
+    """A streamed llm span finishes after the core context of its request has exited."""
+    with _gateway_request_context():
+        span = llmobs.llm(model_name="gpt-4o")
+    span.finish()
+
+    assert _gateway(span) == "litellm"
+
+
+def test_gateway_marker_on_llm_span_started_in_a_child_context(llmobs):
+    """The llm span can come from another integration, below the request context of the gateway."""
+    with _gateway_request_context():
+        with core.context_with_data("test.child_integration"):
+            with llmobs.llm(model_name="gpt-4o") as span:
+                pass
+
+    assert _gateway(span) == "litellm"
+
+
+@pytest.mark.parametrize("span_kind", ["workflow", "agent", "embedding", "task", "tool", "retrieval"])
+def test_gateway_marker_only_on_llm_spans(llmobs, span_kind):
+    with _gateway_request_context():
+        with getattr(llmobs, span_kind)(name="test_span") as span:
+            pass
+
+    assert "_dd" not in (get_llmobs_metadata(span) or {})
+
+
+def test_gateway_marker_keeps_cost_tags_and_agent_manifest(llmobs):
+    with _gateway_request_context():
+        with llmobs.llm(model_name="gpt-4o") as span:
+            _annotate_llmobs_span_data(span, agent_manifest={"name": "travel_agent"})
+            llmobs.annotate(span=span, tags={"team": "ml-platform"}, cost_tags=["team"])
+
+    assert get_llmobs_metadata(span)["_dd"] == {
+        "agent_manifest": {"name": "travel_agent"},
+        "cost_tags": ["team"],
+        "gateway": "litellm",
+    }
+
+
+# A manually instrumented gateway, such as the internal AI Gateway, sets _dd.gateway through metadata.
+_MANUAL_GATEWAY_DD = {"gateway": "dd_internal_ai_gateway", "caller_service": "my-service"}
+
+
+@pytest.mark.parametrize("writer", ["annotate", "integration"])
+@pytest.mark.parametrize("in_gateway_request,expected", [(False, "dd_internal_ai_gateway"), (True, "litellm")])
+def test_gateway_metadata_on_llm_spans(llmobs, llmobs_events, writer, in_gateway_request, expected):
+    """A gateway set through metadata is kept. In a LiteLLM proxy request, the proxy value wins."""
+    with _gateway_request_context() if in_gateway_request else contextlib.nullcontext():
+        with llmobs.llm(model_name="gpt-4o") as span:
+            _write_metadata(llmobs, span, writer, {"_dd": dict(_MANUAL_GATEWAY_DD), "keep": "ok"})
+
+    assert get_llmobs_metadata(span)["keep"] == "ok"
+    assert _gateway(span) == expected
+    assert get_llmobs_metadata(span)["_dd"]["caller_service"] == "my-service"
+    assert llmobs_events[0]["meta"]["metadata"]["_dd"]["gateway"] == expected
+
+
+@pytest.mark.parametrize("in_gateway_request", [False, True])
+@pytest.mark.parametrize("span_kind", ["workflow", "task"])
+def test_gateway_metadata_is_kept_on_other_spans(llmobs, span_kind, in_gateway_request):
+    """The LiteLLM marker writes only llm spans, so it does not change the _dd of other spans."""
+    supplied_dd = {"gateway": "dd_internal_ai_gateway", "context_delta": {"delta_tokens": 1}}
+    with _gateway_request_context() if in_gateway_request else contextlib.nullcontext():
+        with getattr(llmobs, span_kind)(name="test_span") as span:
+            _annotate_llmobs_span_data(span, metadata={"_dd": dict(supplied_dd)})
+
+    assert get_llmobs_metadata(span)["_dd"] == supplied_dd
+
+
+@pytest.mark.parametrize("writer", ["annotate", "integration"])
+@pytest.mark.parametrize("forged", ["boom", ["boom"], 1, None, {"gateway": ["boom"]}])
+def test_a_forged_dd_metadata_key_does_not_block_the_gateway(llmobs, writer, forged):
+    with _gateway_request_context():
+        with llmobs.llm(model_name="gpt-4o") as span:
+            _write_metadata(llmobs, span, writer, {"_dd": forged})
+
+    assert get_llmobs_metadata(span)["_dd"] == {"gateway": "litellm"}
+
+
+@pytest.mark.parametrize("writer", ["annotate", "integration"])
+def test_shared_dd_metadata_is_not_changed_by_the_gateway_marker(llmobs, writer):
+    """Metadata reused across spans keeps its _dd: the proxy marker must not reach a later direct span."""
+    shared = {"_dd": {"gateway": "dd_internal_ai_gateway", "cost_tags": ["team"]}}
+    with _gateway_request_context():
+        with llmobs.llm(model_name="gpt-4o") as proxied:
+            _write_metadata(llmobs, proxied, writer, shared)
+            _annotate_llmobs_span_data(proxied, cost_tags=["env"])
+    with llmobs.llm(model_name="gpt-4o") as direct:
+        _write_metadata(llmobs, direct, writer, shared)
+
+    assert shared == {"_dd": {"gateway": "dd_internal_ai_gateway", "cost_tags": ["team"]}}
+    assert get_llmobs_metadata(proxied)["_dd"] == {"gateway": "litellm", "cost_tags": ["team", "env"]}
+    assert get_llmobs_metadata(direct)["_dd"] == {"gateway": "dd_internal_ai_gateway", "cost_tags": ["team"]}
+
+
+def _processor_sets_dd_metadata(span):
+    span.metadata["_dd"] = {"gateway": "spoofed"}
+    return span
+
+
+def _processor_clears_metadata(span):
+    span.metadata = {}
+    return span
+
+
+@pytest.mark.parametrize("processor", [_processor_sets_dd_metadata, _processor_clears_metadata])
+@pytest.mark.parametrize("in_gateway_request,expected_dd", [(False, None), (True, {"gateway": "litellm"})])
+def test_span_processor_cannot_change_the_gateway(llmobs, processor, in_gateway_request, expected_dd):
+    llmobs.register_processor(processor)
+    try:
+        with _gateway_request_context() if in_gateway_request else contextlib.nullcontext():
+            with llmobs.llm(model_name="gpt-4o") as span:
+                pass
+    finally:
+        llmobs.register_processor(None)
+
+    assert (get_llmobs_metadata(span) or {}).get("_dd") == expected_dd
+
+
 def test_annotation_context_nested(llmobs):
     with llmobs.annotation_context(tags={"foo": "bar", "boo": "bar"}):
         with llmobs.annotation_context(tags={"foo": "baz"}):
@@ -2584,25 +2836,33 @@ def test_service_enable_starts_evaluator_runner_when_evaluators_exist(tracer):
     pytest.importorskip("ragas")
     with override_global_config(dict(_dd_api_key="<not-a-real-api-key>", _llmobs_ml_app="<ml-app-name>")):
         with override_env(dict(DD_LLMOBS_EVALUATORS="ragas_faithfulness")):
-            llmobs_service.enable(_tracer=tracer)
-            llmobs_instance = llmobs_service._instance
-            assert llmobs_instance is not None
-            assert llmobs_service.enabled
-            assert llmobs_service._instance._llmobs_eval_metric_writer.status.value == "running"
-            assert llmobs_service._instance._evaluator_runner.status.value == "running"
+            # Guard against leaked enabled=True from a prior failed test
             llmobs_service.disable()
+            llmobs_service.enable(_tracer=tracer)
+            try:
+                llmobs_instance = llmobs_service._instance
+                assert llmobs_instance is not None
+                assert llmobs_service.enabled
+                assert llmobs_service._instance._llmobs_eval_metric_writer.status.value == "running"
+                assert llmobs_service._instance._evaluator_runner.status.value == "running"
+            finally:
+                llmobs_service.disable()
 
 
 def test_service_enable_does_not_start_evaluator_runner(tracer):
     with override_global_config(dict(_dd_api_key="<not-a-real-api-key>", _llmobs_ml_app="<ml-app-name>")):
-        llmobs_service.enable(_tracer=tracer)
-        llmobs_instance = llmobs_service._instance
-        assert llmobs_instance is not None
-        assert llmobs_service.enabled
-        assert llmobs_service._instance._llmobs_eval_metric_writer.status.value == "running"
-        assert llmobs_service._instance._llmobs_span_writer.status.value == "running"
-        assert llmobs_service._instance._evaluator_runner.status.value == "stopped"
+        # Guard against leaked enabled=True from a prior failed test
         llmobs_service.disable()
+        llmobs_service.enable(_tracer=tracer)
+        try:
+            llmobs_instance = llmobs_service._instance
+            assert llmobs_instance is not None
+            assert llmobs_service.enabled
+            assert llmobs_service._instance._llmobs_eval_metric_writer.status.value == "running"
+            assert llmobs_service._instance._llmobs_span_writer.status.value == "running"
+            assert llmobs_service._instance._evaluator_runner.status.value == "stopped"
+        finally:
+            llmobs_service.disable()
 
 
 def test_export_span_when_llmobs_is_disabled_returns_none(llmobs):
@@ -3913,3 +4173,100 @@ def test_agent_bound_llmobs_leaves_remote_configuration_on_the_agent():
 
     assert remoteconfig_poller._client.agentless is False
     assert remoteconfig_poller._state == remoteconfig_poller._agent_check
+
+
+class TestSubjectIdentifierFromApmUser:
+    """The APM user becomes the span's usr field and, unless the user set one, its subject_identifier tag.
+
+    The backend derives @usr.id on spans and evals from the tag today, so evaluations join to user-keyed
+    experiment exposures. The usr field is what replaces that mapping later; a subject_identifier the user
+    set themselves always wins.
+    """
+
+    @staticmethod
+    def subject_identifiers(events):
+        return [
+            [tag.split(":", 1)[1] for tag in event["tags"] if tag.startswith("subject_identifier:")] for event in events
+        ]
+
+    def test_the_apm_user_is_the_subject_identifier(self, llmobs, llmobs_events, tracer):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with tracer.trace("web.request"):
+            set_user(tracer, "user-1")
+            with llmobs.workflow("agent"):
+                with llmobs.llm(model_name="test_model"):
+                    pass
+
+        assert self.subject_identifiers(llmobs_events) == [["user-1"], ["user-1"]]
+
+    def test_the_tag_rides_the_apm_trace(self, llmobs, tracer):
+        """In APM modes the meta_struct ships with the trace instead of the event, so it needs the tag too."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent") as span:
+            set_user(tracer, "user-1")
+        with llmobs.workflow("agent") as span_with_own:
+            set_user(tracer, "user-1")
+            llmobs.annotate(span=span_with_own, tags={"subject_identifier": "my-subject"})
+
+        assert get_llmobs_tags(span)["subject_identifier"] == "user-1"
+        assert get_llmobs_tags(span_with_own)["subject_identifier"] == "my-subject"
+
+    def test_the_apm_user_is_the_usr_field_on_both_paths(self, llmobs, llmobs_events, tracer):
+        """The usr field always carries the APM user, even when the user set their own subject_identifier."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent") as span:
+            set_user(tracer, "user-1")
+            llmobs.annotate(span=span, tags={"subject_identifier": "my-subject"})
+
+        assert llmobs_events[0]["usr"] == {"id": "user-1"}
+        assert _get_llmobs_data_metastruct(span)["usr"] == {"id": "user-1"}
+
+    def test_no_apm_user_means_no_usr_field(self, llmobs, llmobs_events):
+        with llmobs.workflow("agent") as span:
+            pass
+
+        assert "usr" not in llmobs_events[0]
+        assert "usr" not in _get_llmobs_data_metastruct(span)
+
+    def test_a_user_set_after_the_span_started_still_counts(self, llmobs, llmobs_events, tracer):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent"):
+            set_user(tracer, "user-1")
+
+        assert self.subject_identifiers(llmobs_events) == [["user-1"]]
+
+    def test_no_apm_user_means_no_subject_identifier(self, llmobs, llmobs_events):
+        with llmobs.workflow("agent"):
+            pass
+
+        assert self.subject_identifiers(llmobs_events) == [[]]
+
+    @pytest.mark.parametrize("how", ["annotate", "annotation_context", "start_tags"])
+    def test_a_subject_identifier_the_user_set_is_kept(self, llmobs, llmobs_events, tracer, how):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        mine = {"subject_identifier": "my-subject"}
+        context = llmobs.annotation_context(tags=mine) if how == "annotation_context" else contextlib.nullcontext()
+        with context:
+            with llmobs.workflow("agent") as span:
+                set_user(tracer, "user-1")
+                if how == "annotate":
+                    llmobs.annotate(span=span, tags=mine)
+                elif how == "start_tags":
+                    _annotate_llmobs_span_data(span, tags=mine)
+
+        assert self.subject_identifiers(llmobs_events) == [["my-subject"]]
+
+    def test_an_empty_subject_identifier_the_user_set_is_kept(self, llmobs, llmobs_events, tracer):
+        """Setting the tag at all is the user's choice, even to an empty value."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent") as span:
+            set_user(tracer, "user-1")
+            llmobs.annotate(span=span, tags={"subject_identifier": ""})
+
+        assert self.subject_identifiers(llmobs_events) == [[""]]

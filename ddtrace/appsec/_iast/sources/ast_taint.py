@@ -1,21 +1,24 @@
 from typing import Any
 from typing import Callable
+from typing import TypeVar
 
 from ddtrace.appsec._iast._iast_request_context_base import is_iast_request_enabled
-from ddtrace.appsec._iast._taint_tracking import OriginType
-from ddtrace.appsec._iast._taint_tracking import Source
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 
 from ..constants import DEFAULT_SOURCE_IO_FUNCTIONS
 
 
+_T = TypeVar("_T")
+
+
 def ast_function(
-    func: Callable,
-    flag_added_args: Any,
+    func: Callable[..., _T],
+    flag_added_args: int,
+    /,
     *args: Any,
     **kwargs: Any,
-) -> Any:
+) -> _T:
     instance = getattr(func, "__self__", None)
     func_name = getattr(func, "__name__", None)
     cls_name = ""
@@ -38,9 +41,7 @@ def ast_function(
         if is_iast_request_enabled():
             ranges = get_tainted_ranges(instance)
             if len(ranges) > 0:
-                source = (
-                    ranges[0].source if ranges[0].source else Source(name="_io", value=result, origin=OriginType.EMPTY)
-                )
+                source = ranges[0].source
                 result = taint_pyobject(
                     pyobject=result,
                     source_name=source.name,

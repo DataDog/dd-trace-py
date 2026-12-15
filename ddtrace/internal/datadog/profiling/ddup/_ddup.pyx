@@ -127,14 +127,34 @@ cdef extern from "uploader_builder.hpp" namespace "Datadog":
         @staticmethod
         void set_max_timeout_ms(uint64_t max_timeout_ms)
 
+cdef extern from "<string>" namespace "std" nogil:
+    cdef cppclass cpp_string "std::string":
+        const char* c_str()
+        size_t size()
+
 cdef extern from "ddup_interface.hpp":
+    # This module is cythonized in C mode, which cannot declare the C++ enum class, so name its values.
+    ctypedef enum UploadResult:
+        UploadResult_Ok "UploadResult::Ok"
+        UploadResult_NotStarted "UploadResult::NotStarted"
+        UploadResult_BuildFailed "UploadResult::BuildFailed"
+        UploadResult_SerializeFailed "UploadResult::SerializeFailed"
+        UploadResult_ExportFailed "UploadResult::ExportFailed"
+        UploadResult_ExportRejected "UploadResult::ExportRejected"
+
     void ddup_set_profiler_settings_json(string_view settings_json)
 
     bint ddup_is_initialized()
     void ddup_start()
     void ddup_profile_set_endpoints(unordered_map[int64_t, string_view] span_ids_to_endpoints)
     void ddup_profile_add_endpoint_counts(unordered_map[string_view, int64_t] trace_endpoints_to_counts)
-    bint ddup_upload() nogil
+    cdef cppclass UploadOutcome:
+        UploadResult result
+        cpp_string stats_json
+
+    UploadOutcome ddup_upload() nogil
+    const char* upload_failure_reason(UploadResult result)
+    bint ddup_reset() nogil
 
 
 cdef extern from "code_provenance.hpp" namespace "Datadog":
@@ -342,7 +362,7 @@ def set_profiler_settings_json(settings_json: StringType) -> None:
     call_func_with_str(ddup_set_profiler_settings_json, settings_json)
 
 
-def _get_endpoint(tracer)-> str:
+def _get_endpoint(tracer: Tracer) -> str:
     # DEV: ddtrace.profiling.utils has _get_endpoint but importing that function
     # leads to a circular import, so re-implementing it here.
     # TODO(taegyunkim): support agentless mode by modifying uploader_builder to
@@ -352,7 +372,19 @@ def _get_endpoint(tracer)-> str:
     return endpoint
 
 
-def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> None:
+def upload(
+    tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None
+) -> tuple[str, Optional[str]]:
+    """Upload the profile and return the ProfilerStats JSON for the completed period and the failure reason.
+
+    The stats are captured at the swap boundary inside the native uploader,
+    so the returned JSON reflects the exact period with no gap between read
+    and reset. The JSON is empty when the upload is not initialized or the
+    stats snapshot cannot be allocated.
+
+    The failure reason is None unless the profile was dropped, and then one of
+    "build", "serialize", "export" or "rejected".
+    """
     global _code_provenance_set
 
     call_func_with_str(UploaderBuilder.set_runtime_id, get_runtime_id())
@@ -377,21 +409,34 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
             call_code_provenance_set_file_path(code_provenance_file)
             _code_provenance_set = True
 
+    cdef UploadOutcome outcome
     with nogil:
-        ddup_upload()
+        outcome = ddup_upload()
+    stats_json = outcome.stats_json.c_str()[:outcome.stats_json.size()].decode("utf-8")
+    cdef const char* reason = upload_failure_reason(outcome.result)
+    return stats_json, (reason.decode() if reason != NULL else None)
+
+
+def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
+    """Discard everything recorded since the last upload, and start the next profile window now."""
+    if tracer is not None:
+        tracer._endpoint_call_counter_span_processor.reset()
+
+    with nogil:
+        ddup_reset()
 
 
 cdef class SampleHandle:
     cdef Sample *ptr
 
-    def __cinit__(self):
+    def __cinit__(self) -> None:
         self.ptr = NULL
         ddup_start()
         if not ddup_is_initialized():
             return
         self.ptr = SampleManager.start_sample()
 
-    def __dealloc__(self):
+    def __dealloc__(self) -> None:
         if self.ptr is not NULL:
             SampleManager.drop_sample(self.ptr)
             self.ptr = NULL  # defensively, in case of post-dealloc access in native

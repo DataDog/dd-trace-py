@@ -41,6 +41,9 @@ task = loop.create_task(wait_forever())
         thread = std::make_unique<ThreadInfo>(1, 1, "test-thread", mach_thread_self());
 #endif
         thread->asyncio_loop = reinterpret_cast<uintptr_t>(loop);
+        echion.set_asyncio_offsets(
+          AsyncioOffsets{ .interpreter_tasks_head = offsetof(PyInterpreterState, asyncio_tasks_head),
+                          .thread_tasks_head = offsetof(_PyThreadStateImpl, asyncio_tasks_head) });
     }
 
     void TearDown() override
@@ -70,12 +73,15 @@ loop.close()
     }
 
     // Keep the production visitor private while allowing deterministic linked-list topologies in this test.
-    static Result<void> visit_thread_tasks(ThreadInfo& thread, std::vector<TaskObj*>& task_addresses)
+    static Result<void> visit_thread_tasks(ThreadInfo& thread,
+                                           EchionSampler& echion,
+                                           std::vector<TaskObj*>& task_addresses)
     {
-        return thread.for_each_task_address_from_thread_list([&task_addresses](TaskObj* task_address) -> Result<void> {
-            task_addresses.push_back(task_address);
-            return Result<void>::ok();
-        });
+        return thread.for_each_task_address_from_thread_list(echion,
+                                                             [&task_addresses](TaskObj* task_address) -> Result<void> {
+                                                                 task_addresses.push_back(task_address);
+                                                                 return Result<void>::ok();
+                                                             });
     }
 
     static Result<void> fail_task_visit(ThreadInfo& thread,
@@ -94,6 +100,14 @@ loop.close()
                                                             PyThreadState* tstate)
     {
         return thread.get_all_tasks(echion, tstate);
+    }
+
+    static Result<void> unwind_tasks(ThreadInfo& thread,
+                                     EchionSampler& echion,
+                                     PyThreadState* tstate,
+                                     microsecond_t wall_time_us)
+    {
+        return thread.unwind_tasks(echion, tstate, wall_time_us);
     }
 
     PyObject* globals = nullptr;
@@ -120,8 +134,12 @@ TEST_F(ThreadInfoTaskTraversalTest, SkipsTaskMovedToAnotherListWithoutPublishing
     // Traversal reads V before T.prev != V reveals the malformed edge. It must not publish V.
     const llist_node original_valid_task_node = valid_task->task_node;
     const llist_node original_task_node = task->task_node;
-    _PyThreadStateImpl remote_tstate{};
-    llist_node& expected_head = remote_tstate.asyncio_tasks_head;
+    struct RemoteThreadState
+    {
+        uintptr_t padding[17];
+        llist_node tasks_head;
+    } remote_tstate{};
+    llist_node& expected_head = remote_tstate.tasks_head;
     llist_node moved_head{};
     expected_head.next = &valid_task->task_node;
     expected_head.prev = &task->task_node;
@@ -131,7 +149,12 @@ TEST_F(ThreadInfoTaskTraversalTest, SkipsTaskMovedToAnotherListWithoutPublishing
     task->task_node.next = task->task_node.prev = &moved_head;
     thread->tstate_addr = reinterpret_cast<uintptr_t>(&remote_tstate);
 
-    auto traversal = visit_thread_tasks(*thread, task_addresses);
+    // The synthetic layout proves the walker uses the sampler's offset rather than the compile-time one.
+    echion.set_asyncio_offsets(
+      AsyncioOffsets{ .interpreter_tasks_head = offsetof(PyInterpreterState, asyncio_tasks_head),
+                      .thread_tasks_head = offsetof(RemoteThreadState, tasks_head) });
+
+    auto traversal = visit_thread_tasks(*thread, echion, task_addresses);
 
     // Restore CPython's real links before assertions or object destruction can inspect them.
     valid_task->task_node = original_valid_task_node;
@@ -192,5 +215,43 @@ TEST_F(ThreadInfoTaskTraversalTest, DeduplicatesTaskFoundInMultipleSources)
 
     ASSERT_TRUE(all_tasks);
     EXPECT_EQ(all_tasks->size(), 1);
+}
+
+TEST_F(ThreadInfoTaskTraversalTest, SuspendedRunningTaskDoesNotClaimCpuTime)
+{
+    // Advance the tasks once so both coroutines are suspended at their await point.
+    PyObject* stepped = PyRun_String(R"(
+loop.call_soon(loop.stop)
+loop.run_forever()
+)",
+                                     Py_file_input,
+                                     globals,
+                                     globals);
+    ASSERT_NE(stepped, nullptr);
+    Py_DECREF(stepped);
+
+    // Model a task that suspended between reading asyncio_running_task and snapshotting its coroutine:
+    // asyncio_running_task still points to valid_task, while valid_task's coroutine is already suspended.
+    const llist_node original_valid_task_node = valid_task->task_node;
+    _PyThreadStateImpl remote_tstate{};
+    remote_tstate.asyncio_running_task = reinterpret_cast<PyObject*>(valid_task);
+    remote_tstate.asyncio_tasks_head.next = remote_tstate.asyncio_tasks_head.prev = &valid_task->task_node;
+    valid_task->task_node.next = valid_task->task_node.prev = &remote_tstate.asyncio_tasks_head;
+    thread->tstate_addr = reinterpret_cast<uintptr_t>(&remote_tstate);
+    echion.set_asyncio_offsets(
+      AsyncioOffsets{ .interpreter_tasks_head = offsetof(PyInterpreterState, asyncio_tasks_head),
+                      .thread_tasks_head = offsetof(_PyThreadStateImpl, asyncio_tasks_head),
+                      .thread_running_task = offsetof(_PyThreadStateImpl, asyncio_running_task) });
+    PyThreadState local_tstate{};
+
+    auto res = unwind_tasks(*thread, echion, &local_tstate, 10000);
+
+    // Restore CPython's real links before assertions or object destruction can inspect them.
+    valid_task->task_node = original_valid_task_node;
+
+    ASSERT_TRUE(res);
+    ASSERT_EQ(thread->current_tasks.size(), 1);
+    EXPECT_EQ(thread->current_tasks[0]->task_id, reinterpret_cast<uintptr_t>(valid_task));
+    EXPECT_FALSE(thread->current_tasks[0]->on_cpu);
 }
 #endif

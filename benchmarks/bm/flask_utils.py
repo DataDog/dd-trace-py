@@ -2,16 +2,27 @@ import hashlib
 import os
 import random
 import sqlite3
+from typing import Any
 
 from flask import Flask
 from flask import Response
 from flask import render_template_string
 from flask import request
+from flask import stream_with_context
 
 from ddtrace.debugging._probe.model import DEFAULT_CAPTURE_LIMITS
 from ddtrace.debugging._probe.model import DEFAULT_SNAPSHOT_PROBE_RATE
 from ddtrace.debugging._probe.model import LiteralTemplateSegment
 from ddtrace.debugging._probe.model import LogLineProbe
+
+
+try:
+    from ddtrace.debugging._budget import DEFAULT_BUDGET
+
+    PROBE_BUDGET: dict[str, Any] = {"budget_spec": DEFAULT_BUDGET}
+except ImportError:
+    # TODO: Remove once the benchmark baseline has probe budgets.
+    PROBE_BUDGET = {}
 
 
 def make_index():
@@ -65,6 +76,21 @@ def create_app():
     def post_view():
         data = request.data
         return data, 200
+
+    @app.route("/stream")
+    def stream():
+        # Chunked response: the WSGI server iterates the traced response wrapper
+        # once per chunk, so this exercises the response-iteration hot path that
+        # a single-body response never reaches. Chunk count and size mimic a
+        # server-sent-events / large-download workload.
+        num_chunks = int(request.args.get("chunks", 1000))
+        payload = b"x" * 512
+
+        def generate():
+            for _ in range(num_chunks):
+                yield payload
+
+        return Response(stream_with_context(generate()), mimetype="application/octet-stream")
 
     @app.route("/sqli", methods=["POST"])
     def sqli():
@@ -122,6 +148,7 @@ class FlaskScenarioMixin:
             probe_id = "bm-test"
             BMDebugger.add_probes(
                 LogLineProbe(
+                    **PROBE_BUDGET,
                     probe_id=probe_id,
                     version=0,
                     tags={},

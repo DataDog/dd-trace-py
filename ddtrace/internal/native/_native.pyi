@@ -6,6 +6,7 @@ import contextvars
 from enum import Enum
 import sys
 from typing import Any
+from typing import Callable
 from typing import Literal
 from typing import Optional
 from typing import TypeVar
@@ -94,6 +95,7 @@ class CrashtrackerConfiguration:
         unix_socket_path: Optional[str] = None,
         test_token: Optional[str] = None,
         api_key: Optional[str] = None,
+        collect_otel_thread_contexts: bool = False,
     ): ...
 
 class CrashtrackerReceiverConfig:
@@ -184,22 +186,14 @@ if sys.implementation.name == "cpython" and sys.version_info >= (3, 14):
         ...
 
 if sys.platform == "linux":
-    def update_otel_thread_context_from_span(span: SpanData, trace_flags: int) -> None:
-        """
-        Update the OTel thread context from the active span.
-        :param span: The active span.
-        :param trace_flags: W3C Trace Context trace-flags byte (bit 0 = sampled).
-        """
-        ...
-    def update_otel_thread_context_from_context(context: Context, trace_flags: int) -> None:
-        """Update the OTel thread context from an active trace Context.
+    def sync_otel_thread_context(ctx: Optional[Union[Context, SpanData]]) -> None:
+        """Publish IDs and sampling flags from the active span or Context.
 
-        Invalid Context identifiers detach the current thread context. The local root span ID is
-        published as zero because a Context does not retain local root span identity.
+        Spans use their local root's sampling priority and span ID. A bare Context
+        publishes zero for the local root span ID. None, unsupported values, invalid
+        Context IDs, and sampling lookup failures detach the current thread context.
+        Lookup failures also propagate to the caller.
         """
-        ...
-    def detach_otel_thread_context() -> None:
-        """Detach the OTel thread context from the current thread."""
         ...
 
 class SharedRuntime:
@@ -215,11 +209,20 @@ class SharedRuntime:
     def after_fork_parent(self) -> None:
         """Resume the shared runtime in the parent process after forking."""
         ...
+    def restart_pending(self) -> bool:
+        """Return whether the runtime was inherited through a fork and not rebuilt yet."""
+        ...
     def after_fork_child(self) -> None:
         """Re-initialize the shared runtime in the child process after forking."""
         ...
     def defer_after_fork_child(self) -> None:
         """Prevent lazy runtime restart while Python child hooks run."""
+        ...
+    def before_python_fork(self) -> None:
+        """Mark a Python-managed fork so native preparation does not pause workers."""
+        ...
+    def after_python_fork_parent(self) -> None:
+        """Clear the Python-managed fork mark in the parent."""
         ...
     def allow_after_fork_child(self) -> None:
         """Allow lazy runtime restart after Python child hooks finish."""
@@ -593,6 +596,9 @@ class TraceExporter:
         :param data: The msgpack encoded trace payload to send.
         """
         ...
+    def set_otlp_resource_attributes(self, attributes: dict[str, str]) -> None:
+        """Replace the resource attributes used by subsequent OTLP trace exports."""
+        ...
     def shutdown(self, timeout_ns: int) -> None:
         """
         Shutdown the TraceExporter, releasing any resources and ensuring all pending stats are sent.
@@ -780,13 +786,11 @@ class TraceExporterBuilder:
     def enable_telemetry(
         self,
         heartbeat_ms: int,
-        runtime_id: str,
         debug_enabled: bool,
     ) -> TraceExporterBuilder:
         """
         Emit telemetry in the TraceExporter
         :param heartbeat: The flush interval for telemetry metrics in milliseconds.
-        :param runtime_id: The runtime id to use for telemetry.
         :param debug_enabled: Whether to enable debug logging for telemetry.
         """
         ...
@@ -827,24 +831,24 @@ class TraceExporterBuilder:
         ...
     def set_otlp_endpoint(self, url: str) -> TraceExporterBuilder:
         """
-        Set the OTLP HTTP endpoint for trace export (serves both http/json and http/protobuf).
+        Set the OTLP endpoint for trace export.
         When set, traces are sent to this endpoint instead of the Datadog agent.
         The host language is responsible for resolving the endpoint from its own
         configuration (e.g. OTEL_EXPORTER_OTLP_TRACES_ENDPOINT).
-        :param url: The full URL of the OTLP endpoint (e.g. "http://localhost:4318/v1/traces").
+        :param url: The full URL of the OTLP endpoint.
         """
         ...
     def set_otlp_protocol(self, protocol: str) -> TraceExporterBuilder:
         """
-        Select the OTLP export protocol: "http/json" or "http/protobuf".
-        Any other value raises ValueError.
-        :param protocol: The OTLP protocol ("http/json" or "http/protobuf").
+        Select the OTLP export protocol: "grpc", "http/json", or "http/protobuf".
+        Any other value raises ValueError. gRPC supports plaintext endpoints only.
+        :param protocol: The OTLP protocol.
         """
         ...
     def set_otlp_headers(self, headers: list[tuple[str, str]]) -> TraceExporterBuilder:
         """
-        Set additional HTTP headers for OTLP trace export requests.
-        :param headers: A list of (key, value) header pairs.
+        Set additional metadata for OTLP trace export requests.
+        :param headers: A list of (key, value) header pairs. gRPC metadata keys must be lowercase.
         """
         ...
     def set_otlp_metrics_endpoint(self, url: str) -> TraceExporterBuilder:
@@ -895,6 +899,61 @@ class TraceExporterBuilder:
         Returns a string representation of the exporter.
         Should only be used for debugging.
         """
+        ...
+
+class TraceBuffer:
+    """Buffer finished trace chunks and export them from a libdatadog worker."""
+
+    def __init__(
+        self,
+        builder: TraceExporterBuilder,
+        shared_runtime: SharedRuntime,
+        max_buffered_bytes: Optional[int] = None,
+        flush_threshold_bytes: Optional[int] = None,
+        max_flush_interval_ns: Optional[int] = None,
+        synchronous_export: bool = False,
+        synchronous_export_timeout_ns: Optional[int] = None,
+    ) -> None:
+        """Consume builder and start the export worker. None keeps the libdatadog default."""
+        ...
+    def write(self, spans: Iterable[SpanData], dd_origin: Optional[str] = None) -> Optional[str]:
+        """Add one trace chunk. Return None if the buffer took every span, or else the reason.
+
+        This method never raises, because Span.finish() calls it inside application code.
+        """
+        ...
+    def force_flush(self) -> None:
+        """Tell the worker to export the buffered chunks, and do not wait."""
+        ...
+    def flush(self, timeout_ns: int) -> None:
+        """Export the buffered chunks and wait up to timeout_ns. A timeout_ns of 0 does not wait."""
+        ...
+    def shutdown(self, timeout_ns: int) -> None:
+        """Export the buffered chunks, then stop the worker and the exporter within about timeout_ns.
+
+        Call this method before you discard the buffer. If you do not, the exporter workers run
+        until the runtime shuts down. The exporter shutdown gets 20% of timeout_ns, between 0.5 and
+        2 seconds and never more than timeout_ns.
+        """
+        ...
+    def discard(self, timeout_ns: int) -> None:
+        """Stop the worker within about timeout_ns and drop the queued chunks without exporting them.
+
+        Unlike shutdown, this neither flushes the buffer nor sends the final client-side stats. The
+        exporter workers stay registered on the runtime until it shuts down.
+        """
+        ...
+    def set_otlp_resource_attributes(self, attributes: dict[str, str]) -> None:
+        """Replace the custom resource attributes of subsequent OTLP trace exports.
+
+        Does nothing after shutdown or discard.
+        """
+        ...
+    def set_telemetry_handle(self, worker: Optional[TelemetryWorker] = None) -> None:
+        """Send the exporter health metrics through worker. None stops the metrics."""
+        ...
+    def take_agent_response(self) -> Optional[str]:
+        """Return and clear the body of the most recent changed agent response."""
         ...
 
 class AgentResponse:
@@ -1012,9 +1071,10 @@ class SerializationError(Exception):
     ...
 
 class ffe:
-    """
-    Native Feature Flags and Experimentation module.
-    """
+    """Native Feature Flags and Experimentation module."""
+
+    @staticmethod
+    def get_evaluator_capabilities() -> list[str]: ...
 
     class FlagType(Enum):
         String = ...
@@ -1043,6 +1103,26 @@ class ffe:
         ProviderNotReady = ...
         General = ...
 
+    class DependencyEvaluation:
+        @property
+        def flag_key(self) -> str: ...
+        @property
+        def variant(self) -> Optional[str]: ...
+        @property
+        def allocation_key(self) -> Optional[str]: ...
+        @property
+        def serial_id(self) -> Optional[int]: ...
+        @property
+        def error_code(self) -> Optional[ffe.ErrorCode]: ...
+        @property
+        def reason(self) -> Optional[ffe.Reason]: ...
+        @property
+        def do_log(self) -> bool: ...
+        @property
+        def exposure_eligible(self) -> bool: ...
+        @property
+        def features(self) -> Optional[tuple[tuple[str, Union[str, float, bool], tuple[str, ...]], ...]]: ...
+
     class ResolutionDetails:
         @property
         def value(self) -> Optional[Any]: ...
@@ -1062,6 +1142,10 @@ class ffe:
         def do_log(self) -> bool: ...
         @property
         def serial_id(self) -> Optional[int]: ...
+        @property
+        def dependency_evaluations(self) -> list[ffe.DependencyEvaluation]: ...
+        @property
+        def features(self) -> Optional[tuple[tuple[str, Union[str, float, bool], tuple[str, ...]], ...]]: ...
 
     class Configuration:
         def __init__(self, config_bytes: bytes) -> None: ...
@@ -1140,7 +1224,13 @@ class Context:
         self, sampling_priority: Optional[Any], sample_rate: float, probabilistic_decision: bool
     ) -> None: ...
     @staticmethod
-    def _init_tracestate_helpers() -> None: ...
+    def _register_tracestate_helpers(
+        w3c_get_dd_list_member: Callable[..., str],
+        w3c_build_tracestate_members: Callable[..., list[str]],
+        normalize_otel_tracestate: Callable[[dict[str, str]], None],
+        materialize_otel_sampling_decision: Callable[[dict[str, str], Optional[int], bool, float, bool], None],
+        tracestate_max_bytes: int,
+    ) -> None: ...
 
 class SpanData:
     name: str
@@ -1158,7 +1248,8 @@ class SpanData:
     parent_id: Optional[int]  # TODO[5.0.0] change type to `int`
     _span_api: str
     _parent: Optional[Any]  # parent Span, or None for a root span
-    _parent_context: Optional[Any]  # parent Context, or None
+    _parent_context: Optional[Context]  # parent Context, or None
+    context: Context  # this span's trace context, built lazily on first read
 
     def __new__(
         cls: type[_SpanDataT],
@@ -1170,11 +1261,16 @@ class SpanData:
         span_id: Optional[int] = None,
         parent_id: Optional[int] = None,
         start: Optional[float] = None,
-        context: Optional[Any] = None,  # placeholder for Span.__init__
+        context: Optional[Context] = None,  # parent Context, or None for a root span
         on_finish: Optional[Any] = None,  # placeholder for Span.__init__
         span_api: Optional[str] = None,
         links: Optional[list[SpanLink]] = None,  # placeholder for Span.__init__
     ) -> _SpanDataT: ...
+    def _context_for_child(self) -> Context: ...
+    def _set_sampling_decision_maker(self, sampling_mechanism: int) -> str: ...
+    def _override_sampling_decision(
+        self, decision: Optional[Union[int, float]], sampling_mechanism: int = 4
+    ) -> None: ...
     @property
     def finished(self) -> bool: ...  # Read-only, returns duration_ns != -1
     @property
@@ -1191,11 +1287,25 @@ class SpanData:
     def _service_entry_span(self, value: SpanData) -> None: ...
     @_service_entry_span.deleter
     def _service_entry_span(self) -> None: ...
+    # Transitional: the native span does not implement these five methods. ddtrace._trace.span.Span
+    # does, over its live dicts, and every span the tracer creates is a Span. They are declared here
+    # because AppSec, IAST and security type their spans as SpanData; calling them on a bare SpanData
+    # raises AttributeError. Remove them once callers encode their values and use the methods below.
     def _set_struct_tag(self, key: str, value: dict[str, Any]) -> None: ...
     def _get_struct_tag(self, key: str) -> Optional[dict[str, Any]]: ...
     def _remove_struct_tag(self, key: str) -> Optional[dict[str, Any]]: ...
+    def _has_struct_tags(self) -> bool: ...
+    def _get_struct_tags(self) -> dict[str, dict[str, Any]]: ...
+    # The native span stores meta_struct as bytes: each product encodes its own value.
+    def _encode_struct_tags(self) -> None: ...
+    def _packed_struct_tags(self) -> dict[str, bytes]: ...
+    def _set_meta_struct(self, key: str, value: bytes) -> None: ...
+    def _get_meta_struct(self, key: str) -> Optional[bytes]: ...
+    def _remove_meta_struct(self, key: str) -> Optional[bytes]: ...
     def _has_meta_structs(self) -> bool: ...
-    def _get_meta_structs(self) -> dict[str, Any]: ...
+    def _get_meta_structs(self) -> dict[str, bytes]: ...
+    def _set_ctx_item(self, key: str, val: Any) -> None: ...
+    def _get_ctx_item(self, key: str) -> Optional[Any]: ...
     def _inherit_from_parent(self, parent: SpanData) -> None: ...
     def _set_link(
         self,
@@ -1307,6 +1417,7 @@ def is_sequence(obj: Any) -> bool: ...
 def seed() -> None: ...
 def rand64bits() -> int: ...
 def generate_128bit_trace_id() -> int: ...
+def uuid4() -> str: ...
 def process_metrics() -> tuple[int, int, int, int, int, int]:
     """Return process metrics for the calling process, sampled fresh (no cached PID/handle).
 
@@ -1318,6 +1429,46 @@ def process_metrics() -> tuple[int, int, int, int, int, int]:
 
 def total_memory_bytes() -> int:
     """Return total physical RAM plus swap, in bytes."""
+    ...
+
+def list_distributions(entry: str) -> list[tuple[str, str]]:
+    """List the metadata directories under one sys.path entry, a directory or a zip archive.
+
+    Only the entry is listed; no metadata is read.
+
+    :return: ``(normalized_name, directory)`` pairs in ``importlib.metadata`` lookup order, with
+        names normalized as ``importlib.metadata`` does, using underscores as separators.
+    :raises RuntimeError: If the listing fails unexpectedly; never ``PanicException``.
+    """
+    ...
+
+def read_distribution(entry: str, directory: str) -> Optional[tuple[Optional[str], Optional[str]]]:
+    """Read the name and version of one metadata directory returned by ``list_distributions``.
+
+    :return: ``(name, version)``, either of which is ``None`` when missing, as with
+        ``importlib.metadata``; or ``None`` if the distribution is gone.
+    :raises ValueError: If the metadata cannot be read or decoded.
+    :raises RuntimeError: If the read fails unexpectedly; never ``PanicException``.
+    """
+    ...
+
+def scan_distributions(
+    entry: str,
+    module_suffixes: list[str],
+    release_gil: bool = False,
+) -> tuple[list[tuple[str, Optional[str], list[str], list[str]]], list[tuple[str, str]]]:
+    """Scan one sys.path entry, a directory or a zip archive, for installed distributions.
+
+    :param module_suffixes: ``importlib.machinery.all_suffixes()``, longest first.
+    :param release_gil: Release the GIL during the scan; only for threads that cannot outlive
+        interpreter shutdown.
+    :return: ``(dists, errors)``, where each dist is ``(name, version, keys, top_level)``:
+        ``version`` is ``None`` when missing, ``keys`` are the import roots it ships and
+        ``top_level`` the names ``packages_distributions`` maps to it. Each error is
+        ``(metadata_path, message)`` for a file that could not be decoded. Entries that
+        cannot be listed have no distributions.
+    :raises RuntimeError: If the scan fails unexpectedly; never ``PanicException``.
+    """
     ...
 
 class config:
@@ -1359,6 +1510,8 @@ class MetricNamespace:
     civisibility: MetricNamespace
     mlobs: MetricNamespace
     ddtraceapi: MetricNamespace
+    ai_guard: MetricNamespace
+    debugger: MetricNamespace
     def __int__(self) -> int: ...
     def __str__(self) -> str: ...
     def __eq__(self, other: object) -> bool: ...
@@ -1429,6 +1582,9 @@ class RemoteConfigProduct:
     FfeFlags: RemoteConfigProduct
     LiveDebugging: RemoteConfigProduct
     LiveDebuggingSymbolDb: RemoteConfigProduct
+    Debug: RemoteConfigProduct
+    ApmProfiling: RemoteConfigProduct
+
     def __int__(self) -> int: ...
     def __str__(self) -> str: ...
     def __eq__(self, other: object) -> bool: ...
@@ -1529,8 +1685,11 @@ class RemoteConfigReader:
         polls.
         """
         ...
-    def read(self, enabled_products: list[str]) -> list[RemoteConfigChange]:
+    def read(self, enabled_products: list[str]) -> Optional[list[RemoteConfigChange]]:
         """Return the changes since the last read (removals first).
+
+        None means no consistent snapshot could be read (e.g. the origin was
+        compacting the shared memory); the next read retries from the same state.
 
         ``enabled_products`` are the wire names the caller currently subscribes
         to; configs for other products are withheld so they are re-emitted once
@@ -1585,8 +1744,20 @@ class RemoteConfigClient:
     ) -> None:
         """Replace the capabilities within ``mask`` by ``capabilities`` (can clear bits, unlike add_capabilities)."""
         ...
+    def fetch(
+        self, products: list[RemoteConfigProduct], extra_services: list[str]
+    ) -> Optional[list[RemoteConfigChange]]:
+        """Perform a single fetch against the agent and return the per-poll changes.
+
+        None means the agent replied that nothing changed.
+        """
+        ...
     def poll(self, products: list[RemoteConfigProduct], extra_services: list[str]) -> list[RemoteConfigChange]:
-        """Perform a single fetch against the agent and return the per-poll changes."""
+        """Like fetch, but returns no changes rather than None when nothing changed.
+
+        Kept for the callers that expect a list, such as test harnesses outside
+        this repository.
+        """
         ...
     def set_config_state(self, path: str, error: Optional[str] = None) -> None:
         """Acknowledge (``error=None``) or report an error for an applied config."""

@@ -8,7 +8,7 @@ ddtrace/appsec/_ddwaf.cpp
 ddtrace/appsec/include
 ddtrace/appsec/share
 ddtrace/profiling/collector/_task.c
-ddtrace/profiling/collector/_fast_poisson.c
+ddtrace/profiling/collector/_fast_sampling.c
 ddtrace/profiling/collector/_exception.c
 ddtrace/profiling/collector/_sampler.c
 ddtrace/profiling/collector/_lock.c
@@ -19,6 +19,7 @@ ddtrace/profiling/exporter/pprof.c
 ddtrace/profiling/_build.c
 ddtrace/internal/datadog/profiling/ddup/_ddup.cpp
 ddtrace/internal/_encoding.c
+ddtrace/internal/native/_msgpack.c
 ddtrace/internal/_tagset.c
 ddtrace/internal/telemetry/metrics_namespaces.c
 pygoat/*
@@ -69,7 +70,6 @@ pip-delete-this-directory.txt
 htmlcov/
 .tox/
 .ddtox/
-.ddriot/
 .coverage
 .coverage.*
 .cache
@@ -128,6 +128,9 @@ venv/
 ENV/
 pip_cache_shared_venvs/
 
+# Integration registry file-lock (flock-based, persists between runs)
+scripts/integration_registry/registry.yaml.lock
+
 # Worktrees
 .worktrees/
 
@@ -165,17 +168,6 @@ CLAUDE.local.md
 # oh-my-claudecode
 .omc/
 
-# Riot
-.riot/venv*
-.riot/envs/
-.riot/.build.lock
-.riot/requirements/*.in
-
-# Riot venvs built inside the testrunner container (see docker-compose.yml
-# RIOT_ENV_BASE_PATH) — kept separate from .riot/venv* to avoid mixing Linux
-# container binaries with host-native (e.g. macOS) venvs on the shared mount.
-.riot/docker/
-
 # Benchmarks
 artifacts/
 
@@ -195,12 +187,6 @@ ddtrace/appsec/_iast/_taint_tracking/tests/native_tests*
 ddtrace/appsec/_iast/_taint_tracking/_vendor/pybind11/Makefile
 ddtrace/appsec/_iast/_taint_tracking/_vendor/pybind11/CMakeFiles/*
 ddtrace/appsec/_iast/_taint_tracking/_vendor/pybind11/cmake_install.cmake
-# Those folders are required for tests/appsec/iast_packages/test_packages.py
-template_venv/
-template_venv.lock
-cloned_venvs/
-# CircleCI generated config
-.circleci/config.gen.yml
 # GitLab CI generated config
 .gitlab/**/*-gen.yml
 .gitlab/benchmarks/bp-runner.microbenchmarks.fail-on-breach.yml
@@ -248,5 +234,11 @@ ddtrace/profiling/collector/build-test/
 
 # file created when running scripts/lint
 uv.lock
-.riot/*.installed
 benchmark-artifacts/
+profile-artifacts/
+
+# package-split inventory output (including per-scope --output dirs)
+.package-split*/
+
+# Dependency direction report written by scripts/import-analysis/layers.py analyze
+/layers.json

@@ -42,6 +42,30 @@ Datadog::Profile::cleanup()
     cur_profile.reset();
 }
 
+bool
+Datadog::Profile::reset()
+{
+    // Create the replacement before taking profile_mtx: make_profile() borrows the dictionary,
+    // and prefork() takes the dictionary lock before profile_mtx.
+    auto profile_result = make_profile(samplers, default_period);
+    if (const auto* err = Datadog::error_if_any(profile_result)) {
+        static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
+        if (!already_warned) {
+            already_warned = true;
+            std::cerr << "Error resetting profile: " << err->message << std::endl;
+        }
+        return false;
+    }
+
+    const std::lock_guard<std::mutex> lock(profile_mtx);
+    if (!cur_profile.has_value()) {
+        return false;
+    }
+    cur_profiler_stats.reset_state();
+    cur_profile.emplace(std::move(std::get<rust::Box<ddprof::Profile>>(profile_result)));
+    return true;
+}
+
 void
 Datadog::Profile::setup_samplers()
 {
@@ -122,6 +146,12 @@ Datadog::Profile::borrow()
     return ProfileBorrow{ std::move(lk), *cur_profile.value(), cur_profiler_stats };
 }
 
+Datadog::Borrow<Datadog::ProfilerStats>
+Datadog::Profile::borrow_stats()
+{
+    return Borrow<ProfilerStats>{ std::unique_lock<std::mutex>(profile_mtx), cur_profiler_stats };
+}
+
 bool
 Datadog::Profile::one_time_init(SampleType type, unsigned int _max_nframes)
 {
@@ -171,7 +201,9 @@ Datadog::Profile::val()
 }
 
 bool
-Datadog::Profile::collect(const ddprof::DictionarySample& sample, int64_t endtime_ns)
+Datadog::Profile::collect(const ddprof::DictionarySample& sample,
+                          int64_t endtime_ns,
+                          const std::optional<FrameRecord>& frames)
 {
     const std::lock_guard<std::mutex> lock(profile_mtx);
     if (!cur_profile.has_value()) {
@@ -181,6 +213,13 @@ Datadog::Profile::collect(const ddprof::DictionarySample& sample, int64_t endtim
                                     : cur_profile.value()->add_dictionary_sample(sample, endtime_ns);
     if (!ok) {
         return false;
+    }
+    if (frames) {
+        cur_profiler_stats.record_frame_truncation(
+          frames->collector, frames->kept_frames, frames->dropped_frames, frames->max_frames);
+        if (frames->memalloc_walk_ns > 0) {
+            cur_profiler_stats.add_memalloc_walk_ns(frames->memalloc_walk_ns);
+        }
     }
     return true;
 }
@@ -206,6 +245,8 @@ void
 Datadog::Profile::reset_after_fork()
 {
     cur_profiler_stats.reset_state();
+    // The parent reports its own failed serializations.
+    cur_profiler_stats.clear_serialize_failed_count();
     cur_profile.reset();
 }
 

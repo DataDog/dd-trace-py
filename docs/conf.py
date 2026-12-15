@@ -80,9 +80,10 @@ templates_path = ["_templates"]
 # source_suffix = ['.rst', '.md']
 source_suffix = ".rst"
 
-# Enable links to the python standard doc.
+# Use the inventory downloaded by scripts/docs/build.sh, or fetch it for direct Sphinx builds.
+python_inventory = os.path.join(os.path.dirname(__file__), "_build", "python3.inv")
 intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
+    "python": ("https://docs.python.org/3", python_inventory if os.path.isfile(python_inventory) else None),
 }
 
 # The encoding of source files.

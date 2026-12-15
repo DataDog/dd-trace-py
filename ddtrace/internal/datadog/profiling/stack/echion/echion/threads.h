@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 #if defined PL_LINUX
@@ -66,9 +67,9 @@ class ThreadInfo
     [[nodiscard]] Result<void> unwind(EchionSampler&, PyThreadState*, microsecond_t wall_time_us);
 
     // Number of frames in python_stack from the asyncio boundary frame (inclusive) up to the root,
-    // that is to say the asyncio machinery plus the synchronous entry point. Returns the size of the
-    // whole stack when the boundary frame is not there.
-    [[nodiscard]] size_t find_upper_python_stack_size(EchionSampler&) const;
+    // that is to say the asyncio machinery plus the synchronous entry point. Returns nullopt when the
+    // boundary frame is not there.
+    [[nodiscard]] std::optional<size_t> find_upper_python_stack_size(EchionSampler&) const;
 
     // ------------------------------------------------------------------------
 #if defined PL_LINUX
@@ -134,8 +135,12 @@ class ThreadInfo
                                                      PyThreadState* tstate,
                                                      const TaskAddressCallback& callback);
 #if PY_VERSION_HEX >= 0x030e0000
-    [[nodiscard]] Result<void> for_each_task_address_from_thread_list(const TaskAddressCallback& callback);
-    [[nodiscard]] Result<void> for_each_task_address_from_interpreter_list(PyThreadState* tstate,
+    // The thread's asyncio_running_task, which may be null, or nullopt when it cannot be read.
+    [[nodiscard]] std::optional<PyObject*> read_asyncio_running_task(EchionSampler&) const;
+    [[nodiscard]] Result<void> for_each_task_address_from_thread_list(EchionSampler&,
+                                                                      const TaskAddressCallback& callback);
+    [[nodiscard]] Result<void> for_each_task_address_from_interpreter_list(EchionSampler&,
+                                                                           PyThreadState* tstate,
                                                                            const TaskAddressCallback& callback);
     [[nodiscard]] Result<std::vector<TaskObj*>> get_task_addresses_from_linked_list(uintptr_t head_addr);
 #endif

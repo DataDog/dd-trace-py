@@ -10,14 +10,10 @@ from typing import Optional
 from typing import Union
 from typing import cast
 
-from ddtrace._trace._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace._trace._span_link import SpanLink
 from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace.context import Context
 from ddtrace._trace.types import _AttributeValueType
-from ddtrace.constants import _SAMPLING_AGENT_DECISION
-from ddtrace.constants import _SAMPLING_LIMIT_DECISION
-from ddtrace.constants import _SAMPLING_RULE_DECISION
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
@@ -31,20 +27,60 @@ from ddtrace.constants import USER_REJECT
 from ddtrace.constants import VERSION_KEY
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace.internal.compat import NumericType
 from ddtrace.internal.constants import MAX_INT_64BITS as _MAX_INT_64BITS
 from ddtrace.internal.constants import MAX_UINT_64BITS as _MAX_UINT_64BITS
 from ddtrace.internal.constants import MIN_INT_64BITS as _MIN_INT_64BITS
-from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import SPAN_API_DATADOG
-from ddtrace.internal.constants import SamplingMechanism
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._msgpack import packb
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.utils.time import Time
 
 
 log = get_logger(__name__)
+_RUNTIME_IDENTITY_GENERATION_KEY = "_ddtrace_runtime_identity_generation"
+_struct_tag_drop_logged = False
+
+
+_SPECIAL_TAG_KEYS = frozenset(
+    (net.TARGET_PORT, MANUAL_KEEP_KEY, MANUAL_DROP_KEY, SERVICE_KEY, SERVICE_VERSION_KEY, _SPAN_MEASURED_KEY)
+)
+
+
+def _log_dropped_struct_tag(key: str, exc: Exception) -> None:
+    """Log the first dropped struct tag of the process.
+
+    The packer fails on the shape of a value, not on one instance of it, so the same drop repeats for
+    every span that AppSec, IAST or LLMObs tags. One line per span would flood the log, so later
+    drops stay silent.
+
+    Only the type of the error is logged: its message can quote the value, such as the text that
+    AI Guard evaluated.
+    """
+    global _struct_tag_drop_logged
+    if not _struct_tag_drop_logged:
+        _struct_tag_drop_logged = True
+        log.warning("dropped the meta_struct entry %r and will not log further drops: %s", key, type(exc).__name__)
+
+
+def _pack_struct_tags(live: dict[str, dict[str, Any]], packed: dict[str, bytes]) -> dict[str, bytes]:
+    """Add the msgpack encoding of every live struct tag to ``packed`` and return it.
+
+    A tag that cannot be encoded is left out with a single warning, so the rest of the span
+    still ships and the writer never sees an exception.
+    """
+    for key, value in list(live.items()):
+        try:
+            # Both encoders write the key as a msgpack str, and both fail the whole trace on a key
+            # that is not a str or holds a lone surrogate, so check it here with the value.
+            str.encode(key, "utf-8")
+            packed[key] = packb(value)
+        except Exception as e:
+            _log_dropped_struct_tag(key, e)
+    return packed
 
 
 def _get_64_lowest_order_bits_as_int(large_int: int) -> int:
@@ -59,10 +95,8 @@ def _get_64_highest_order_bits_as_hex(large_int: int) -> str:
 
 class Span(SpanData):
     __slots__ = [
-        # Public span attributes
-        "_context",
-        "_store",
         # Internal attributes
+        "_struct_tags",
         "_ignored_exceptions",
         "_on_finish_callbacks",
         "__weakref__",
@@ -106,71 +140,13 @@ class Span(SpanData):
         """
         self._on_finish_callbacks = [] if on_finish is None else on_finish
 
-        self._parent_context: Optional[Context] = context
-        if context is None:
-            # PERF/CORRECTNESS: a root span owns fresh, unshared trace-level state.
-            # Build its Context inline now, in the creating thread before the span can
-            # be published, so concurrent first-readers can't race and build divergent
-            # state — no lock required. Built inline (not via the `context` property) to
-            # keep root-span creation off the property-getter call overhead on the hot
-            # path; this mirrors the property's root branch below. Child spans stay lazy.
-            self._context: Optional[Context] = Context(trace_id=self.trace_id, span_id=self.span_id, is_remote=False)
-        else:
-            self._context = None
-
         if links:
             for link in links:
                 self._set_link(link.trace_id, link.span_id, link.tracestate, link.flags, link.attributes)
 
         self._parent: Optional[Span] = None
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
-        self._store: Optional[dict[str, Any]] = None
-
-    @property
-    def context(self) -> Context:
-        """The trace context for this span.
-
-        For a child span this is a copy of the parent context that shares the
-        trace-level ``_meta``/``_metrics``/``_baggage`` while carrying this
-        span's own ``trace_id``/``span_id``; for a root span it is fresh
-        trace-level state. Child contexts are built lazily on first read; root
-        contexts are forced eagerly in ``__init__`` (before the span is published)
-        so the build cannot race across threads.
-        """
-        ctx = self._context
-        if ctx is None:
-            parent = self._parent_context
-            if parent is not None:
-                ctx = parent.copy(self.trace_id, self.span_id)
-            else:
-                # Root fallback (mirrors the eager inline build in __init__); reached
-                # only if a root's _context was cleared, e.g. via the setter.
-                ctx = Context(trace_id=self.trace_id, span_id=self.span_id, is_remote=False)
-            self._context = ctx
-        return ctx
-
-    @context.setter
-    def context(self, value: Context) -> None:
-        self._context = value
-
-    def _context_for_child(self) -> Context:
-        """Return the context a child span should inherit trace-level state from.
-
-        Reuses a context that already holds this trace's shared
-        ``_meta``/``_metrics``/``_baggage`` — this span's own context if it
-        was built, otherwise its (local) parent-context — so a deep local trace
-        materializes a single Context instead of one per span. A remote
-        parent-context is never handed down: a local child's parent-context must
-        stay local so ``_is_remote``/reactivation keep their meaning, so a
-        distributed entry span materializes its (local) context once here.
-        """
-        ctx = self._context
-        if ctx is not None:
-            return ctx
-        parent = self._parent_context
-        if parent is not None and not parent._is_remote:
-            return parent
-        return self.context
+        self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
 
     def _update_tags_from_context(self) -> None:
         ctx = self.context
@@ -185,20 +161,53 @@ class Span(SpanData):
         else:
             self._ignored_exceptions.append(exc)
 
-    def _set_ctx_item(self, key: str, val: Any) -> None:
-        if not self._store:
-            self._store = {}
-        self._store[key] = val
+    # Struct tags are the transitional form of meta_struct: live, mutable dicts that products read
+    # and edit in place until the trace processors have run. The writers encode them when they take
+    # the span: the Python encoders pack _packed_struct_tags() straight into the payload, and the
+    # native trace buffer stores it in the native span through _encode_struct_tags(), because that
+    # span is all the Rust encoder reads. A product should instead encode its value itself with
+    # _set_meta_struct(); both writers ship it as it is. A key set both ways ships the live dict on
+    # both writers.
+    def _set_struct_tag(self, key: str, value: dict[str, Any]) -> None:
+        if self._struct_tags is None:
+            self._struct_tags = {}
+        self._struct_tags[key] = value
 
-    def _set_ctx_items(self, items: dict[str, Any]) -> None:
-        if not self._store:
-            self._store = {}
-        self._store.update(items)
-
-    def _get_ctx_item(self, key: str) -> Optional[Any]:
-        if not self._store:
+    def _get_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
+        if self._struct_tags is None:
             return None
-        return self._store.get(key)
+        return self._struct_tags.get(key)
+
+    def _remove_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
+        if self._struct_tags is None:
+            return None
+        return self._struct_tags.pop(key, None)
+
+    def _has_struct_tags(self) -> bool:
+        return bool(self._struct_tags)
+
+    def _get_struct_tags(self) -> dict[str, dict[str, Any]]:
+        return self._struct_tags if self._struct_tags is not None else {}
+
+    def _packed_struct_tags(self) -> dict[str, bytes]:
+        """Return the msgpack encoding of every struct tag, for the Python encoders.
+
+        Tags set through _set_meta_struct() are returned as they are. The live dict wins over
+        an encoded tag with the same key, as it does on the native trace buffer, where
+        _encode_struct_tags() replaces the encoded value.
+        """
+        packed: dict[str, bytes] = self._get_meta_structs() if self._has_meta_structs() else {}
+        if self._struct_tags:
+            _pack_struct_tags(self._struct_tags, packed)
+        return packed
+
+    def _encode_struct_tags(self) -> None:
+        """Store the msgpack encoding of every live struct tag in the native span."""
+        # The writer calls this for every span, and most spans have no struct tags.
+        if not self._struct_tags:
+            return
+        for key, value in _pack_struct_tags(self._struct_tags, {}).items():
+            self._set_meta_struct(key, value)
 
     def finish(self, finish_time: Optional[float] = None) -> None:
         """Mark the end time of the span and submit it to the tracer.
@@ -221,23 +230,15 @@ class Span(SpanData):
         for cb in self._on_finish_callbacks:
             cb(self)
 
-    def _override_sampling_decision(self, decision: Optional[NumericType]):
-        self._set_sampling_decision_maker(SamplingMechanism.MANUAL)
-        self.context._publish_sampling_decision(decision, 0.0, False)
-        if self._local_root:
-            for key in (_SAMPLING_RULE_DECISION, _SAMPLING_AGENT_DECISION, _SAMPLING_LIMIT_DECISION):
-                self._local_root._remove_attribute(key)
-
-    def _set_sampling_decision_maker(
-        self,
-        sampling_mechanism: int,
-    ) -> Optional[str]:
-        value = "-%d" % sampling_mechanism
-        self.context._meta[SAMPLING_DECISION_TRACE_TAG_KEY] = value
-        return value
-
     def set_tag(self, key: str, value: Optional[str] = None) -> None:
         """Set a tag key/value pair on the span."""
+        if type(key) is str and type(value) is str and key not in _SPECIAL_TAG_KEYS:
+            try:
+                self._set_attribute(key, value)
+            except Exception:
+                log.warning("error setting tag %s, ignoring it", key, exc_info=True)
+            return
+
         # Explicitly try to convert expected integers to `int`
         # DEV: Some integrations parse these values from strings, but don't call `int(value)` themselves
         if key == net.TARGET_PORT:
@@ -598,7 +599,7 @@ class Span(SpanData):
         """Return a detailed string representation of a span."""
         meta = {
             k: v.keys() if isinstance(v, dict) else f"wrong type [{type(v).__name__}]"
-            for k, v in self._get_meta_structs().items()
+            for k, v in self._get_struct_tags().items()
         }
         return (
             f"Span(name='{self.name}', "

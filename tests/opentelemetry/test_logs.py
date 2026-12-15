@@ -1,11 +1,20 @@
-from concurrent import futures
+from contextlib import contextmanager
+from importlib.metadata import version
 import os
+from unittest.mock import Mock
+from unittest.mock import patch
 
 from opentelemetry.version import __version__ as api_version_string
 import pytest
 
 from ddtrace.internal.opentelemetry.logs import API_VERSION
 from ddtrace.internal.opentelemetry.logs import MINIMUM_SUPPORTED_VERSION
+from tests.opentelemetry.utils import worker_port
+
+
+# The mock gRPC server binds a per-xdist-worker port, so the exporter is pointed at it explicitly. The global
+# endpoint is used because older gRPC log exporters (1.15) do not read OTEL_EXPORTER_OTLP_LOGS_ENDPOINT.
+GRPC_ENDPOINT = f"http://127.0.0.1:{worker_port(4317)}"
 
 
 try:
@@ -16,11 +25,29 @@ except ImportError:
     EXPORTER_VERSION = (0, 0, 0)
 
 
+@contextmanager
+def mock_otlp_http_request():
+    response = Mock(status=200, status_code=200, data=b"", content=b"", headers={}, reason="OK")
+    mock_request = Mock(return_value=response)
+    with (
+        patch("requests.sessions.Session.request", new=mock_request),
+        patch("urllib3.poolmanager.PoolManager.request", new=mock_request),
+    ):
+        yield mock_request
+
+
+def get_otlp_http_request(call):
+    method = call.kwargs.get("method", call.args[0] if call.args else None)
+    url = call.kwargs.get("url", call.args[1] if len(call.args) > 1 else None)
+    return method, url, call.kwargs.get("body", call.kwargs.get("data"))
+
+
 def create_mock_grpc_server():
     """Create a mock gRPC server for testing OpenTelemetry logs exporter."""
-    import grpc
     from opentelemetry.proto.collector.logs.v1.logs_service_pb2_grpc import LogsServiceServicer
     from opentelemetry.proto.collector.logs.v1.logs_service_pb2_grpc import add_LogsServiceServicer_to_server
+
+    from tests.opentelemetry.utils import create_grpc_server
 
     class MockLogsService(LogsServiceServicer):
         def __init__(self):
@@ -33,9 +60,22 @@ def create_mock_grpc_server():
             return ExportLogsServiceResponse()
 
     mock_service = MockLogsService()
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=1))
-    add_LogsServiceServicer_to_server(mock_service, server)
-    server.add_insecure_port("[::]:4317")
+    server, _ = create_grpc_server(mock_service, add_LogsServiceServicer_to_server)
+
+    # The exporter retries against a closed port when the mock is stopped before the logger provider, which
+    # delays the process exit by tens of seconds. The mock used to share its port with the test agent, which
+    # absorbed whatever was left to export. Shut the provider down first, while the mock still listens.
+    stop_server = server.stop
+
+    def stop(grace=None):
+        from opentelemetry._logs import get_logger_provider
+
+        shutdown = getattr(get_logger_provider(), "shutdown", None)
+        if shutdown is not None:
+            shutdown()
+        return stop_server(grace)
+
+    server.stop = stop
     return mock_service, server
 
 
@@ -58,14 +98,14 @@ def find_log_record_by_message(captured_logs, log_message: str):
     return None, None
 
 
-def extract_resource_attributes(log_record, resource) -> dict:
+def extract_resource_attributes(log_record, resource) -> dict[str, str]:
     """Extract resource attributes from log record and resource."""
     attributes = {}
 
     for attr in resource.attributes:
         if attr.key == "service.name":
             attributes["service"] = attr.value.string_value
-        elif attr.key == "deployment.environment":
+        elif attr.key == "deployment.environment.name":
             attributes["env"] = attr.value.string_value
         elif attr.key == "service.version":
             attributes["version"] = attr.value.string_value
@@ -79,7 +119,7 @@ def extract_resource_attributes(log_record, resource) -> dict:
     return attributes
 
 
-def extract_log_correlation_attributes(captured_logs, log_message: str) -> dict:
+def extract_log_correlation_attributes(captured_logs, log_message: str) -> dict[str, str]:
     """Extract log correlation attributes and trace/span IDs from captured logs."""
     log_record, resource = find_log_record_by_message(captured_logs, log_message)
     return extract_resource_attributes(log_record, resource)
@@ -103,17 +143,55 @@ def test_otel_api_version_not_supported(ddtrace_run_python_code_in_subprocess):
 @pytest.mark.skipif(
     EXPORTER_VERSION != (0, 0, 0), reason="Test requires OpenTelemetry SDK and Exporter to not be installed"
 )
-def test_otel_sdk_not_installed(ddtrace_run_python_code_in_subprocess):
-    """Test error when OpenTelemetry SDK is not installed."""
+def test_otel_exporter_not_installed(ddtrace_run_python_code_in_subprocess):
+    """Test error when OpenTelemetry OTLP exporters are not installed."""
     env = os.environ.copy()
     env["DD_LOGS_OTEL_ENABLED"] = "true"
     stdout, stderr, status, _ = ddtrace_run_python_code_in_subprocess(code="import opentelemetry", env=env)
     assert status == 0, (stdout, stderr)
 
     assert (
-        "OpenTelemetry SDK is not installed, opentelemetry logs will not be enabled. "
-        "Please install the OpenTelemetry SDK before enabling ddtrace OpenTelemetry Logs support."
+        "Install opentelemetry-exporter-otlp, which includes both gRPC and HTTP exporters, before enabling "
+        "OTLP logs export."
     ) in stderr.decode(), f"Expected error message not found in stderr: {stderr.decode()}"
+
+
+@pytest.mark.skipif(EXPORTER_VERSION != (0, 0, 0), reason="Test requires OpenTelemetry exporters to be absent")
+def test_otel_exporter_import_warning(caplog):
+    from ddtrace.internal.opentelemetry.logs import _import_exporter
+
+    assert _import_exporter("grpc") is None
+    assert (
+        "Install opentelemetry-exporter-otlp, which includes both gRPC and HTTP exporters, before enabling "
+        "OTLP logs export."
+    ) in caplog.text
+
+
+@pytest.mark.skipif(
+    EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION,
+    reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
+)
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={
+        "OTEL_RESOURCE_ATTRIBUTES": "service.name=tag_service,service.version=tag_version,"
+        "deployment.environment.name=tag_env"
+    },
+)
+def test_otel_logs_resource_remaps_semantic_tags():
+    from ddtrace import config
+    from ddtrace.internal.opentelemetry.logs import _build_resource
+
+    assert config.service == "tag_service"
+    assert config.version == "tag_version"
+    assert config.env == "tag_env"
+    assert config.tags == {"env": "tag_env"}
+    resource = _build_resource()
+    assert resource is not None
+    assert resource.attributes["service.name"] == "tag_service"
+    assert resource.attributes["service.version"] == "tag_version"
+    assert resource.attributes["deployment.environment.name"] == "tag_env"
+    assert not {"service", "version", "env", "deployment.environment"} & resource.attributes.keys()
 
 
 @pytest.mark.skipif(
@@ -186,28 +264,27 @@ def test_otel_logs_support_not_enabled():
         "DD_SERVICE": "ddservice",
         "DD_VERSION": "ddv1",
         "DD_ENV": "ddenv",
+        "OTEL_RESOURCE_ATTRIBUTES": "service.name=tag_service,service.version=tag_version,"
+        "deployment.environment.name=tag_env",
         "DD_TRACE_REPORT_HOSTNAME": "true",
         "DD_HOSTNAME": "ddhost",
-        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
     },
+    parametrize={"OTEL_EXPORTER_OTLP_PROTOCOL": [None, "", "http/protobuf"]},
     err=None,
 )
 def test_otel_logs_exporter_auto_configured_http():
     """Test OpenTelemetry logs exporter auto-configuration for HTTP protocol."""
     from logging import getLogger
-    from unittest.mock import Mock
-    from unittest.mock import patch
 
     from opentelemetry._logs import get_logger_provider
 
     from tests.opentelemetry.test_logs import decode_logs_request
     from tests.opentelemetry.test_logs import extract_log_correlation_attributes
+    from tests.opentelemetry.test_logs import get_otlp_http_request
+    from tests.opentelemetry.test_logs import mock_otlp_http_request
 
     log = getLogger()
-    with patch("requests.sessions.Session.request") as mock_request:
-        mock_response = Mock(status_code=200)
-        mock_request.return_value = mock_response
-
+    with mock_otlp_http_request() as mock_request:
         log.error("test_otel_logs_exporter_auto_configured_http")
 
         logger_provider = get_logger_provider()
@@ -215,9 +292,9 @@ def test_otel_logs_exporter_auto_configured_http():
 
         request_body = None
         for call in mock_request.call_args_list:
-            method, url = call[0][:2]
+            method, url, data = get_otlp_http_request(call)
             if method == "POST" and "/v1/logs" in url:
-                request_body = call[1].get("data", None)
+                request_body = data
                 break
         assert request_body is not None, (
             "Expected a request body to be present in the "
@@ -226,13 +303,20 @@ def test_otel_logs_exporter_auto_configured_http():
 
     captured_logs = decode_logs_request(request_body)
     assert len(captured_logs.resource_logs) > 0, "Expected at least one resource log in the OpenTelemetry logs request"
+    assert all(
+        attr.key not in {"service", "version", "env", "deployment.environment"}
+        for resource_logs in captured_logs.resource_logs
+        for attr in resource_logs.resource.attributes
+    )
 
     attributes = extract_log_correlation_attributes(captured_logs, "test_otel_logs_exporter_auto_configured_http")
     assert len(attributes) == 6, f"Expected 6 log correlation attributes but found: {attributes}"
     assert attributes["service"] == "ddservice", (
         f"Expected service.name to be 'ddservice' but found: {attributes['service']}"
     )
-    assert attributes["env"] == "ddenv", f"Expected deployment.environment to be 'ddenv' but found: {attributes['env']}"
+    assert attributes["env"] == "ddenv", (
+        f"Expected deployment.environment.name to be 'ddenv' but found: {attributes['env']}"
+    )
     assert attributes["version"] == "ddv1", f"Expected service.version to be 'ddv1' but found: {attributes['version']}"
     assert attributes["host_name"] == "ddhost", (
         f"Expected host.name to be 'ddhost' but found: {attributes['host_name']}"
@@ -258,10 +342,16 @@ def test_otel_logs_exporter_auto_configured_http():
         "DD_LOGS_INJECTION": "false",
         "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
     },
-    err=b"OpenTelemetry Logs exporter protocol 'http/json' is not supported. Use 'grpc' or 'http/protobuf'.\n",
+    err=None,
 )
 def test_otel_logs_exporter_otlp_protocol_unsupported():
     import opentelemetry._logs  # noqa: F401
+
+    from ddtrace.internal.opentelemetry.logs import DD_LOGS_PROVIDER_CONFIGURED
+    from ddtrace.internal.settings._opentelemetry import otel_config
+
+    assert DD_LOGS_PROVIDER_CONFIGURED
+    assert otel_config.exporter.LOGS_PROTOCOL == "http/protobuf"
 
 
 @pytest.mark.skipif(
@@ -270,8 +360,11 @@ def test_otel_logs_exporter_otlp_protocol_unsupported():
 )
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    env={"DD_LOGS_OTEL_ENABLED": "true"},
-    parametrize={"OTEL_EXPORTER_OTLP_PROTOCOL": ["grpc", None]},
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
     err=None,
 )
 def test_otel_logs_exporter_auto_configured_grpc():
@@ -316,6 +409,8 @@ def test_otel_logs_exporter_auto_configured_grpc():
     ddtrace_run=True,
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
         "DD_ENV": "test_env",
@@ -375,6 +470,8 @@ def test_ddtrace_log_injection_otlp_enabled():
     ddtrace_run=True,
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": None,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
@@ -423,7 +520,7 @@ def test_ddtrace_log_correlation():
         f"Expected service.name to be 'test_service' but found: {attributes['service']}"
     )
     assert attributes["env"] == "test_env", (
-        f"Expected deployment.environment to be 'test_env' but found: {attributes['env']}"
+        f"Expected deployment.environment.name to be 'test_env' but found: {attributes['env']}"
     )
     assert attributes["version"] == "1.0", f"Expected service.version to be '1.0' but found: {attributes['version']}"
     assert attributes["host_name"] == "test_host2", (
@@ -445,6 +542,8 @@ def test_ddtrace_log_correlation():
     ddtrace_run=True,
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": "true",
         "OTEL_RESOURCE_ATTRIBUTES": "service.name=test_service,service.version=1.0,"
         "deployment.environment=test_env,host.name=test_host",
@@ -490,7 +589,7 @@ def test_otel_trace_log_correlation():
         f"Expected service.name to be 'test_service' but found: {attributes['service']}"
     )
     assert attributes["env"] == "test_env", (
-        f"Expected deployment.environment to be 'test_env' but found: {attributes['env']}"
+        f"Expected deployment.environment.name to be 'test_env' but found: {attributes['env']}"
     )
     assert attributes["version"] == "1.0", f"Expected service.version to be '1.0' but found: {attributes['version']}"
     assert attributes["host_name"] == "test_host", (
@@ -510,7 +609,15 @@ def test_otel_trace_log_correlation():
     EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION,
     reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
 )
-@pytest.mark.subprocess(ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true"}, err=None)
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
+    err=None,
+)
 def test_otel_logs_exporter_excludes_self_telemetry():
     """Test that the OTLP logs handler does not capture the tracer's own telemetry.
 
@@ -563,7 +670,14 @@ def test_otel_logs_exporter_excludes_self_telemetry():
     reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
 )
 @pytest.mark.snapshot()
-@pytest.mark.subprocess(ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true"})
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
+)
 def test_otel_logs_does_not_generate_client_grpc_spans():
     """
     Test that OpenTelemetry grpc logs exporter does not generate client grpc spans.
@@ -598,20 +712,24 @@ def test_otel_logs_does_not_generate_client_grpc_spans():
 def test_otel_logs_does_not_generate_client_http_spans():
     """Test that OpenTelemetry http logs exporter does not generate client spans."""
     from logging import getLogger
-    from unittest.mock import Mock
-    from unittest.mock import patch
 
     from opentelemetry._logs import get_logger_provider
 
-    logger = getLogger()
-    with patch("requests.sessions.Session.request") as mock_request:
-        mock_request.return_value = Mock(status_code=200)
+    from tests.opentelemetry.test_logs import get_otlp_http_request
+    from tests.opentelemetry.test_logs import mock_otlp_http_request
 
+    logger = getLogger()
+    with mock_otlp_http_request() as mock_request:
         logger.error("test_otel_logs_http")
         get_logger_provider().force_flush()
 
         log_request_found = any(
-            len(call[0]) >= 2 and call[0][0] == "POST" and "/v1/logs" in call[0][1]
-            for call in mock_request.call_args_list
+            method == "POST" and "/v1/logs" in url
+            for method, url, _ in (get_otlp_http_request(call) for call in mock_request.call_args_list)
         )
         assert log_request_found, f"Expected HTTP log export request but found none: {mock_request.call_args_list}"
+
+
+@pytest.mark.skipif(EXPORTER_VERSION == (0, 0, 0), reason="Requires OTLP exporters")
+def test_otel_exporter_sdk_api_versions_match():
+    assert version("opentelemetry-exporter-otlp") == version("opentelemetry-sdk") == version("opentelemetry-api")

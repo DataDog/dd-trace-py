@@ -1,6 +1,6 @@
 //! Sender for Dynamic Instrumentation logs, snapshots and probe diagnostics.
 //!
-//! A thin PyO3 wrapper around `datadog_live_debugger::sender`.
+//! A thin PyO3 wrapper around `libdd_live_debugger::sender`.
 //!
 //! Each send runs `runtime.block_on(...)` inside `py.detach`, releasing the GIL
 //! for the duration of the I/O. The uploader already runs on its own periodic thread,
@@ -10,11 +10,11 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use datadog_live_debugger::sender::{
+use libdd_live_debugger::sender::{
     self, debugger_intake_endpoint, Config as SenderConfig, DebuggerType, PayloadRejected,
 };
-use libdd_common::{parse_uri, Endpoint};
 use libdd_shared_runtime::{BlockingRuntime, ForkSafeRuntime};
+use libdd_types::{parse_uri, Endpoint};
 use native_proc_macro::ConvertToPyO3Enum;
 use percent_encoding::{percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use pyo3::create_exception;
@@ -44,7 +44,7 @@ pub(crate) fn build_endpoint(
             let mut endpoint = Endpoint::from_url(parse_uri(&url).map_err(|e| {
                 PyValueError::new_err(format!("invalid {what} endpoint url '{url}': {e}"))
             })?);
-            endpoint.api_key = api_key.map(Cow::Owned);
+            endpoint.set_api_key(api_key.map(Cow::Owned));
             endpoint
         }
         (None, Some(site), Some(api_key)) => debugger_intake_endpoint(&site, api_key)
@@ -55,8 +55,8 @@ pub(crate) fn build_endpoint(
             )))
         }
     };
-    endpoint.timeout_ms = timeout_ms;
-    endpoint.test_token = test_session_token.map(Cow::Owned);
+    endpoint.set_timeout_ms(timeout_ms);
+    endpoint.set_test_token(test_session_token.map(Cow::Owned));
 
     Ok(endpoint)
 }
@@ -329,7 +329,7 @@ impl DebuggerSenderPy {
     fn __repr__(&self) -> String {
         format!(
             "DebuggerSender(url={:?}, agentless={}, downgraded={})",
-            self.base_endpoint.url.to_string(),
+            self.base_endpoint.url().to_string(),
             self.agentless,
             self.with_state(|state| state.downgraded),
         )

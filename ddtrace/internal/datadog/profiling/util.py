@@ -1,4 +1,5 @@
 from typing import Any
+from typing import Union
 
 from ddtrace.internal.logger import get_logger
 
@@ -6,7 +7,7 @@ from ddtrace.internal.logger import get_logger
 LOG = get_logger(__name__)
 
 
-def sanitize_string(value: Any):
+def sanitize_string(value: Any) -> Union[str, bytes]:
     """Coerce value to str or bytes for the profiling C++ layer.
 
     str and bytes pass through unchanged — the C++ / Rust side handles

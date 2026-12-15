@@ -6,9 +6,11 @@ The profiles mirror the Go/Ruby OpenFeature EVP benchmark suite:
 * stress/10flags_1000users_250fields
 * scale/2500flags_500users_20fields
 
-The scenario drives ``FlagEvalEVPHook`` and ``FlagEvaluationWriter`` directly so the
-benchmark isolates in-process EVP work: no network, no Remote Config backend, and no
-native flag evaluation cost.
+Queue and aggregation modes drive ``FlagEvalEVPHook`` and ``FlagEvaluationWriter``
+directly. Provider modes include native resolution, prerequisite evaluation telemetry,
+metrics, and exposure decisions. All modes exclude network delivery. The dependent
+configurations cover chains of 0, 1, 5, and 10 prerequisites with prewarmed or cold
+exposure caches. Cold caches reset once per subject cycle, including that amortized cost.
 """
 
 import queue
@@ -52,6 +54,46 @@ def _make_details(flag_key, variant, allocation_key, observe_full_evaluation_dat
     )
 
 
+class _DiscardingExposureWriter:
+    def enqueue(self, event):
+        pass
+
+
+_DISCARDING_EXPOSURE_WRITER = _DiscardingExposureWriter()
+
+# A few features of each value type across the three destinations, like a holdout split.
+_SPLIT_FEATURES = [
+    {"key": "holdout.key", "value": "06ad2f1e", "destinations": ["HOOK"]},
+    {"key": "holdout.assignment_group", "value": "status_quo", "destinations": ["HOOK", "EXPOSURE"]},
+    {"key": "holdout.should_include_in_holdout_analysis", "value": False, "destinations": ["HOOK"]},
+    {"key": "holdout.fraction", "value": 0.5, "destinations": ["EVALUATION"]},
+]
+
+
+def _ufc_configuration(flag_keys, split_features, observe_full_evaluation_data):
+    def split(serial_id):
+        result = {"variationKey": "on", "shards": [], "serialId": serial_id}
+        if split_features:
+            result["features"] = _SPLIT_FEATURES
+        return result
+
+    return {
+        "createdAt": "2026-10-01T00:00:00Z",
+        "environment": {"name": "benchmark"},
+        "observeFullEvaluationData": observe_full_evaluation_data,
+        "flags": {
+            key: {
+                "key": key,
+                "enabled": True,
+                "variationType": "STRING",
+                "variations": {"on": {"key": "on", "value": "on"}, "off": {"key": "off", "value": "off"}},
+                "allocations": [{"key": f"alloc-{i}", "splits": [split(i)], "doLog": True}],
+            }
+            for i, key in enumerate(flag_keys)
+        },
+    }
+
+
 class OpenFeatureFlagEvaluation(bm.Scenario):
     # Which segment of the pipeline to exercise.
     mode: str
@@ -63,12 +105,22 @@ class OpenFeatureFlagEvaluation(bm.Scenario):
     num_context_fields: int
     # Whether the evaluated configuration permits full evaluation data.
     observe_full_evaluation_data: bool
+    # provider_resolution only: whether every split carries features.
+    split_features: bool = False
+    # Provider mode: number of reached prerequisite flags per root.
+    num_dependencies: int = 0
+    # Clear once per subject cycle so every exposure decision is a cache miss.
+    cold_exposures: bool = False
+    warm_exposures: bool = False
 
     def run(self):
         from ddtrace.internal.openfeature._flag_eval_evp_hook import FlagEvalEVPHook
         from ddtrace.internal.openfeature._flagevaluation_writer import FlagEvaluationWriter
 
         mode = self.mode
+        if mode == "provider_resolution":
+            yield from self._provider_resolution()
+            return
         num_flags = max(1, self.num_flags)
         num_users = max(1, self.num_users)
         num_fields = max(0, self.num_context_fields)
@@ -185,3 +237,74 @@ class OpenFeatureFlagEvaluation(bm.Scenario):
 
         else:
             raise ValueError(f"unknown mode: {mode}")
+
+    def _provider_resolution(self):
+        """Native resolution plus the provider's own hooks, as one client evaluation runs them."""
+        from openfeature.flag_evaluation import FlagType
+
+        from ddtrace.internal.openfeature import _provider
+        from ddtrace.internal.openfeature._native import process_ffe_configuration
+
+        num_flags = max(1, self.num_flags)
+        num_users = max(1, self.num_users)
+        attrs = {f"attr_{i}": f"value_{i}" for i in range(max(0, self.num_context_fields))}
+        flag_keys = [f"flag-{i}" for i in range(num_flags)]
+        config = _ufc_configuration(flag_keys, self.split_features, self.observe_full_evaluation_data)
+        dependency_keys = [f"prerequisite-{i}" for i in range(self.num_dependencies)]
+        if dependency_keys:
+            config["flags"].update(
+                _ufc_configuration(dependency_keys, self.split_features, self.observe_full_evaluation_data)["flags"]
+            )
+            for key, prerequisite_key in zip(dependency_keys[1:] + flag_keys, dependency_keys):
+                config["flags"][key]["allocations"][0]["rules"] = [
+                    {
+                        "conditions": [
+                            {"flagEvaluation": {"key": prerequisite_key}, "operator": "ONE_OF", "value": ["on"]}
+                        ]
+                    }
+                ]
+        assert process_ffe_configuration(config)
+
+        # Nothing is sent: exposures go to a discarding writer and evaluation counts to a
+        # discarding queue, so the loop measures evaluation work only.
+        _provider.get_exposure_writer = lambda: _DISCARDING_EXPOSURE_WRITER
+        provider = _provider.DataDogProvider()
+        evp_writer = getattr(provider, "_flag_eval_evp_writer", None)
+        if evp_writer is not None:
+            evp_writer._queue = _DiscardingQueue(maxsize=evp_writer._queue.maxsize)
+        hooks = list(reversed(provider.get_provider_hooks()))
+
+        cycle_count = max(num_flags, num_users)
+        evaluations = []
+        for i in range(cycle_count):
+            flag_key = flag_keys[i % num_flags]
+            ctx = EvaluationContext(targeting_key=f"user-{i % num_users}", attributes=attrs)
+            hook_context = HookContext(
+                flag_key=flag_key, flag_type=FlagType.STRING, default_value="default", evaluation_context=ctx
+            )
+            evaluations.append((flag_key, ctx, hook_context))
+
+        first = provider.resolve_string_details(flag_keys[0], "default", evaluations[0][1])
+        assert first.value == "on" and first.error_code is None, first
+        # Older comparison wheels do not integrate prerequisite telemetry. On
+        # supporting wheels, verify the scenario reaches every requested node.
+        from ddtrace.internal.openfeature._native import get_evaluator_capabilities
+
+        if "dependent-flag-variant-key-v1" in get_evaluator_capabilities():
+            assert len(getattr(first.flag_metadata, "_dd_dependency_exposure_metadata", ())) == self.num_dependencies
+        if self.warm_exposures:
+            for flag_key, ctx, hook_context in evaluations:
+                details = provider.resolve_string_details(flag_key, "default", ctx).to_flag_evaluation_details(flag_key)
+                for hook in hooks:
+                    hook.finally_after(hook_context, details, {})
+
+        def _(loops):
+            for i in range(loops):
+                if self.cold_exposures and i % cycle_count == 0:
+                    provider.clear_exposure_cache()
+                flag_key, ctx, hook_context = evaluations[i % cycle_count]
+                details = provider.resolve_string_details(flag_key, "default", ctx).to_flag_evaluation_details(flag_key)
+                for hook in hooks:
+                    hook.finally_after(hook_context, details, {})
+
+        yield _

@@ -1,6 +1,7 @@
 """Tests for LLMJudge evaluator."""
 
 import json
+import time
 from unittest import mock
 
 import pytest
@@ -9,6 +10,7 @@ from ddtrace.llmobs._evaluators.llm_judge import BooleanStructuredOutput
 from ddtrace.llmobs._evaluators.llm_judge import CategoricalStructuredOutput
 from ddtrace.llmobs._evaluators.llm_judge import LLMJudge
 from ddtrace.llmobs._evaluators.llm_judge import ScoreStructuredOutput
+from ddtrace.llmobs._evaluators.llm_judge import _create_anthropic_client
 from ddtrace.llmobs._evaluators.llm_judge import _create_azure_openai_client
 from ddtrace.llmobs._evaluators.llm_judge import _create_bedrock_client
 from ddtrace.llmobs._evaluators.llm_judge import _create_vertexai_client
@@ -194,6 +196,20 @@ class TestLLMJudge:
         )
 
         assert captured["prompt"] == "Q: What? A: Answer Tool: search"
+
+    def test_template_rendering_keeps_unclosed_placeholders(self):
+        judge = LLMJudge(client=mock.Mock(), model="test-model", user_prompt="unused")
+        rendered = judge._render(
+            "A: {{output_data}} {{ unclosed {{output_data\nB: {{output_data}}",
+            EvaluatorContext(input_data={}, output_data="Answer"),
+        )
+        assert rendered == "A: Answer {{ unclosed {{output_data\nB: Answer"
+
+    def test_template_rendering_takes_linear_time(self):
+        judge = LLMJudge(client=mock.Mock(), model="test-model", user_prompt="unused")
+        start = time.perf_counter()
+        judge._render("{{" + "{{a" * 20_000, EvaluatorContext(input_data={}, output_data="Answer"))
+        assert time.perf_counter() - start < 1
 
     def test_invalid_json_raises(self):
         def mock_client(provider, messages, json_schema, model, model_params):
@@ -524,15 +540,17 @@ class TestLLMJudgePublish:
             llmobs.publish_evaluator(judge, ml_app="my-app")
 
     def test_publish_requires_llmobs_enabled(self, monkeypatch, llmobs):
-        monkeypatch.setattr(llmobs, "enabled", False)
-        judge = LLMJudge(
-            client=lambda *args, **kwargs: "",
-            provider="openai",
-            user_prompt="Evaluate {{output_data}}",
-            structured_output=BooleanStructuredOutput("Correctness"),
-        )
-        with pytest.raises(ValueError, match="LLMObs is not enabled"):
-            llmobs.publish_evaluator(judge, ml_app="my-app")
+        # Restore the flag before the llmobs fixture calls disable() during teardown.
+        with monkeypatch.context() as patch:
+            patch.setattr(llmobs, "enabled", False)
+            judge = LLMJudge(
+                client=lambda *args, **kwargs: "",
+                provider="openai",
+                user_prompt="Evaluate {{output_data}}",
+                structured_output=BooleanStructuredOutput("Correctness"),
+            )
+            with pytest.raises(ValueError, match="LLMObs is not enabled"):
+                llmobs.publish_evaluator(judge, ml_app="my-app")
 
     def test_publish_validates_eval_name_format(self, monkeypatch, llmobs):
         self._mock_publish_backend(monkeypatch, llmobs)
@@ -898,6 +916,39 @@ class TestClientOptionsPassthrough:
             mock_anthropic_mod.Anthropic.assert_called_once_with(
                 api_key="test-key", base_url="https://custom.endpoint", max_retries=5
             )
+
+    @pytest.mark.parametrize(
+        "blocks,expected",
+        [
+            ([("text", '{"score": 1}')], '{"score": 1}'),
+            ([("thinking", None), ("text", '{"score": 1}')], '{"score": 1}'),
+            ([("redacted_thinking", None), ("thinking", None), ("text", '{"score": 1}')], '{"score": 1}'),
+            ([("thinking", None)], ""),
+            ([], ""),
+        ],
+    )
+    def test_anthropic_skips_thinking_blocks(self, blocks, expected):
+        mock_anthropic_mod = mock.MagicMock()
+        content = []
+        for block_type, text in blocks:
+            # MagicMock auto-creates attributes (like pydantic's .json() method on real blocks),
+            # so thinking blocks must not be mistaken for output.
+            block = mock.MagicMock()
+            block.type = block_type
+            if text is not None:
+                block.text = text
+            content.append(block)
+        mock_anthropic_mod.Anthropic.return_value.messages.create.return_value = mock.MagicMock(content=content)
+        with mock.patch.dict("sys.modules", {"anthropic": mock_anthropic_mod}):
+            call = _create_anthropic_client(client_options={"api_key": "test-key"})
+            result = call(
+                provider="anthropic",
+                messages=[{"role": "user", "content": "Rate this"}],
+                json_schema={"type": "object", "properties": {"score": {"type": "number"}}},
+                model="claude-opus-4-8",
+                model_params=None,
+            )
+            assert result == expected
 
     def test_azure_openai_extra_options(self):
         mock_openai_mod = mock.MagicMock()
