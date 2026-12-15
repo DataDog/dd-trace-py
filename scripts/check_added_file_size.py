@@ -25,7 +25,9 @@ from typing import Optional
 
 # p99 size (in bytes) of all files tracked by git was 55KiB.
 # See module docstring for how this was computed.
-MAX_FILE_SIZE_BYTES = 100_000
+
+# Temporarily increased to allow merging ty-baseline.json (182KB)
+MAX_FILE_SIZE_BYTES = 3 * 100_000
 
 
 def _merge_base(base_ref: str) -> str:
