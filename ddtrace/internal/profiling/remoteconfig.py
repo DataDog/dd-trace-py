@@ -106,10 +106,10 @@ _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
 # GC Time is env-only (not supported in remote config). Snapshot it so bootstrap and
 # manual Profiler() keep the env opt-in visible; remote all-off sets
 # _GC_BOOTSTRAP_SUPPRESSED instead of clearing profiling_config.gc_time.enabled.
-_GC_TIME_FROM_ENV = bool(profiling_config.gc_time.enabled)
+_GC_TIME_FROM_ENV: bool = profiling_config.gc_time.enabled
 # When True, sitecustomize must not start a GC-only (or GC-inclusive) bootstrap from the env opt-in after remote
 # all-off. Manual Profiler() still reads profiling_config.gc_time.enabled unchanged.
-_GC_BOOTSTRAP_SUPPRESSED = False
+_GC_BOOTSTRAP_SUPPRESSED: bool = False
 
 
 def _get_default_config() -> dict[str, t.Any]:
