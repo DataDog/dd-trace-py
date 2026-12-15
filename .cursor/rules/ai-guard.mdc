@@ -102,8 +102,11 @@ see `_api_client.py` for the signatures.
 MCP support lives in `ddtrace/aiguard/integrations/_mcp.py` (`mcp_servers` entries,
 the per-process MCP approval decision cache) and is wired into the OpenAI Responses listeners,
 the openai-agents MCP server listeners and the Anthropic listeners, gated by `DD_AI_GUARD_MCP_ENABLED`.
-The LiteLLM proxy guardrail uses the OpenAI Responses converters for the hosted MCP items of Responses
-answers, without the approval decision cache. Keep these invariants when changing it:
+The LiteLLM proxy guardrail uses the OpenAI Responses converters for hosted MCP items in Responses
+answers without the approval decision cache. It uses the Anthropic converters for MCP connector calls
+in Messages prompts and answers, including name-only server references for historical calls without a
+matching declaration.
+Keep these invariants when changing it:
 - Requests carry a request-level `mcp_servers` list; each MCP tool call carries only
   `mcp.server_id`, which must match an entry in the same request. Ordinary tools carry no `mcp`.
 - The server ID only joins the tool calls of one request to their entry: `mcp_1`, `mcp_2`... by
@@ -130,11 +133,17 @@ answers, without the approval decision cache. Keep these invariants when changin
 
 `AIGuardClient._evaluate_policies()` evaluates one target against the AI Guard policies, for example an MCP
 server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.
-- It sends one target to `{endpoint}/policies/evaluate`, with the `custom_agents` profile and `meta`.
-- It uses the result whose `target_index` is the int 0, or a single result without `target_index`.
-  A missing or ambiguous result is a `bad_response` error and never an `ALLOW`.
-- It applies the blocking rule of `evaluate()`. Middlewares do not run for it. It shares only
-  `_copy_request_tags()` with `evaluate()`, for the client IP and the anomaly-detection tags.
+- It sends one target to `{endpoint}/policies/evaluate`, with the `meta` of `evaluate()` plus
+  `profile: custom_agents` inside it.
+- It decides with the top-level `action` and `is_blocking_enabled` alone: the backend combines the
+  policies into the global action. A missing or unknown action is a `bad_response` error and never an
+  `ALLOW`, and its message never quotes the response. It applies the blocking rule of `evaluate()`.
+- It returns a `PolicyEvaluation` with a `Policy` per result object (id, version, reason). Malformed or
+  missing results never fail it. `_get_policies_reason_str()` joins the reasons with commas for the abort
+  error and the reason tag; the policy id and version tags join the ids and the versions the same way.
+- `evaluate()` and `_evaluate_policies()` set `ai_guard.type` on the span: `evaluate` or `policy`.
+- Middlewares do not run for it. It shares only `_copy_request_tags()` with `evaluate()`, for the client
+  IP and the anomaly-detection tags.
 - It sends the target as it gets it. The integration builds the target from its sanitized `mcp_servers` entry.
 
 Provider-managed MCP for Anthropic (the MCP connector: `mcp_servers` of `beta.messages.create`) is
@@ -412,9 +421,9 @@ litellm call made inside another one never releases the outer claim. `on_ended` 
 It does not claim a call when a claim is active, or when the kwargs have `fallbacks`: each fallback
 attempt is its own call, and a dict fallback can replace its messages. For a proxy request (kwargs with
 `proxy_server_request`) it never evaluates, and it claims the model call only when a Datadog guardrail
-runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). A streamed
-Responses or Messages request counts only the `pre_call` and `during_call` hooks, because the post-call
-hooks skip its answer. A fallback attempt (`fallback_depth`) whose messages or prompt differ from the
+runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). When the
+post-call hooks skip the answer (`_answer_is_evaluated`, for example a streamed Responses request), only
+the `pre_call` and `during_call` hooks count. A fallback attempt (`fallback_depth`) whose messages or prompt differ from the
 request body is not claimed: a dict fallback replaced the prompt that the guardrail checked. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
 has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
 the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the
@@ -432,8 +441,8 @@ The LiteLLM guardrail keeps the handle in a ContextVar of the request task. Its 
 every request whose data has `proxy_server_request` when the `post_call` mode also applies, because
 only a post-call hook (or the failure hook) releases it. It claims before the evaluation, so a request
 stays claimed after an AI Guard error, without messages, after the chat conversion fallback of a
-Messages body, and when the post-call hooks skip its answer (streamed Responses and Messages requests,
-`/cursor/chat/completions`). The proxy awaits the pre-call hook in the request task, and copies that
+Messages body, and when the post-call hooks skip its answer (streamed Responses requests, streamed
+Messages requests without MCP connector servers, `/cursor/chat/completions`). The proxy awaits the pre-call hook in the request task, and copies that
 context into the model call. litellm skips the pre-call hook of a guardrail without the `pre_call`
 mode, and runs a `during_call` hook beside the model call, so with only the `pre_call`, `post_call` or
 `during_call` mode the LiteLLM SDK hook claims the `acompletion` / `atext_completion` model call
@@ -473,11 +482,12 @@ these images) unless `use_chat_completions_url_for_anthropic_messages` is set. I
 adapter sends the `url`, or `data:<media_type>;base64,<data>` with `image/jpeg` as the default media
 type, as tool text only when the image is the only item of the list.
 
-In `post_call` mode, `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` controls a streamed chat or text
-answer. When it is on, the guardrail holds the answer, evaluates it, and can block it before the
-first chunk. When it is off, the chunks go out live, and the guardrail evaluates the full answer after
-the last chunk without blocking. Other streams, for example streamed Responses API and Anthropic
-Messages answers, pass through live without an answer evaluation, although the request is claimed.
+In `post_call` mode, `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` controls streamed chat and text
+answers and Anthropic Messages answers for requests with an MCP connector. When it is on, the
+guardrail holds the answer, evaluates it, and can block it before the first chunk. When it is off,
+the chunks go out live, and the guardrail evaluates the full answer after the last chunk in monitor
+mode. Streamed Responses answers and Anthropic Messages answers without connector servers pass
+through live.
 Some LiteLLM versions run the post-call success hook on the full stream, in a task that they start
 during a read of the model stream. The streaming hook sets a ContextVar around each read of the model
 stream, and the success hook skips while it is set. Do not use a key in the request metadata for this:

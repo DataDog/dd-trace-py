@@ -903,10 +903,11 @@ AI Guard
        received before the first one is delivered) and increases peak memory usage proportional
        to the response size.
 
-       The option also applies to the Datadog AI Guard guardrail of the LiteLLM proxy in the post_call
-       mode. When the option is True, the guardrail holds a streamed chat or text answer until AI Guard
-       evaluates it, and it can block the answer. When the option is False, the guardrail sends the
-       chunks as they arrive, and evaluates the full answer after the last chunk without blocking.
+       In the LiteLLM proxy's post_call mode, this option applies to streamed chat and text answers
+       and to streamed ``/v1/messages`` answers for requests with an Anthropic MCP connector. When
+       the option is True, the guardrail holds the answer until AI Guard evaluates it and can block it.
+       When the option is False, the guardrail sends chunks as they arrive and evaluates the full
+       answer after the last chunk in monitor mode.
        When the option is False, the end of the stream waits for the AI Guard evaluation.
 
    DD_AI_GUARD_BLOCK:
@@ -1022,10 +1023,11 @@ AI Guard
        and headers, and the user information, query string and fragment of the URL, are never sent. This
        setting does not change blocking, which still follows the evaluation verdict and DD_AI_GUARD_BLOCK.
 
-       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` of
-       ``client.beta.messages.create``) identify their MCP server the same way, from its name and URL;
-       its ``authorization_token`` is never sent. Anthropic has already run these calls when the response
-       arrives, so a blocking verdict withholds the response but cannot stop the call.
+       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` on
+       ``client.beta.messages.create`` or the LiteLLM proxy's ``/v1/messages`` route) identify the
+       referenced MCP servers by name and URL and omit ``authorization_token``. Anthropic runs
+       the tool calls before the response arrives, so a blocking verdict can withhold the response
+       only.
 
        Tools of MCP servers configured in the OpenAI Agents SDK (MCPServerStdio, MCPServerSse,
        MCPServerStreamableHttp) are evaluated before each call reaches the server, whether the

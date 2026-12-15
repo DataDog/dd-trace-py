@@ -74,15 +74,15 @@ def _answer_reaches(guardrail: Any) -> bool:
     return False
 
 
-def _proxy_guardrail_runs(kwargs: dict[str, Any], stream: bool) -> bool:
+def _proxy_guardrail_runs(kwargs: dict[str, Any], operation: str) -> bool:
     """Return True if a Datadog AI Guard guardrail checks this proxy request with any of its hooks."""
     module = sys.modules.get(_GUARDRAIL_MODULE)
     litellm = sys.modules.get("litellm")
     if module is None or litellm is None:
         return False
     hooks: tuple[str, ...] = ("pre_call", "during_call", "post_call")
-    if stream and module._call_type_from_route(kwargs) in ("aresponses", "anthropic_messages"):
-        # The post-call hooks do not evaluate these streamed answers.
+    if not module._answer_is_evaluated(kwargs, module._call_type_from_route(kwargs) or operation):
+        # The post-call hooks do not evaluate this answer, for example most streamed Responses and Messages answers.
         hooks = ("pre_call", "during_call")
     return any(
         isinstance(callback, module.DatadogAIGuardGuardrail)
@@ -229,7 +229,7 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
             if (
                 not is_aiguard_context_active()
                 and not _replaces_the_checked_prompt(kwargs)
-                and _proxy_guardrail_runs(kwargs, event.stream)
+                and _proxy_guardrail_runs(kwargs, event.operation)
             ):
                 ctx.set_item(_PROXY, True)
                 _claim_call(ctx)

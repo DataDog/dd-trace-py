@@ -79,13 +79,15 @@ def mock_evaluate_response(
 def mock_evaluate_policies_response(
     action: str, reason: str = "", block: bool = True, policy: Optional[dict[str, Any]] = None
 ) -> Mock:
-    """A 200 response of the policies evaluation endpoint, with the result for the first target."""
-    result: dict[str, Any] = {"target_index": 0, "action": action, "reason": reason, "is_blocking_enabled": block}
+    """A 200 policies evaluation response for one target: the blocking setting is top-level, not in the result."""
+    result: dict[str, Any] = {"action": action, "reason": reason}
     if policy is not None:
         result["policy"] = policy
     mock_response = Mock()
     mock_response.status = 200
-    mock_response.get_json.return_value = {"data": {"attributes": {"results": [result]}}}
+    mock_response.get_json.return_value = {
+        "data": {"attributes": {"action": action, "is_blocking_enabled": block, "results": [result]}}
+    }
     return mock_response
 
 
