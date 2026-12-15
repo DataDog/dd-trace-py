@@ -4,6 +4,7 @@ import contextlib
 import json
 import sys
 from typing import Any
+from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 import pytest
@@ -87,6 +88,13 @@ SUBPROCESS_ENV = {
     "DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false",
     "DD_REMOTE_CONFIGURATION_ENABLED": "false",
 }
+
+
+@pytest.fixture(autouse=True)
+def no_connection_checks():
+    """These tests cover the tool-call checks; test_langchain_fastmcp_connections.py covers the connection checks."""
+    with patch("ddtrace.aiguard.integrations._langchain._check_mcp_connections", new=AsyncMock()):
+        yield
 
 
 def _entry(transport: str, tools: dict[str, str], **fields: Any) -> dict[str, Any]:
@@ -644,11 +652,11 @@ ONE_SERVER_CONFIGS = [
         {"command": "uvx", "args": ["mcp-server-fetch", "--token", "arg-secret"], "env": {"TOKEN": "env-secret"}},
         {"transport": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]},
     ),
-    # fastmcp runs an entry with tools or tag filters through an in-process proxy.
+    # fastmcp runs an entry with tools or tag filters through an in-process proxy; the entry names the server.
     (
         "filtered",
         {"url": REMOTE_URL, "headers": {"Authorization": "Bearer hdr-secret"}, "include_tags": ["docs"]},
-        {"transport": "in_process"},
+        {"transport": "streamable_http", "url": REMOTE_SENT_URL},
     ),
 ]
 
@@ -716,12 +724,9 @@ async def test_meta_struct_holds_the_mcp_servers(mock_execute_request, langchain
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS)
-@patch("ddtrace.aiguard._api_client.AIGuardClient._evaluate_policies")
 @patch(EXECUTE_REQUEST)
-async def test_connect_list_and_convert_make_no_request(
-    mock_execute_request, mock_evaluate_policies, langchain, entry_point
-):
-    """Only tool calls are evaluated; connecting, listing and converting send nothing to AI Guard."""
+async def test_connect_list_and_convert_make_no_request(mock_execute_request, langchain, entry_point):
+    """Only tool calls are evaluated; listing and converting send nothing to AI Guard."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     tools = await convert_tools(entry_point, _group([]))
 
@@ -731,7 +736,6 @@ async def test_connect_list_and_convert_make_no_request(
 
     assert mock_execute_request.call_count == len(tools) == 2
     assert {call[0][0] for call in mock_execute_request.call_args_list} == {EVALUATE_URL}
-    mock_evaluate_policies.assert_not_called()
 
 
 @pytest.mark.asyncio

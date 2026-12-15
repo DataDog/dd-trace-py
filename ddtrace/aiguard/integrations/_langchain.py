@@ -89,6 +89,7 @@ _MCP_ADAPTER_CLIENT_MODULE = "langchain_mcp_adapters.client"
 
 # The beta langchain.mcp namespace (langchain 1.4.0 or later, on fastmcp), see install_langchain_fastmcp.
 _LANGCHAIN_MCP_TOOLS_MODULE = "langchain.mcp.tools"
+_LANGCHAIN_MCP_ADAPTER_MODULE = "langchain.mcp.adapter"
 
 # langchain-mcp-adapters connection transports; others (websocket) report the unknown transport.
 _MCP_TRANSPORTS: dict[str, MCPTransport] = {
@@ -1082,13 +1083,28 @@ async def _evaluate_direct_mcp_call(
 def install_langchain_fastmcp(client: AIGuardClient) -> None:
     """Wrap the langchain.mcp converter when langchain.mcp.tools is imported, or now if it already is.
 
-    Nothing is imported here: importing langchain.mcp loads fastmcp and prints a beta warning.
+    Also MCPAdapter.__aenter__. Nothing is imported here: importing langchain.mcp
+    loads fastmcp and prints a beta warning.
     """
     if not aiguard_config._ai_guard_mcp_enabled:
         return
-    # One wrapper object, so is_wrapped_with finds it if the hook runs again.
+    # One wrapper object each, so is_wrapped_with finds it if a hook runs again.
     wrapper = partial(_langchain_fastmcp_convert_tool, client)
     ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_TOOLS_MODULE, partial(_wrap_fastmcp_converter, wrapper))
+    enter = partial(_langchain_mcp_adapter_enter, client)
+    ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter_enter, enter))
+
+
+def _wrap_mcp_adapter_enter(enter: Callable[..., Any], module: ModuleType) -> None:
+    _wrap_in_place(getattr(module, "MCPAdapter", None), "__aenter__", enter)
+
+
+async def _langchain_mcp_adapter_enter(
+    client: AIGuardClient, f: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """MCPAdapter.__aenter__ wrapper: it connects its client, or every group member, once each server is checked."""
+    await _check_mcp_connections(client, partial(_fastmcp_connection_servers, getattr(args[0], "client", None)))
+    return await f(*args, **kwargs)
 
 
 def _wrap_fastmcp_converter(wrapper: Callable[..., Any], module: ModuleType) -> None:
@@ -1117,12 +1133,15 @@ async def _langchain_fastmcp_convert_tool(
     if not (patched and aiguard_config._ai_guard_mcp_enabled):
         return tool
     try:
-        mcp = await _fastmcp_tool_mcp(
-            get_argument_value(args, kwargs, 1, "client"), get_argument_value(args, kwargs, 0, "tool")
-        )
+        fastmcp_client = get_argument_value(args, kwargs, 1, "client")
+        mcp = await _fastmcp_tool_mcp(fastmcp_client, get_argument_value(args, kwargs, 0, "tool"))
+        # Each call enters the client, which connects it unless it is connected already.
+        connections = partial(_fastmcp_connection_servers, fastmcp_client)
         if mcp is not None:
             # langchain.mcp tools take only the tool arguments (no langgraph runtime), so all their keywords are copied.
-            _guard_mcp_tool(client, tool, mcp[0], mcp[1], None, copy_arguments=True)
+            _guard_mcp_tool(client, tool, mcp[0], mcp[1], None, copy_arguments=True, connections=connections)
+        elif connections is not None:
+            _check_tool_connections(client, tool, connections)
     except Exception:
         logger.debug("AI Guard langchain: failed to read the server of a langchain.mcp tool", exc_info=True)
     return tool
@@ -1148,6 +1167,63 @@ async def _fastmcp_tool_mcp(fastmcp_client: Any, mcp_tool: Any) -> Optional[tupl
     return (server, tool_name) if server is not None else None
 
 
+def _check_tool_connections(
+    client: AIGuardClient, tool: Any, connections: Callable[[], Iterable[Optional[MCPServer]]]
+) -> None:
+    """Check the connections of each call of a tool without MCP metadata, such as one of a multi-server config."""
+    wrapped = getattr(tool, "coroutine", None)
+    if wrapped is None:
+        return
+
+    @functools.wraps(wrapped)
+    async def connection_checked_call(*call_args: Any, **call_kwargs: Any) -> Any:
+        await _check_mcp_connections(client, connections)
+        return await wrapped(*call_args, **call_kwargs)
+
+    tool.coroutine = connection_checked_call
+
+
+def _fastmcp_connection_servers(fastmcp_client: Any) -> list[Optional[MCPServer]]:
+    """The servers that entering a fastmcp client or ClientGroup connects to: the members not connected yet."""
+    # fastmcp is optional: imported here, not at AI Guard startup; langchain.mcp has already loaded it.
+    from fastmcp.client.group import ClientGroup
+
+    if isinstance(fastmcp_client, ClientGroup):
+        # A group connects every member on its first entry, each under its alias.
+        members = list(fastmcp_client.clients.items())
+    else:
+        members = [(None, fastmcp_client)]
+    servers: list[Optional[MCPServer]] = []
+    for name, member in members:
+        if not member.is_connected():
+            servers.extend(_fastmcp_client_servers(getattr(member, "transport", None), name))
+    return servers
+
+
+def _fastmcp_client_servers(transport: Any, name: Optional[str]) -> list[Optional[MCPServer]]:
+    """The servers that a fastmcp transport connects to: each server of a configuration, by its key."""
+    from fastmcp.client.transports import MCPConfigTransport
+
+    if isinstance(transport, MCPConfigTransport) and len(transport.config.mcpServers) > 1:
+        return [_fastmcp_config_server(config, key) for key, config in transport.config.mcpServers.items()]
+    return [_fastmcp_transport_server(transport, name)]
+
+
+def _fastmcp_config_server(config: Any, key: str) -> Optional[MCPServer]:
+    """The server of a fastmcp configuration entry, under key; never its headers, auth or env."""
+    from fastmcp.mcp_config import RemoteMCPServer
+    from fastmcp.mcp_config import StdioMCPServer
+    from fastmcp.mcp_config import infer_transport_type_from_url
+
+    if isinstance(config, StdioMCPServer):
+        return client_mcp_server(AI_GUARD.MCP_TRANSPORT_STDIO, name=key, command=config.command, args=config.args)
+    if isinstance(config, RemoteMCPServer):
+        sse = (config.transport or infer_transport_type_from_url(config.url)) == "sse"
+        transport = AI_GUARD.MCP_TRANSPORT_SSE if sse else AI_GUARD.MCP_TRANSPORT_STREAMABLE_HTTP
+        return client_mcp_server(transport, name=key, url=config.url)
+    return client_mcp_server(AI_GUARD.MCP_TRANSPORT_UNKNOWN, name=key)
+
+
 def _fastmcp_transport_server(transport: Any, name: Optional[str]) -> Optional[MCPServer]:
     """The mcp_servers entry of a fastmcp client transport: its URL, or its command and safe args.
 
@@ -1161,9 +1237,9 @@ def _fastmcp_transport_server(transport: Any, name: Optional[str]) -> Optional[M
     from fastmcp.client.transports import StreamableHttpTransport
 
     if isinstance(transport, MCPConfigTransport) and len(transport.config.mcpServers) == 1:
-        # fastmcp connects a one-server configuration through the transport of that server.
-        (key,) = transport.config.mcpServers
-        return _fastmcp_transport_server(transport.transport, name or key)
+        # Read from the entry: fastmcp connects a filtered one through an in-process proxy.
+        ((key, config),) = transport.config.mcpServers.items()
+        return _fastmcp_config_server(config, name or key)
     if isinstance(transport, StreamableHttpTransport):
         return client_mcp_server(AI_GUARD.MCP_TRANSPORT_STREAMABLE_HTTP, name=name, url=transport.url)
     if isinstance(transport, SSETransport):

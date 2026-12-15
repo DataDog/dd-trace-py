@@ -53,7 +53,9 @@ def check_each_binding_guards_once() -> None:
             for tool in tools:
                 execute.reset_mock()
                 await tool.ainvoke({"query": "q"})
-                assert execute.call_count == 1, execute.call_count
+                # The connection checks of the group's member go to /policies/evaluate.
+                evaluations = [call for call in execute.call_args_list if call[0][0].endswith("/ai-guard/evaluate")]
+                assert len(evaluations) == 1, execute.call_args_list
         assert runs == [("alpha", "q")] * len(ENTRY_POINTS), runs
 
     asyncio.run(check())
