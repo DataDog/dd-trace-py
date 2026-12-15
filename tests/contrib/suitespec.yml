@@ -924,13 +924,20 @@ suites:
       - '@core'
       - '@tracing'
       - '@datastreams'
+      - '@remoteconfig'
       - tests/datastreams/*
     matrix:
       command: pytest --no-cov {cmdargs} tests/datastreams/
       env:
         AGENT_VERSION: latest
       variants:
+        # TODO(py-315): confluent-kafka publishes no cp315 wheels; the confluent-kafka DSM
+        # tests are skipped on 3.15. Add it there once wheels exist.
         - name: datastreams-latest
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+          dependencies: [msgpack, pytest-randomly, confluent-kafka]
+        - name: datastreams-latest
+          python: ['3.15']
           dependencies: [msgpack, pytest-randomly]
   ddtrace_api:
     paths:
@@ -1984,6 +1991,20 @@ suites:
           dependencies: [pytest-randomly, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-exporter-otlp, opentelemetry-sdk, opentelemetry-instrumentation-logging]
           env:
             SDK_EXPORTER_INSTALLED: '1'
+  opentelemetry_exporters:
+    paths:
+      - '@vendor'
+      - '@opentelemetry'
+      - tests/opentelemetry/test_*exporter*.py
+    matrix:
+      command: pytest {cmdargs} tests/opentelemetry/test_*exporter*.py
+      variants:
+        - name: opentelemetry_exporters
+          python: ['3.9', '3.12']
+          dependencies: ['pytest<9.2', pytest-randomly, 'opentelemetry-sdk~=1.41.1', 'opentelemetry-exporter-otlp-proto-common~=1.41.1', 'googleapis-common-protos~=1.52', 'grpclib>=0.4.8,<0.5', 'trustme~=1.2']
+        - name: opentelemetry_exporters
+          python: ['3.12']
+          dependencies: ['pytest<9.2', pytest-randomly, 'opentelemetry-sdk~=1.46.1', 'opentelemetry-exporter-otlp-proto-common~=1.46.1', 'googleapis-common-protos~=1.52', 'grpclib>=0.4.8,<0.5', 'trustme~=1.2']
   protobuf:
     retry: 2
     paths:

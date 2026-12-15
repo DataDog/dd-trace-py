@@ -62,6 +62,16 @@ Missing breakdowns remain absent rather than being reported as zero. These metri
 allow the backend to apply separate text, audio, and cached-audio rates.
 
 
+Realtime input recordings
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Input recordings are trimmed to the provider's speech-start offset, including its
+prefix padding. When an input recording cannot be aligned safely with the speech
+phase, LLM Observability omits its audio attachment and records
+``input_audio_alignment="unavailable"`` in the response metadata. Transcripts and
+audio presence markers remain available.
+
+
 Configuration
 ~~~~~~~~~~~~~
 
