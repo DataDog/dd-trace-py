@@ -28,6 +28,19 @@ from tests.utils import override_global_config
 BEDROCK_TAGS = {"service": "aws.bedrock-runtime", "ml_app": "<ml-app-name>", "integration": "bedrock"}
 
 
+def _converse_1h_ttl_cache_request(word):
+    """Converse request that writes a 1-hour prompt cache entry, as recorded in the 1h TTL cassettes."""
+    return {
+        "modelId": "us.anthropic.claude-sonnet-4-6",
+        "messages": [{"role": "user", "content": [{"text": "What is a service"}]}],
+        "inferenceConfig": {"temperature": 0.7, "maxTokens": 1000, "stopSequences": []},
+        "system": [
+            {"text": "Software architecture guidelines: " + word * 1024},
+            {"cachePoint": {"type": "default", "ttl": "1h"}},
+        ],
+    }
+
+
 class TestLLMObsBedrock:
     @classmethod
     def _assert_llm_span(
@@ -758,28 +771,17 @@ class TestLLMObsBedrock:
     @pytest.mark.skipif(BOTO_VERSION < (1, 42, 31), reason="Converse cache TTL fields require botocore 1.42.31")
     def test_llmobs_converse_prompt_caching_1h_ttl(self, bedrock_client, request_vcr, bedrock_llmobs, test_spans):
         """Test that the per-TTL cache write counts from usage.cacheDetails are captured."""
-        large_system_prompt = "Software architecture guidelines: " + "bye " * 1024
-        large_system_content = [
-            {"text": large_system_prompt},
-            {"cachePoint": {"type": "default", "ttl": "1h"}},
-        ]
         with request_vcr.use_cassette("bedrock_converse_prompt_caching_1h_ttl.yaml"):
-            bedrock_client.converse(
-                **create_bedrock_converse_request(
-                    system=large_system_content,
-                    user_message="What is a service",
-                    modelId="us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-                )
-            )
+            bedrock_client.converse(**_converse_1h_ttl_cache_request("bye "))
         spans = [s for trace in test_spans.pop_traces() for s in trace]
         assert len(spans) == 1
         assert _get_llmobs_data_metastruct(spans[0])["metrics"] == {
-            "input_tokens": 1039,
-            "output_tokens": 264,
-            "total_tokens": 1303,
-            "cache_write_input_tokens": 1028,
+            "input_tokens": 1041,
+            "output_tokens": 296,
+            "total_tokens": 1337,
+            "cache_write_input_tokens": 1031,
             "cache_read_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 1028,
+            "ephemeral_1h_input_tokens": 1031,
             "ephemeral_5m_input_tokens": 0,
         }
 
@@ -788,30 +790,19 @@ class TestLLMObsBedrock:
         self, bedrock_client, request_vcr, bedrock_llmobs, test_spans
     ):
         """Test that the per-TTL cache write counts from the stream metadata event are captured."""
-        large_system_prompt = "Software architecture guidelines: " + "hello " * 1024
-        large_system_content = [
-            {"text": large_system_prompt},
-            {"cachePoint": {"type": "default", "ttl": "1h"}},
-        ]
         with request_vcr.use_cassette("bedrock_converse_stream_prompt_caching_1h_ttl.yaml"):
-            stream = bedrock_client.converse_stream(
-                **create_bedrock_converse_request(
-                    system=large_system_content,
-                    user_message="What is a service",
-                    modelId="us.anthropic.claude-3-7-sonnet-20250219-v1:0",
-                )
-            )
+            stream = bedrock_client.converse_stream(**_converse_1h_ttl_cache_request("hello "))
             for _ in stream["stream"]:
                 pass
         spans = [s for trace in test_spans.pop_traces() for s in trace]
         assert len(spans) == 1
         assert _get_llmobs_data_metastruct(spans[0])["metrics"] == {
-            "input_tokens": 1039,
-            "output_tokens": 236,
-            "total_tokens": 1275,
-            "cache_write_input_tokens": 1028,
+            "input_tokens": 1041,
+            "output_tokens": 315,
+            "total_tokens": 1356,
+            "cache_write_input_tokens": 1031,
             "cache_read_input_tokens": 0,
-            "ephemeral_1h_input_tokens": 1028,
+            "ephemeral_1h_input_tokens": 1031,
             "ephemeral_5m_input_tokens": 0,
         }
 

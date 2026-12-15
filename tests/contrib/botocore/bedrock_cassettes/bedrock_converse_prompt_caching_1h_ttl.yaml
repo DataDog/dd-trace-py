@@ -1,7 +1,7 @@
 interactions:
 - request:
     body: '{"messages": [{"role": "user", "content": [{"text": "What is a service"}]}],
-      "inferenceConfig": {"temperature": 0.7, "topP": 0.9, "maxTokens": 1000, "stopSequences":
+      "inferenceConfig": {"temperature": 0.7, "maxTokens": 1000, "stopSequences":
       []}, "system": [{"text": "Software architecture guidelines: bye bye bye bye
       bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
       bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
@@ -60,58 +60,63 @@ interactions:
       "default", "ttl": "1h"}}]}'
     headers:
       Content-Length:
-      - '4376'
+      - '4363'
       Content-Type:
       - !!binary |
         YXBwbGljYXRpb24vanNvbg==
       User-Agent:
       - !!binary |
-        Qm90bzMvMS4zOC4yNiBtZC9Cb3RvY29yZSMxLjM4LjI2IHVhLzIuMSBvcy9tYWNvcyMyNC41LjAg
-        bWQvYXJjaCNhcm02NCBsYW5nL3B5dGhvbiMzLjEwLjEzIG1kL3B5aW1wbCNDUHl0aG9uIG0vYixa
-        IGNmZy9yZXRyeS1tb2RlI2xlZ2FjeSBCb3RvY29yZS8xLjM4LjI2
+        Qm90bzMvMS40NS4wIG1kL0JvdG9jb3JlIzEuNDUuMCB1YS8yLjEgb3MvbWFjb3MjMjcuMi4wIG1k
+        L2FyY2gjYXJtNjQgbGFuZy9weXRob24jMy4xMi44IG1kL3B5aW1wbCNDUHl0aG9uIG0vWixyLHMs
+        YixFIGNmZy9yZXRyeS1tb2RlI3N0YW5kYXJkIEJvdG9jb3JlLzEuNDUuMA==
       X-Amz-Date:
       - !!binary |
-        MjAyNTA2MjdUMTQ0MjQyWg==
+        MjAyNjEyMTVUMDExMzM4Wg==
       amz-sdk-invocation-id:
       - !!binary |
-        ODVjYzM0NjEtN2EyZC00MDkwLTg0NzAtOWJhOThkOWJiMzQ3
+        MDhmZDNkYWEtM2FjOS00ZDBiLWFmZWItNzlhYzIwOTM0ZGZk
       amz-sdk-request:
       - !!binary |
-        YXR0ZW1wdD0x
+        YXR0ZW1wdD0xOyBtYXg9Mw==
     method: POST
-    uri: https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-3-7-sonnet-20250219-v1%3A0/converse
+    uri: https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-4-6/converse
   response:
     body:
-      string: '{"metrics":{"latencyMs":8844},"output":{"message":{"content":[{"text":"#
-        Service\n\nIn software architecture, a service is a self-contained unit of
-        functionality that performs a specific business function and can be accessed
-        remotely through well-defined interfaces. Services are a fundamental concept
-        in service-oriented architecture (SOA) and microservices architecture.\n\n##
-        Key characteristics of services:\n\n1. **Self-contained**: A service encapsulates
-        its own data and business logic\n2. **Well-defined interfaces**: Services
-        expose clear APIs, often using protocols like HTTP/REST, gRPC, or message
-        queues\n3. **Independent deployment**: Services can be deployed and scaled
-        independently\n4. **Business-aligned**: Services are typically organized around
-        business capabilities\n5. **Loose coupling**: Services interact with minimal
-        dependencies on each other\n\n## Common types of services:\n\n- **Microservices**:
-        Small, focused services that each handle a specific business function\n- **Web
-        services**: Services that communicate over HTTP/HTTPS using formats like JSON
-        or XML\n- **RESTful services**: Services that follow REST architectural principles\n-
-        **Utility services**: Shared services that provide common functionality across
-        an application\n\nServices enable modular, scalable, and maintainable software
-        systems by breaking down complex applications into manageable components with
-        clear responsibilities."}],"role":"assistant"}},"stopReason":"end_turn","usage":{"cacheReadInputTokenCount":0,"cacheReadInputTokens":0,"cacheWriteInputTokenCount":1028,"cacheWriteInputTokens":1028,"inputTokens":11,"outputTokens":264,"totalTokens":1303,"cacheDetails":[{"ttl":"1h","inputTokens":1028}]}}'
+      string: "{\"metrics\":{\"latencyMs\":3591},\"output\":{\"message\":{\"content\"\
+        :[{\"text\":\"# What is a Service?\\n\\nA **service** is a self-contained\
+        \ unit of software that provides specific functionality to other parts of\
+        \ a system.\\n\\n## Key Characteristics\\n\\n- **Single responsibility** \u2013\
+        \ does one thing well\\n- **Accessible via an interface** \u2013 usually an\
+        \ API or function calls\\n- **Reusable** \u2013 can be used by multiple consumers\\\
+        n- **Independent** \u2013 can often be deployed or updated separately\\n\\\
+        n## Common Examples\\n\\n| Service | What it does |\\n|--------|--------------|\\\
+        n| Authentication Service | Handles login/logout |\\n| Email Service | Sends\
+        \ emails |\\n| Payment Service | Processes transactions |\\n| Database Service\
+        \ | Manages data storage |\\n\\n## In Different Contexts\\n\\n- **Web services**\
+        \ \u2013 communicate over HTTP/APIs\\n- **Microservices** \u2013 small, independently\
+        \ deployable services\\n- **Background services** \u2013 run without user\
+        \ interaction (daemons)\\n- **Cloud services** \u2013 provided over the internet\
+        \ (AWS, etc.)\\n\\n## Simple Example\\n\\n```python\\n# A simple email service\\\
+        nclass EmailService:\\n    def send(self, to, subject, body):\\n        #\
+        \ handles all email logic\\n        pass\\n```\\n\\n## In Short\\n\\n> A service\
+        \ is a **building block** that does a specific job and can be called upon\
+        \ when needed.\\n\\nWould you like more detail on any specific type?\"}],\"\
+        role\":\"assistant\"}},\"stopReason\":\"end_turn\",\"usage\":{\"cacheDetails\"\
+        :[{\"inputTokens\":1031,\"ttl\":\"1h\"}],\"cacheReadInputTokenCount\":0,\"\
+        cacheReadInputTokens\":0,\"cacheWriteInputTokenCount\":1031,\"cacheWriteInputTokens\"\
+        :1031,\"inputTokens\":10,\"outputTokens\":296,\"serverToolUsage\":{},\"totalTokens\"\
+        :1337}}"
     headers:
       Connection:
       - keep-alive
       Content-Length:
-      - '1705'
+      - '1663'
       Content-Type:
       - application/json
       Date:
-      - Fri, 27 Jun 2025 14:42:51 GMT
+      - Tue, 15 Dec 2026 01:13:42 GMT
       x-amzn-RequestId:
-      - 4a2a2d5f-003c-4434-bccb-325b23b43fe1
+      - 22a02379-4b5a-4c1a-a3a0-3588a3049b4e
     status:
       code: 200
       message: OK
