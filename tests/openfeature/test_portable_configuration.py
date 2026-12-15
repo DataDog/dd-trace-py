@@ -26,16 +26,45 @@ def test_rules_wire_roundtrip_preserves_bytes_and_metadata():
         configuration.rules.etag = "changed"
 
 
-@pytest.mark.parametrize("country, expected", [("US", True), ("FR", False)])
-def test_decoded_rules_use_existing_evaluator(country, expected):
+@pytest.mark.parametrize(
+    "country, expected, reason", [("US", True, ffe.Reason.TargetingMatch), ("FR", False, ffe.Reason.Split)]
+)
+def test_decoded_rules_use_existing_evaluator(country, expected, reason):
     config = configuration_from_string(json.dumps(WIRES["initial"]))
     result = config.rules._native.resolve_value(
         "test-flag", ffe.FlagType.Boolean, {"targeting_key": "subject", "attributes": {"country": country}}
     )
     assert result.value is expected
     assert result.error_code is None
+    assert result.reason == reason
     assert result.serial_id == 7
     assert result.do_log is True
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param("CgASBHRlc3QaJQoJdGVzdC1mbGFnEhgQBBoCKAEiEAoKYWxsb2NhdGlvbiICGAAqAm9u", id="unspecified"),
+        pytest.param("CgASBHRlc3QaKAoJdGVzdC1mbGFnEhsQBBoCKAEiEwoKYWxsb2NhdGlvbiIFGAAg5wcqAm9u", id="future"),
+    ],
+)
+def test_unknown_protobuf_reason_preserves_assignment(response):
+    # Encoded with ufc.proto: one true boolean assignment, reason 0 or 999, serial ID 0.
+    wire = {"version": 1, "rules": {"response": response}}
+    configuration = configuration_from_string(json.dumps(wire))
+    assert configuration.rules_error is None
+    assert configuration.rules is not None
+    result = configuration.rules._native.resolve_value(
+        "test-flag", ffe.FlagType.Boolean, {"targeting_key": "subject", "attributes": {}}
+    )
+    assert result.value is True
+    assert result.reason == ffe.Reason.Unknown
+    assert result.error_code is None
+    assert result.variant == "on"
+    assert result.allocation_key == "allocation"
+    assert result.serial_id == 0
+    assert result.do_log is False
+    assert json.loads(configuration_to_string(configuration)) == wire
 
 
 @pytest.mark.parametrize("wire", ["private-not-json", "[]", "null", '{"version":true}', '{"version":3}'])
