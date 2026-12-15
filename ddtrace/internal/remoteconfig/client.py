@@ -102,7 +102,9 @@ class RemoteConfigClient:
 
     def __init__(self) -> None:
         self.id = uuid4()
-        self.agentless = agentless_config.any_enabled
+        # LLM Observability agentless mode is left out: it only selects how LLMObs data is sent, and
+        # LLMObs.enable() moves Remote Configuration to the intake when no agent serves it.
+        self.agentless = agentless_config.enabled or agentless_config.apm_tracing or agentless_config.ci_visibility
         self.agent_url = agent_config.trace_agent_url
 
         # Product callbacks for single subscriber architecture

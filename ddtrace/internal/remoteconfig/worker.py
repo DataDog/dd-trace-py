@@ -60,22 +60,23 @@ class RemoteConfigPoller(periodic.AwakeablePeriodicService):
         self._subscriber: Optional[RemoteConfigSubscriber] = None
         self._before_fork_registered = False
 
-    def _agent_check(self) -> None:
+    @staticmethod
+    def agent_serves_remote_config() -> bool:
+        """Whether the agent answers /info and advertises the Remote Config endpoint."""
         try:
             info = agent.info()
         except Exception:
-            info = None
+            return False
+        endpoints = (info or {}).get("endpoints") or []
+        return REMOTE_CONFIG_AGENT_ENDPOINT in endpoints or ("/" + REMOTE_CONFIG_AGENT_ENDPOINT) in endpoints
 
-        if info:
-            endpoints = info.get("endpoints", [])
-            if endpoints and (
-                REMOTE_CONFIG_AGENT_ENDPOINT in endpoints or ("/" + REMOTE_CONFIG_AGENT_ENDPOINT) in endpoints
-            ):
-                log.debug("Remote Config Agent available; configuration polling resumes")
-                self._state = self._online
-                # Immediately query the agent for the remote config configuration
-                self._online()
-                return
+    def _agent_check(self) -> None:
+        if self.agent_serves_remote_config():
+            log.debug("Remote Config Agent available; configuration polling resumes")
+            self._state = self._online
+            # Immediately query the agent for the remote config configuration
+            self._online()
+            return
         log.debug(
             "Agent is down or Remote Config is not enabled in the Agent\n"
             "Check your Agent version, you need an Agent running on 7.39.1 version or above.\n"

@@ -1264,10 +1264,12 @@ class LLMObs(Service):
                 # Since the API key can be set programmatically and TelemetryWriter is already initialized by now,
                 # we need to force telemetry to use agentless configuration
                 telemetry_writer.enable_agentless_client(True)
-                # Remote configuration resolved its own agentless state from the environment at
-                # import time, so it is still pointed at an agent that may not be there. Send it
-                # to the intake as well, on the key validated just above.
-                remoteconfig_poller.switch_to_agentless()
+                # Remote Configuration is shared by every product, so keep it on an agent that serves it.
+                # Only fall back to the intake, on the key validated above, when there is no such agent.
+                if remoteconfig_poller.agent_serves_remote_config():
+                    log.debug("LLMObs agentless mode enabled; Remote Configuration stays on the agent")
+                else:
+                    remoteconfig_poller.switch_to_agentless()
 
             if integrations_enabled:
                 cls._patch_integrations()

@@ -4124,6 +4124,59 @@ def test_agentless_via_keyword_argument_repoints_remote_configuration():
 
 @pytest.mark.subprocess(
     env={
+        "DD_API_KEY": "<not-a-real-key>",
+        "DD_SITE": "datad0g.com",
+        "DD_LLMOBS_ML_APP": "test-ml-app",
+        "DD_AGENTLESS_ENABLED": None,
+        "DD_LLMOBS_AGENTLESS_ENABLED": None,
+    },
+    err=None,
+)
+def test_agentless_keeps_remote_configuration_on_an_agent_that_serves_it():
+    """Agentless LLMObs only changes how LLMObs data is sent, not where Remote Configuration comes from."""
+    from unittest import mock
+
+    from ddtrace.internal import agent
+    from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
+    from ddtrace.llmobs import LLMObs as llmobs_service
+
+    state = remoteconfig_poller._state
+    with mock.patch.object(agent, "info", return_value={"endpoints": ["/v0.7/config", "/evp_proxy/v2/"]}):
+        llmobs_service.enable(agentless_enabled=True)
+
+    assert remoteconfig_poller._client.agentless is False
+    assert remoteconfig_poller._state == state
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_API_KEY": "<not-a-real-key>",
+        "DD_SITE": "datad0g.com",
+        "DD_LLMOBS_ML_APP": "test-ml-app",
+        "DD_AGENTLESS_ENABLED": None,
+        "DD_LLMOBS_AGENTLESS_ENABLED": "true",
+    },
+    err=None,
+)
+def test_agentless_environment_variable_does_not_move_remote_configuration_at_import():
+    from unittest import mock
+
+    from ddtrace.internal import agent
+    from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
+    from ddtrace.llmobs import LLMObs as llmobs_service
+
+    assert remoteconfig_poller._client.agentless is False
+
+    with mock.patch.object(agent, "info", return_value=None):
+        llmobs_service.enable()
+
+    # Without an agent that serves it, Remote Configuration falls back to the intake.
+    assert remoteconfig_poller._client.agentless is True
+    assert remoteconfig_poller._state == remoteconfig_poller._online
+
+
+@pytest.mark.subprocess(
+    env={
         "DD_SITE": "datad0g.com",
         "DD_LLMOBS_ML_APP": "test-ml-app",
         "DD_API_KEY": None,

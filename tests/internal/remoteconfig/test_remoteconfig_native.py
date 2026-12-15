@@ -1048,3 +1048,38 @@ def test_switch_to_agentless_refuses_without_an_api_key(monkeypatch):
 
         assert poller._client.agentless is False
         assert poller._state == poller._agent_check
+
+
+@pytest.mark.parametrize(
+    "info,expected",
+    [
+        ({"endpoints": ["/v0.7/config"]}, True),
+        ({"endpoints": ["v0.7/config"]}, True),
+        ({"endpoints": ["/v0.4/traces"]}, False),
+        ({}, False),
+        (None, False),
+    ],
+)
+def test_agent_serves_remote_config(monkeypatch, info, expected):
+    from ddtrace.internal import agent
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    monkeypatch.setattr(agent, "info", lambda: info)
+    assert RemoteConfigPoller.agent_serves_remote_config() is expected
+
+
+def test_agent_serves_remote_config_when_the_agent_is_down(monkeypatch):
+    from ddtrace.internal import agent
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    def _unreachable():
+        raise ConnectionRefusedError()
+
+    monkeypatch.setattr(agent, "info", _unreachable)
+    assert RemoteConfigPoller.agent_serves_remote_config() is False
+
+
+def test_llmobs_agentless_alone_keeps_remote_configuration_on_the_agent(monkeypatch):
+    """Agentless LLMObs selects only the LLMObs transport; LLMObs.enable() decides about Remote Configuration."""
+    with _agentless_settings(DD_AGENTLESS_ENABLED="false", DD_LLMOBS_AGENTLESS_ENABLED="true", DD_API_KEY="an-api-key"):
+        assert RemoteConfigClient().agentless is False
