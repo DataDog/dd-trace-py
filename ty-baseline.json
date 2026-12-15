@@ -925,12 +925,6 @@
     ],
     "ddtrace/appsec/_iast/_taint_utils.py": [
       {
-        "rule": "no-matching-overload",
-        "startColumn": 32,
-        "endColumn": 25,
-        "lineCount": 6
-      },
-      {
         "rule": "unused-type-ignore-comment",
         "startColumn": 15,
         "endColumn": 29,
@@ -1580,26 +1574,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 33,
         "endColumn": 84,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/anthropic/_streaming.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 7,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 44,
         "lineCount": 1
       }
     ],
