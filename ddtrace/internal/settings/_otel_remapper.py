@@ -1,10 +1,14 @@
+from collections.abc import Iterable
+from collections.abc import Iterator
+from collections.abc import Mapping
 from typing import Callable
+from typing import NamedTuple
 from typing import Optional
 
 from ddtrace.internal.constants import ENV_KEY
 from ddtrace.internal.constants import VERSION_KEY
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.settings import env
+from ddtrace.internal.settings._core import CONFIGURED_SOURCES
 
 
 log = get_logger(__name__)
@@ -20,14 +24,14 @@ OTEL_UNIFIED_TAG_MAPPINGS = {
 }
 
 
-def _remap_otel_log_level(otel_value: str) -> Optional[str]:
+def _remap_otel_log_level(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel log level to ddtrace log level"""
     if otel_value == "debug":
         return "True"
     return None
 
 
-def _remap_otel_propagators(otel_value: str) -> Optional[str]:
+def _remap_otel_propagators(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel propagators to ddtrace propagators"""
     accepted_styles = []
     for style in otel_value.split(","):
@@ -35,19 +39,20 @@ def _remap_otel_propagators(otel_value: str) -> Optional[str]:
         if style in ["b3", "b3multi", "baggage", "datadog", "tracecontext", "none"]:
             if style not in accepted_styles:
                 accepted_styles.append(style)
-        else:
+        elif warn:
             log.warning("Following style not supported by ddtrace: %s.", style)
     return ",".join(accepted_styles) or None
 
 
-def _remap_traces_sampler(otel_value: str) -> Optional[str]:
+def _remap_traces_sampler(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel trace sampler to ddtrace trace sampler"""
     if otel_value in ["always_on", "always_off", "traceidratio"]:
-        log.warning(
-            "Trace sampler set from %s to parentbased_%s; only parent based sampling is supported.",
-            otel_value,
-            otel_value,
-        )
+        if warn:
+            log.warning(
+                "Trace sampler set from %s to parentbased_%s; only parent based sampling is supported.",
+                otel_value,
+                otel_value,
+            )
         otel_value = f"parentbased_{otel_value}"
     rate = None
     if otel_value == "parentbased_always_on":
@@ -55,7 +60,7 @@ def _remap_traces_sampler(otel_value: str) -> Optional[str]:
     elif otel_value == "parentbased_always_off":
         rate = "0.0"
     elif otel_value == "parentbased_traceidratio":
-        rate = env.get("OTEL_TRACES_SAMPLER_ARG", "1")
+        rate = configured_otel_setting("OTEL_TRACES_SAMPLER_ARG") or "1"
 
     if rate is not None:
         return f'[{{"sample_rate":{rate}}}]'
@@ -119,9 +124,9 @@ def select_exporter(otel_env: str, otel_value: str, warn: bool = False) -> Optio
     return selected
 
 
-def _remap_traces_exporter(otel_value: str) -> Optional[str]:
+def _remap_traces_exporter(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel trace exporter to ddtrace trace enabled"""
-    exporter = select_exporter("OTEL_TRACES_EXPORTER", otel_value, warn=True)
+    exporter = select_exporter("OTEL_TRACES_EXPORTER", otel_value, warn=warn)
     if exporter == "none":
         return "False"
     if exporter == "otlp":
@@ -130,16 +135,20 @@ def _remap_traces_exporter(otel_value: str) -> Optional[str]:
     return None
 
 
-def _remap_metrics_exporter(otel_value: str) -> Optional[str]:
+def _remap_metrics_exporter(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel metrics exporter to ddtrace metrics exporter"""
-    if select_exporter("OTEL_METRICS_EXPORTER", otel_value) == "none":
+    # validate_and_report_otel_metrics_exporter_enabled logs the ignored entries of the list instead
+    exporter = select_exporter("OTEL_METRICS_EXPORTER", otel_value)
+    if exporter == "none":
         return "False"
+    if exporter == "otlp":
+        return NO_OVERRIDE
     return None
 
 
-def _remap_logs_exporter(otel_value: str) -> Optional[str]:
+def _remap_logs_exporter(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel logs exporter to ddtrace logs enabled"""
-    exporter = select_exporter("OTEL_LOGS_EXPORTER", otel_value, warn=True)
+    exporter = select_exporter("OTEL_LOGS_EXPORTER", otel_value, warn=warn)
     if exporter == "none":
         return "False"
     if exporter == "otlp":
@@ -147,7 +156,7 @@ def _remap_logs_exporter(otel_value: str) -> Optional[str]:
     return None
 
 
-def _remap_otel_tags(otel_value: str) -> Optional[str]:
+def _remap_otel_tags(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel tags to ddtrace tags"""
     dd_tags: list[str] = []
 
@@ -172,16 +181,17 @@ def _remap_otel_tags(otel_value: str) -> Optional[str]:
 
     if len(dd_tags) > 10:
         dd_tags, remaining_tags = dd_tags[:10], dd_tags[10:]
-        log.warning(
-            "To reduce cardinality, only the first 10 tags derived from OpenTelemetry resource attributes were "
-            "kept: %s. Reduce the number of resource attributes to avoid dropping tags. Dropped tags: %s",
-            dd_tags,
-            remaining_tags,
-        )
+        if warn:
+            log.warning(
+                "To reduce cardinality, only the first 10 tags derived from OpenTelemetry resource attributes were "
+                "kept: %s. Reduce the number of resource attributes to avoid dropping tags. Dropped tags: %s",
+                dd_tags,
+                remaining_tags,
+            )
     return ",".join(dd_tags)
 
 
-def _remap_otel_sdk_config(otel_value: str) -> Optional[str]:
+def _remap_otel_sdk_config(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps OTEL_SDK_DISABLED to a ddtrace enabled setting.
 
     OTEL_SDK_DISABLED=true disables the setting. False is the specification default, and an empty value is
@@ -194,12 +204,13 @@ def _remap_otel_sdk_config(otel_value: str) -> Optional[str]:
     return None
 
 
-def _remap_default(otel_value: str) -> Optional[str]:
+def _remap_default(otel_value: str, warn: bool = True) -> Optional[str]:
     """Remaps the otel default value to ddtrace default value"""
     return otel_value
 
 
-ENV_VAR_MAPPINGS: dict[str, tuple[str, Callable[[str], Optional[str]]]] = {
+# The remappers take the value of the OpenTelemetry setting, and whether to log what they ignore or change in it
+ENV_VAR_MAPPINGS: dict[str, tuple[str, Callable[[str, bool], Optional[str]]]] = {
     "OTEL_SERVICE_NAME": ("DD_SERVICE", _remap_default),
     "OTEL_LOG_LEVEL": ("DD_TRACE_DEBUG", _remap_otel_log_level),
     "OTEL_PROPAGATORS": ("DD_TRACE_PROPAGATION_STYLE", _remap_otel_propagators),
@@ -255,18 +266,76 @@ SUPPORTED_OTEL_ENV_VARS = {
 }
 
 
-def parse_otel_env(otel_env: str) -> tuple[str, Optional[str]]:
-    """Returns the raw and remapped values of otel_env.
+def parse_otel_value(otel_env: str, raw_value: str, warn: bool = True) -> tuple[str, Optional[str]]:
+    """Returns the raw and remapped values of the otel_env setting set to raw_value.
 
     The remapped value is None when the value is invalid, and NO_OVERRIDE when it is valid but does not
-    change the Datadog setting.
+    change the Datadog setting. When warn is true, what the remapping ignores or changes in the value is logged.
     """
     _, otel_config_validator = ENV_VAR_MAPPINGS[otel_env]
-    raw_value = env.get(otel_env, "")
     if otel_env not in ("OTEL_RESOURCE_ATTRIBUTES", "OTEL_SERVICE_NAME"):
         # Resource attributes and service name are case-insensitive
         raw_value = raw_value.lower()
-    mapped_value = otel_config_validator(raw_value)
+    mapped_value = otel_config_validator(raw_value, warn)
     if mapped_value is None:
         return "", None
     return raw_value, mapped_value
+
+
+def is_otel_set(source: Mapping[str, str], otel_env: str) -> bool:
+    """Whether a source sets an OpenTelemetry setting, an exporter list without entries counting as unset."""
+    if otel_env not in source:
+        return False
+    return not (otel_env in OTEL_EXPORTER_ENV_VARS and is_unset_exporter_list(source[otel_env]))
+
+
+def _sources_setting(
+    otel_env: str, sources: Optional[Iterable[Mapping[str, str]]] = None
+) -> Iterator[Mapping[str, str]]:
+    """The sources that set an OpenTelemetry setting, from the highest precedence.
+
+    sources are the configuration sources from the highest precedence, CONFIGURED_SOURCES by default.
+    """
+    for source in CONFIGURED_SOURCES.maps if sources is None else sources:
+        if is_otel_set(source, otel_env):
+            yield source
+
+
+def configured_otel_setting(otel_env: str) -> Optional[str]:
+    """The value of an OpenTelemetry setting that is not mapped onto a Datadog setting, in the source of the highest
+    precedence that sets it.
+    """
+    return next((source[otel_env] for source in _sources_setting(otel_env)), None)
+
+
+class OtelSetting(NamedTuple):
+    """An OpenTelemetry setting mapped onto a Datadog setting, and the source it is read from."""
+
+    source: Mapping[str, str]
+    raw_value: str
+    # The value of the Datadog setting, or NO_OVERRIDE when the setting leaves it unchanged
+    mapped_value: str
+
+
+def parse_otel_setting(
+    otel_env: str,
+    sources: Optional[Iterable[Mapping[str, str]]] = None,
+    on_invalid: Optional[Callable[[str, str], None]] = None,
+    warn: bool = True,
+) -> Optional[OtelSetting]:
+    """Parse an OpenTelemetry setting mapped onto a Datadog setting, from the source of the highest precedence that
+    sets it to a value ddtrace supports.
+
+    That value hides the values of the sources of lower precedence, even when it leaves the Datadog setting unchanged.
+    A value ddtrace doesn't support is ignored, and passed to on_invalid with the setting. sources are the
+    configuration sources from the highest precedence, CONFIGURED_SOURCES by default. When warn is true, what the
+    remapping ignores or changes in the value is logged. Returns None when no source sets the setting to a supported
+    value.
+    """
+    for source in _sources_setting(otel_env, sources):
+        raw_value, mapped_value = parse_otel_value(otel_env, source[otel_env], warn)
+        if mapped_value is not None:
+            return OtelSetting(source, raw_value, mapped_value)
+        if on_invalid is not None:
+            on_invalid(otel_env, source[otel_env])
+    return None

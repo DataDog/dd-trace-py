@@ -875,6 +875,63 @@ def test_otel_metrics_exporter_none_overrides_dd_metrics_telemetry(test_agent_se
     }
 
 
+def test_otel_settings_in_stable_config_telemetry(test_agent_session, run_python_code_in_subprocess, tmp_path):
+    """OpenTelemetry settings of the stable configuration files configure ddtrace, and telemetry reports them with the
+    origin of their file.
+    """
+    local_config = tmp_path / "application_monitoring.yaml"
+    local_config.write_text(
+        """
+apm_configuration_default:
+  OTEL_TRACES_EXPORTER: none
+  OTEL_METRICS_EXPORTER: none
+  OTEL_UNSUPPORTED_SETTING: value
+"""
+    )
+    managed_config = tmp_path / "managed_application_monitoring.yaml"
+    managed_config.write_text(
+        """
+config_id: otel-policy
+apm_configuration_default:
+  OTEL_SDK_DISABLED: "true"
+"""
+    )
+    env = os.environ.copy()
+    env["_DD_SC_LOCAL_FILE_OVERRIDE"] = str(local_config)
+    env["_DD_SC_MANAGED_FILE_OVERRIDE"] = str(managed_config)
+    env["DD_METRICS_OTEL_ENABLED"] = "true"
+    env["DD_LOGS_OTEL_ENABLED"] = "true"
+    env["DD_RUNTIME_METRICS_ENABLED"] = "true"
+
+    code = """
+from ddtrace import config
+
+assert config._tracing_enabled is False
+assert config._runtime_metrics_enabled is False
+assert config._otel_metrics_enabled is False
+assert config._otel_logs_enabled is False
+"""
+    _, stderr, status, _ = run_python_code_in_subprocess(code, env=env)
+    assert status == 0, stderr
+
+    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
+    # OTEL_SDK_DISABLED of the fleet stable configuration takes precedence over OTEL_TRACES_EXPORTER of the local one
+    for name in ("DD_TRACE_ENABLED", "DD_METRICS_OTEL_ENABLED", "DD_LOGS_OTEL_ENABLED", "DD_RUNTIME_METRICS_ENABLED"):
+        assert configurations[name] == {"name": name, "origin": "calculated", "value": "false"}
+    assert configurations["OTEL_SDK_DISABLED"] == {
+        "name": "OTEL_SDK_DISABLED",
+        "origin": "fleet_stable_config",
+        "value": "true",
+        "config_id": "otel-policy",
+    }
+    for name in ("OTEL_TRACES_EXPORTER", "OTEL_METRICS_EXPORTER"):
+        assert configurations[name] == {"name": name, "origin": "local_stable_config", "value": "none"}
+
+    # The OpenTelemetry settings of the stable configuration files that ddtrace doesn't support are reported
+    tags = [m["tags"] for m in test_agent_session.get_metrics("otel.env.unsupported")]
+    assert tags == [["config_opentelemetry:otel_unsupported_setting"]]
+
+
 def test_otel_exporter_otlp_headers_telemetry_omitted(test_agent_session, run_python_code_in_subprocess):
     """The OTEL_EXPORTER_OTLP_*_HEADERS family is excluded from configuration telemetry, while
     non-sensitive OTLP exporter configurations are still reported.
@@ -2376,30 +2433,191 @@ def test_get_config_reports_otel_value_as_calculated(
     assert calculated == (reported[-1:] if origin == "calculated" else [])
 
 
-def test_report_otel_configurations(telemetry_writer, test_agent_session, monkeypatch):
-    """The OpenTelemetry variables mapped onto Datadog settings are reported under their own names, including the
-    values ddtrace doesn't support and those a Datadog setting hides.
+# A Datadog setting and the OpenTelemetry setting mapped onto it in every source, from the highest precedence, with the
+# origin telemetry reports for DD_SERVICE when they set it: an OpenTelemetry setting makes it calculated.
+_OTEL_PRECEDENCE = (
+    ("fleet", "DD_SERVICE", "fleet-dd", "fleet_stable_config"),
+    ("fleet", "OTEL_SERVICE_NAME", "fleet-otel", "calculated"),
+    ("env", "DD_SERVICE", "env-dd", "env_var"),
+    ("env", "OTEL_SERVICE_NAME", "env-otel", "calculated"),
+    ("local", "DD_SERVICE", "local-dd", "local_stable_config"),
+    ("local", "OTEL_SERVICE_NAME", "local-otel", "calculated"),
+)
+
+
+@contextmanager
+def _configured(monkeypatch, fleet, environ, local, unset=("DD_SERVICE", "OTEL_SERVICE_NAME")):
+    """Sets the fleet and local stable configurations, and the environment, of get_config, without the environment
+    variables of unset.
     """
-    for name in (*ENV_VAR_MAPPINGS, "DD_SERVICE"):
+    for name in unset:
         monkeypatch.delenv(name, raising=False)
-    for name, value in {
-        "OTEL_SERVICE_NAME": "env-otel",
-        "DD_SERVICE": "env-dd",
-        "OTEL_LOG_LEVEL": "DEBUG",
-        "OTEL_TRACES_EXPORTER": "zipkin",
-        "OTEL_METRICS_EXPORTER": " , ",
-    }.items():
+    for name, value in environ.items():
         monkeypatch.setenv(name, value)
-    ddtrace.internal.telemetry.report_otel_configurations()
+    with (
+        mock.patch.dict(ddtrace.internal.telemetry.LOCAL_CONFIG, local),
+        mock.patch.dict(ddtrace.internal.telemetry.FLEET_CONFIG, fleet),
+        mock.patch.dict(ddtrace.internal.telemetry.FLEET_CONFIG_IDS, {name: "config-id" for name in fleet}),
+    ):
+        yield
+
+
+@pytest.mark.parametrize("highest", range(len(_OTEL_PRECEDENCE)), ids=[f"{s}-{n}" for s, n, _, _ in _OTEL_PRECEDENCE])
+def test_get_config_otel_settings_precedence(highest, telemetry_writer, test_agent_session, monkeypatch):
+    """In each source, a Datadog setting takes precedence over the OpenTelemetry setting mapped onto it, and the
+    sources keep their precedence: fleet stable config > env vars > local stable config.
+    """
+    sources: dict[str, dict[str, str]] = {"fleet": {}, "env": {}, "local": {}}
+    for source, name, value, _ in _OTEL_PRECEDENCE[highest:]:
+        sources[source][name] = value
+    source, _, expected, origin = _OTEL_PRECEDENCE[highest]
+
+    with _configured(monkeypatch, sources["fleet"], sources["env"], sources["local"]):
+        value = ddtrace.internal.telemetry.get_config("DD_SERVICE", "default", otel_env="OTEL_SERVICE_NAME")
+    assert value == expected
 
     telemetry_writer.periodic(force_flush=True)
-    reported = test_agent_session.get_configurations(remove_seq_id=True)
-    # An exporter list without entries is unset
-    assert sorted((c["name"], c["origin"], c["value"]) for c in reported if c["name"].startswith("OTEL_")) == [
-        ("OTEL_LOG_LEVEL", "env_var", "DEBUG"),
-        ("OTEL_SERVICE_NAME", "env_var", "env-otel"),
-        ("OTEL_TRACES_EXPORTER", "env_var", "zipkin"),
-    ]
+    reported = test_agent_session.get_configurations(name="DD_SERVICE", remove_seq_id=True)
+    expected_report = {"name": "DD_SERVICE", "origin": origin, "value": expected}
+    if origin == "fleet_stable_config":
+        expected_report["config_id"] = "config-id"
+    assert reported[-1] == expected_report
+    # The value of an OpenTelemetry setting is reported as calculated only when it is the one in effect
+    calculated = [report for report in reported if report["origin"] == "calculated"]
+    assert calculated == ([expected_report] if origin == "calculated" else [])
+
+
+@pytest.mark.parametrize(
+    "fleet, environ, local, hidden",
+    [
+        # A Datadog setting hides the OpenTelemetry settings of its source and of the sources of lower precedence
+        ({"DD_SERVICE": "fleet-dd"}, {"OTEL_SERVICE_NAME": "env-otel"}, {}, 1),
+        ({}, {"DD_SERVICE": "env-dd"}, {"OTEL_SERVICE_NAME": "local-otel"}, 1),
+        ({}, {}, {"DD_SERVICE": "local-dd", "OTEL_SERVICE_NAME": "local-otel"}, 1),
+        # but not those of the sources of higher precedence
+        ({"OTEL_SERVICE_NAME": "fleet-otel"}, {"DD_SERVICE": "env-dd"}, {}, 0),
+        ({}, {"OTEL_SERVICE_NAME": "env-otel"}, {"DD_SERVICE": "local-dd"}, 0),
+        # An OpenTelemetry setting is hidden once, even when the Datadog setting is set in several sources
+        ({"DD_SERVICE": "fleet-dd"}, {"DD_SERVICE": "env-dd", "OTEL_SERVICE_NAME": "env-otel"}, {}, 1),
+        # and even when it is set in several hidden sources
+        ({"DD_SERVICE": "fleet-dd"}, {"OTEL_SERVICE_NAME": "env-otel"}, {"OTEL_SERVICE_NAME": "local-otel"}, 1),
+    ],
+)
+def test_get_config_reports_hidden_otel_settings(
+    fleet, environ, local, hidden, telemetry_writer, test_agent_session, monkeypatch
+):
+    with _configured(monkeypatch, fleet, environ, local):
+        ddtrace.internal.telemetry.get_config("DD_SERVICE", "default", otel_env="OTEL_SERVICE_NAME")
+
+    telemetry_writer.periodic(force_flush=True)
+    metrics = test_agent_session.get_metrics("otel.env.hiding")
+    assert sum(point[1] for metric in metrics for point in metric["points"]) == hidden
+    for metric in metrics:
+        assert metric["tags"] == ["config_opentelemetry:otel_service_name", "config_datadog:dd_service"]
+
+
+@pytest.mark.parametrize(
+    "fleet, environ, local, expected",
+    [
+        ({}, {}, {"OTEL_TRACES_EXPORTER": "zipkin"}, "True"),
+        # Even in the fleet stable configuration, it doesn't hide the value of a source of lower precedence
+        ({"OTEL_TRACES_EXPORTER": "zipkin"}, {"OTEL_TRACES_EXPORTER": "none"}, {}, "False"),
+    ],
+)
+def test_get_config_ignores_invalid_otel_setting_in_stable_config(
+    fleet, environ, local, expected, telemetry_writer, test_agent_session, monkeypatch
+):
+    """An invalid OpenTelemetry setting in a stable configuration file is ignored and reported, like an invalid
+    OpenTelemetry environment variable.
+    """
+    with _configured(monkeypatch, fleet, environ, local, unset=("DD_TRACE_ENABLED", "OTEL_TRACES_EXPORTER")):
+        value = ddtrace.internal.telemetry.get_config("DD_TRACE_ENABLED", "True", otel_env="OTEL_TRACES_EXPORTER")
+    assert value == expected
+
+    telemetry_writer.periodic(force_flush=True)
+    metrics = test_agent_session.get_metrics("otel.env.invalid")
+    assert [m["tags"] for m in metrics] == [["config_opentelemetry:otel_traces_exporter"]]
+
+
+@pytest.mark.parametrize(
+    "fleet, environ, local, disabled",
+    [
+        ({}, {"OTEL_SDK_DISABLED": "true"}, {}, True),
+        # A value that leaves the Datadog settings unchanged still hides the values of the sources of lower precedence
+        ({"OTEL_SDK_DISABLED": "false"}, {"OTEL_SDK_DISABLED": "true"}, {}, False),
+        ({}, {"OTEL_SDK_DISABLED": "false"}, {"OTEL_SDK_DISABLED": "true"}, False),
+        # but an unsupported value doesn't
+        ({"OTEL_SDK_DISABLED": "maybe"}, {"OTEL_SDK_DISABLED": "true"}, {}, True),
+    ],
+)
+def test_otel_sdk_disabled_is_read_from_one_source(fleet, environ, local, disabled, telemetry_writer, monkeypatch):
+    """OTEL_SDK_DISABLED is read from the same source for tracing, through get_config, and for the OpenTelemetry
+    metrics and logs, which Config reads it for with parse_otel_setting.
+    """
+    from ddtrace.internal.settings._otel_remapper import parse_otel_setting
+
+    with _configured(monkeypatch, fleet, environ, local, unset=("DD_TRACE_ENABLED", "OTEL_SDK_DISABLED")):
+        tracing_enabled = ddtrace.internal.telemetry.get_config(
+            "DD_TRACE_ENABLED", "True", otel_env="OTEL_SDK_DISABLED"
+        )
+        setting = parse_otel_setting("OTEL_SDK_DISABLED")
+
+    assert tracing_enabled == str(not disabled)
+    assert setting is not None
+    assert (setting.mapped_value == "False") is disabled
+
+
+@pytest.mark.parametrize(
+    "fleet, environ, local, enabled",
+    [
+        # An unsupported exporter list doesn't hide the value of a source of lower precedence
+        ({"OTEL_METRICS_EXPORTER": "prometheus"}, {"OTEL_METRICS_EXPORTER": "none"}, {}, False),
+        ({}, {"OTEL_METRICS_EXPORTER": "otlp"}, {"OTEL_METRICS_EXPORTER": "none"}, True),
+        ({}, {}, {"OTEL_METRICS_EXPORTER": "Prometheus"}, True),
+    ],
+)
+def test_otel_metrics_exporter_from_every_source(fleet, environ, local, enabled, telemetry_writer, monkeypatch):
+    with _configured(monkeypatch, fleet, environ, local, unset=("OTEL_METRICS_EXPORTER",)):
+        assert ddtrace.internal.telemetry.validate_and_report_otel_metrics_exporter_enabled() is enabled
+
+
+def test_report_otel_configurations(telemetry_writer, test_agent_session, monkeypatch):
+    """The OpenTelemetry settings mapped onto Datadog settings are reported under their own names, with the origin of
+    every source that sets them, including the values ddtrace doesn't support and those a Datadog setting hides.
+    """
+    fleet = {"OTEL_TRACES_EXPORTER": "zipkin", "OTEL_METRICS_EXPORTER": "prometheus"}
+    environ = {
+        "OTEL_TRACES_EXPORTER": "none",
+        "OTEL_METRICS_EXPORTER": "none",
+        "OTEL_SERVICE_NAME": "env-otel",
+        "DD_SERVICE": "env-dd",
+        "OTEL_PROPAGATORS": "tracecontext,jaeger",
+    }
+    local = {"OTEL_LOG_LEVEL": "debug", "OTEL_SERVICE_NAME": "local-otel", "OTEL_LOGS_EXPORTER": " , "}
+    with (
+        _configured(monkeypatch, fleet, environ, local, unset=(*ENV_VAR_MAPPINGS, "DD_SERVICE")),
+        mock.patch("ddtrace.internal.settings._otel_remapper.log") as remapper_log,
+    ):
+        ddtrace.internal.telemetry.report_otel_configurations()
+    # The readers of the settings log what they ignore in the values, so reporting them doesn't log it again
+    remapper_log.warning.assert_not_called()
+
+    telemetry_writer.periodic(force_flush=True)
+    otel_reported: dict[str, list[tuple[str, str, Optional[str]]]] = {}
+    for report in test_agent_session.get_configurations(remove_seq_id=True):
+        if report["name"].startswith("OTEL_"):
+            otel_reported.setdefault(report["name"], []).append(
+                (report["origin"], report["value"], report.get("config_id"))
+            )
+    # The last value of each setting is the one in effect. An exporter list without entries is unset.
+    assert otel_reported == {
+        "OTEL_SERVICE_NAME": [("local_stable_config", "local-otel", None), ("env_var", "env-otel", None)],
+        "OTEL_LOG_LEVEL": [("local_stable_config", "debug", None)],
+        "OTEL_PROPAGATORS": [("env_var", "tracecontext,jaeger", None)],
+        # A value ddtrace doesn't support is not the one in effect, even in a source of higher precedence
+        "OTEL_TRACES_EXPORTER": [("fleet_stable_config", "zipkin", "config-id"), ("env_var", "none", None)],
+        "OTEL_METRICS_EXPORTER": [("fleet_stable_config", "prometheus", "config-id"), ("env_var", "none", None)],
+    }
 
 
 def test_get_config_respects_aliases_and_sensitive_configurations(telemetry_writer, test_agent_session, monkeypatch):

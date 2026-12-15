@@ -58,6 +58,9 @@ def get_configuration_from_disk() -> tuple[dict[str, str], dict[str, str], dict[
 
 FLEET_CONFIG, LOCAL_CONFIG, FLEET_CONFIG_IDS = get_configuration_from_disk()
 ENV_CONFIG = dd_environ
+# The configuration sources, from the highest precedence: the fleet stable configuration file, the environment, and the
+# local stable configuration file.
+CONFIGURED_SOURCES = ChainMap(FLEET_CONFIG, ENV_CONFIG, LOCAL_CONFIG)
 
 
 class ValueSource(str, Enum):

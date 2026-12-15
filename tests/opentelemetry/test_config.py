@@ -356,6 +356,33 @@ def test_otel_traces_sampler_configuration_traceidratio():
     assert sample_rate == 0.5, sample_rate
 
 
+def test_otel_traces_sampler_configuration_from_stable_config(tmp_path, run_python_code_in_subprocess):
+    """The OpenTelemetry sampler and its argument are read from the stable configuration files too."""
+    import os
+
+    local_config = tmp_path / "local.yaml"
+    local_config.write_text("apm_configuration_default:\n  OTEL_TRACES_SAMPLER: parentbased_traceidratio\n")
+    fleet_config = tmp_path / "fleet.yaml"
+    fleet_config.write_text("apm_configuration_default:\n  OTEL_TRACES_SAMPLER_ARG: '0.25'\n")
+    env = os.environ.copy()
+    for name in ("DD_TRACE_SAMPLING_RULES", "DD_TRACE_SAMPLE_RATE", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG"):
+        env.pop(name, None)
+    env["_DD_SC_LOCAL_FILE_OVERRIDE"] = str(local_config)
+    env["_DD_SC_MANAGED_FILE_OVERRIDE"] = str(fleet_config)
+    # The fleet stable configuration takes precedence over the environment
+    env["OTEL_TRACES_SAMPLER_ARG"] = "0.5"
+
+    stdout, stderr, status, _ = run_python_code_in_subprocess(
+        code=(
+            "from tests.opentelemetry.test_config import _global_sampling_rule\n"
+            "print(_global_sampling_rule().sample_rate)\n"
+        ),
+        env=env,
+    )
+    assert status == 0, (stdout, stderr)
+    assert stdout.decode().strip() == "0.25"
+
+
 @pytest.mark.subprocess(env={"OTEL_TRACES_EXPORTER": "none"})
 def test_otel_traces_exporter_configuration():
     from ddtrace import config

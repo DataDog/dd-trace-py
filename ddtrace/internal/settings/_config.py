@@ -34,7 +34,7 @@ from ddtrace.internal.serverless import in_gcp_function
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._agentless import AgentlessConfig
-from ddtrace.internal.settings._otel_remapper import parse_otel_env
+from ddtrace.internal.settings._otel_remapper import parse_otel_setting
 from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.telemetry import report_otel_configurations
 from ddtrace.internal.telemetry import telemetry_writer
@@ -415,7 +415,7 @@ def _default_config() -> dict[str, _ConfigItem]:
         "_tracing_enabled": _ConfigItem(
             default=True,
             envs=["DD_TRACE_ENABLED"],
-            # OTEL_SDK_DISABLED=true takes precedence over OTEL_TRACES_EXPORTER.
+            # In the same source, OTEL_SDK_DISABLED=true takes precedence over OTEL_TRACES_EXPORTER.
             otel_env=["OTEL_TRACES_EXPORTER", "OTEL_SDK_DISABLED"],
             modifier=asbool,
         ),
@@ -811,8 +811,8 @@ class Config:
         )
         # Use the same parsing as the OTEL_SDK_DISABLED remapping, so a value is either applied to every
         # signal or rejected as invalid for every signal.
-        _, otel_sdk_enabled = parse_otel_env("OTEL_SDK_DISABLED")
-        if otel_sdk_enabled == "False":
+        otel_sdk_disabled = parse_otel_setting("OTEL_SDK_DISABLED")
+        if otel_sdk_disabled is not None and otel_sdk_disabled.mapped_value == "False":
             # OTEL_SDK_DISABLED=true turns off the OpenTelemetry metrics and logs providers even when
             # DD_METRICS_OTEL_ENABLED or DD_LOGS_OTEL_ENABLED is true. Otherwise ddtrace would still install
             # providers that export nothing, and disable log injection for them.
