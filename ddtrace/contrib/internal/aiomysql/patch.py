@@ -5,16 +5,17 @@ import aiomysql
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
+from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
@@ -59,7 +60,7 @@ async def patched_connect(connect_func, _, args, kwargs):
             tags[tag] = _convert_to_string(getattr(conn, attr, None))
     tags[db.SYSTEM] = "mysql"
 
-    return AIOTracedConnection(conn, db_tags=tags)
+    return AIOTracedConnection(conn, db_tags=_normalize_db_tags(tags))
 
 
 class AIOTracedCursor(wrapt.ObjectProxy):
@@ -86,12 +87,13 @@ class AIOTracedCursor(wrapt.ObjectProxy):
             operation_name=self._self_datadog_name,
             resource=resource,
             service=trace_utils.ext_service(None, config.aiomysql),
-            connection_tags=self._self_db_tags,
-            tags=dict(extra_tags),
+            tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
         )
         with core.context_with_event(event) as ctx:
             # dispatch DBM
-            injection = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+            injection = DatabaseQueryPrepareEvent(
+                context=ctx, args=args, kwargs=kwargs, integration_config=config.aiomysql
+            )
             core.dispatch_event(injection)
             args, kwargs = injection.args, injection.kwargs
 
@@ -108,9 +110,7 @@ class AIOTracedCursor(wrapt.ObjectProxy):
 
     async def executemany(self, query, *args, **kwargs):
         if isinstance(query, (str, bytes, bytearray, memoryview)):
-            core.dispatch_event(
-                DbQueryEvent(query=query, span_name_prefix="mysql", get_encoding=self._dbapi_query_encoding)
-            )
+            core.dispatch_event(DbQueryEvent(query=query, db_system="mysql", get_encoding=self._dbapi_query_encoding))
         result = await self._trace_method(
             self.__wrapped__.executemany, query, {"sql.executemany": "true"}, query, *args, **kwargs
         )
@@ -118,9 +118,7 @@ class AIOTracedCursor(wrapt.ObjectProxy):
 
     async def execute(self, query, *args, **kwargs):
         if isinstance(query, (str, bytes, bytearray, memoryview)):
-            core.dispatch_event(
-                DbQueryEvent(query=query, span_name_prefix="mysql", get_encoding=self._dbapi_query_encoding)
-            )
+            core.dispatch_event(DbQueryEvent(query=query, db_system="mysql", get_encoding=self._dbapi_query_encoding))
         result = await self._trace_method(self.__wrapped__.execute, query, {}, query, *args, **kwargs)
         return result
 

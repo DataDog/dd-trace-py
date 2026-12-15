@@ -15,7 +15,8 @@ from ddtrace.internal.settings.env import dd_environ
 
 # settings.__init__ exports dd_environ as env, shadowing the submodule name.
 env_module = sys.modules["ddtrace.internal.settings.env"]
-ENV_LOGGER = env_module.__name__
+# The bridged module is ``_ddtrace_internal.settings.env``; its logger keeps the ``ddtrace`` name.
+ENV_LOGGER = env_module.logger.name
 
 
 def _visible_environ() -> dict[str, str]:
@@ -161,6 +162,35 @@ def _pick_alias_pair() -> tuple[str, str]:
     """Return (canonical, legacy) for the first registered rename alias."""
     canonical, aliases = next(iter(CONFIGURATION_ALIASES.items()))
     return canonical, aliases[0]
+
+
+def test_get_aliases_returns_the_registered_aliases():
+    canonical, aliases = next(iter(CONFIGURATION_ALIASES.items()))
+    assert env_module.get_aliases(canonical) == tuple(aliases)
+    assert env_module.get_aliases("DD_NOT_A_CONFIGURATION") == ()
+
+
+def test_is_sensitive_follows_the_registered_sensitive_set():
+    from ddtrace.internal.settings._supported_configurations import SENSITIVE_CONFIGURATIONS
+
+    assert SENSITIVE_CONFIGURATIONS, "the registry should list sensitive configurations"
+    assert all(env_module.is_sensitive(name) for name in SENSITIVE_CONFIGURATIONS)
+    assert not env_module.is_sensitive("DD_SERVICE")
+
+
+def test_is_reportable_excludes_the_sensitive_configurations():
+    from ddtrace.internal.settings._supported_configurations import SENSITIVE_CONFIGURATIONS
+
+    assert not any(env_module.is_reportable(name) for name in SENSITIVE_CONFIGURATIONS)
+    assert env_module.is_reportable("DD_SERVICE")
+
+
+def test_is_reportable_fails_closed_without_a_registry(monkeypatch):
+    monkeypatch.setattr(env_module, "_registry", {})
+
+    assert not env_module.is_sensitive("OTEL_EXPORTER_OTLP_HEADERS")
+    assert not env_module.is_reportable("OTEL_EXPORTER_OTLP_HEADERS")
+    assert not env_module.is_reportable("DD_SERVICE")
 
 
 def test_getitem_falls_back_to_alias_when_canonical_missing(monkeypatch):
@@ -319,13 +349,10 @@ def test_concurrent_registrations_publish_only_one_snapshot(standalone_env):
     parametrize={"TESTING_FIRST": ["0", "1"]},
 )
 def test_owner_registers_aliases_at_startup_without_a_registry_entry_point():
+    from importlib import import_module
     from importlib.abc import MetaPathFinder
     from importlib.metadata import EntryPoint
-    from importlib.util import find_spec
-    from importlib.util import module_from_spec
-    from importlib.util import spec_from_file_location
     import os
-    from pathlib import Path
     import sys
     from unittest.mock import patch
 
@@ -355,14 +382,10 @@ def test_owner_registers_aliases_at_startup_without_a_registry_entry_point():
     order = StartupOrder()
     with patch.object(EntryPoint, "load", load), patch.object(sys, "meta_path", [order, *sys.meta_path]):
         if os.environ["TESTING_FIRST"] == "1":
-            # Model a standalone testing plugin using the shared accessor before the SDK starts.
-            package = find_spec("ddtrace")
-            assert package is not None and package.origin is not None
-            spec = spec_from_file_location(env_name, Path(package.origin).parent / "internal" / "settings" / "env.py")
-            assert spec is not None and spec.loader is not None
-            shared_env = module_from_spec(spec)
-            sys.modules[env_name] = shared_env
-            spec.loader.exec_module(shared_env)
+            # A standalone testing plugin uses the shared accessor from ddtrace-internal before the SDK starts.
+            # (import_module: ``import ... as`` would bind the package's ``env`` attribute, the dd_environ object.)
+            shared_env = import_module("_ddtrace_internal.settings.env")
+
             assert shared_env.dd_environ["DD_PSYCOPG2_TRACE_CONNECT"] == "true"
             assert shared_env.dd_environ.get("DD_PSYCOPG_TRACE_CONNECT") is None
             assert "ddtrace" not in sys.modules

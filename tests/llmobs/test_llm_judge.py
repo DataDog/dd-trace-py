@@ -1,6 +1,7 @@
 """Tests for LLMJudge evaluator."""
 
 import json
+import time
 from unittest import mock
 
 import pytest
@@ -195,6 +196,20 @@ class TestLLMJudge:
         )
 
         assert captured["prompt"] == "Q: What? A: Answer Tool: search"
+
+    def test_template_rendering_keeps_unclosed_placeholders(self):
+        judge = LLMJudge(client=mock.Mock(), model="test-model", user_prompt="unused")
+        rendered = judge._render(
+            "A: {{output_data}} {{ unclosed {{output_data\nB: {{output_data}}",
+            EvaluatorContext(input_data={}, output_data="Answer"),
+        )
+        assert rendered == "A: Answer {{ unclosed {{output_data\nB: Answer"
+
+    def test_template_rendering_takes_linear_time(self):
+        judge = LLMJudge(client=mock.Mock(), model="test-model", user_prompt="unused")
+        start = time.perf_counter()
+        judge._render("{{" + "{{a" * 20_000, EvaluatorContext(input_data={}, output_data="Answer"))
+        assert time.perf_counter() - start < 1
 
     def test_invalid_json_raises(self):
         def mock_client(provider, messages, json_schema, model, model_params):

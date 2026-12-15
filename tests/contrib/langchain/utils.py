@@ -6,6 +6,22 @@ from langchain_core.outputs.chat_result import ChatResult
 from langchain_core.outputs.generation import Generation
 from langchain_core.outputs.llm_result import LLMResult
 from langchain_core.outputs.run_info import RunInfo
+from langchain_core.tools import StructuredTool
+
+
+# The recorded cassettes contain these exact tool descriptions. A docstring can't be used: Python 3.13+
+# strips docstring indentation at compile time, which would no longer match them.
+ADD_TOOL_DESCRIPTION = "Adds a and b.\n\n        Args:\n            a: first int\n            b: second int\n        "
+ADD_TOOL_DESCRIPTION_NO_BLANK = (
+    "Adds a and b.\n        Args:\n            a: first int\n            b: second int\n        "
+)
+
+
+def add_tool(description=ADD_TOOL_DESCRIPTION):
+    def add(a: int, b: int) -> int:
+        return a + b
+
+    return StructuredTool.from_function(add, description=description)
 
 
 mock_langchain_llm_generate_response = LLMResult(
