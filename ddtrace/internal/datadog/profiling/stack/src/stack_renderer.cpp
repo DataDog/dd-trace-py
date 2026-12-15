@@ -60,21 +60,14 @@ StackRenderer::render_thread_begin(PyThreadState* tstate,
     sample->push_threadinfo(static_cast<int64_t>(thread_id), static_cast<int64_t>(native_id), name);
     sample->push_walltime(thread_state.wall_time_ns, 1);
 
-    const std::optional<Span> active_span = SpanLinks::get_instance().get_active_span(SpanLinkKey::thread(thread_id));
-    if (active_span) {
-        sample->push_span_id(active_span->span_id);
-        sample->push_local_root_span_id(active_span->local_root_span_id);
-        sample->push_trace_type(std::string_view(active_span->span_type));
-    }
-
+    // Read the links once, before the stack is unwound. Every sample of this thread pass reuses them, so a span that
+    // starts or finishes while the sampler renders cannot label some of the pass's samples and not others.
+    thread_state.active_span = SpanLinks::get_instance().get_active_span(SpanLinkKey::thread(thread_id));
     // If this thread is a ThreadPoolExecutor worker running work offloaded by an
     // asyncio task, record the originating task so the sample can be correlated
     // back to it
-    const std::optional<OriginTask> origin_task = OriginTaskLinks::get_instance().get_origin_task(thread_id);
-    if (origin_task) {
-        sample->push_origin_task_id(origin_task->task_id);
-        sample->push_origin_task_name(std::string_view(origin_task->task_name));
-    }
+    thread_state.origin_task = OriginTaskLinks::get_instance().get_origin_task(thread_id);
+    push_thread_links();
 }
 
 void
@@ -139,16 +132,20 @@ StackRenderer::push_thread_context()
       static_cast<int64_t>(thread_state.id), static_cast<int64_t>(thread_state.native_id), thread_state.name);
     sample->push_monotonic_ns(thread_state.now_time_ns);
 
-    // We also want to make sure the tid -> span_id mapping is present in the sample for the task
-    const std::optional<Span> active_span =
-      SpanLinks::get_instance().get_active_span(SpanLinkKey::thread(thread_state.id));
+    push_thread_links();
+}
+
+void
+StackRenderer::push_thread_links()
+{
+    const auto& active_span = thread_state.active_span;
     if (active_span) {
         sample->push_span_id(active_span->span_id);
         sample->push_local_root_span_id(active_span->local_root_span_id);
         sample->push_trace_type(std::string_view(active_span->span_type));
     }
 
-    const std::optional<OriginTask> origin_task = OriginTaskLinks::get_instance().get_origin_task(thread_state.id);
+    const auto& origin_task = thread_state.origin_task;
     if (origin_task) {
         sample->push_origin_task_id(origin_task->task_id);
         sample->push_origin_task_name(std::string_view(origin_task->task_name));
@@ -188,7 +185,7 @@ StackRenderer::render_frame(Frame& frame)
 
         auto maybe_interned_name_id = Datadog::intern_string(name_str);
         if (!maybe_interned_name_id) {
-            ProfilerStats::incr_intern_failed_count();
+            ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
             return;
         }
         name_id = *maybe_interned_name_id;
@@ -210,7 +207,7 @@ StackRenderer::render_frame(Frame& frame)
 
         auto maybe_interned_filename_id = Datadog::intern_string(filename_str);
         if (!maybe_interned_filename_id) {
-            ProfilerStats::incr_intern_failed_count();
+            ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
             return;
         }
         filename_id = *maybe_interned_filename_id;
@@ -224,7 +221,7 @@ StackRenderer::render_frame(Frame& frame)
     if (maybe_function_id == function_id_cache.end()) {
         auto maybe_interned_function_id = Datadog::intern_function(name_id, filename_id);
         if (!maybe_interned_function_id) {
-            ProfilerStats::incr_intern_failed_count();
+            ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
             return;
         }
         function_id = *maybe_interned_function_id;
@@ -271,7 +268,7 @@ StackRenderer::render_native_frame(const std::string& name, const std::string& m
     std::string display_name = module.empty() ? name : module + "." + name;
     auto maybe_name_id = Datadog::intern_string(display_name);
     if (!maybe_name_id) {
-        ProfilerStats::incr_intern_failed_count();
+        ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
         return;
     }
     auto name_id = *maybe_name_id;
@@ -282,7 +279,7 @@ StackRenderer::render_native_frame(const std::string& name, const std::string& m
     static constexpr std::string_view native_filename = "<native>";
     auto maybe_filename_id = Datadog::intern_string(native_filename);
     if (!maybe_filename_id) {
-        ProfilerStats::incr_intern_failed_count();
+        ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
         return;
     }
     auto filename_id = *maybe_filename_id;
@@ -293,7 +290,7 @@ StackRenderer::render_native_frame(const std::string& name, const std::string& m
     if (cached == function_id_cache.end()) {
         auto maybe_fid = Datadog::intern_function(name_id, filename_id);
         if (!maybe_fid) {
-            ProfilerStats::incr_intern_failed_count();
+            ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
             return;
         }
         fid = *maybe_fid;
@@ -374,6 +371,10 @@ Datadog::StackRenderer::postfork_child()
     new (&string_id_cache) std::unordered_map<StringTable::Key, string_id>();
     new (&function_id_cache)
       std::unordered_map<internal::PtrPair, function_id, internal::PtrPairHash, internal::PtrPairEq>();
+
+    // The sampling thread may have been assigning one of thread_state's strings when fork was called, leaving the
+    // child a freed buffer. Abandon the inherited contents instead of destroying or reassigning them.
+    new (&thread_state) ThreadState();
 
     // The vanished sampling thread may have been mutating this Sample when fork captured it. Clearing or returning the
     // child copy could traverse inconsistent vectors, so intentionally abandon at most this one in-flight child copy.

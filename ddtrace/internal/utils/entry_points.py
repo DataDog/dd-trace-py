@@ -1,8 +1,8 @@
 """Find the entry points of a group, each with the distribution that declares it, and decide which may load.
 
 Code moving to ddtrace-internal finds what dd-trace-py provides through entry points: the declaring distribution
-names the provider without importing it. This module imports only the standard library, so modules that load before
-the ddtrace logger, such as settings.env, can use it.
+names the provider without importing it. Besides the ddtrace logger, which itself imports only the standard
+library and settings.env, this module imports only the standard library.
 
 It is the single source of the trust policy for ddtrace's internal entry-point groups: the allowlists below,
 is_trusted_entry_point and first_party_entry_points.
@@ -13,13 +13,14 @@ import re
 import sys
 import typing as t
 
+from ddtrace.internal.logger import logger_name
+
 
 if t.TYPE_CHECKING:
     from importlib.metadata import Distribution
     from importlib.metadata import EntryPoint
 
-# Stdlib logging, like the other imports: this module loads before the ddtrace logger does.
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 # EntryPoint.dist was added in Python 3.10. Annotated as a plain bool so type checkers keep both paths.
 _ENTRY_POINT_HAS_DIST: bool = sys.version_info >= (3, 10)

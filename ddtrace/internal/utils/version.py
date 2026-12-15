@@ -30,7 +30,7 @@ def parse_version(version: str) -> tuple[int, int, int]:
     # we will end up with a LegacyVersion
 
     try:
-        parsed = packaging_version.parse(version)
+        parsed = packaging_version.parse(version)  # type: ignore[no-untyped-call]
     except packaging_version.InvalidVersion:
         # packaging>=22.0 raises an InvalidVersion instead of returning a LegacyVersion
         return (0, 0, 0)

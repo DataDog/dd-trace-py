@@ -19,6 +19,7 @@ from ddtrace.llmobs._integrations import AnthropicIntegration
 from ddtrace.llmobs._utils import get_llmobs_output_messages
 from ddtrace.trace import tracer
 from tests.aiguard.anthropic.conftest import MessagesTransport
+from tests.aiguard.anthropic.conftest import httpx
 from tests.aiguard.anthropic.conftest import payloads
 from tests.aiguard.anthropic.conftest import sync_client
 from tests.aiguard.utils import mock_evaluate_response
@@ -1295,6 +1296,36 @@ def test_after_hook_blocks_tool_use_response(mock_execute_request, anthropic_cli
     assert mock_execute_request.call_count == 2
 
 
+def _deny_assistant_turn(endpoint, payload):
+    roles = [m.get("role") for m in payload["data"]["attributes"]["messages"]]
+    return mock_evaluate_response("DENY" if "assistant" in roles else "ALLOW")
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_after_hook_blocks_tool_use_with_raw_response(mock_execute_request, anthropic_client_tool_use):
+    """with_raw_response hands the after-hook the parsed Message, not the wrapper."""
+    mock_execute_request.side_effect = _deny_assistant_turn
+
+    with pytest.raises(AIGuardAbortError):
+        anthropic_client_tool_use.messages.with_raw_response.create(messages=_user_messages(), **CHAT_PARAMS)
+
+    assert mock_execute_request.call_count == 2
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_after_hook_blocks_tool_use_with_streaming_response(mock_execute_request, anthropic_client_tool_use):
+    """with_streaming_response on a non-streaming request reaches the after-hook parsed."""
+    mock_execute_request.side_effect = _deny_assistant_turn
+
+    with pytest.raises(AIGuardAbortError):
+        with anthropic_client_tool_use.messages.with_streaming_response.create(
+            messages=_user_messages(), **CHAT_PARAMS
+        ):
+            pass
+
+    assert mock_execute_request.call_count == 2
+
+
 # ---------------------------------------------------------------------------
 # Collision suppression
 # ---------------------------------------------------------------------------
@@ -1600,11 +1631,9 @@ def test_cassette_responses_convert_without_error():
 # ---------------------------------------------------------------------------
 
 
-# Cassettes whose request body uses only kwargs/tool types supported by every
-# Anthropic SDK version in the CI matrix (down to the pinned ``anthropic==0.28.0``
-# venv). The base replay test runs these unconditionally; a TypeError or
-# other failure here is a real regression in the converter, dispatch glue, or
-# contrib patch.
+# Cassettes whose request shapes every Anthropic SDK in the CI matrix accepts, so the base replay test runs them
+# unconditionally; from anthropic 1.0, which removed temperature, the replay sends it in extra_body. A TypeError here
+# is a regression in the converter, dispatch glue or contrib patch, or an SDK release that dropped a recorded kwarg.
 _E2E_REPLAY_CASSETTES = [
     "anthropic_completion.yaml",
     "anthropic_create_image.yaml",
@@ -1663,6 +1692,9 @@ def _load_cassette_replay(cassette_name):
         request = json.loads(interaction["request"]["body"])
     except (KeyError, TypeError, ValueError) as exc:
         pytest.fail(f"curated cassette {cassette_name!r} has no JSON request body: {exc!r}")
+    # anthropic 1.0 removed the temperature parameter: extra_body sends it, as in the recorded request.
+    if ANTHROPIC_VERSION >= (1, 0) and "temperature" in request:
+        request["extra_body"] = {"temperature": request.pop("temperature")}
     raw = ((interaction.get("response") or {}).get("body") or {}).get("string")
     parsed = _decode_cassette_response_body(raw)
     if parsed is None:
@@ -1683,7 +1715,6 @@ def anthropic_client_replay(anthropic_sdk):
     response for every request, which is sufficient for single-call cassette
     replays.
     """
-    import httpx
 
     def _factory(response_bytes):
         class _ReplayTransport(httpx.BaseTransport):

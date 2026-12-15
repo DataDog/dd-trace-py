@@ -1,11 +1,16 @@
-"""Resolve telemetry's library identity and error attribution from its first-party entry point.
+"""Resolve what telemetry reports for its library from the library's first-party entry point.
 
-The declaring distribution supplies the name and version without importing the provider. The provider
-supplies is_library_code and integration_of, loaded when the exception hook is installed.
+The declaring distribution supplies the name and version without importing the provider. The provider supplies
+is_library_code and integration_of, and may supply the settings telemetry reports: configurations(),
+dependency_metadata_enabled(), endpoint_collection_enabled() and endpoint_collection_limit(). A hook the provider
+does not define keeps its default. The provider loads when telemetry first needs it; the hooks are called on each
+use, so runtime changes to the settings behind them apply.
 """
 
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import Callable
+from typing import Iterable
 from typing import NamedTuple
 from typing import Optional
 
@@ -30,15 +35,27 @@ class Library(NamedTuple):
     product_version: str
 
 
-class _Attribution(NamedTuple):
+class _Provider(NamedTuple):
     is_library_code: Callable[[str], bool]
     integration_of: Callable[[str], Optional[str]]
+    configurations: Callable[[], Iterable[Any]]
+    dependency_metadata_enabled: Callable[[], Any]
+    endpoint_collection_enabled: Callable[[], Any]
+    endpoint_collection_limit: Callable[[], Any]
 
 
+DEFAULT_ENDPOINT_COLLECTION_LIMIT = 300
 _UNKNOWN_LIBRARY = Library("", "0.0.0", "0.0.0")
-_NO_ATTRIBUTION = _Attribution(lambda _: False, lambda _: None)
+_NO_PROVIDER = _Provider(
+    is_library_code=lambda _: False,
+    integration_of=lambda _: None,
+    configurations=lambda: (),
+    dependency_metadata_enabled=lambda: False,
+    endpoint_collection_enabled=lambda: True,
+    endpoint_collection_limit=lambda: DEFAULT_ENDPOINT_COLLECTION_LIMIT,
+)
 _library_provider: Optional[tuple[Library, Optional["EntryPoint"]]] = None
-_attribution: Optional[_Attribution] = None
+_provider: Optional[_Provider] = None
 
 
 def _find_library_provider() -> tuple[Library, Optional["EntryPoint"]]:
@@ -74,32 +91,53 @@ def get_library() -> Library:
     return _find_library_provider()[0]
 
 
-def _get_attribution() -> _Attribution:
-    global _attribution
+def _get_provider() -> _Provider:
+    global _provider
 
-    if _attribution is None:
+    if _provider is None:
         _, entry_point = _find_library_provider()
-        attribution = _NO_ATTRIBUTION
+        hooks = _NO_PROVIDER
         if entry_point is not None:
             try:
                 provider = entry_point.load()
-                attribution = _Attribution(provider.is_library_code, provider.integration_of)
+                defined = {name: getattr(provider, name) for name in _Provider._fields if hasattr(provider, name)}
+                hooks = _NO_PROVIDER._replace(**defined)
             except Exception:
                 log.debug("Failed to load the %s entry point %s", _GROUP, entry_point.value, exc_info=True)
-        _attribution = attribution
-    return _attribution
+        _provider = hooks
+    return _provider
 
 
 def load_attribution() -> None:
     """Load the provider while the library is importing, so it is available if that import fails."""
-    _get_attribution()
+    _get_provider()
 
 
 def is_library_code(filename: str) -> bool:
     """Return whether filename belongs to the library."""
-    return _get_attribution().is_library_code(filename)
+    return _get_provider().is_library_code(filename)
 
 
 def get_integration(filename: str) -> Optional[str]:
     """Return the name of the integration the library says filename belongs to, or None."""
-    return _get_attribution().integration_of(filename)
+    return _get_provider().integration_of(filename)
+
+
+def get_configurations() -> tuple[Any, ...]:
+    """Return the configurations the library asks telemetry to report."""
+    return tuple(_get_provider().configurations())
+
+
+def dependency_metadata_enabled() -> bool:
+    """Return whether dependencies are reported with their metadata. False unless the library says so."""
+    return bool(_get_provider().dependency_metadata_enabled())
+
+
+def endpoint_collection_enabled() -> bool:
+    """Return whether HTTP endpoints are reported. True unless the library says otherwise."""
+    return bool(_get_provider().endpoint_collection_enabled())
+
+
+def endpoint_collection_limit() -> int:
+    """Return how many endpoints a message may carry. DEFAULT_ENDPOINT_COLLECTION_LIMIT unless the library says."""
+    return int(_get_provider().endpoint_collection_limit())

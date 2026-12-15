@@ -6,12 +6,12 @@ import aiomysql
 import pymysql
 import pytest
 
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.aiomysql.patch import AIOTracedCursor
 from ddtrace.contrib.internal.aiomysql.patch import patch
 from ddtrace.contrib.internal.aiomysql.patch import unpatch
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from tests.contrib import shared_tests_async as shared_tests
 from tests.contrib.asyncio.utils import AsyncioTestCase
@@ -73,7 +73,7 @@ async def test_query_is_blocked_before_execution() -> None:
                 await getattr(traced_cursor, method)("SELECT 1")
 
         dispatch_event.assert_called_once_with(
-            DbQueryEvent(query="SELECT 1", span_name_prefix="mysql", get_encoding=traced_cursor._dbapi_query_encoding)
+            DbQueryEvent(query="SELECT 1", db_system="mysql", get_encoding=traced_cursor._dbapi_query_encoding)
         )
         getattr(cursor, method).assert_not_awaited()
 

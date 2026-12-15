@@ -1,5 +1,6 @@
 import logging
 import sys
+from types import ModuleType
 import warnings
 
 import ddtrace
@@ -125,7 +126,7 @@ def cleanup_loaded_modules() -> None:
     # thread object information, like the thread name. We register a post-import
     # hook on the threading module to perform this update.
     @ModuleWatchdog.after_module_imported("threading")
-    def _(threading):
+    def _(threading: ModuleType) -> None:
         logging.threading = threading  # type: ignore[attr-defined]
 
     # ddtrace.internal.threads follows the application's copy of threading, which cloning

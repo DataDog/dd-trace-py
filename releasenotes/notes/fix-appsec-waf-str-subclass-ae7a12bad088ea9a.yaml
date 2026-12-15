@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where values of a ``str`` subclass were inspected as sequences of
+    characters instead of text.
