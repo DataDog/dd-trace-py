@@ -166,14 +166,14 @@ cdef extern from "code_provenance.hpp" namespace "Datadog":
 
 
 # Create wrappers for cython
-# Convert a StringType (str or bytes) to a string_view borrowing from arg, so arg must outlive it.
-# Returns True and writes out[0] on success, or False if arg is empty or None. PyUnicode_AsUTF8AndSize
-# is declared except NULL, so a failed conversion (non-string object, lone surrogate) raises instead.
+# Convert a StringType (str or bytes) to a string_view borrowing from arg (so arg must outlive it).
+# Returns True and writes out[0] on success, or False if arg is empty or None.
+# Raises in case of a failed conversion (non-string object, lone surrogate).
 cdef inline bint to_string_view(arg: StringType, string_view* out):
     if not arg:
         return False
     if isinstance(arg, bytes):
-        out[0] = string_view(<const char*>arg, len(arg))
+        out[0] = string_view(<const char*>arg, len(<bytes>arg))
         return True
     cdef const char* utf8_data
     cdef Py_ssize_t utf8_size
