@@ -673,6 +673,11 @@ def gen_pre_checks() -> None:
         paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "mypy.ini", "scripts/lint"},
     )
     check(
+        name="Typing: ty",
+        command="scripts/lint ty",
+        paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "ty-baseline.json", "scripts/lint"},
+    )
+    check(
         name="Spelling",
         command="scripts/lint spelling",
         paths={"*"},
