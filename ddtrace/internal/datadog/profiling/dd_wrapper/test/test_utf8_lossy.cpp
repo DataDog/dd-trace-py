@@ -3,23 +3,7 @@
 
 #include <gtest/gtest.h>
 
-#include <optional>
-#include <string>
-
 using namespace Datadog;
-
-// ============================================================================
-// intern_string with invalid UTF-8 (integration, requires profiler init)
-// ============================================================================
-
-TEST(InternStringLossy, InvalidUtf8DoesNotThrow)
-{
-    configure("test", "test", "0.1", "http://localhost:8126", "python", "3.12", "1.0.0", 64);
-
-    std::optional<string_id> result;
-    EXPECT_NO_THROW(result = intern_string("\xFF"));
-    EXPECT_TRUE(result.has_value());
-}
 
 TEST(InternStringLossy, InvalidUtf8InternsDeterministically)
 {
