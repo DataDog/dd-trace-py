@@ -329,6 +329,12 @@
         "startColumn": 22,
         "endColumn": 80,
         "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 30,
+        "endColumn": 60,
+        "lineCount": 1
       }
     ],
     "ddtrace/aiguard/_listener.py": [

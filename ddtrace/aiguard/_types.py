@@ -97,6 +97,7 @@ class _MCPServerTargetRequired(TypedDict):
 class MCPServerTarget(_MCPServerTargetRequired, total=False):
     """MCP server of a connection check: the identity fields of its mcp_servers entry, without the id and tools."""
 
+    managed_by: MCPManagedBy
     name: str
     url: str
     command: str

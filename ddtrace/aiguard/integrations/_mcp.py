@@ -14,12 +14,15 @@ from typing import Optional
 import unicodedata
 from urllib import parse
 
+from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._types import MCP
 from ddtrace.aiguard._types import Action
 from ddtrace.aiguard._types import MCPManagedBy
 from ddtrace.aiguard._types import MCPServer
+from ddtrace.aiguard._types import MCPServerTarget
 from ddtrace.aiguard._types import MCPTransport
 from ddtrace.aiguard._types import Message
+from ddtrace.aiguard._types import ResourceTarget
 from ddtrace.aiguard._types import ToolCall
 from ddtrace.internal import forksafe
 import ddtrace.internal.logger as ddlogger
@@ -298,6 +301,22 @@ def _script_file_name(args: Sequence[str]) -> list[str]:
         return []
     name = _last_path_segment(args[0])
     return [name] if name and not _UNSENDABLE_CHAR.search(name) else []
+
+
+def mcp_connect_target(server: MCPServer) -> ResourceTarget:
+    """Policy target of a connection to server: its mcp_servers entry without the id and tools."""
+    mcp_server = MCPServerTarget(
+        operation=AI_GUARD.MCP_OPERATION_CONNECT, managed_by=server["managed_by"], transport=server["transport"]
+    )
+    if "name" in server:
+        mcp_server["name"] = server["name"]
+    if "url" in server:
+        mcp_server["url"] = server["url"]
+    if "command" in server:
+        mcp_server["command"] = server["command"]
+    if "args" in server:
+        mcp_server["args"] = list(server["args"])
+    return ResourceTarget(type=AI_GUARD.TARGET_MCP_SERVER, mcp_server=mcp_server)
 
 
 def mcp_reference(server: MCPServer, tool_name: str, original_name: str) -> MCP:

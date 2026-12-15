@@ -1,7 +1,10 @@
-"""mcp_servers entries: request-local server IDs, and server URLs that follow the WHATWG URL Standard."""
+"""mcp_servers entries: request-local server IDs, server URLs that follow the WHATWG URL Standard, and the
+connection targets built from them.
+"""
 
 import pytest
 
+from ddtrace.aiguard.integrations._mcp import mcp_connect_target
 from ddtrace.aiguard.integrations._mcp import mcp_reference
 from ddtrace.aiguard.integrations._mcp import mcp_server
 from ddtrace.aiguard.integrations._mcp import mcp_url
@@ -209,3 +212,41 @@ def test_referenced_mcp_servers_keep_only_the_called_servers_and_tools():
     assert referenced_mcp_servers(messages, [docs, wiki]) == [dict(wiki, tools={"read": "read"})]
     assert referenced_mcp_servers([{"role": "assistant", "tool_calls": [docs_call]}], [docs, wiki]) == [docs]
     assert referenced_mcp_servers([{"role": "user", "content": "hi"}], [docs, wiki]) is None
+
+
+def test_mcp_connect_target_keeps_the_identity_of_the_entry():
+    """The target of a connection check: the entry without its id and tools, plus the connect operation."""
+    server = mcp_server("client", "stdio", name="docs", command="/usr/bin/npx", args=["@acme/docs"], server_id="mcp_2")
+    assert server is not None
+    server["tools"]["search"] = "search"
+
+    target = mcp_connect_target(server)
+
+    assert target == {
+        "type": "mcp_server",
+        "mcp_server": {
+            "operation": "connect",
+            "managed_by": "client",
+            "transport": "stdio",
+            "name": "docs",
+            "command": "npx",
+            "args": ["@acme/docs"],
+        },
+    }
+    target["mcp_server"]["args"].append("--changed")
+    assert server["args"] == ["@acme/docs"]
+
+
+def test_mcp_connect_target_of_a_remote_server_sends_its_safe_url():
+    server = mcp_server("client", "streamable_http", url="https://user:secret@mcp.example.com/mcp?token=abc#frag")
+    assert server is not None
+
+    assert mcp_connect_target(server) == {
+        "type": "mcp_server",
+        "mcp_server": {
+            "operation": "connect",
+            "managed_by": "client",
+            "transport": "streamable_http",
+            "url": "https://mcp.example.com/mcp",
+        },
+    }

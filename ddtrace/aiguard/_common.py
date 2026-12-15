@@ -18,6 +18,8 @@ from ddtrace.aiguard._api_client import MCPServer
 from ddtrace.aiguard._api_client import Message
 from ddtrace.aiguard._api_client import Options
 from ddtrace.aiguard._constants import AI_GUARD
+from ddtrace.aiguard._types import PolicyEvaluation
+from ddtrace.aiguard._types import ResourceTarget
 from ddtrace.internal.settings.aiguard import aiguard_config
 
 
@@ -113,4 +115,14 @@ def evaluate_auto(
         source=AI_GUARD.SOURCE_AUTO,
         integration=integration,
         mcp_servers=mcp_servers,
+    )
+
+
+def evaluate_policies_auto(client: AIGuardClient, target: ResourceTarget, integration: str) -> PolicyEvaluation:
+    """Evaluate target against the AI Guard policies on behalf of an auto-instrumented AI package.
+
+    As in evaluate_auto: blocks per DD_AI_GUARD_BLOCK and reports the call path as auto.
+    """
+    return client._evaluate_policies(
+        target, Options(block=aiguard_config._ai_guard_block), source=AI_GUARD.SOURCE_AUTO, integration=integration
     )

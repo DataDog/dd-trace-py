@@ -10,7 +10,12 @@ from langchain_core.tools import tool
 
 
 def evaluate_requests(mock_execute_request) -> list[dict[str, Any]]:
-    return [call[0][1]["data"]["attributes"] for call in mock_execute_request.call_args_list]
+    """The /evaluate requests, without the policy checks of MCP connections."""
+    return [
+        call[0][1]["data"]["attributes"]
+        for call in mock_execute_request.call_args_list
+        if call[0][0].endswith("/evaluate") and not call[0][0].endswith("/policies/evaluate")
+    ]
 
 
 def mcp_requests(mock_execute_request) -> list[dict[str, Any]]:

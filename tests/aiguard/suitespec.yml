@@ -50,6 +50,7 @@ suites:
           python: ['3.10']
           dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1,<2', 'langchain-classic>=1,<2', langchain-core, 'langchain-mcp-adapters==0.2.0', 'mcp<2', langchain-openai, openai]
           command: pytest {cmdargs} tests/aiguard/langchain/test_langchain_mcp.py
+            tests/aiguard/langchain/test_langchain_mcp_connections.py
         # langchain.mcp (langchain 1.4.0 or later) runs on fastmcp 4.x, which needs mcp>=2: langchain-mcp-adapters
         # needs mcp<2, so these environments leave it out and run only the langchain.mcp tests.
         - name: ai_guard_langchain

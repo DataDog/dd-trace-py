@@ -359,7 +359,8 @@ def test_install_langchain_mcp_registers_the_hook_only_with_mcp(mcp):
         with patch.object(_langchain.ModuleWatchdog, "register_module_hook") as register:
             _langchain.install_langchain_mcp(object())
 
-    assert register.call_count == (1 if mcp else 0)
+    # The converter, plus the connection points of langchain-mcp-adapters.
+    assert register.call_count == (3 if mcp else 0)
 
 
 @pytest.mark.parametrize("session_type", [MagicMock, AsyncMock])

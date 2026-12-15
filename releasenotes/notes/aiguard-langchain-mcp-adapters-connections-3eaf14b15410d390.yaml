@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    AI Guard: Before a client-managed MCP connection made with langchain-mcp-adapters starts, AI Guard evaluates
+    the MCP server against the AI Guard policies, and a blocking policy stops the connection with
+    ``AIGuardAbortError``. Only the server's name, transport, URL without credentials, and stdio program with its
+    package or script name are sent. Requires ``DD_AI_GUARD_MCP_ENABLED`` (enabled by default) and the LangChain
+    integration.

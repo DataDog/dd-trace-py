@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import contextvars
 import copy
 import functools
@@ -10,7 +11,9 @@ from types import FunctionType
 from types import ModuleType
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import AsyncGenerator
 from typing import Callable
+from typing import Iterable
 from typing import Iterator
 from typing import Optional
 from typing import Sequence
@@ -21,6 +24,7 @@ from ddtrace.aiguard import Function
 from ddtrace.aiguard import Message
 from ddtrace.aiguard import ToolCall
 from ddtrace.aiguard._common import evaluate_auto
+from ddtrace.aiguard._common import evaluate_policies_auto
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import reset_aiguard_context_active
 from ddtrace.aiguard._context import set_aiguard_context_active
@@ -32,6 +36,7 @@ from ddtrace.aiguard.integrations._anthropic import _tool_call_from_block
 from ddtrace.aiguard.integrations._mcp import client_mcp_server
 from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
+from ddtrace.aiguard.integrations._mcp import mcp_connect_target
 from ddtrace.aiguard.integrations._mcp import mcp_servers_for_tool_call
 from ddtrace.aiguard.integrations._mcp import referenced_mcp_servers
 from ddtrace.aiguard.integrations._openai_responses import _mcp_approval_request_message
@@ -80,6 +85,7 @@ _TOOLNODE_MCP_TOOL: contextvars.ContextVar[Optional[tuple[Callable[..., Any], st
 _MCP_ATTR = "_dd_ai_guard_mcp"
 
 _MCP_ADAPTER_MODULE = "langchain_mcp_adapters.tools"
+_MCP_ADAPTER_CLIENT_MODULE = "langchain_mcp_adapters.client"
 
 # The beta langchain.mcp namespace (langchain 1.4.0 or later, on fastmcp), see install_langchain_fastmcp.
 _LANGCHAIN_MCP_TOOLS_MODULE = "langchain.mcp.tools"
@@ -816,12 +822,20 @@ def _session_server(session: Any, server_name: Any) -> Optional[MCPServer]:
 def install_langchain_mcp(client: AIGuardClient) -> None:
     """Wrap the langchain-mcp-adapters converter once its module is imported; runs at AI Guard start.
 
-    Registered before the app imports anything, so the module is complete when the hook runs, even when the app
-    imports langchain_mcp_adapters.tools before LangChain.
+    Also its connection points. Registered before the app imports anything, so each
+    module is complete when its hook runs, even when the app imports langchain_mcp_adapters.tools before LangChain.
     """
     if not aiguard_config._ai_guard_mcp_enabled:
         return
     ModuleWatchdog.register_module_hook(_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter, client))
+    # One wrapper object each, so is_wrapped_with finds it if a hook runs again.
+    load_tools = partial(_langchain_mcp_load_tools, client)
+    session = partial(_langchain_mcp_session, client)
+    server_info = partial(_langchain_mcp_get_server_info, client)
+    ModuleWatchdog.register_module_hook(_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter_tools, load_tools))
+    ModuleWatchdog.register_module_hook(
+        _MCP_ADAPTER_CLIENT_MODULE, partial(_wrap_mcp_adapter_client, session, server_info)
+    )
 
 
 def _wrap_mcp_adapter(client: AIGuardClient, module: ModuleType) -> None:
@@ -829,6 +843,126 @@ def _wrap_mcp_adapter(client: AIGuardClient, module: ModuleType) -> None:
         wrap(module, "convert_mcp_tool_to_langchain_tool", partial(_langchain_mcp_convert_tool, client))
     except Exception:
         logger.debug("Failed to instrument langchain-mcp-adapters", exc_info=True)
+
+
+def _wrap_mcp_adapter_tools(load_tools: Callable[..., Any], module: ModuleType) -> None:
+    # In place: the adapter client imports load_mcp_tools by name.
+    _wrap_in_place(module, "load_mcp_tools", load_tools)
+
+
+def _wrap_mcp_adapter_client(session: Callable[..., Any], server_info: Callable[..., Any], module: ModuleType) -> None:
+    client_class = getattr(module, "MultiServerMCPClient", None)
+    _wrap_in_place(client_class, "session", session)
+    # get_server_info exists from langchain-mcp-adapters 0.3.1.
+    _wrap_in_place(client_class, "get_server_info", server_info)
+
+
+def _wrap_in_place(owner: Any, name: str, wrapper: Callable[..., Any]) -> None:
+    """Wrap the function owner.name in place, which also covers the references imported before the wrap."""
+    try:
+        function = getattr(owner, name, None)
+        if isinstance(function, FunctionType) and not wrapping.is_wrapped_with(function, wrapper):
+            wrapping.wrap(function, wrapper)
+    except Exception:
+        logger.debug("AI Guard langchain: failed to wrap %s", name, exc_info=True)
+
+
+def _connection_checks_enabled() -> bool:
+    # The wrappers stay after a LangChain unpatch and then let connections through.
+    patched = getattr(sys.modules.get("langchain_core"), "_datadog_patch", False)
+    return bool(patched and aiguard_config._ai_guard_mcp_enabled)
+
+
+async def _check_mcp_connections(client: AIGuardClient, servers: Callable[[], Iterable[Optional[MCPServer]]]) -> None:
+    """Evaluate each MCP server about to be connected against the AI Guard policies; AIGuardAbortError on a block.
+
+    Fails open: a server with nothing to identify it, or a failed evaluation, lets its connection start.
+    """
+    try:
+        if not _connection_checks_enabled():
+            return
+        targets = [mcp_connect_target(server) for server in servers() if server is not None]
+    except Exception:
+        logger.debug("AI Guard langchain: failed to read the MCP servers to connect", exc_info=True)
+        return
+    for target in targets:
+        try:
+            # Off the event loop: the evaluation is a blocking HTTP call.
+            await asyncio.to_thread(evaluate_policies_auto, client, target, AI_GUARD.INTEGRATION_LANGCHAIN)
+        except AIGuardAbortError:
+            raise
+        except Exception:
+            logger.debug("AI Guard langchain: failed to check an MCP connection", exc_info=True)
+
+
+def _connection_server(connection: Any, server_name: Any) -> Optional[MCPServer]:
+    """The server a langchain-mcp-adapters connection reaches, named server_name; None without a connection."""
+    if not isinstance(connection, dict):
+        return None
+    try:
+        return _mcp_client_server(connection, server_name, None)
+    except Exception:
+        # Each server on its own: one that cannot be read leaves the others of the call checked.
+        logger.debug("AI Guard langchain: failed to read an MCP connection", exc_info=True)
+        return None
+
+
+def _connection_servers(args: Any, kwargs: Any) -> list[Optional[MCPServer]]:
+    """The server that load_mcp_tools or a converted tool connects to when it has no session."""
+    if get_argument_value(args, kwargs, 0, "session", optional=True) is not None:
+        return []
+    return [_connection_server(kwargs.get("connection"), kwargs.get("server_name"))]
+
+
+async def _langchain_mcp_load_tools(
+    client: AIGuardClient, f: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """load_mcp_tools wrapper: without a session, it connects to list the tools once the server is checked."""
+    await _check_mcp_connections(client, partial(_connection_servers, args, kwargs))
+    return await f(*args, **kwargs)
+
+
+def _langchain_mcp_session(
+    client: AIGuardClient, f: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """MultiServerMCPClient.session wrapper: the session connects once its server is checked."""
+    context_manager = f(*args, **kwargs)
+    if not _connection_checks_enabled():
+        return context_manager
+    return _checked_connection(client, partial(_session_servers, args, kwargs), context_manager)
+
+
+def _session_servers(args: Any, kwargs: Any) -> list[Optional[MCPServer]]:
+    """The server that MultiServerMCPClient.session connects to, named by its configuration key."""
+    server_name = get_argument_value(args, kwargs, 1, "server_name")
+    return [_connection_server(args[0].connections.get(server_name), server_name)]
+
+
+@contextlib.asynccontextmanager
+async def _checked_connection(
+    client: AIGuardClient, servers: Callable[[], Iterable[Optional[MCPServer]]], context_manager: Any
+) -> AsyncGenerator[Any, None]:
+    await _check_mcp_connections(client, servers)
+    async with context_manager as session:
+        yield session
+
+
+async def _langchain_mcp_get_server_info(
+    client: AIGuardClient, f: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """MultiServerMCPClient.get_server_info wrapper: each server it queries is checked before any connects.
+
+    Not checked per server: get_server_info turns the error of a server, a block included, into a RuntimeError.
+    """
+    await _check_mcp_connections(client, partial(_queried_servers, args, kwargs))
+    return await f(*args, **kwargs)
+
+
+def _queried_servers(args: Any, kwargs: Any) -> list[Optional[MCPServer]]:
+    connections = args[0].connections
+    server_name = kwargs.get("server_name")
+    names = list(connections) if server_name is None else [server_name]
+    return [_connection_server(connections.get(name), name) for name in names]
 
 
 def _mcp_tool_metadata(tool: Any) -> Optional[tuple[MCPServer, str]]:
@@ -853,8 +987,20 @@ def _langchain_mcp_convert_tool(
             mcp_tool = get_argument_value(args, kwargs, 1, "tool")
             session = get_argument_value(args, kwargs, 0, "session")
             server = _mcp_client_server(kwargs.get("connection"), kwargs.get("server_name"), session)
+            connections = None
+            if session is None:
+                # Without a session, each call of the tool opens a new connection.
+                connections = partial(_connection_servers, args, kwargs)
             # The keywords hold the langgraph runtime that ToolNode injects, so they are not copied.
-            _guard_mcp_tool(client, tool, server, getattr(mcp_tool, "name", None), "runtime", copy_arguments=False)
+            _guard_mcp_tool(
+                client,
+                tool,
+                server,
+                getattr(mcp_tool, "name", None),
+                "runtime",
+                copy_arguments=False,
+                connections=connections,
+            )
     except Exception:
         logger.debug("AI Guard langchain: failed to read the MCP tool metadata", exc_info=True)
     return tool
@@ -867,10 +1013,12 @@ def _guard_mcp_tool(
     original_name: Any,
     runtime_arg: Optional[str],
     copy_arguments: bool,
+    connections: Optional[Callable[[], Iterable[Optional[MCPServer]]]] = None,
 ) -> None:
     """Check each call of a converted MCP tool before it runs; runtime_arg names the injected langgraph runtime.
 
     With copy_arguments, the tool runs with a copy of the evaluated arguments, which the caller cannot change.
+    connections gives the servers that a call connects to, checked after the call itself.
     """
     name = getattr(tool, "name", None)
     coroutine = getattr(tool, "coroutine", None)
@@ -904,6 +1052,8 @@ def _guard_mcp_tool(
             name = current_name if isinstance(current_name, str) and current_name else model_name
             runtime = call_kwargs.get(runtime_arg) if runtime_arg else None
             await _evaluate_direct_mcp_call(client, name, mcp, runtime, arguments)
+        if connections is not None:
+            await _check_mcp_connections(client, connections)
         return await wrapped(*call_args, **call_kwargs)
 
     setattr(guarded_call_tool, _MCP_ATTR, mcp)

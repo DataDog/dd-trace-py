@@ -60,7 +60,8 @@ ddtrace/aiguard/
 ├── _listener.py            # ai_guard_listen(): registers all core.on(...) hooks,
 │                           #   gated per integration by DD_AI_GUARD_<LLM>_ENABLED
 ├── _context.py             # framework claims to avoid double-scanning
-├── _common.py              # _get(), wrap_abort_error(), evaluate_auto() helpers
+├── _common.py              # _get(), wrap_abort_error(), evaluate_auto(),
+│                           #   evaluate_policies_auto() helpers
 ├── _redaction.py           # applies the service's redaction_replacements
 ├── _trace_utils.py         # _aiguard_manual_keep(): force-keep the AI Guard trace
 ├── _streaming.py           # buffer-then-evaluate stream proxies
@@ -79,8 +80,8 @@ ddtrace/aiguard/
     ├── _anthropic_streaming.py # Anthropic stream reconstruction
     ├── _anthropic_errors.py    # Anthropic-compatible abort error class
     ├── _langchain.py       # LangChain agent/chatmodel/llm listeners
-    ├── _mcp.py             # mcp_servers entries and their URL, OpenAI MCP approval decision cache,
-    │                       #   MCP SDK client transport capture
+    ├── _mcp.py             # mcp_servers entries and their URL, MCP connection targets, OpenAI MCP
+    │                       #   approval decision cache, MCP SDK client transport capture
     └── _openai_agents.py   # openai-agents MCP server tool listeners
 ```
 
@@ -129,7 +130,8 @@ answers, without the approval decision cache. Keep these invariants when changin
   propagate.
 
 `AIGuardClient._evaluate_policies()` evaluates one target against the AI Guard policies, for example an MCP
-server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.
+server connection. It is protected and not part of the public SDK: integrations call it through
+`evaluate_policies_auto()` (`_common.py`), as they call `evaluate()` through `evaluate_auto()`.
 - It sends one target to `{endpoint}/policies/evaluate`, with the `custom_agents` profile and `meta`.
 - It uses the result whose `target_index` is the int 0, or a single result without `target_index`.
   A missing or ambiguous result is a `bad_response` error and never an `ALLOW`.
@@ -242,6 +244,29 @@ MCP is enabled. Supported: `langchain-mcp-adapters`
   check. MCP tools are async only.
 - Known gap: the adapter's own `tool_interceptors` run inside the converted tool, after the check, and
   can change the tool name or arguments sent to the MCP session; those rewrites are not re-evaluated.
+
+MCP connection checks evaluate a client-managed MCP server against the AI Guard policies before a connection
+to it starts. They run with `DD_AI_GUARD_MCP_ENABLED` and while LangChain is patched. With MCP disabled at AI
+Guard start, no connection point is wrapped. Each connection attempt makes one `evaluate_policies_auto()` call per server, with the
+target of `mcp_connect_target()`: operation `connect` plus the `managed_by`, transport, name, URL, stdio command
+and safe args of the server's `mcp_servers` entry, so the safe-metadata rules above apply unchanged.
+`_check_mcp_connections` runs the checks off the event loop, in the task that connects, before the transport
+opens. It fails open: a server with no URL, command or name, or a failed or timed-out evaluation, lets the
+connection start, and only `AIGuardAbortError` propagates. For `langchain-mcp-adapters`, the module hooks of
+`install_langchain_mcp` wrap these connection points in place (references imported earlier are covered):
+- `MultiServerMCPClient.session(name)` checks the named server, under its configuration key, before the
+  session connects. `get_prompt` and `get_resources` open their sessions through it.
+- `load_mcp_tools(None, connection=...)` checks its server before it connects to list the tools.
+  `get_tools()` calls it for each server in its own task, and the first `AIGuardAbortError` propagates.
+- `MultiServerMCPClient.get_server_info()` checks every server it queries before any connects: its tasks
+  would turn a block into a `RuntimeError`.
+- A tool converted without a session connects on each call, so `guarded_call_tool` checks the server after
+  the tool-call check and before the call (`connections` of `_guard_mcp_tool`).
+- Only new connections are checked: a session and the tools that use it add no check. MCP SDK transports
+  do not check connections, so each connection is checked once.
+- Not checked: sessions that the app opens itself with `create_session` or the MCP SDK (the limit of a
+  prebuilt session), direct `load_mcp_server_info(None, connection=...)` calls, and connections opened
+  before AI Guard started.
 
 The beta `langchain.mcp` namespace (`MCPAdapter`, `as_langchain_tool`; langchain 1.4.0 or later with fastmcp
 4.x) is guarded in `_langchain.py` by the same `_guard_mcp_tool`, called with `runtime_arg` None (its tools
