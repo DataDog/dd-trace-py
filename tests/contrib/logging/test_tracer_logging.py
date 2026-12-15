@@ -12,6 +12,15 @@ LOG_PATTERN = (
 )
 
 
+def assert_startup_output(out, enabled=True):
+    if enabled:
+        assert len(out.splitlines()) == 1
+        assert out.startswith(b"INFO:")
+        assert b"DATADOG TRACER CONFIGURATION" in out
+    else:
+        assert out == b""
+
+
 def assert_log_files(test_directory, test_log_file, total_file_count):
     """
     helper for asserting different log file counts.
@@ -165,15 +174,13 @@ ddtrace_logger.warning('ddtrace warning log')
 """
     out, err, status, pid = ddtrace_run_python_code_in_subprocess(code, env=env)
     assert status == 0, err
-    assert out == b""
+    assert_startup_output(out, enabled=dd_trace_debug == "true")
 
     if dd_trace_log_file is not None:
         if dd_trace_debug == "true":
             assert "ddtrace.commands.ddtrace_run" in str(err)  # comes from ddtrace-run debug logging
 
         assert_file_contains_log(tmpdir.strpath + "/" + dd_trace_log_file)
-
-        assert out == b""
 
     else:
         assert b"ddtrace warning log" in err
@@ -311,7 +318,7 @@ ddtrace_logger.debug('debug log')
     assert "program executable" in str(err)  # comes from ddtrace-run debug logging
     assert b"warning log" in err, err.decode()
     assert b"debug log" in err, err.decode()
-    assert out == b""
+    assert_startup_output(out)
 
 
 @pytest.mark.parametrize("dd_trace_log_file_level", ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", None])
@@ -384,7 +391,7 @@ for attempt in range(100):
 
     assert "program executable" in str(err)  # comes from ddtrace-run debug logging
 
-    assert out == b""
+    assert_startup_output(out)
 
     assert_log_files(tmpdir.strpath, "testlog.log", 2)
 

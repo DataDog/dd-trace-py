@@ -615,7 +615,9 @@ def test_logging_during_tracer_init_succeeds_when_debug_logging_and_logs_injecti
     out, err, status, pid = ddtrace_run_python_code_in_subprocess("", env=env)
 
     assert status == 0, (out, err)
-    assert out == b"", "an empty program should generate no logs under ddtrace-run"
+    assert len(out.splitlines()) == 1
+    assert out.startswith(b"INFO:")
+    assert b"DATADOG TRACER CONFIGURATION" in out
 
     assert b"[dd.service=ddtrace_subprocess_dir dd.env= dd.version= dd.trace_id=0 dd.span_id=0]" not in err, (
         "stderr should not contain debug output when DD_TRACE_DEBUG is set"

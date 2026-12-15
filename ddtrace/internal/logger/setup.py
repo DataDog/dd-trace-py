@@ -4,7 +4,6 @@ import logging
 from os import path
 import sys
 from typing import TYPE_CHECKING
-from typing import Any
 from typing import Optional
 from typing import TextIO
 
@@ -25,38 +24,31 @@ log = get_logger(__name__)
 
 DEFAULT_FILE_SIZE_BYTES = 15 << 20  # 15 MB
 
-_ddtrace_stream_handler: Optional[logging.Handler] = None
+_startup_logger = logging.getLogger("ddtrace.startup")
+if _startup_logger.level == logging.NOTSET:
+    _startup_logger.setLevel(logging.INFO)
 
 
 class _DDTraceStreamHandler(_StreamHandler):
     _startup_formatter = logging.Formatter("%(levelname)s:%(name)s:%(message)s")
 
-    def handle(self, record: logging.LogRecord) -> Any:
+    def emit(self, record: logging.LogRecord) -> None:
         if not getattr(record, "startup_log", False):
-            return super().handle(record)
-        self.acquire()
+            return super().emit(record)
         try:
-            msg = self._startup_formatter.format(record)
-            stream = sys.stdout
+            msg = self.format(record) if self.formatter else self._startup_formatter.format(record)
+            stream = sys.stdout if self.stream is sys.stderr else self.stream
             stream.write(msg + self.terminator)
             stream.flush()
         except RecursionError:
             raise
         except Exception:
             self.handleError(record)
-        finally:
-            self.release()
-        return True
 
 
-def log_startup(logger: logging.Logger, msg: str) -> None:
-    """Send an INFO startup record through the existing console handler, independent of log filtering."""
-    if _ddtrace_stream_handler is not None:
-        filename, lineno, func, sinfo = logger.findCaller(stacklevel=2)
-        record = logger.makeRecord(
-            logger.name, logging.INFO, filename, lineno, msg, (), None, func, {"startup_log": True}, sinfo
-        )
-        _ddtrace_stream_handler.handle(record)
+def log_startup(msg: str) -> None:
+    """Log startup configuration at INFO without inheriting the ordinary ddtrace logger level."""
+    _startup_logger.info(msg, extra={"startup_log": True}, stacklevel=2)
 
 
 def configure_ddtrace_logger() -> None:
@@ -88,12 +80,9 @@ def configure_ddtrace_logger() -> None:
             ie: ``logging.basicConfig()``.
 
     """
-    global _ddtrace_stream_handler
     ddtrace_logger = logging.getLogger("ddtrace")
-    _ddtrace_stream_handler = None
     if get_config("DD_TRACE_LOG_STREAM_HANDLER", True, asbool):
-        _ddtrace_stream_handler = _DDTraceStreamHandler()
-        ddtrace_logger.addHandler(_ddtrace_stream_handler)
+        ddtrace_logger.addHandler(_DDTraceStreamHandler())
 
     _configure_ddtrace_debug_logger(ddtrace_logger)
     _configure_ddtrace_file_logger(ddtrace_logger)

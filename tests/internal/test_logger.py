@@ -352,7 +352,10 @@ def test_logger_adds_handler_as_default():
 
     assert len(ddtrace_logger.handlers) == 1
     assert isinstance(ddtrace_logger.handlers[0], logging.StreamHandler)
-    assert "ddtrace.startup" not in logging.Logger.manager.loggerDict
+    startup_logger = logging.getLogger("ddtrace.startup")
+    assert startup_logger.level == logging.INFO
+    assert startup_logger.handlers == []
+    assert startup_logger.propagate is True
 
 
 @pytest.mark.subprocess(env=dict(DD_TRACE_LOG_STREAM_HANDLER="false"))

@@ -164,7 +164,7 @@ class TestGlobalConfig(SubprocessTestCase):
     def test_tracer_loglevel_info_connection(self):
         logging.basicConfig(level=logging.INFO)
         with (
-            mock.patch.object(logger_setup._ddtrace_stream_handler, "handle") as startup_handler,
+            mock.patch.object(logger_setup._startup_logger, "handle") as startup_handler,
             mock.patch.object(logging.Logger, "log"),
         ):
             # shove an unserializable object into the config log output
@@ -185,7 +185,7 @@ class TestGlobalConfig(SubprocessTestCase):
     def test_tracer_loglevel_info_no_connection(self):
         logging.basicConfig(level=logging.INFO)
         with (
-            mock.patch.object(logger_setup._ddtrace_stream_handler, "handle") as startup_handler,
+            mock.patch.object(logger_setup._startup_logger, "handle") as startup_handler,
             mock.patch.object(logging.Logger, "log") as mock_logger,
         ):
             ddtrace.trace.tracer._generate_diagnostic_logs()

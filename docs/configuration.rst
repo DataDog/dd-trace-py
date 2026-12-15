@@ -1594,8 +1594,10 @@ Logs
      description: |
          Enable or disable start up diagnostic logging. When enabled, the tracer logs its configuration as a
          ``DATADOG TRACER CONFIGURATION`` JSON object at the ``INFO`` level on stdout through the existing ddtrace
-         console handler. The record bypasses logger levels and filters, including ``DD_TRACE_LOG_LEVEL``.
-         ``DD_TRACE_LOG_STREAM_HANDLER=false`` disables this output.
+         console handler. Its dedicated logger defaults to ``INFO``, independently of ``DD_TRACE_LOG_LEVEL``.
+         The record propagates to configured file and application handlers, respecting their levels and filters
+         and global logging disable. Application handlers may route their copy to stderr.
+         ``DD_TRACE_LOG_STREAM_HANDLER=false`` disables the default console output.
          Debug mode (``DD_TRACE_DEBUG=true`` or ``ddtrace-run --debug``)
          also enables startup logging, even when this option is ``false``. The object includes the
          effective OpenTelemetry settings, keyed by the environment variables that set them, with OTLP header values

@@ -421,7 +421,7 @@ class Tracer:
                 self._log_compat(logging.WARNING, "- DATADOG TRACER DIAGNOSTIC - %s" % msg)
             else:
                 msg = "- DATADOG TRACER CONFIGURATION - %s" % info_json
-                log_startup(log, msg)
+                log_startup(msg)
 
                 # Always log errors since we're either in debug_mode or start up logs
                 # are enabled.

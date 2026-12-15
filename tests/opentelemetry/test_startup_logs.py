@@ -164,26 +164,36 @@ def test_startup_logs_disabled():
     assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "false", "DD_TRACE_DEBUG": "false"}) == []
 
 
-def test_startup_logs_bypass_logging_levels_and_filters():
+@pytest.mark.parametrize(
+    "control,expected",
+    [
+        ("", True),
+        ("logging.disable(logging.INFO)", False),
+        ("handler.setLevel(logging.WARNING)", False),
+        ("handler.addFilter(lambda record: False)", False),
+    ],
+)
+def test_startup_logs_use_info_and_respect_explicit_controls(control, expected, tmp_path):
+    log_file = tmp_path / "ddtrace.log"
+    app_file = tmp_path / "application.log"
     process = _startup_process(
-        {"DD_TRACE_LOG_LEVEL": "ERROR"},
+        {"DD_TRACE_LOG_LEVEL": "ERROR", "DD_TRACE_LOG_FILE": str(log_file), "DD_TRACE_LOG_FILE_LEVEL": "INFO"},
         code=(
             "import logging, sys, ddtrace\n"
-            "logging.basicConfig(level=logging.CRITICAL, stream=sys.stderr)\n"
-            "logging.disable(logging.CRITICAL)\n"
-            "logger = logging.getLogger('ddtrace._trace.tracer')\n"
-            "logger.disabled = True\n"
-            "logger.addFilter(lambda record: False)\n"
-            "handler = logging.getLogger('ddtrace').handlers[0]\n"
-            "handler.setLevel(logging.CRITICAL)\n"
-            "handler.addFilter(lambda record: False)\n"
-            "import ddtrace.auto\n"
+            f"logging.basicConfig(level=logging.INFO, filename={str(app_file)!r})\n"
+            "handler = logging.getLogger('ddtrace').handlers[0]\n" + control + "\nimport ddtrace.auto\n"
         ),
     )
     records = [line for line in process.stdout.splitlines() if _MARKER in line]
-    assert len(records) == 1
-    assert records[0].startswith("INFO:")
+    assert len(records) == int(expected)
+    if expected:
+        assert records[0].startswith("INFO:")
     assert _MARKER not in process.stderr
+    for destination in (log_file, app_file):
+        records = [line for line in destination.read_text().splitlines() if _MARKER in line]
+        assert len(records) == int(control != "logging.disable(logging.INFO)")
+        if records:
+            assert "INFO" in records[0]
 
 
 def test_startup_logs_default_to_info_on_stdout():
