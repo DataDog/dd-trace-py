@@ -279,3 +279,29 @@ fn f64_to_i32(value: f64) -> Option<i32> {
         .then(|| i32::try_from(truncated).ok())
         .flatten()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_negated_decision_makers() {
+        assert_eq!(parse_decision_maker("-4"), Some(4));
+        assert_eq!(parse_decision_maker("0"), None);
+        assert_eq!(parse_decision_maker("-"), None);
+        assert_eq!(parse_decision_maker("foo"), None);
+        assert_eq!(parse_decision_maker("-foo"), None);
+    }
+
+    #[test]
+    fn reads_priorities_from_integral_floats_only() {
+        assert_eq!(f64_to_i32(2.0), Some(2));
+        assert_eq!(f64_to_i32(-1.0), Some(-1));
+        assert_eq!(f64_to_i32(0.0), Some(0));
+        assert_eq!(f64_to_i32(1.5), None);
+        assert!(f64_to_i32(f64::NAN).is_none());
+        assert!(f64_to_i32(f64::INFINITY).is_none());
+        assert_eq!(f64_to_i32(2.0e9), Some(2_000_000_000));
+        assert!(f64_to_i32(3.0e9).is_none());
+    }
+}

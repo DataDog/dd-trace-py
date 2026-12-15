@@ -15,6 +15,7 @@ import msgpack
 import pytest
 
 from ddtrace._trace.processor import SpanAggregator
+from ddtrace.internal.native import TraceBufferV1
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._config import config
@@ -270,10 +271,21 @@ def test_v1_chunk_fields_round_trip_through_the_v04_downgrade(agent):
     assert root["meta"]["component"] == "web"
 
 
+@pytest.mark.subprocess()
 def test_v1_spans_send_to_the_negotiated_v1_endpoint():
     # An agent that advertises /v1.0/traces in /info receives the trace there. The exporter's
     # /info fetcher runs in the background, so the first write can race it: keep flushing until
     # the negotiated endpoint takes over.
+    # The /info answer lands in a process-wide libdatadog cache, so every later buffer in this
+    # process inherits the v1 endpoint. The subprocess keeps that cache out of the test process,
+    # so the downgrade tests keep a clean agent.
+    import time
+
+    from tests.tracer.test_native_trace_buffer import _finished_span
+    from tests.tracer.test_native_trace_buffer import _V1AgentHandler
+    from tests.tracer.test_native_trace_buffer import buffer_writer
+    from tests.tracer.test_native_trace_buffer import capture_server
+
     with capture_server(_V1AgentHandler) as server:
         with buffer_writer(server.port, v1_spans=True) as writer:
             deadline = time.monotonic() + 10.0
@@ -284,6 +296,118 @@ def test_v1_spans_send_to_the_negotiated_v1_endpoint():
 
     assert "/v1.0/traces" in server.paths, server.paths
     assert server.payloads, "the v1 endpoint received an empty payload"
+
+
+def test_v1_wrong_shape_promoted_values_stay_plain_attributes(agent):
+    # A promoted value of the wrong shape must stay a plain attribute rather than be dropped.
+    span = _finished_span(name="wrong-shape")
+    span._set_attribute("_dd.origin", 42)
+    span._set_attribute("_dd.p.dm", "not-a-number")
+    span._set_attribute("_sampling_priority_v1", 1.5)
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([span])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
+    assert root["metrics"]["_dd.origin"] == 42
+    assert root["meta"]["_dd.p.dm"] == "not-a-number"
+    assert root["metrics"]["_sampling_priority_v1"] == 1.5
+
+
+def test_v1_first_origin_tag_wins(agent):
+    # The chunk lifts the first _dd.origin tag it meets; later ones are dropped, and only the
+    # root span carries the origin on the v0.4 wire.
+    root = _finished_span(name="first", trace_id=1, span_id=1)
+    root._set_attribute("_dd.origin", "first-origin")
+    child = Span(name="second", trace_id=1, span_id=2, parent_id=1)
+    child._set_attribute("_dd.origin", "second-origin")
+    child.finish()
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([root, child])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    decoded = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    spans = {span["name"]: span for chunk in decoded for span in chunk}
+    assert spans["first"]["meta"]["_dd.origin"] == "first-origin"
+    assert "_dd.origin" not in spans["second"]["meta"]
+
+
+def test_v1_truncates_overlong_values(agent):
+    # The v1 projection caps an oversized user value the same way the v0.4 wire does.
+    span = _finished_span(name="truncated")
+    span._set_attribute("long", "v" * 30000)
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([span])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
+    assert root["meta"]["long"] == "v" * (2500 - len("<truncated>...")) + "<truncated>..."
+
+
+def test_v1_span_links_project_through_the_downgrade(agent):
+    # A link's 128-bit trace id and span id must survive the v1 to v0.4 downgrade.
+    span = _finished_span(name="linked")
+    span._set_link(trace_id=0x1234567890ABCDEF1234567890ABCDEF, span_id=0x1122334455667788, flags=1)
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([span])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
+    (link,) = root["span_links"]
+    assert link["span_id"] == 0x1122334455667788
+    assert link["trace_id"] == 0x1234567890ABCDEF
+    assert link["trace_id_high"] == 0x1234567890ABCDEF
+
+
+def test_v1_span_events_project_through_the_downgrade(agent):
+    # A span event's name and attributes must survive the v1 to v0.4 downgrade.
+    span = _finished_span(name="evented")
+    span._add_event("my_event", attributes={"k": "v"}, time_unix_nano=1700000000000000000)
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([span])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
+    (event,) = root["span_events"]
+    assert event["name"] == "my_event"
+    assert event["attributes"] == {"k": {"string_value": "v", "type": 0}}
+
+
+def test_v1_struct_tag_wins_over_a_tag_with_the_same_key(agent):
+    # v1 merges tags and meta_struct into one map; on a same-key collision the struct value wins.
+    span = _finished_span(name="collision")
+    span._set_attribute("appsec", "plain")
+    span._set_struct_tag("appsec", {"v": "structured"})
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([span])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
+    assert "appsec" not in root["meta"]
+    assert root["meta_struct"]["appsec"] == msgpack.packb({"v": "structured"})
+
+
+def test_v1_spans_survive_a_rebuild(agent):
+    # recreate() rebuilds the writer on remote-config updates; a v1 writer must stay v1.
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        replacement = writer.recreate()
+    try:
+        assert replacement._v1_spans is True
+        assert isinstance(replacement._buffer, TraceBufferV1)
+    finally:
+        replacement.stop(3.0)
 
 
 def test_write_stamps_the_client_keep_rate(agent):
