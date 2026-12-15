@@ -1,6 +1,7 @@
 import abc
 import dataclasses
 from pathlib import Path
+from typing import Any
 from typing import Generic
 from typing import Optional
 from typing import TypeVar
@@ -97,17 +98,29 @@ class _TestVisibilityAPIBase(abc.ABC):
 
     @staticmethod
     @abc.abstractmethod
-    def discover(*args, **kwargs):
+    def discover(*args: Any, **kwargs: Any) -> None:
+        """Discover an item or, for the session, pass the discovery settings.
+
+        Each item level defines its own signature.
+        """
         pass
 
     @staticmethod
     @abc.abstractmethod
-    def start(*args, **kwargs):
+    def start(*args: Any, **kwargs: Any) -> None:
+        """Start an item. Each item level defines its own signature."""
         pass
 
     @staticmethod
     @abc.abstractmethod
-    def finish(*args, **kwargs):
+    def finish(*args: Any, **kwargs: Any) -> None:
+        """Finish an item.
+
+        Each item level defines its own signature:
+        - TestSession: (force_finish_children, override_status)
+        - TestModule/TestSuite: (item_id, override_status, force_finish_children)
+        - Test: (item_id, status, skip_reason, exc_info, final)
+        """
         pass
 
 
