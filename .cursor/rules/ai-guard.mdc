@@ -414,7 +414,8 @@ attempt is its own call, and a dict fallback can replace its messages. For a pro
 `proxy_server_request`) it never evaluates, and it claims the model call only when a Datadog guardrail
 runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). A streamed
 Responses or Messages request counts only the `pre_call` and `during_call` hooks, because the post-call
-hooks skip its answer. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
+hooks skip its answer. A fallback attempt (`fallback_depth`) whose messages or prompt differ from the
+request body is not claimed: a dict fallback replaced the prompt that the guardrail checked. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
 has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
 the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the
 guardrail what it checks with its own settings (the `acompletion` prompt in `pre_call`, the answer in

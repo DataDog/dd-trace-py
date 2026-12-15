@@ -91,6 +91,16 @@ def _proxy_guardrail_runs(kwargs: dict[str, Any], stream: bool) -> bool:
     )
 
 
+def _replaces_the_checked_prompt(kwargs: dict[str, Any]) -> bool:
+    """Return True for a fallback attempt of a proxy request whose dict fallback replaced the checked prompt."""
+    if not kwargs.get("fallback_depth"):
+        return False
+    body = _get(kwargs.get("proxy_server_request"), "body")
+    if not isinstance(body, dict):
+        return True
+    return kwargs.get("messages") != body.get("messages") or kwargs.get("prompt") != body.get("prompt")
+
+
 def _guardrail_runs(guardrail: Any, kwargs: dict[str, Any], hook: str) -> bool:
     try:
         event_type = sys.modules[_GUARDRAIL_MODULE].GuardrailEventHooks[hook]
@@ -215,7 +225,12 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         if kwargs.get("proxy_server_request"):
             # The guardrail pre-call hook claims only when a post-call hook releases the claim; otherwise claim the
             # model call here, when the guardrail checks the request, so that the provider listeners skip it.
-            if not is_aiguard_context_active() and _proxy_guardrail_runs(kwargs, event.stream):
+            # The guardrail did not check the replacement prompt of a fallback, so the provider listeners check it.
+            if (
+                not is_aiguard_context_active()
+                and not _replaces_the_checked_prompt(kwargs)
+                and _proxy_guardrail_runs(kwargs, event.stream)
+            ):
                 ctx.set_item(_PROXY, True)
                 _claim_call(ctx)
             return

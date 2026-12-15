@@ -152,6 +152,10 @@ class OpenAIStub:
         self.requests: list[dict[str, Any]] = []
         self.paths: list[str] = []
         self.output: list[dict[str, Any]] = [_output_message(ANSWER)]
+        # A chat completion whose messages contain this text fails, so that litellm tries its fallbacks. With
+        # failing_attempts, only that many requests fail.
+        self.failing_text: Optional[str] = None
+        self.failing_attempts: Optional[int] = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content or b"{}")
@@ -165,6 +169,10 @@ class OpenAIStub:
             return httpx.Response(200, json=_anthropic_message())
         if not request.url.path.endswith("/chat/completions"):
             return httpx.Response(404, json={"error": {"message": f"no stub for {request.url.path}"}})
+        if self.failing_text and self.failing_text in json.dumps(body.get("messages")) and self.failing_attempts != 0:
+            if self.failing_attempts:
+                self.failing_attempts -= 1
+            return httpx.Response(500, json={"error": {"message": "model unavailable"}})
         if body.get("stream"):
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_chat_completion_events())
         return httpx.Response(200, json=_chat_completion())
@@ -510,6 +518,53 @@ async def test_pre_call_only_mode_claims(litellm_proxy, evaluations):
 
     assert response.status_code == 200, response.text
     assert evaluations == [("litellm", "prompt")]
+    assert not is_aiguard_context_active()
+
+
+FALLBACK_PROMPT = "Greet me from the fallback"
+
+
+@pytest.mark.parametrize("event_hook", [("pre_call",), ("post_call",), ("during_call",)])
+async def test_replacement_prompt_of_a_fallback_is_left_to_the_openai_integration(
+    litellm_proxy, openai_stub, evaluations, evaluated_messages, event_hook
+):
+    # The guardrail checks only the prompt of the request, so the OpenAI listener checks the fallback prompt.
+    litellm_proxy(event_hook=event_hook)
+    openai_stub.failing_text = PROMPT
+    fallback = {"model": MODEL, "messages": [{"role": "user", "content": FALLBACK_PROMPT}]}
+
+    response = await _post(
+        "/chat/completions",
+        {"model": MODEL, "messages": [{"role": "user", "content": PROMPT}], "fallbacks": [fallback]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert FALLBACK_PROMPT in json.dumps(openai_stub.requests[-1]["messages"])
+    fallback_checks = [
+        integration
+        for (integration, target), messages in zip(evaluations, evaluated_messages)
+        if target == "prompt" and FALLBACK_PROMPT in json.dumps(messages)
+    ]
+    assert fallback_checks == ["openai"]
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("event_hook", [("pre_call",), ("post_call",), ("during_call",)])
+async def test_fallback_with_the_checked_prompt_stays_claimed(litellm_proxy, openai_stub, evaluations, event_hook):
+    # A fallback that keeps the messages of the request sends the prompt that the guardrail checks.
+    litellm_proxy(event_hook=event_hook)
+    openai_stub.failing_text = PROMPT
+    # litellm tries the model 3 times before the fallback.
+    openai_stub.failing_attempts = 3
+
+    response = await _post(
+        "/chat/completions",
+        {"model": MODEL, "messages": [{"role": "user", "content": PROMPT}], "fallbacks": [{"model": MODEL}]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(openai_stub.requests) == 4
+    assert ("openai", "prompt") not in evaluations
     assert not is_aiguard_context_active()
 
 
