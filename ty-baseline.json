@@ -331,14 +331,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/aiguard/_context.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/aiguard/_listener.py": [
       {
         "rule": "invalid-explicit-return",
@@ -430,12 +422,6 @@
       }
     ],
     "ddtrace/appsec/_asm_request_context.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 30,
-        "lineCount": 1
-      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 24,
@@ -938,6 +924,12 @@
       }
     ],
     "ddtrace/appsec/_iast/_taint_utils.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 32,
+        "endColumn": 25,
+        "lineCount": 6
+      },
       {
         "rule": "unused-type-ignore-comment",
         "startColumn": 15,
@@ -1443,12 +1435,6 @@
         "startColumn": 15,
         "endColumn": 74,
         "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
       }
     ],
     "ddtrace/appsec/sca/_cve_loader.py": [
@@ -1492,14 +1478,6 @@
         "rule": "incompatible-attribute-override",
         "startColumn": 4,
         "endColumn": 13,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/dbapi.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
         "lineCount": 1
       }
     ],
@@ -1820,14 +1798,6 @@
         "rule": "missing-union-attribute",
         "startColumn": 7,
         "endColumn": 35,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/bedrock_inference_profiles.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 15,
         "lineCount": 1
       }
     ],
@@ -5657,18 +5627,6 @@
         "startColumn": 53,
         "endColumn": 67,
         "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
       }
     ],
     "ddtrace/internal/monitoring.py": [
@@ -5698,12 +5656,6 @@
         "rule": "unsupported-operator",
         "startColumn": 37,
         "endColumn": 87,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 15,
         "lineCount": 1
       },
       {
@@ -5840,12 +5792,6 @@
         "rule": "import-not-found",
         "startColumn": 9,
         "endColumn": 24,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
         "lineCount": 1
       }
     ],
@@ -5998,14 +5944,6 @@
         "rule": "redundant-condition",
         "startColumn": 11,
         "endColumn": 21,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/security/_taint_sources.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
         "lineCount": 1
       }
     ],
@@ -7339,14 +7277,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/llmobs/_integrations/elevenlabs.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/llmobs/_integrations/google_genai.py": [
       {
         "rule": "not-callable",
@@ -7542,12 +7472,6 @@
       }
     ],
     "ddtrace/llmobs/_llmobs.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
-      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 12,
@@ -7915,14 +7839,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/testing/internal/git.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 30,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/testing/internal/http.py": [
       {
         "rule": "incompatible-method-override",
@@ -7970,14 +7886,6 @@
         "rule": "invalid-assignment",
         "startColumn": 4,
         "endColumn": 42,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/testing/internal/session_manager.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 30,
         "lineCount": 1
       }
     ],
