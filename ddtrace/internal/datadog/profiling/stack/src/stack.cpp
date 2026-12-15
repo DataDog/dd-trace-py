@@ -676,13 +676,13 @@ untrack_greenlet(PyObject* Py_UNUSED(m), PyObject* args)
 static PyObject*
 link_greenlets(PyObject* Py_UNUSED(m), PyObject* args)
 {
-    uintptr_t parent, child;
+    uintptr_t child, parent;
 
     if (!PyArg_ParseTuple(args, "ll", &child, &parent))
         return nullptr;
 
     Py_BEGIN_ALLOW_THREADS;
-    Sampler::get().link_greenlets(parent, child);
+    Sampler::get().link_greenlets(child, parent);
     Py_END_ALLOW_THREADS;
 
     Py_RETURN_NONE;
@@ -708,7 +708,7 @@ record_greenlet_switch(PyObject* Py_UNUSED(m), PyObject* args)
 
 // Test hook: (number of greenlets linked to a parent, number of parent greenlets).
 static PyObject*
-greenlet_links(PyObject* Py_UNUSED(m), PyObject* Py_UNUSED(args))
+greenlet_link_counts(PyObject* Py_UNUSED(m), PyObject* Py_UNUSED(args))
 {
     size_t n_links = 0;
     size_t n_parents = 0;
@@ -718,7 +718,7 @@ greenlet_links(PyObject* Py_UNUSED(m), PyObject* Py_UNUSED(args))
         auto& echion = Sampler::get().get_echion();
         const std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         n_links = echion.greenlet_parent_map().size();
-        n_parents = echion.greenlet_parent_children().size();
+        n_parents = echion.greenlet_children_map().size();
     }
     Py_END_ALLOW_THREADS;
 
@@ -1265,8 +1265,8 @@ static PyMethodDef stack_methods[] = {
     { "untrack_greenlet", untrack_greenlet, METH_VARARGS, "Untrack a terminated greenlet" },
     { "link_greenlets", link_greenlets, METH_VARARGS, "Link two greenlets" },
     { "record_greenlet_switch", record_greenlet_switch, METH_VARARGS, "Record a greenlet context switch" },
-    { "_greenlet_links",
-      greenlet_links,
+    { "_greenlet_link_counts",
+      greenlet_link_counts,
       METH_NOARGS,
       "Return the number of greenlets linked to a parent and the number of parent greenlets (test hook)" },
 

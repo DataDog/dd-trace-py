@@ -22,20 +22,20 @@ def test_untrack_parent_before_child_removes_native_links() -> None:
     from ddtrace.profiling import _gevent
 
     parent_id, child_id = 100001, 100002
-    before = _stack._greenlet_links()
+    before = _stack._greenlet_link_counts()
     for greenlet_id in (parent_id, child_id):
         _stack.track_greenlet(greenlet_id, "greenlet", _gevent.FRAME_NOT_SET)
         _gevent._tracked_greenlets.add(greenlet_id)
 
     _gevent.link_greenlets(child_id, parent_id)
-    assert _stack._greenlet_links() == (before[0] + 1, before[1] + 1)
+    assert _stack._greenlet_link_counts() == (before[0] + 1, before[1] + 1)
 
     _gevent._untrack_greenlet_by_id(parent_id)
-    assert _stack._greenlet_links() == before, "untracked parent kept its child's link"
+    assert _stack._greenlet_link_counts() == before, "untracked parent kept its child's link"
 
     _gevent._untrack_greenlet_by_id(child_id)
     assert child_id not in _gevent._tracked_greenlets
-    assert _stack._greenlet_links() == before
+    assert _stack._greenlet_link_counts() == before
 
 
 @pytest.mark.skipif(
@@ -57,23 +57,23 @@ def test_untrack_parents_removes_only_their_links() -> None:
     child_ids = list(range(300001, 300001 + n))
     other_parent_id, other_child_id = 400001, 400002
 
-    before = _stack._greenlet_links()
+    before = _stack._greenlet_link_counts()
     for greenlet_id in parent_ids + child_ids + [other_parent_id, other_child_id]:
         _stack.track_greenlet(greenlet_id, "greenlet", _gevent.FRAME_NOT_SET)
         _gevent._tracked_greenlets.add(greenlet_id)
     for child_id, parent_id in zip(child_ids, parent_ids):
         _gevent.link_greenlets(child_id, parent_id)
     _gevent.link_greenlets(other_child_id, other_parent_id)
-    assert _stack._greenlet_links() == (before[0] + n + 1, before[1] + n + 1)
+    assert _stack._greenlet_link_counts() == (before[0] + n + 1, before[1] + n + 1)
 
     # The parents finish first, e.g. because their joins timed out.
     for parent_id in parent_ids:
         _gevent._untrack_greenlet_by_id(parent_id)
-    assert _stack._greenlet_links() == (before[0] + 1, before[1] + 1), "untracked parents kept links"
+    assert _stack._greenlet_link_counts() == (before[0] + 1, before[1] + 1), "untracked parents kept links"
 
     for greenlet_id in child_ids + [other_parent_id, other_child_id]:
         _gevent._untrack_greenlet_by_id(greenlet_id)
-    assert _stack._greenlet_links() == before
+    assert _stack._greenlet_link_counts() == before
 
 
 @pytest.mark.skipif(
@@ -443,13 +443,13 @@ def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
     p = profiler.Profiler()
     p.start()
     try:
-        before = _stack._greenlet_links()
+        before = _stack._greenlet_link_counts()
         greenlets = [gevent.spawn(gevent.sleep, 0) for _ in range(100)]
         while not all(g.dead for g in greenlets):
             gevent.sleep(0.01)
         gevent.sleep(0)  # let the hub run the links that untrack the finished greenlets
         gevent.joinall(greenlets)
-        after = _stack._greenlet_links()
+        after = _stack._greenlet_link_counts()
     finally:
         p.stop()
 
@@ -477,18 +477,18 @@ def test_join_links_greenlet_started_with_start() -> None:
     seen_links: list[tuple[int, int]] = []
 
     def work() -> None:
-        seen_links.append(_stack._greenlet_links())
+        seen_links.append(_stack._greenlet_link_counts())
 
     p = profiler.Profiler()
     p.start()
     try:
-        before = _stack._greenlet_links()
+        before = _stack._greenlet_link_counts()
         g = gevent.Greenlet(work)
         g.start()
         g.join()
         gevent.sleep(0)  # let the hub run the links that untrack the finished greenlet
         tracked = thread.get_ident(g) in _gevent._tracked_greenlets
-        after = _stack._greenlet_links()
+        after = _stack._greenlet_link_counts()
     finally:
         p.stop()
 
