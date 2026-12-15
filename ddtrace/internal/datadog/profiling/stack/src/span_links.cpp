@@ -1,5 +1,7 @@
 #include "span_links.hpp"
 
+#include "dd_wrapper/include/fork_utils.hpp"
+
 #include <mutex>
 #include <optional>
 #include <stdint.h>
@@ -130,7 +132,7 @@ SpanLinks::postfork_child()
 {
     auto& instance = get_instance();
     // NB placement-new to re-init and leak the mutex because doing anything else is UB
-    new (&instance.mtx) std::mutex();
+    reset_mutex_after_fork(instance.mtx);
     // Either map may be in a mid-mutation state if fork raced with a link or unlink. Its inherited pointers may be
     // inconsistent, so calling clear (or letting the destructor run) would traverse corrupted linked-list state,
     // which is UB. Reconstruct the maps in place without inspecting their contents. This intentionally leaks the old

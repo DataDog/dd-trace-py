@@ -1,5 +1,7 @@
 #include "origin_task_links.hpp"
 
+#include "dd_wrapper/include/fork_utils.hpp"
+
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -80,7 +82,7 @@ OriginTaskLinks::postfork_child()
     // the child sampler is restarted and enable() is called again.
     instance.enabled_.store(false, std::memory_order_relaxed);
     // NB placement-new to re-init and leak the mutex because doing anything else is UB
-    new (&instance.mtx) std::mutex();
+    reset_mutex_after_fork(instance.mtx);
     // Map may be mid-mutation if fork raced with link/unlink; reconstruct
     // without inspecting contents.
     new (&instance.thread_id_to_origin_task) std::unordered_map<uint64_t, OriginTask>();

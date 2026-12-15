@@ -1,6 +1,7 @@
 #include "sampler.hpp"
 
 #include "constants.hpp"
+#include "dd_wrapper/include/fork_utils.hpp"
 #include "dd_wrapper/include/profiler_state.hpp"
 #include "dd_wrapper/include/sample.hpp"
 #include "gc_frame_tracker.hpp"
@@ -674,14 +675,14 @@ Sampler::postfork_child()
     // The sampling thread from the parent doesn't exist in the child.
     // Reset the flag so stop() doesn't wait for a non-existent thread.
     thread_running.store(false);
-    new (&thread_exit_mutex) std::mutex();
+    reset_mutex_after_fork(thread_exit_mutex);
     new (&thread_exit_cv) std::condition_variable();
 
     // Reset pause state - the parent's sampling thread (and any in-progress
     // pause) doesn't exist in the child.
     pause_requested_.store(false);
     paused_.store(false);
-    new (&pause_mutex_) std::mutex();
+    reset_mutex_after_fork(pause_mutex_);
     new (&pause_cv_) std::condition_variable();
 
     // The parent sampling thread may have been mutating these vectors when fork took its snapshot. Abandon their
@@ -691,7 +692,7 @@ Sampler::postfork_child()
 
     // Drop any error inherited from the parent: the parent reports its own errors, and
     // reporting it again here would attribute it to the wrong process.
-    new (&sampling_thread_error_mutex_) std::mutex();
+    reset_mutex_after_fork(sampling_thread_error_mutex_);
     new (&sampling_thread_error_) std::optional<SamplingThreadError>();
 
     // Clear stale echion state (mutexes, maps) from parent process
