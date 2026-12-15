@@ -15,8 +15,6 @@
 
 namespace Datadog {
 
-class Sample;
-
 // Releases a cancellation token so it can be stored in ProfilerState::upload_cancel.
 inline ddprof::CancellationToken*
 into_upload_cancel(rust::Box<ddprof::CancellationToken> token) noexcept
