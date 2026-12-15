@@ -42,13 +42,15 @@ class _OkHandler(BaseHTTPRequestHandler):
 
 
 @cache
-def _benchmark_tracer() -> "Tracer":
+def _benchmark_tracer(v1: bool) -> "Tracer":
     # Keep the global tracer and its intake alive across pyperf samples in this process.
     server = HTTPServer(("127.0.0.1", 0), _OkHandler)
     os.environ.update(
         DD_TRACE_AGENT_URL="http://127.0.0.1:%d" % server.server_address[1],
-        # Older releases ignore this flag and use their default trace writer.
+        # Older releases ignore these two flags and use their default trace writer, so the v1
+        # variants compare the candidate's v1 projection against the baseline's v0.4 path.
         _DD_TRACE_NATIVE_BUFFER_ENABLED="true",
+        _DD_TRACE_NATIVE_BUFFER_V1_SPANS="true" if v1 else "false",
         # v0.5 drops meta_struct; both sides should export the structured fields.
         DD_TRACE_API_VERSION="v0.4",
         DD_INSTRUMENTATION_TELEMETRY_ENABLED="false",
@@ -81,6 +83,7 @@ class TraceBuffer(bm.Scenario):  # type: ignore[misc]
     nspans: int
     nmetastructs: int
     lmetastructs: int
+    v1: bool = False
 
     def _prepare_trace(self, tracer: "Tracer", struct_value: dict[str, Any]) -> "Span":
         root = tracer.start_span("trace-buffer.span.0", service="bench", resource="GET /resource/0", span_type="web")
@@ -102,7 +105,7 @@ class TraceBuffer(bm.Scenario):  # type: ignore[misc]
         return root
 
     def _pyperf(self, loops: int) -> float:
-        tracer = _benchmark_tracer()
+        tracer = _benchmark_tracer(self.v1)
         struct_value = {
             "item-%d" % i: {"v": "v" * self.lmetastructs, "seq": ["a", str(i)]} for i in range(self.nmetastructs)
         }
