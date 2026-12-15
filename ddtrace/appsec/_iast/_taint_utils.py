@@ -233,7 +233,7 @@ class LazyTaintList:
     def __init__(self, original_list, origins=(0, 0), override_pyobject_tainted=False, source_name="[]"):
         self._obj: object = original_list._obj if _is_tainted_struct(original_list) else original_list
         self._origins = origins
-        self._origin_value = origins[1]
+        self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
         self._source_name = source_name
 
