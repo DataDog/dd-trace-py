@@ -859,26 +859,28 @@ class LLMObs(Service):
             ip_tags[net.CLIENT_IP] = network_client_ip
         _annotate_llmobs_span_data(span, tags=ip_tags)
 
-    def _apply_user_span_processor(self, span: Span, llmobs_span: LLMObsSpan) -> Optional[LLMObsSpan]:
+    def _apply_user_span_processor(
+        self, span: Span, llmobs_span: LLMObsSpan, processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]]
+    ) -> Optional[LLMObsSpan]:
         """Run the user span processor.
 
         Returns the possibly mutated span, or None if the span should be dropped.
         On error, logs and returns the original span unchanged.
         """
-        if self._user_span_processor is None:
+        if processor is None:
             return llmobs_span
         error = False
         try:
             llmobs_span._tags = get_llmobs_tags(span) or {}
             llmobs_span._tags["span.kind"] = get_llmobs_span_kind(span) or ""
-            result = self._user_span_processor(llmobs_span)
+            result = processor(llmobs_span)
             if result is None:
                 return None
             if not isinstance(result, LLMObsSpan):
                 raise TypeError("User span processor must return an LLMObsSpan or None, got %r" % type(result))
             return result
         except Exception as e:
-            log.error("Error in LLMObs span processor (%r): %r", self._user_span_processor, e)
+            log.error("Error in LLMObs span processor (%r): %r", processor, e)
             error = True
             return llmobs_span
         finally:
@@ -978,13 +980,13 @@ class LLMObs(Service):
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
         intent = llmobs_meta.get(LLMOBS_STRUCT.INTENT)
         llmobs_span._intent = str(intent) if intent else None
-        # Read before the processor runs, since it can deregister itself while it runs
-        has_user_processor = self._user_span_processor is not None
-        user_processed_span = self._apply_user_span_processor(span, llmobs_span)
+        # Read once, since the processor can be registered or deregistered while it runs
+        processor = self._user_span_processor
+        user_processed_span = self._apply_user_span_processor(span, llmobs_span, processor)
         if user_processed_span is None:
             log.debug("LLMObs span %s dropped by user processor", span)
             return False
-        if has_user_processor:
+        if processor is not None:
             # A processor cannot redact a field it does not know about, so the intent is sent only if it assigned one
             llmobs_meta.pop(LLMOBS_STRUCT.INTENT, None)
             processed_intent = user_processed_span._intent
