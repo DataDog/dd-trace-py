@@ -31,6 +31,7 @@ from ddtrace.aiguard.integrations._openai_responses import _openai_response_crea
 from ddtrace.aiguard.integrations._openai_responses import may_request_mcp_approval
 from ddtrace.aiguard.integrations._openai_responses_streaming import reconstruct_openai_responses
 from ddtrace.internal.settings.aiguard import AIGuardConfig
+from tests.aiguard.openai._raw_response import assert_raw_reply_still_readable
 from tests.aiguard.openai._span_helpers import assert_block_emits_both_spans
 from tests.aiguard.utils import mock_evaluate_response
 from tests.aiguard.utils import override_ai_guard_config
@@ -1136,9 +1137,8 @@ def test_responses_with_raw_response_evaluates_the_reply(mock_execute_request, o
 
     if decision == "ALLOW":
         raw = create(model=RESPONSES_MODEL, input="Hello")
-        # parse() caches its result, so the caller gets the object AI Guard evaluated.
-        assert raw.parse() is raw.parse()
         assert raw.parse().output_text == "ok"
+        assert_raw_reply_still_readable(raw)
     else:
         with pytest.raises(AIGuardAbortError):
             create(model=RESPONSES_MODEL, input="Hello")
@@ -1162,12 +1162,74 @@ async def test_responses_async_with_raw_response_evaluates_the_reply(
     if decision == "ALLOW":
         raw = await create(model=RESPONSES_MODEL, input="Hello")
         assert raw.parse().output_text == "ok"
+        assert_raw_reply_still_readable(raw)
     else:
         with pytest.raises(AIGuardAbortError):
             await create(model=RESPONSES_MODEL, input="Hello")
 
     assert mock_execute_request.call_count == 2
     assert _after_messages(mock_execute_request)[-1] == {"role": "assistant", "content": "ok"}
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_responses_with_raw_response_stream_is_returned_untouched(mock_execute_request, openai_responses_stream_client):
+    """A raw stream gets no after event, so the contrib never parses it: the caller reads every event."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    raw = openai_responses_stream_client.responses.with_raw_response.create(
+        model=RESPONSES_MODEL, input="Hello", stream=True
+    )
+
+    events = list(raw.parse())
+    assert events[-1].type == "response.completed"
+    assert events[-1].response.output_text == "ok"
+    mock_execute_request.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_responses_async_with_raw_response_stream_is_returned_untouched(
+    mock_execute_request, async_openai_responses_stream_client
+):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    raw = await async_openai_responses_stream_client.responses.with_raw_response.create(
+        model=RESPONSES_MODEL, input="Hello", stream=True
+    )
+
+    events = [event async for event in raw.parse()]
+    assert events[-1].type == "response.completed"
+    mock_execute_request.assert_called_once()
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_responses_with_streaming_response_is_returned_unread(mock_execute_request, openai_responses_client_mock):
+    """with_streaming_response leaves the body unread, so the contrib passes it through and the caller reads it.
+    Known gap: its reply is not evaluated.
+    """
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    with openai_responses_client_mock.responses.with_streaming_response.create(
+        model=RESPONSES_MODEL, input="Hello"
+    ) as resp:
+        assert resp.parse().output_text == "ok"
+
+    mock_execute_request.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_responses_async_with_streaming_response_is_returned_unread(
+    mock_execute_request, async_openai_responses_client_mock
+):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    async with async_openai_responses_client_mock.responses.with_streaming_response.create(
+        model=RESPONSES_MODEL, input="Hello"
+    ) as resp:
+        assert (await resp.parse()).output_text == "ok"
+
+    mock_execute_request.assert_called_once()
 
 
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
