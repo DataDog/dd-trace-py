@@ -354,6 +354,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             try:
                 if rule_type is None:
                     # Request-related data -> main per-request context.
+                    _asm_request_context.suspend_sqli_no_match()
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
                     rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type, rasp_budget)
@@ -363,6 +364,8 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             except Exception:
                 log.debug("appsec::processor::waf::run", exc_info=True)
                 waf_results = Binding_error
+            if rule_type is None:
+                _asm_request_context.reset_sqli_no_match()
         _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
         if waf_results.return_code < 0:
             error_tag = APPSEC.RASP_ERROR if rule_type else APPSEC.WAF_ERROR
