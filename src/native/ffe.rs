@@ -18,8 +18,8 @@ pub mod ffe {
 
     /// UFC extensions supported by both the linked evaluator and this binding.
     /// Only add a token after its evaluation semantics, error propagation, and
-    /// exposure reporting are supported. In particular, the linked evaluator does not support dependent
-    /// flags yet, so transports must not advertise that capability.
+    /// exposure reporting are supported. The binding does not expose prerequisite
+    /// evaluations yet, so transports must not advertise dependent-flag support.
     #[pyfunction]
     fn get_evaluator_capabilities() -> Vec<&'static str> {
         Vec::new()
@@ -365,6 +365,7 @@ pub mod ffe {
                 AssignmentReason::Split => Reason::Split,
                 AssignmentReason::Static => Reason::Static,
                 AssignmentReason::Default => Reason::Default,
+                AssignmentReason::Unknown => Reason::Unknown,
             }
         }
     }
