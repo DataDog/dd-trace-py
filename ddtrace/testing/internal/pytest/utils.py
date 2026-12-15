@@ -18,6 +18,7 @@ log = logging.getLogger(logger_name(__name__))
 _NODEID_REGEX = re.compile("^(((?P<module>.*)/)?(?P<suite>[^/]*?))::(?P<name>.*?)$", re.DOTALL)
 _CACHED_TEST_REF_ATTR = "_ddtrace_test_ref"
 _CACHED_HAS_CUSTOM_NAME_HOOKS_ATTR = "_ddtrace_has_custom_name_hooks"
+ITR_UNSKIPPABLE_REASON = "datadog_itr_unskippable"
 
 
 def _hook_has_impls(hookcaller: t.Any) -> bool:
@@ -112,3 +113,22 @@ def _get_test_parameters_json(item: pytest.Item) -> t.Optional[str]:
     except TypeError:
         log.warning("Failed to serialize parameters for test %s", item, exc_info=True)
         return None
+
+
+def _get_skipif_condition(marker: pytest.Mark) -> t.Any:
+    # DEV: pytest allows the condition to be a string to be evaluated. We currently don't support this.
+    if marker.args:
+        condition = marker.args[0]
+    elif marker.kwargs:
+        condition = marker.kwargs.get("condition")
+    else:
+        condition = True  # `skipif` with no condition is equivalent to plain `skip`.
+
+    return condition
+
+
+def _is_test_unskippable(item: pytest.Item) -> bool:
+    return any(
+        (_get_skipif_condition(marker) is False and marker.kwargs.get("reason") == ITR_UNSKIPPABLE_REASON)
+        for marker in item.iter_markers(name="skipif")
+    )

@@ -71,6 +71,7 @@ case "$cmd" in
   checks)
     "$SCRIPT_DIR/lint" style
     "$SCRIPT_DIR/lint" typing
+    "$SCRIPT_DIR/lint" ty
     "$SCRIPT_DIR/lint" spelling
     "$SCRIPT_DIR/lint" security
     "$SCRIPT_DIR/lint" suitespec-check
@@ -94,6 +95,20 @@ case "$cmd" in
   # --- individual checks ---
   typing)
     uv_lint mypy "$@"
+    ;;
+  ty)
+    uv_lint ty check "$@"
+    # Only a full run sees every diagnostic, so stale baseline entries can only be detected then.
+    if [[ $# -eq 0 ]]; then
+      ty_tmp="$(mktemp -d)"
+      trap 'rm -rf "$ty_tmp"' EXIT
+      uv_lint ty check --baseline "$ty_tmp/ty-baseline.json" --update-baseline >/dev/null
+      if ! diff -u ty-baseline.json "$ty_tmp/ty-baseline.json"; then
+        echo "ty-baseline.json lists diagnostics that no longer occur." \
+          "Run 'scripts/lint ty --update-baseline' and commit the result." >&2
+        exit 1
+      fi
+    fi
     ;;
   spelling)
     if [[ $# -gt 0 ]]; then
@@ -208,6 +223,8 @@ Subcommands:
   prepare                   Create/update the shared lint venv (used before parallel checks)
 
   typing [args]             mypy
+  ty [args]                 ty check (fails on diagnostics not in ty-baseline.json, and
+                            without args also on ty-baseline.json entries that are fixed)
   spelling [paths]          codespell
   security [args]           bandit -c pyproject.toml
   fmt-snapshots [path]      ddapm-test-agent-fmt

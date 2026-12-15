@@ -924,13 +924,20 @@ suites:
       - '@core'
       - '@tracing'
       - '@datastreams'
+      - '@remoteconfig'
       - tests/datastreams/*
     matrix:
       command: pytest --no-cov {cmdargs} tests/datastreams/
       env:
         AGENT_VERSION: latest
       variants:
+        # TODO(py-315): confluent-kafka publishes no cp315 wheels; the confluent-kafka DSM
+        # tests are skipped on 3.15. Add it there once wheels exist.
         - name: datastreams-latest
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+          dependencies: [msgpack, pytest-randomly, confluent-kafka]
+        - name: datastreams-latest
+          python: ['3.15']
           dependencies: [msgpack, pytest-randomly]
   ddtrace_api:
     paths:
@@ -978,7 +985,7 @@ suites:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
             # TODO: Remove once pkg_resources warnings are no longer emitted from this internal module.
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_snapshots.py                         --ignore=tests/contrib/django/test_django_wsgi.py
             tests/contrib/django
@@ -988,7 +995,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_snapshots.py                         --ignore=tests/contrib/django/test_django_wsgi.py
             tests/contrib/django
@@ -998,7 +1005,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_snapshots.py                         --ignore=tests/contrib/django/test_django_wsgi.py
             tests/contrib/django
@@ -1008,7 +1015,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: pytest {cmdargs} tests/contrib/django
         - name: django
           python: ['3.10', '3.11', '3.12', '3.13']
@@ -1016,7 +1023,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_dbm.py --ignore=tests/contrib/django/test_django_snapshots.py
             -k 'not test_user_name_included and not test_user_name_excluded and not
@@ -1027,7 +1034,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           runs:
             - command: >-
                 pytest {cmdargs} --ignore=tests/contrib/django/test_django_dbm.py --ignore=tests/contrib/django/test_django_snapshots.py
@@ -1937,7 +1944,7 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [pytest-randomly, mysqlclient]
   opentelemetry:
-    venvs_per_job: 4
+    venvs_per_job: 8
     timeout: 30m
     paths:
       - '@bootstrap'
@@ -1949,7 +1956,7 @@ suites:
     snapshot: true
     matrix:
       python: ['3.10', '3.11', '3.12', '3.13']
-      command: pytest {cmdargs} tests/opentelemetry
+      command: pytest -n auto --dist=worksteal {cmdargs} tests/opentelemetry
       env:
         DD_TRACE_OTEL_ENABLED: 'true'
       # API 1.46 removes the logging module ddtrace imports.
@@ -1959,30 +1966,30 @@ suites:
         # Flask instrumentation needs API 1.28 to avoid pkg_resources.
         - name: opentelemetry
           python: ['3.10']
-          dependencies: [pytest-randomly, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.0.0', 'setuptools<82']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.0.0', 'setuptools<82']
         - name: opentelemetry
           python: ['3.10']
-          dependencies: [pytest-randomly, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.15.0', 'setuptools<82']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.15.0', 'setuptools<82']
         - name: opentelemetry
           python: ['3.10']
-          dependencies: [pytest-randomly, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.26.0', 'setuptools>=82']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.26.0', 'setuptools>=82']
         - name: opentelemetry
-          dependencies: [pytest-randomly, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-api<1.46']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-api<1.46']
         - name: opentelemetry
           python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-api<1.46']
+          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-api<1.46']
         - name: opentelemetry
           python: ['3.10']
-          dependencies: [pytest-randomly, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-instrumentation-flask>=0.49b0', 'opentelemetry-exporter-otlp==1.29.0', 'opentelemetry-sdk==1.29.0', 'setuptools>=82']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-instrumentation-flask>=0.49b0', 'opentelemetry-exporter-otlp==1.29.0', 'opentelemetry-sdk==1.29.0', 'setuptools>=82']
           env:
             SDK_EXPORTER_INSTALLED: '1'
         - name: opentelemetry
-          dependencies: [pytest-randomly, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp<1.46', 'opentelemetry-sdk<1.46']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp<1.46', 'opentelemetry-sdk<1.46']
           env:
             SDK_EXPORTER_INSTALLED: '1'
         - name: opentelemetry
           python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp<1.46', 'opentelemetry-sdk<1.46']
+          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp<1.46', 'opentelemetry-sdk<1.46']
           env:
             SDK_EXPORTER_INSTALLED: '1'
   protobuf:
@@ -2468,6 +2475,9 @@ suites:
           dependencies: ['responses~=0.16.0', 'cryptography<39', pytest-randomly, 'snowflake-connector-python~=2.9.0']
         - name: snowflake
           dependencies: ['responses~=0.16.0', 'cryptography<39', pytest-randomly, snowflake-connector-python]
+        - name: snowflake
+          python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+          dependencies: ['responses~=0.16.0', pytest-randomly, 'snowflake-connector-python>=5']
         - name: snowflake
           python: ['3.10']
           dependencies: ['responses~=0.16.0', 'cryptography<39', pytest-randomly, 'snowflake-connector-python~=2.7.2']

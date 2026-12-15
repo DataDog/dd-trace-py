@@ -9,7 +9,7 @@ Duplication, dead code, comments, naming, and test value.
 ## 1. Comments and docstrings
 
 ### MAINT-1.1: Keep comments and docstrings short
-- Flag: a multi-line comment or docstring paragraph that restates the code, narrates the reasoning behind a routine call, describes callers, or reads as generated text. See [AGENTS.md](../../../../AGENTS.md#docstrings-and-comments).
+- Flag: a multi-line comment or docstring paragraph that restates the code, narrates the reasoning behind a routine call, describes callers, or reads as generated text. See "Docstrings and Comments" in [docs/contributing.rst](../../../../docs/contributing.rst).
 - ❌ a five-line comment above `tracer.configure(...)` explaining billing and `apm_opt_out`
 - ✅ no comment, or one line stating the non-obvious invariant
 
@@ -22,7 +22,7 @@ Duplication, dead code, comments, naming, and test value.
 - Flag: a relaxed `mypy.ini` section, a dispatch whose order relative to `super()` matters, a guard against dispatching twice, a fork or deadlock workaround, or a generated file format, with no comment saying why.
 
 ### MAINT-1.4: Keep TODO conditions accurate
-- Flag: a TODO whose stated removal condition is wrong, so the code stays valid after that event. Update a TODO rather than deleting it; see [AGENTS.md](../../../../AGENTS.md#development-constraints). Unmarked stubs are covered by COR-2.2.
+- Flag: a TODO whose stated removal condition is wrong, so the code stays valid after that event. Update a TODO rather than deleting it; see [AGENTS.md](../../../../AGENTS.md#rules-for-every-change). Unmarked stubs are covered by COR-2.2.
 
 ### MAINT-1.5: Preserve existing rST structure when editing a docstring
 - Flag: a docstring edit that drops `.. warning::` or other directives, or reformats content that didn't change.
