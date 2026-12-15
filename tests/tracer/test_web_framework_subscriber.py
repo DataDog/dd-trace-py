@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from ddtrace import config
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace.ext import http
@@ -86,7 +87,9 @@ def test_response_tagged_on_start_is_not_overwritten_at_completion(test_spans: A
     assert test_spans.pop() == [span]
 
 
-def test_response_tagged_at_completion_when_response_start_was_skipped(test_spans: Any) -> None:
+def test_response_tagged_at_completion_when_response_start_was_skipped(test_spans: Any, monkeypatch: Any) -> None:
+    # Pin the global server error statuses; other tests change them without restoring.
+    monkeypatch.setattr(config._http_server, "error_statuses", "500-599")
     # Error and fallback paths can finish without dispatching the response-start event.
     event = _event(tag_response_on_start=True)
     with core.context_with_event(event) as ctx:
