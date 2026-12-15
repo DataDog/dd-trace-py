@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 from pathlib import Path
 from types import ModuleType
+from zipfile import ZipFile
 
 import pytest
 
@@ -23,6 +24,38 @@ def validator() -> ModuleType:
     module: ModuleType = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize(
+    "flavor,requirement,duplicate,error",
+    [
+        ("", "ddtrace-native==0.1.0", None, None),
+        ("_serverless", "ddtrace-native-serverless==0.1.0", None, None),
+        ("_serverless", "ddtrace-native==0.1.0", None, "unconditional dependency"),
+        ("", "ddtrace-native>=0.1.0", None, "exact pin"),
+        ("", "ddtrace-native==0.1.*", None, "exact pin"),
+        ("", "ddtrace-native==0.1.0", "ddtrace/internal/native/_threads.cp313-win_amd64.pyd", "contains artifacts"),
+        (
+            "",
+            "ddtrace-native==0.1.0",
+            "ddtrace/internal/datadog/profiling/libdd_wrapper.cpython-313.so",
+            "contains artifacts",
+        ),
+    ],
+)
+def test_native_dependency(validator, tmp_path, flavor, requirement, duplicate, error):
+    wheel_path = tmp_path / "ddtrace.whl"
+    with ZipFile(wheel_path, "w") as wheel:
+        wheel.writestr("ddtrace-4.0.0.dist-info/METADATA", f"Requires-Dist: {requirement}\n")
+        wheel.writestr("ddtrace/internal/native/_threads.py", "")
+        if duplicate is not None:
+            wheel.writestr(duplicate, "")
+
+    if error is None:
+        validator.check_native_dependency(wheel_path, flavor)
+    else:
+        with pytest.raises(ValueError, match=error):
+            validator.check_native_dependency(wheel_path, flavor)
 
 
 def test_cp315_requires_linux_and_macos_not_windows(validator: ModuleType) -> None:
