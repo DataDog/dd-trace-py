@@ -151,15 +151,15 @@ def test_startup_logs_report_otel_defaults():
     assert configuration["OTEL_EXPORTER_OTLP_METRICS_COMPRESSION"] == "none"
 
 
-def test_startup_logs_debug_mode_reports_otel_log_level():
-    (configuration,) = _startup_configurations({"DD_TRACE_DEBUG": "true"})
+@pytest.mark.parametrize("startup_logs", ["false", "true"])
+def test_startup_logs_debug_mode_reports_otel_log_level(startup_logs):
+    (configuration,) = _startup_configurations({"DD_TRACE_DEBUG": "true", "DD_TRACE_STARTUP_LOGS": startup_logs})
 
     assert configuration["OTEL_LOG_LEVEL"] == "debug"
 
 
-@pytest.mark.parametrize("debug", ["false", "true"])
-def test_startup_logs_disabled(debug):
-    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "false", "DD_TRACE_DEBUG": debug}) == []
+def test_startup_logs_disabled():
+    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "false", "DD_TRACE_DEBUG": "false"}) == []
 
 
 @pytest.mark.parametrize(

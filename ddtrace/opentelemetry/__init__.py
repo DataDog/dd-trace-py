@@ -238,7 +238,7 @@ The following environment variables are supported:
 OTLP signals can be routed to any compatible receiver. See `Send OpenTelemetry Data to Datadog <https://docs.datadoghq.com/opentelemetry/setup/>`_ for more details.
 
 To check the settings in effect, read the ``DATADOG TRACER CONFIGURATION`` startup log, which is written when
-``DD_TRACE_STARTUP_LOGS`` is enabled (the default) and the ``ddtrace`` logger allows ``INFO`` records at tracer startup: it
+``DD_TRACE_STARTUP_LOGS`` or debug mode is enabled, and the ``ddtrace`` logger allows ``INFO`` records at tracer startup: it
 reports the value the SDK resolved for each setting above, keyed by its environment variable.
 ``OTEL_EXPORTER_OTLP_{METRICS,LOGS}_TIMEOUT`` are the exceptions, as the OpenTelemetry SDK exporters read them
 directly.

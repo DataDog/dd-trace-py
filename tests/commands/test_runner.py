@@ -215,7 +215,7 @@ class DdtraceRunTest(BaseTestCase):
         assert b' "debug": true' in stderr
 
 
-def test_debug_flag_respects_startup_log_opt_out():
+def test_debug_flag_enables_startup_logs():
     process = subprocess.run(
         ["ddtrace-run", "--debug", "python", "-c", "pass"],
         env={**os.environ, "DD_TRACE_STARTUP_LOGS": "false"},
@@ -225,7 +225,7 @@ def test_debug_flag_respects_startup_log_opt_out():
     assert process.returncode == 0, process.stderr
     assert process.stdout == b""
     assert b"DEBUG:" in process.stderr
-    assert b"DATADOG TRACER CONFIGURATION" not in process.stderr
+    assert b"DATADOG TRACER CONFIGURATION" in process.stderr
 
 
 @pytest.mark.skipif(sys.version_info > (3, 12), reason="Profiling unsupported with 3.13")
