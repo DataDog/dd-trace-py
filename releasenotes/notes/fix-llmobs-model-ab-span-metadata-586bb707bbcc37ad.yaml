@@ -1,5 +1,0 @@
----
-fixes:
-  - |
-    LLM Observability: Fixes an issue where eligible models and fallback errors can be missing
-    from model A/B Online Experiments.
