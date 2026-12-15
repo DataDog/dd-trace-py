@@ -42,6 +42,8 @@ TARGET = {
 }
 AUTO = (("source", AI_GUARD.SOURCE_AUTO), ("integration", AI_GUARD.INTEGRATION_OPENAI_AGENTS))
 SDK = (("source", AI_GUARD.SOURCE_SDK), ("integration", AI_GUARD.INTEGRATION_NONE))
+# The requests metric ends with the endpoint of the request.
+POLICY_TYPE = (("type", AI_GUARD.REQUEST_TYPE_POLICY),)
 META = {"service": config.service, "env": config.env}
 # A valid top-level verdict, for the responses whose results are malformed.
 _ALLOWED = {"action": "ALLOW", "is_blocking_enabled": True}
@@ -183,7 +185,7 @@ def test_block_needs_the_remote_and_the_local_settings(
     block_tag = "true" if blocked else "false"
     # Like evaluate, without the redacted tag: a policy evaluation never redacts.
     assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [
-        (("action", action), ("block", block_tag), ("error", "false"), ("skipped", "false")) + SDK
+        (("action", action), ("block", block_tag), ("error", "false"), ("skipped", "false")) + SDK + POLICY_TYPE
     ]
     assert _metrics(add_count_metric, AI_GUARD.ERROR_METRIC) == []
 
@@ -289,7 +291,9 @@ def test_transport_failures_are_classified_as_in_evaluate(
 
     # Never chained, as in evaluate: the transport failure can quote the endpoint.
     assert exc_info.value.__cause__ is None and exc_info.value.__context__ is None
-    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [(("error", "true"), ("skipped", "false")) + AUTO]
+    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [
+        (("error", "true"), ("skipped", "false")) + AUTO + POLICY_TYPE
+    ]
     assert _metrics(add_count_metric, AI_GUARD.ERROR_METRIC) == [(("type", error_type),) + AUTO]
     _assert_failed_span(test_spans)
 
@@ -334,7 +338,9 @@ def test_failed_evaluations_are_never_reported_as_allow(
     with pytest.raises(AIGuardClientError):
         _evaluate_auto(ai_guard_client)
 
-    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [(("error", "true"), ("skipped", "false")) + AUTO]
+    assert _metrics(add_count_metric, AI_GUARD.REQUESTS_METRIC) == [
+        (("error", "true"), ("skipped", "false")) + AUTO + POLICY_TYPE
+    ]
     extra = (("http_status", http_status),) if http_status else ()
     assert _metrics(add_count_metric, AI_GUARD.ERROR_METRIC) == [(("type", error_type),) + AUTO + extra]
     _assert_failed_span(test_spans)
