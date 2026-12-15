@@ -237,8 +237,10 @@ _REDACTED = "<endpoint>"
 
 # A URL in any shape an endpoint override reaches the transport as: absolute, scheme-relative, or
 # the bare authority left when the scheme is missing. The last character cannot be punctuation, so
-# a URL ending a sentence does not swallow what closes it.
-_URL_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
+# a URL ending a sentence does not swallow what closes it. The lookbehind only lets a scheme start
+# where a run of scheme characters starts; otherwise each position inside a long run rescans the
+# rest of it (quadratic).
+_URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
 
 
 def _scrub_urls(text: str) -> str:
@@ -397,8 +399,8 @@ class AIGuardClient:
             if not target_id:
                 return None
             for msg in reversed(messages):
-                tool_calls = msg.get("tool_calls", [])
-                for tool_call in tool_calls:
+                # Serialized OpenAI messages carry tool_calls=None when they have no tool calls.
+                for tool_call in msg.get("tool_calls") or []:
                     if (
                         "id" in tool_call
                         and tool_call["id"] == target_id

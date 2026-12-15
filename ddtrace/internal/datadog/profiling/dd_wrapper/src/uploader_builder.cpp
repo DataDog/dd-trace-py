@@ -130,7 +130,7 @@ join(const std::vector<std::string>& vec, const std::string& delim)
                            });
 }
 
-std::variant<Datadog::Uploader, std::string>
+std::variant<Datadog::Uploader, Datadog::UploaderBuildError>
 Datadog::UploaderBuilder::build()
 {
     auto& state = ProfilerState::get();
@@ -173,7 +173,9 @@ Datadog::UploaderBuilder::build()
 
     if (!reasons.empty()) {
         ddog_Vec_Tag_drop(tags);
-        return "Error initializing exporter, missing or bad configuration: " + join(reasons, ", ");
+        return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                   "Error initializing exporter, missing or bad configuration: " +
+                                     join(reasons, ", ") };
     }
 
     // If we're here, the tags are good, so we can initialize the exporter
@@ -189,7 +191,7 @@ Datadog::UploaderBuilder::build()
         auto& err = res.err;
         std::string errmsg = Datadog::err_to_msg(&err, "Error initializing exporter");
         ddog_Error_drop(&err); // errmsg contains a copy of err.message
-        return errmsg;
+        return UploaderBuildError{ UploaderBuildError::Kind::Config, std::move(errmsg) };
     }
 
     auto* ddog_exporter = &res.ok;
@@ -206,18 +208,31 @@ Datadog::UploaderBuilder::build()
         // We do this first as we still want to reset ProfilerStats if the serialization fails.
         std::swap(stats, borrowed.stats());
         borrowed.stats().copy_fast_copy_metadata_from(stats);
-        // Skips since the last snapshot belong to this profile. If serialize fails,
-        // this object is destroyed and the count goes with it.
-        stats.add_pending_intern_failed_count();
+        // Lock-free counts since the last snapshot belong to this profile. If serialize fails,
+        // this object is destroyed and the counts go with it.
+        stats.collect_pending();
+
+        // Save the telemetry snapshot now, at the swap boundary, so it survives a
+        // serialization failure that returns before the Uploader is created.
+        // Frame truncation rides in this JSON (no separate take handoff).
+        // If allocation fails, proceed without telemetry rather than crashing.
+        try {
+            state.last_upload_stats_json = stats.get_internal_metadata_json();
+        } catch (const std::bad_alloc&) {
+            state.last_upload_stats_json.clear();
+        }
 
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
         if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
+            // The profile is dropped. Count it, with the earlier failures that the swapped-out stats
+            // were holding, in the stats of the next profile so that its upload reports them.
+            borrowed.stats().add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
             auto err = encoded.err;
             std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
             ddog_Error_drop(&err);
             ddog_prof_Exporter_drop(ddog_exporter);
-            return errmsg;
+            return UploaderBuildError{ UploaderBuildError::Kind::Serialize, std::move(errmsg) };
         }
     }
 
@@ -228,10 +243,10 @@ Datadog::UploaderBuilder::build()
     // when the temporary Uploader object goes out of scope.
     // This was necessary to avoid double-free from calling ddog_prof_Exporter_drop()
     // in the destructor of Uploader. See comments in uploader.hpp for more details.
-    return std::variant<Datadog::Uploader, std::string>{ std::in_place_type<Datadog::Uploader>,
-                                                         state.output_filename,
-                                                         *ddog_exporter,
-                                                         encoded.ok,
-                                                         stats,
-                                                         state.process_tags };
+    return std::variant<Datadog::Uploader, UploaderBuildError>{ std::in_place_type<Datadog::Uploader>,
+                                                                state.output_filename,
+                                                                *ddog_exporter,
+                                                                encoded.ok,
+                                                                stats,
+                                                                state.process_tags };
 }

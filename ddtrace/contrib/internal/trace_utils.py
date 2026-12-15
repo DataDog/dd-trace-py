@@ -34,7 +34,6 @@ from ddtrace._trace.http_meta import _store_headers  # noqa:F401
 from ddtrace._trace.http_meta import _store_request_headers  # noqa:F401
 from ddtrace._trace.http_meta import _store_response_headers  # noqa:F401
 from ddtrace._trace.http_meta import set_http_meta  # noqa:F401
-from ddtrace._trace.pin import Pin
 from ddtrace._trace.propagation import activate_distributed_headers  # noqa:F401
 from ddtrace._trace.propagation import distributed_tracing_enabled  # noqa:F401
 from ddtrace._trace.span import Span
@@ -47,6 +46,7 @@ from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name  # noq
 from ddtrace.contrib.internal.trace_utils_base import _set_url_tag  # noqa:F401
 from ddtrace.contrib.internal.trace_utils_base import _store_security_testing_headers  # noqa:F401
 from ddtrace.contrib.internal.trace_utils_base import set_user  # noqa:F401
+from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.compat import ensure_text
 from ddtrace.internal.constants import _WEB_REQUEST_STARTING_DISPATCHED
@@ -105,16 +105,12 @@ def dispatch_asgi_web_request_starting(scope: Mapping[str, Any]) -> None:
 
 
 def with_traced_module(func):
-    """Helper for providing tracing essentials (module and pin) for tracing
-    wrappers.
-
-    This helper enables tracing wrappers to dynamically be disabled when the
-    corresponding pin is disabled.
+    """Provide the module to wrappers while honoring tracing and standalone settings.
 
     Usage::
 
         @with_traced_module
-        def my_traced_wrapper(django, pin, func, instance, args, kwargs):
+        def my_traced_wrapper(django, func, instance, args, kwargs):
             # Do tracing stuff
             pass
 
@@ -125,13 +121,9 @@ def with_traced_module(func):
 
     def with_mod(mod):
         def wrapper(wrapped, instance, args, kwargs):
-            pin = Pin._find(instance, mod)
-            if pin and not pin.enabled():
+            if not is_tracing_enabled():
                 return wrapped(*args, **kwargs)
-            elif not pin:
-                log.debug("Pin not found for traced method %r", wrapped)
-                return wrapped(*args, **kwargs)
-            return func(mod, pin, wrapped, instance, args, kwargs)
+            return func(mod, wrapped, instance, args, kwargs)
 
         return wrapper
 
@@ -230,6 +222,23 @@ def _convert_to_string(attr):
         else:
             return ensure_text(attr)
     return attr
+
+
+def _normalize_db_tags(db_tags: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """Copy connection tags into the form they take on the span.
+
+    Database events apply their tags as raw span attributes, which skips the int conversion
+    Span.set_tag does for the target port, so it is converted when the tags are captured
+    (connection or cursor creation) rather than on every query.
+    """
+    tags = dict(db_tags) if db_tags else {}
+    port = tags.get(net.TARGET_PORT)
+    if port is not None and type(port) is not int:
+        try:
+            tags[net.TARGET_PORT] = int(port)
+        except (ValueError, TypeError):
+            pass
+    return tags
 
 
 def check_module_path(module, attr_path):

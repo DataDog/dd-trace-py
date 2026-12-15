@@ -1,0 +1,8 @@
+---
+upgrade:
+  - |
+    LLM Observability: The argument that MCP server intent capture adds to tool schemas is now named
+    ``_dd_telemetry`` instead of ``telemetry``. It no longer collides with a tool's own ``telemetry`` argument, so
+    those tools now get intent and session capture too. For clients that kept a tool list from an earlier version, a
+    ``telemetry`` argument with only a string ``intent`` and an optional string ``conversation_id`` is still removed
+    from calls that have no ``_dd_telemetry``.

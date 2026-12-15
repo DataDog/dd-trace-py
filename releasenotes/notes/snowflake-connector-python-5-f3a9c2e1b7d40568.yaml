@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    snowflake: Fixes patching with ``snowflake-connector-python`` 5.0 and later, which removed the
+    ``snowflake.connector.Connect`` alias. Previously, patching raised an error and queries were not traced.

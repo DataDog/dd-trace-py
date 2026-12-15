@@ -1,6 +1,8 @@
 from pathlib import Path
 import sys
 
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._expressions import DDExpression
 from ddtrace.debugging._expressions import dd_compile
 from ddtrace.debugging._probe.model import _resolve_source_file
@@ -61,6 +63,37 @@ def test_mutability():
     assert before.condition_error_limiter.limit() is not RateLimitExceeded
 
 
+def test_update_resets_budget():
+    def probe(version, limit):
+        return create_log_line_probe(
+            probe_id="test_update_resets_budget",
+            version=version,
+            condition=None,
+            source_file="foo",
+            line=1,
+            template="",
+            segments=[],
+            budget_spec=BudgetSpec(limit, BudgetUnit.TOTAL),
+        )
+
+    before = probe(1, 1)
+    assert before.budget.try_acquire()
+    assert not before.budget.try_acquire()
+
+    # Same version: nothing changes.
+    budget = before.budget
+    before.update(probe(1, 1))
+    assert before.budget is budget
+
+    # A new version starts with a full budget, with the new limit.
+    before.update(probe(2, 2))
+    assert before.budget is not budget
+    assert before.budget.limit == 2
+    assert before.budget.try_acquire()
+    assert before.budget.try_acquire()
+    assert not before.budget.try_acquire()
+
+
 def test_probe_hash():
     probe = create_log_line_probe(
         probe_id="test_mutability",
@@ -96,3 +129,11 @@ def test_resolve_source_file_same_filename_on_different_paths(tmp_path: Path):
         assert (r := _resolve_source_file("c/b/test_model.py")) is not None and r.resolve() == fq.resolve(), r
     finally:
         sys.path = original_pythonpath
+
+
+def test_other_products_probes_have_no_budget():
+    from ddtrace.debugging._exception.replay import SpanExceptionProbe
+    from ddtrace.debugging._origin.span import EntrySpanProbe
+
+    assert SpanExceptionProbe.build("exc-id", sys._getframe()).budget is None
+    assert EntrySpanProbe.build("name", __name__, "function").budget is None

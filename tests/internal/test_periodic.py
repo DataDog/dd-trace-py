@@ -61,8 +61,8 @@ def test_periodic_thread_gilstate_reentry_during_thread_state_cleanup():
     import ctypes
     import threading
 
-    from ddtrace.internal._threads import PERIODIC_STOP
-    from ddtrace.internal._threads import PeriodicThread
+    from ddtrace.internal.native._threads import PERIODIC_STOP
+    from ddtrace.internal.native._threads import PeriodicThread
 
     ensure = ctypes.pythonapi.PyGILState_Ensure
     ensure.argtypes = []
@@ -137,7 +137,7 @@ def test_periodic_thread_dealloc_does_not_evict_reused_ident():
     """
     import gc
 
-    from ddtrace.internal._threads import periodic_threads
+    from ddtrace.internal.native._threads import periodic_threads
     from ddtrace.internal.periodic import PeriodicThread
 
     class Holder:
@@ -383,8 +383,9 @@ def test_periodic_service_stop_with_unstarted_worker() -> None:
     s.join()
 
     worker.stop.assert_not_called()
-    assert s._worker is None
     assert s.status == service.ServiceStatus.STOPPED
+    # Last: mypy narrows _worker to the mock assigned above and flags anything after this as unreachable.
+    assert s._worker is None
 
 
 def test_periodic_service_stop_cancels_worker_start_deferred_by_fork() -> None:
@@ -878,7 +879,7 @@ def test_periodic_service_stopped_before_restart_after_fork_stays_stopped():
 
     from ddtrace.internal import periodic
     from ddtrace.internal import threads
-    from ddtrace.internal._threads import periodic_threads
+    from ddtrace.internal.native._threads import periodic_threads
 
     # Widen the window between the fork and the restart so that stop() always lands in it.
     threads.ThreadRestartTimer.__timeout__ = int(1e9)
@@ -933,7 +934,7 @@ def test_periodic_service_fork_during_on_shutdown_does_not_restart():
     from time import sleep
 
     from ddtrace.internal import periodic
-    from ddtrace.internal._threads import periodic_threads
+    from ddtrace.internal.native._threads import periodic_threads
 
     in_periodic = Event()
     release_periodic = Event()
@@ -1000,7 +1001,7 @@ def test_periodic_service_fork_during_restart_for_shutdown_stays_stopped():
 
     from ddtrace.internal import periodic
     from ddtrace.internal import threads
-    from ddtrace.internal._threads import periodic_threads
+    from ddtrace.internal.native._threads import periodic_threads
 
     # Widen the window between the fork and the restart so that stop() always lands in it.
     threads.ThreadRestartTimer.__timeout__ = int(1e9)
@@ -1246,7 +1247,7 @@ def test_writer_recreate_fork_child_does_not_deadlock():
     """Regression: a forked child must not hang joining a periodic thread that an
     identity-blind registry delete dropped after a recycled thread id.
 
-    Root cause (ddtrace/internal/_threads.cpp): entries in the module-level
+    Root cause (ddtrace/internal/native/_threads.cpp): entries in the module-level
     ``periodic_threads`` dict were deleted by thread ident without checking that
     the entry still belonged to the deleting thread. Thread ids are recyclable,
     so this sequence corrupted the registry and deadlocked a fork child:
@@ -1289,7 +1290,7 @@ def test_writer_recreate_fork_child_does_not_deadlock():
     import time
 
     import ddtrace.auto  # noqa: F401  # start tracer + periodic threads
-    from ddtrace.internal._threads import periodic_threads
+    from ddtrace.internal.native._threads import periodic_threads
     from ddtrace.trace import tracer
 
     NFORKS = 25
@@ -1386,7 +1387,7 @@ def test_recycled_ident_dealloc_does_not_evict_live_worker():
     evicting the live worker's entry. Post-fix, the delete is guarded by an
     identity check, so the live worker's entry survives.
     """
-    from ddtrace.internal._threads import periodic_threads
+    from ddtrace.internal.native._threads import periodic_threads
 
     live = periodic.PeriodicThread(1.0, lambda: None)
     live.start()
@@ -1711,3 +1712,122 @@ def test_timer_usable_in_child_when_forked_while_lock_held():
 
     _, status = os.waitpid(pid, 0)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child exited with status {status}"
+
+
+def test_debouncer_calls_target_once_after_the_last_touch():
+    calls = []
+    debouncer = periodic.Debouncer(1.0, target=lambda: calls.append(monotonic()))
+    debouncer.start()
+    try:
+        # Touches closer together than the delay postpone the call.
+        for _ in range(3):
+            debouncer.touch()
+            last_touch = monotonic()
+            sleep(0.05)
+        assert calls == []
+
+        deadline = monotonic() + 10
+        while not calls:
+            assert monotonic() < deadline
+            sleep(0.02)
+        # The deadline was set just before last_touch was taken.
+        assert calls[0] - last_touch >= 0.9
+
+        # One call per quiet period.
+        sleep(1.5)
+        assert len(calls) == 1
+    finally:
+        debouncer.stop()
+        debouncer.join()
+
+
+def test_debouncer_without_target_is_dormant():
+    calls = []
+    debouncer = periodic.Debouncer(0.1)
+    debouncer.start()
+    try:
+        debouncer.touch()
+        sleep(0.3)
+        assert debouncer.status is service.ServiceStatus.RUNNING
+
+        # A target set later gets the pending call.
+        debouncer.target = lambda: calls.append(True)
+        deadline = monotonic() + 5
+        while not calls:
+            assert monotonic() < deadline
+            sleep(0.02)
+    finally:
+        debouncer.stop()
+        debouncer.join()
+
+
+def test_debouncer_touch_while_target_runs_schedules_another_call():
+    running = Event()
+    release = Event()
+    calls = []
+
+    def target():
+        calls.append(True)
+        if len(calls) == 1:
+            running.set()
+            assert release.wait(timeout=5)
+
+    debouncer = periodic.Debouncer(0.1, target=target)
+    debouncer.start()
+    try:
+        debouncer.touch()
+        assert running.wait(timeout=5)
+        # The deadline was cleared before the call, so this touch is not lost.
+        debouncer.touch()
+        release.set()
+
+        deadline = monotonic() + 5
+        while len(calls) < 2:
+            assert monotonic() < deadline
+            sleep(0.02)
+    finally:
+        release.set()
+        debouncer.stop()
+        debouncer.join()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30)
+def test_periodic_service_stopped_before_its_restart_after_fork_shuts_down_promptly():
+    """Stopping a service right after a fork runs its shutdown callback without waiting for ThreadRestartTimer.
+
+    For example, a process that forks and exits within the restart delay must still flush at exit.
+    """
+    import os
+
+    from ddtrace.internal import periodic
+    from ddtrace.internal import threads
+    from ddtrace.internal._threads import periodic_threads
+
+    # Make the timer too slow to be the one that runs the shutdown callback.
+    threads.ThreadRestartTimer.__timeout__ = int(60e9)
+
+    shutdowns = []
+
+    class Service(periodic.PeriodicService):
+        def periodic(self):
+            pass
+
+        def on_shutdown(self):
+            shutdowns.append(True)
+
+    service = Service(60.0)
+    service.start()
+    worker = service._worker
+
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+    assert worker in threads._threads_to_restart_after_fork
+
+    service.stop()
+    service.join(timeout=5)
+    assert shutdowns == [True]
+    assert worker not in threads._threads_to_restart_after_fork
+    assert worker not in periodic_threads.values()

@@ -1,0 +1,78 @@
+id: native-no-python-imports
+snapshots:
+  ? |
+    let f = py
+        .import("ddtrace.internal._encoding")
+        .and_then(|m| m.getattr("packb"));
+  : labels:
+    - source: |-
+        py
+            .import("ddtrace.internal._encoding")
+      style: primary
+      start: 8
+      end: 52
+  let m = <Python>::import(py, "json")?;:
+    labels:
+    - source: <Python>::import(py, "json")
+      style: primary
+      start: 8
+      end: 36
+  let m = PyModule::import(py, "json")?;:
+    labels:
+    - source: PyModule::import(py, "json")
+      style: primary
+      start: 8
+      end: 36
+  let m = Python::import(py, "ddtrace.internal.core")?;:
+    labels:
+    - source: Python::import(py, "ddtrace.internal.core")
+      style: primary
+      start: 8
+      end: 51
+  let m = Python::import::<&str>(py, "json")?;:
+    labels:
+    - source: Python::import::<&str>(py, "json")
+      style: primary
+      start: 8
+      end: 42
+  let m = py.import::<&str>("json")?;:
+    labels:
+    - source: py.import::<&str>("json")
+      style: primary
+      start: 8
+      end: 33
+  let m = pyo3::Python::import(py, "ddtrace.internal.core")?;:
+    labels:
+    - source: pyo3::Python::import(py, "ddtrace.internal.core")
+      style: primary
+      start: 8
+      end: 57
+  ? |
+    let m = pyo3::types::PyModule::import(py, "json")?;
+  : labels:
+    - source: pyo3::types::PyModule::import(py, "json")
+      style: primary
+      start: 8
+      end: 49
+  ? |
+    let name = String::from("ddtrace.internal._encoding");
+    let m = py.import(name.as_str())?;
+  : labels:
+    - source: py.import(name.as_str())
+      style: primary
+      start: 63
+      end: 87
+  py.import("ddtrace.internal._encoding")?;:
+    labels:
+    - source: py.import("ddtrace.internal._encoding")
+      style: primary
+      start: 0
+      end: 39
+  ? |
+    use pyo3::Python as P;
+    let m = P::import(py, "json")?;
+  : labels:
+    - source: P::import(py, "json")
+      style: primary
+      start: 31
+      end: 52

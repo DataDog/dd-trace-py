@@ -1,0 +1,18 @@
+---
+features:
+  - |
+    LLM Observability: MCP server tool calls from ChatGPT, Codex, VS Code, Claude, and Cursor are now grouped into
+    sessions by the conversation ID these clients send, without changes to their tool results.
+  - |
+    LLM Observability: MCP server tool calls with an ``mcp-session-id`` header now use it as their ``session_id`` when
+    the client sends no conversation ID of its own. These calls get no ``conversation_id`` argument, and their results
+    are not changed.
+upgrade:
+  - |
+    LLM Observability: With MCP enrichment enabled, tools that declare an ``outputSchema`` on servers without an
+    ``mcp-session-id`` now list an optional ``_dd_telemetry`` output property, and their results include it in
+    ``structuredContent``. Set ``DD_MCP_ENRICHMENT_ENABLED=false`` to turn this off.
+fixes:
+  - |
+    LLM Observability: Fixes MCP tool calls from clients such as Claude Code each getting their own session when the
+    tool declares an ``outputSchema``.
