@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where some content the model reads is not evaluated: the output of OpenAI Responses
+    API custom tools, and Anthropic search results, web fetch results and code execution text editor results.
