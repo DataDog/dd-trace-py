@@ -41,6 +41,14 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 
+_OTelDatadogMapping = {
+    "service.name": "service",
+    "resource.name": "resource",
+    "span.type": "span_type",
+    "http.response.status_code": "http.status_code",
+}
+
+
 class _DDSpanProtocol(Protocol):
     """Structural span interface the OpenTelemetry span shim needs.
 
@@ -116,16 +124,17 @@ class Span(OtelSpan):
         resource = service = span_type = None
         for key, value in attributes.items():
             if not config._otel_trace_semantics_enabled:
-                if key == "resource.name":
+                mapped = _OTelDatadogMapping.get(key)
+                if mapped == "resource":
                     resource = cast(str, value)
                     continue
-                if key == "service.name":
+                if mapped == "service":
                     service = cast(str, value)
                     continue
-                if key == "span.type":
+                if mapped == "span_type":
                     span_type = cast(str, value)
                     continue
-                if key == "http.response.status_code":
+                if mapped == "http.status_code":
                     if not isinstance(value, (str, bytes, int, float)):
                         continue
                     key = "http.status_code"
@@ -210,6 +219,15 @@ class Span(OtelSpan):
         """Sets an attribute or service name on a tag"""
         if not self.is_recording():
             return
+
+        # Avoid bulk-normalization allocations for ordinary scalar attributes.
+        if key not in _OTelDatadogMapping and key != "http.status_code":
+            if isinstance(value, str):
+                self._ddspan.set_tag(key, value)
+                return
+            if isinstance(value, (int, float)):
+                self._ddspan._set_attribute(key, value)
+                return
 
         dd_tags, resource, service, span_type = self._normalize_attributes({key: value})
         if resource is not None:
