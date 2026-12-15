@@ -486,35 +486,23 @@ class LLMObsSpan:
                 span.input = []
             # Redact or drop sensitive top-level metadata
             span.metadata.pop("tool_config", None)
-            # Keep the MCP tool intent, or assign a redacted value
-            span.intent = span.intent
+            # Redact the MCP tool intent, or set it to None to omit it
+            span.intent = "[redacted]"
             return span
 
     ``metadata`` exposes the span's top-level metadata for redaction. Internal Datadog
     fields (such as cost and agent manifest data) are never included and cannot be
     modified through this object.
 
-    ``intent`` is the intent that the agent gave for an MCP server tool call. With a processor, it is sent only
-    if the processor assigns ``span.intent``: a redacted value, or the value it read to keep it. Assign ``None``
-    to omit it.
+    ``intent`` is the intent that the agent gave for an MCP server tool call. Set it to a redacted value to
+    redact it, or to ``None`` to omit it.
     """
 
     input: list[Message] = field(default_factory=list)
     output: list[Message] = field(default_factory=list)
     _tags: dict[str, str] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
-    _intent: Optional[str] = field(default=None, repr=False)
-    _intent_assigned: bool = field(default=False, repr=False)
-
-    @property
-    def intent(self) -> Optional[str]:
-        """The intent that the agent gave for an MCP server tool call."""
-        return self._intent
-
-    @intent.setter
-    def intent(self, value: Optional[str]) -> None:
-        self._intent = value
-        self._intent_assigned = True
+    intent: Optional[str] = None
 
     def get_tag(self, key: str) -> Optional[str]:
         """Get a tag from the span.
@@ -859,28 +847,26 @@ class LLMObs(Service):
             ip_tags[net.CLIENT_IP] = network_client_ip
         _annotate_llmobs_span_data(span, tags=ip_tags)
 
-    def _apply_user_span_processor(
-        self, span: Span, llmobs_span: LLMObsSpan, processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]]
-    ) -> Optional[LLMObsSpan]:
+    def _apply_user_span_processor(self, span: Span, llmobs_span: LLMObsSpan) -> Optional[LLMObsSpan]:
         """Run the user span processor.
 
         Returns the possibly mutated span, or None if the span should be dropped.
         On error, logs and returns the original span unchanged.
         """
-        if processor is None:
+        if self._user_span_processor is None:
             return llmobs_span
         error = False
         try:
             llmobs_span._tags = get_llmobs_tags(span) or {}
             llmobs_span._tags["span.kind"] = get_llmobs_span_kind(span) or ""
-            result = processor(llmobs_span)
+            result = self._user_span_processor(llmobs_span)
             if result is None:
                 return None
             if not isinstance(result, LLMObsSpan):
                 raise TypeError("User span processor must return an LLMObsSpan or None, got %r" % type(result))
             return result
         except Exception as e:
-            log.error("Error in LLMObs span processor (%r): %r", processor, e)
+            log.error("Error in LLMObs span processor (%r): %r", self._user_span_processor, e)
             error = True
             return llmobs_span
         finally:
@@ -979,19 +965,15 @@ class LLMObs(Service):
             original_metadata = {}
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
         intent = llmobs_meta.get(LLMOBS_STRUCT.INTENT)
-        llmobs_span._intent = str(intent) if intent else None
-        # Read once, since the processor can be registered or deregistered while it runs
-        processor = self._user_span_processor
-        user_processed_span = self._apply_user_span_processor(span, llmobs_span, processor)
+        llmobs_span.intent = str(intent) if intent else None
+        user_processed_span = self._apply_user_span_processor(span, llmobs_span)
         if user_processed_span is None:
             log.debug("LLMObs span %s dropped by user processor", span)
             return False
-        if processor is not None:
-            # A processor cannot redact a field it does not know about, so the intent is sent only if it assigned one
-            llmobs_meta.pop(LLMOBS_STRUCT.INTENT, None)
-            processed_intent = user_processed_span._intent
-            if user_processed_span._intent_assigned and isinstance(processed_intent, str) and processed_intent:
-                llmobs_meta[LLMOBS_STRUCT.INTENT] = processed_intent
+        llmobs_meta.pop(LLMOBS_STRUCT.INTENT, None)
+        processed_intent = user_processed_span.intent
+        if isinstance(processed_intent, str) and processed_intent:
+            llmobs_meta[LLMOBS_STRUCT.INTENT] = processed_intent
 
         _normalize_llmobs_meta(
             span,

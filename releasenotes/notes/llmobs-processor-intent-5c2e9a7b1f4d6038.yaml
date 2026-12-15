@@ -1,10 +1,5 @@
 ---
 features:
   - |
-    LLM Observability: Span processors now get the MCP tool intent as ``LLMObsSpan.intent``, so they can keep or
-    redact it.
-upgrade:
-  - |
-    LLM Observability: With a span processor registered, the MCP tool intent is now sent only if the processor assigns
-    ``span.intent``: a redacted value, or the value it read to keep it (``span.intent = span.intent``). Before, the
-    intent was always sent, and a processor could not redact it.
+    LLM Observability: Span processors now get the MCP tool intent as ``LLMObsSpan.intent``. A processor can set it
+    to a redacted value, or to ``None`` to omit it. The intent is kept when the processor does not change it.

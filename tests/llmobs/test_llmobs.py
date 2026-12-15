@@ -267,10 +267,6 @@ class TestLLMIOProcessing:
     def _noop_processor(span: LLMObsSpan) -> LLMObsSpan:
         return span
 
-    def _keep_intent_processor(span: LLMObsSpan) -> LLMObsSpan:
-        span.intent = span.intent
-        return span
-
     def _redact_intent_processor(span: LLMObsSpan) -> LLMObsSpan:
         span.intent = "[redacted]"
         return span
@@ -290,13 +286,12 @@ class TestLLMIOProcessing:
     @pytest.mark.parametrize(
         "llmobs_enable_opts,expected",
         [
-            (dict(span_processor=_noop_processor), None),
-            (dict(span_processor=_keep_intent_processor), "Find the order the user asked about"),
+            (dict(span_processor=_noop_processor), "Find the order the user asked about"),
             (dict(span_processor=_redact_intent_processor), "[redacted]"),
             (dict(span_processor=_omit_intent_processor), None),
         ],
     )
-    def test_intent_sent_only_if_processor_assigns_it(self, llmobs, llmobs_enable_opts, expected):
+    def test_processor_intent(self, llmobs, llmobs_enable_opts, expected):
         assert self._intent_of(llmobs) == expected
 
     def test_redaction_kept_when_processor_deregisters(self, llmobs):
@@ -308,7 +303,7 @@ class TestLLMIOProcessing:
         llmobs.register_processor(redact_once)
         assert self._intent_of(llmobs) == "[redacted]"
 
-    @pytest.mark.parametrize("llmobs_enable_opts", [dict(span_processor=_keep_intent_processor)])
+    @pytest.mark.parametrize("llmobs_enable_opts", [dict(span_processor=_noop_processor)])
     def test_processor_sees_intent(self, llmobs, llmobs_enable_opts):
         seen = []
 
