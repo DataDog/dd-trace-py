@@ -43,12 +43,12 @@ def should_register_atexit() -> bool:
 
 
 def _get_uwsgi() -> Optional[ModuleType]:
-    """Return the embedded ``uwsgi`` module if running under uwsgi, None otherwise.
+    """Return the embedded uwsgi module if running under uwsgi, None otherwise.
 
-    This looks in sys.modules rather than using ``import uwsgi``: uwsgi registers its embedded module there
-    before any application or ``--import`` code runs, and a failed import is never cached, so outside uwsgi
+    This looks in sys.modules rather than using import uwsgi: uwsgi registers its embedded module there
+    before any application or --import code runs, and a failed import is never cached, so outside uwsgi
     it would re-walk sys.meta_path and every sys.path entry on each call (once per forked child).
-    Meant for code that runs on every fork; one-time startup checks can keep using ``import uwsgi``.
+    Meant for code that runs on every fork; one-time startup checks can keep using import uwsgi.
     """
     return sys.modules.get("uwsgi")
 
