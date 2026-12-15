@@ -577,20 +577,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_iast/__init__.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 18,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 18,
-        "endColumn": 57,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/_aiohttp.py": [
       {
         "rule": "no-matching-overload",
@@ -916,14 +902,6 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 64,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/appsec/_iast/_taint_tracking/_taint_objects.py": [
-      {
-        "rule": "too-many-positional-arguments",
-        "startColumn": 25,
-        "endColumn": 35,
         "lineCount": 1
       }
     ],

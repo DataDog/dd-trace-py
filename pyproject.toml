@@ -197,7 +197,7 @@ exclude = [
 ]
 
 [tool.ty]
-# Existing diagnostics are recorded here; CI fails only on new ones.
+# Existing diagnostics are recorded here; CI fails on new ones and on entries that no longer occur.
 # Regenerate with `scripts/lint ty --update-baseline`.
 baseline = "ty-baseline.json"
 
