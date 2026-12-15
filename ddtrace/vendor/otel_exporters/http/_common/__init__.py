@@ -3,29 +3,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import logging
 import os
+from collections.abc import Mapping
 from os import environ
-from typing import TYPE_CHECKING
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from opentelemetry.sdk.environment_variables import _OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_CLIENT_KEY
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_COMPRESSION
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_ENDPOINT
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_HEADERS
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_TIMEOUT
+from ddtrace.vendor.otel_exporters.http._transport import HTTPTransport
+from ddtrace.vendor.otel_exporters.common import http as _http
+from ddtrace.vendor.otel_exporters.http import (
+    _OTLP_HTTP_HEADERS,
+    Compression,
+)
+from opentelemetry.sdk.environment_variables import (
+    _OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER,
+    OTEL_EXPORTER_OTLP_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_CLIENT_KEY,
+    OTEL_EXPORTER_OTLP_COMPRESSION,
+    OTEL_EXPORTER_OTLP_ENDPOINT,
+    OTEL_EXPORTER_OTLP_HEADERS,
+    OTEL_EXPORTER_OTLP_TIMEOUT,
+)
 from opentelemetry.util._importlib_metadata import entry_points
 from opentelemetry.util.re import parse_env_headers
-
-from ddtrace.vendor.otel_exporters.common import http as _http
-from ddtrace.vendor.otel_exporters.http import _OTLP_HTTP_HEADERS
-from ddtrace.vendor.otel_exporters.http import Compression
-from ddtrace.vendor.otel_exporters.http._transport import HTTPTransport
-
 
 if TYPE_CHECKING:
     from ddtrace.vendor.otel_exporters.http._base import BaseHTTPTransport
@@ -197,4 +198,9 @@ def _build_transport(
         else client_certificate_file
     )
 
-    return session or HTTPTransport(verify=verify, cert=cert)
+    if session is None:
+        return HTTPTransport(verify=verify, cert=cert)
+    session.verify = verify
+    if cert is not None:
+        session.cert = cert
+    return session

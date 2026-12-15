@@ -9,46 +9,62 @@ from dataclasses import replace
 from logging import getLogger
 from os import environ
 
-from opentelemetry.exporter.otlp.proto.common._internal.metrics_encoder import OTLPMetricExporterMixin
-from opentelemetry.exporter.otlp.proto.common.metrics_encoder import encode_metrics
-from opentelemetry.metrics import MeterProvider
-from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
-from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceResponse
-from opentelemetry.proto.common.v1.common_pb2 import InstrumentationScope  # noqa: F401
-from opentelemetry.proto.metrics.v1 import metrics_pb2 as pb2  # noqa: F401
-from opentelemetry.sdk.environment_variables import _OTEL_PYTHON_EXPORTER_OTLP_GRPC_METRICS_CREDENTIAL_PROVIDER
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_COMPRESSION
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_HEADERS
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_INSECURE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_METRICS_TIMEOUT
-from opentelemetry.sdk.metrics._internal.aggregation import Aggregation
-from opentelemetry.sdk.metrics.export import AggregationTemporality  # noqa: F401
-from opentelemetry.sdk.metrics.export import DataPointT  # noqa: F401
-from opentelemetry.sdk.metrics.export import ExponentialHistogram as ExponentialHistogramType  # noqa: F401
-from opentelemetry.sdk.metrics.export import Gauge  # noqa: F401
-from opentelemetry.sdk.metrics.export import Histogram as HistogramType  # noqa: F401
-from opentelemetry.sdk.metrics.export import Metric  # noqa: F401
-from opentelemetry.sdk.metrics.export import MetricExporter  # noqa: F401
-from opentelemetry.sdk.metrics.export import MetricExportResult  # noqa: F401
-from opentelemetry.sdk.metrics.export import MetricsData  # noqa: F401
-from opentelemetry.sdk.metrics.export import ResourceMetrics  # noqa: F401
-from opentelemetry.sdk.metrics.export import ScopeMetrics  # noqa: F401
-from opentelemetry.sdk.metrics.export import Sum  # noqa: F401
-from opentelemetry.semconv._incubating.attributes.otel_attributes import OtelComponentTypeValues
-
+from ddtrace.vendor.otel_exporters.grpc.exporter import ChannelCredentials, Compression, StatusCode
+from opentelemetry.exporter.otlp.proto.common._internal.metrics_encoder import (
+    OTLPMetricExporterMixin,
+)
+from opentelemetry.exporter.otlp.proto.common.metrics_encoder import (
+    encode_metrics,
+)
 from ddtrace.vendor.otel_exporters.grpc import _timeout_from_env
-from ddtrace.vendor.otel_exporters.grpc.exporter import ChannelCredentials
-from ddtrace.vendor.otel_exporters.grpc.exporter import Compression
-from ddtrace.vendor.otel_exporters.grpc.exporter import OTLPExporterMixin  # noqa: F401
-from ddtrace.vendor.otel_exporters.grpc.exporter import StatusCode
-from ddtrace.vendor.otel_exporters.grpc.exporter import _get_credentials  # noqa: F401
-from ddtrace.vendor.otel_exporters.grpc.exporter import environ_to_compression  # noqa: F401
-from ddtrace.vendor.otel_exporters.grpc.exporter import get_resource_data  # noqa: F401
-
+from ddtrace.vendor.otel_exporters.grpc.exporter import (  # noqa: F401
+    OTLPExporterMixin,
+    _get_credentials,
+    environ_to_compression,
+    get_resource_data,
+)
+from opentelemetry.metrics import MeterProvider
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
+    ExportMetricsServiceRequest,
+    ExportMetricsServiceResponse,
+)
+from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
+    InstrumentationScope,
+)
+from opentelemetry.proto.metrics.v1 import metrics_pb2 as pb2  # noqa: F401
+from opentelemetry.sdk.environment_variables import (
+    _OTEL_PYTHON_EXPORTER_OTLP_GRPC_METRICS_CREDENTIAL_PROVIDER,
+    OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY,
+    OTEL_EXPORTER_OTLP_METRICS_COMPRESSION,
+    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT,
+    OTEL_EXPORTER_OTLP_METRICS_HEADERS,
+    OTEL_EXPORTER_OTLP_METRICS_INSECURE,
+    OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
+)
+from opentelemetry.sdk.metrics._internal.aggregation import Aggregation
+from opentelemetry.sdk.metrics.export import (  # noqa: F401
+    AggregationTemporality,
+    DataPointT,
+    Gauge,
+    Metric,
+    MetricExporter,
+    MetricExportResult,
+    MetricsData,
+    ResourceMetrics,
+    ScopeMetrics,
+    Sum,
+)
+from opentelemetry.sdk.metrics.export import (  # noqa: F401
+    ExponentialHistogram as ExponentialHistogramType,
+)
+from opentelemetry.sdk.metrics.export import (  # noqa: F401
+    Histogram as HistogramType,
+)
+from opentelemetry.semconv._incubating.attributes.otel_attributes import (
+    OtelComponentTypeValues,
+)
 
 _logger = getLogger(__name__)
 

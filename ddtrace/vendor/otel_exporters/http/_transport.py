@@ -108,8 +108,8 @@ class HTTPTransport(BaseHTTPTransport):
     """HTTP transport shared by the vendored metrics and logs exporters."""
 
     def __init__(self, *, verify: bool | str = True, cert: str | tuple[str, str] | None = None) -> None:
-        self._verify = verify
-        self._cert = cert
+        self.verify = verify
+        self.cert = cert
         self._closed = False
         self._reset()
         forksafe.register(self._reset)
@@ -134,11 +134,11 @@ class HTTPTransport(BaseHTTPTransport):
         return isinstance(exception, (TransportError, RequestTimeout))
 
     def _request(self, method, url, headers, timeout, data):
-        verify, cert = self._verify, self._cert
+        verify, cert = self.verify, self.cert
         with self._lock:
             if self._closed:
                 raise TransportError("Session is closed")
-            if verify is True and cert is None:
+            if verify is True and cert is None and timeout is not None:
                 parsed = urlsplit(url)
                 origin = f"{parsed.scheme}://{parsed.netloc}"
                 if origin not in self._clients:

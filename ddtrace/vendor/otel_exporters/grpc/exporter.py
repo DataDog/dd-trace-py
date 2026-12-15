@@ -11,91 +11,110 @@ logic to handle transient collector outages.
 
 from __future__ import annotations
 
-from abc import ABC
-from abc import abstractmethod
 import asyncio
-from collections.abc import Callable
-from collections.abc import Iterable
-from collections.abc import Sequence  # noqa: F401
+import math
+import selectors
+import socket
+import ssl
+import os
+import random
+from ddtrace.internal._unpatched import _threading as threading
+from abc import ABC, abstractmethod
+from collections.abc import (
+    Callable,
+    Iterable,
+    Sequence,  # noqa: F401
+)
 from collections.abc import Sequence as TypingSequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
-from logging import getLogger
-import math
-import os
-from os import environ
-from os import getpid
 from pathlib import Path
-import random
-import selectors
-import socket
-import ssl
 from tempfile import TemporaryDirectory
-from time import monotonic
-from time import time
-from typing import Any  # noqa: F401
-from typing import Generic  # noqa: F401
-from typing import Literal  # noqa: F401
-from typing import NewType  # noqa: F401
-from typing import Optional  # noqa: F401
-from typing import TypeVar  # noqa: F401
-from typing import cast
-from urllib.parse import urlparse
 from weakref import WeakSet
+from logging import getLogger
+from os import environ, getpid
+from time import monotonic, time
+from typing import (  # noqa: F401
+    Any,
+    cast,
+    Generic,
+    Literal,
+    NewType,
+    Optional,
+    TypeVar,
+)
+from urllib.parse import urlparse
 
 from google.rpc.error_details_pb2 import RetryInfo
+from typing_extensions import deprecated
+
 from grpclib.client import Channel as _Channel
 from grpclib.client import UnaryUnaryMethod
-from grpclib.const import Status as StatusCode  # noqa: F401
-from grpclib.exceptions import GRPCError
-from grpclib.exceptions import StreamTerminatedError
-from opentelemetry.exporter.otlp.proto.common._internal import _get_resource_data
+from grpclib.const import Status as StatusCode
+from grpclib.exceptions import GRPCError, StreamTerminatedError
+
+from ddtrace.internal import forksafe
+from ddtrace.internal.threads import Thread, original_Event
+
+from ddtrace.vendor.otel_exporters.common._exporter_metrics import (
+    create_exporter_metrics,
+)
+from opentelemetry.exporter.otlp.proto.common._internal import (
+    _get_resource_data,
+)
+from ddtrace.vendor.otel_exporters.grpc import (
+    _OTLP_GRPC_CHANNEL_OPTIONS,
+    grpc_proxy_required,
+    _timeout_from_env,
+)
 from opentelemetry.metrics import MeterProvider
-from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
-from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
-from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
-from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceResponse
-from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
-from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
-from opentelemetry.proto.common.v1.common_pb2 import AnyValue  # noqa: F401
-from opentelemetry.proto.common.v1.common_pb2 import ArrayValue  # noqa: F401
-from opentelemetry.proto.common.v1.common_pb2 import KeyValue  # noqa: F401
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
+    ExportLogsServiceRequest,
+    ExportLogsServiceResponse,
+)
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
+    ExportMetricsServiceRequest,
+    ExportMetricsServiceResponse,
+)
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
+from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
+    AnyValue,
+    ArrayValue,
+    KeyValue,
+)
 from opentelemetry.proto.resource.v1.resource_pb2 import Resource  # noqa: F401
 from opentelemetry.sdk._shared_internal import DuplicateFilter
-from opentelemetry.sdk.environment_variables import _OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER
-from opentelemetry.sdk.environment_variables import _OTEL_PYTHON_EXPORTER_OTLP_GRPC_RETRYABLE_ERROR_CODES
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_CLIENT_KEY
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_COMPRESSION
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_ENDPOINT
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_HEADERS
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_INSECURE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_TIMEOUT
-from opentelemetry.sdk.environment_variables import OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED
+from opentelemetry.sdk.environment_variables import (
+    _OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER,
+    _OTEL_PYTHON_EXPORTER_OTLP_GRPC_RETRYABLE_ERROR_CODES,
+    OTEL_EXPORTER_OTLP_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_CLIENT_KEY,
+    OTEL_EXPORTER_OTLP_COMPRESSION,
+    OTEL_EXPORTER_OTLP_ENDPOINT,
+    OTEL_EXPORTER_OTLP_HEADERS,
+    OTEL_EXPORTER_OTLP_INSECURE,
+    OTEL_EXPORTER_OTLP_TIMEOUT,
+    OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED,
+)
 from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.sdk.logs.export import LogRecordExportResult
-from opentelemetry.sdk.metrics.export import MetricExportResult
-from opentelemetry.sdk.metrics.export import MetricsData
+from opentelemetry.sdk.metrics.export import MetricExportResult, MetricsData
 from opentelemetry.sdk.resources import Resource as SDKResource
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExportResult
-from opentelemetry.semconv._incubating.attributes.otel_attributes import OtelComponentTypeValues
-from opentelemetry.semconv._incubating.attributes.rpc_attributes import RPC_RESPONSE_STATUS_CODE
+from opentelemetry.semconv._incubating.attributes.otel_attributes import (
+    OtelComponentTypeValues,
+)
+from opentelemetry.semconv._incubating.attributes.rpc_attributes import (
+    RPC_RESPONSE_STATUS_CODE,
+)
 from opentelemetry.util._importlib_metadata import entry_points
 from opentelemetry.util.re import parse_env_headers
-from typing_extensions import deprecated
-
-from ddtrace.internal import forksafe
-from ddtrace.internal._unpatched import _threading as threading
-from ddtrace.internal.threads import Thread
-from ddtrace.internal.threads import original_Event
-from ddtrace.vendor.otel_exporters.common._exporter_metrics import create_exporter_metrics
-from ddtrace.vendor.otel_exporters.grpc import _OTLP_GRPC_CHANNEL_OPTIONS
-from ddtrace.vendor.otel_exporters.grpc import _timeout_from_env
-from ddtrace.vendor.otel_exporters.grpc import grpc_proxy_required
-
 
 class Compression(Enum):
     NoCompression = 0

@@ -1,38 +1,45 @@
 # Copyright The OpenTelemetry Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Iterable
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from collections.abc import Sequence as TypingSequence
 from os import environ
 from typing import Literal
 
-from opentelemetry.exporter.otlp.proto.common.log_encoder import encode_logs
-from opentelemetry.metrics import MeterProvider
-from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
-from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
-from opentelemetry.sdk.environment_variables import _OTEL_PYTHON_EXPORTER_OTLP_GRPC_LOGS_CREDENTIAL_PROVIDER
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_COMPRESSION
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_HEADERS
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_INSECURE
-from opentelemetry.sdk.environment_variables import OTEL_EXPORTER_OTLP_LOGS_TIMEOUT
-from opentelemetry.sdk.logs import ReadableLogRecord
-from opentelemetry.sdk.logs.export import LogRecordExporter
-from opentelemetry.sdk.logs.export import LogRecordExportResult
-from opentelemetry.semconv._incubating.attributes.otel_attributes import OtelComponentTypeValues
 from typing_extensions import Never
 
+from ddtrace.vendor.otel_exporters.grpc.exporter import ChannelCredentials, Compression, StatusCode
+from opentelemetry.exporter.otlp.proto.common.log_encoder import encode_logs
 from ddtrace.vendor.otel_exporters.grpc import _timeout_from_env
-from ddtrace.vendor.otel_exporters.grpc.exporter import ChannelCredentials
-from ddtrace.vendor.otel_exporters.grpc.exporter import Compression
-from ddtrace.vendor.otel_exporters.grpc.exporter import OTLPExporterMixin
-from ddtrace.vendor.otel_exporters.grpc.exporter import StatusCode
-from ddtrace.vendor.otel_exporters.grpc.exporter import _get_credentials
-from ddtrace.vendor.otel_exporters.grpc.exporter import environ_to_compression
+from ddtrace.vendor.otel_exporters.grpc.exporter import (
+    OTLPExporterMixin,
+    _get_credentials,
+    environ_to_compression,
+)
+from opentelemetry.metrics import MeterProvider
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
+    ExportLogsServiceRequest,
+    ExportLogsServiceResponse,
+)
+from opentelemetry.sdk.environment_variables import (
+    _OTEL_PYTHON_EXPORTER_OTLP_GRPC_LOGS_CREDENTIAL_PROVIDER,
+    OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_LOGS_CLIENT_CERTIFICATE,
+    OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY,
+    OTEL_EXPORTER_OTLP_LOGS_COMPRESSION,
+    OTEL_EXPORTER_OTLP_LOGS_ENDPOINT,
+    OTEL_EXPORTER_OTLP_LOGS_HEADERS,
+    OTEL_EXPORTER_OTLP_LOGS_INSECURE,
+    OTEL_EXPORTER_OTLP_LOGS_TIMEOUT,
+)
+from opentelemetry.sdk.logs import ReadableLogRecord
+from opentelemetry.sdk.logs.export import (
+    LogRecordExporter,
+    LogRecordExportResult,
+)
+from opentelemetry.semconv._incubating.attributes.otel_attributes import (
+    OtelComponentTypeValues,
+)
 
 
 class OTLPLogExporter(

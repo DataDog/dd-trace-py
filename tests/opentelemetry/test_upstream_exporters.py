@@ -71,6 +71,8 @@ def receiver(
                         "path": self.path,
                     }
                 )
+                if on_request is not None:
+                    on_request()
                 self.send_response(400 if reject else retry_status if retry and len(received) == 1 else status)
                 self.send_header("Content-Length", "1" if incomplete else "0")
                 if retry:
@@ -242,6 +244,59 @@ def test_http_rate_limit_retry(signal):
             exporter.shutdown()
     assert len(received) == 2
     assert_exported(received[-1], signal)
+
+
+def test_http_unlimited_timeout():
+    def delay_first_response():
+        if len(received) == 1:
+            Event().wait(2.3)
+
+    with (
+        receiver("http", "logs", on_request=delay_first_response) as (endpoint, received),
+        export_payload("logs") as payload,
+    ):
+        exporter = exporter_type("logs", "http")(endpoint=endpoint, timeout=float("inf"))
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_http_session_uses_exporter_tls_settings(tmp_path, trusted):
+    import ssl
+
+    import trustme
+
+    from ddtrace.vendor.otel_exporters.http._transport import HTTPTransport
+
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(context)
+    ca.configure_trust(context)
+    context.verify_mode = ssl.CERT_REQUIRED
+    (ca if trusted else trustme.CA()).cert_pem.write_to_path(tmp_path / "ca.pem")
+    client = ca.issue_cert("exporter-test")
+    client.cert_chain_pems[0].write_to_path(tmp_path / "client.pem")
+    client.private_key_pem.write_to_path(tmp_path / "client.key")
+    with receiver("http", "logs", tls=context) as (endpoint, received), export_payload("logs") as payload:
+        exporter = exporter_type("logs", "http")(
+            endpoint=endpoint.replace("http:", "https:"),
+            certificate_file=str(tmp_path / "ca.pem"),
+            client_certificate_file=str(tmp_path / "client.pem"),
+            client_key_file=str(tmp_path / "client.key"),
+            session=HTTPTransport(verify=False),
+            timeout=2 if trusted else 0.1,
+        )
+        try:
+            assert exporter.export(payload).name == ("SUCCESS" if trusted else "FAILURE")
+        finally:
+            exporter.shutdown()
+    assert len(received) == int(trusted)
+    if received:
+        assert_exported(received[0], "logs")
 
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
