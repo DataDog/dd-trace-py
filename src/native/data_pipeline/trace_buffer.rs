@@ -158,8 +158,7 @@ impl Export<PyChunkV1> for SpanExportV1 {
 }
 
 /// The state and the lifecycle a trace buffer pyclass shares: the bounded queue, its worker,
-/// the exporter the worker sends through, and the flags around them. A pyclass differs only in
-/// its chunk type `C` and the export hook, so it keeps this core and delegates to it.
+/// the exporter the worker sends through, and the flags around them.
 struct BufferCore<C> {
     buffer: TraceBuffer<C>,
     /// Drives the worker. `shutdown` needs it to block on the worker's async stop.
@@ -190,13 +189,13 @@ struct BufferCore<C> {
 }
 
 impl<C: BufferChunk + Debug + Send + 'static> BufferCore<C> {
-    /// Build the worker and its queue around `exporter`, with the format-specific `new_export`
+    /// Build the worker and its queue around `exporter`, with the format-specific `make_export`
     /// hook built from the weak reference and the discarding flag.
     fn spawn(
         runtime: Arc<ForkSafeRuntime>,
         exporter: Exporter,
         config: TraceBufferConfig,
-        new_export: impl FnOnce(Weak<Exporter>, Arc<AtomicBool>) -> Box<dyn Export<C> + Send + Sync>,
+        make_export: impl FnOnce(Weak<Exporter>, Arc<AtomicBool>) -> Box<dyn Export<C> + Send + Sync>,
     ) -> PyResult<Self> {
         let agent_response = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&agent_response);
@@ -217,7 +216,7 @@ impl<C: BufferChunk + Debug + Send + 'static> BufferCore<C> {
 
         let exporter = Arc::new(exporter);
         let discarding = Arc::new(AtomicBool::new(false));
-        let export = new_export(Arc::downgrade(&exporter), Arc::clone(&discarding));
+        let export = make_export(Arc::downgrade(&exporter), Arc::clone(&discarding));
         let (buffer, worker) = TraceBuffer::new(config, handler, export);
         // restart_on_fork is false because libdatadog's restart path calls `worker.reset()`, which
         // takes the buffer state mutex with nothing holding off the threads that may own it. The
@@ -539,8 +538,6 @@ impl TraceBufferPy {
     /// Consume `builder` and start a v0.4 buffer with its own worker.
     ///
     /// The builder cannot be reused, the same as after `build`.
-    ///
-    /// The v1 buffer is [`TraceBufferV1Py`]; everything else about this one matches it.
     #[new]
     #[pyo3(signature = (
         builder,
