@@ -70,7 +70,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
 
     // Build the Uploader, which takes care of serializing the Profile and capturing ProfilerStats.
     // This takes a reference in a way that locks the areas where the profile might
-    // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
+    // be modified. It gets released as soon as the profile has been reset, before serialization.
     auto uploader_or_err = Datadog::UploaderBuilder::build();
 
     // last_upload_stats_json was captured at the swap boundary inside build(),

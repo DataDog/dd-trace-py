@@ -84,3 +84,8 @@ if(DO_VALGRIND)
     target_compile_definitions(test_oom PRIVATE DD_VALGRIND)
 endif()
 dd_wrapper_add_test(test_frame_truncation test_frame_truncation.cpp)
+# Interposes a libdatadog function by defining it in the test executable, which only works with ELF symbol lookup.
+if(NOT APPLE)
+    dd_wrapper_add_test(test_uploader_builder test_uploader_builder.cpp)
+    target_link_libraries(test_uploader_builder PRIVATE ${CMAKE_DL_LIBS})
+endif()

@@ -147,7 +147,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 [[package]]
 name = "build_common"
 version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "cbindgen",
  "serde_json",
@@ -1389,7 +1389,7 @@ checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
 [[package]]
 name = "libdd-alloc"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "allocator-api2",
  "libc",
@@ -1399,7 +1399,7 @@ dependencies = [
 [[package]]
 name = "libdd-capabilities"
 version = "4.0.1"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1412,7 +1412,7 @@ dependencies = [
 [[package]]
 name = "libdd-capabilities-impl"
 version = "9.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1428,7 +1428,7 @@ dependencies = [
 [[package]]
 name = "libdd-crashtracker"
 version = "3.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "blazesym",
@@ -1471,7 +1471,7 @@ dependencies = [
 [[package]]
 name = "libdd-data-pipeline"
 version = "14.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1517,7 +1517,7 @@ dependencies = [
 [[package]]
 name = "libdd-data-pipeline-core"
 version = "5.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "http 1.4.2",
@@ -1535,7 +1535,7 @@ dependencies = [
 [[package]]
 name = "libdd-data-pipeline-ffi"
 version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "build_common",
  "libdd-capabilities-impl",
@@ -1557,7 +1557,7 @@ dependencies = [
 [[package]]
 name = "libdd-ddsketch"
 version = "1.2.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "prost",
 ]
@@ -1565,7 +1565,7 @@ dependencies = [
 [[package]]
 name = "libdd-dogstatsd-client"
 version = "10.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1583,12 +1583,12 @@ dependencies = [
 [[package]]
 name = "libdd-env"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 
 [[package]]
 name = "libdd-ffe"
 version = "2.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "chrono",
  "derive_more",
@@ -1610,7 +1610,7 @@ dependencies = [
 [[package]]
 name = "libdd-gotter"
 version = "1.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "libc",
 ]
@@ -1618,7 +1618,7 @@ dependencies = [
 [[package]]
 name = "libdd-host-identity"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "http 1.4.2",
  "libc",
@@ -1630,7 +1630,7 @@ dependencies = [
 [[package]]
 name = "libdd-http-client"
 version = "2.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "bytes",
  "fastrand",
@@ -1649,7 +1649,7 @@ dependencies = [
 [[package]]
 name = "libdd-http-client-ffi"
 version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "build_common",
  "libdd-http-client",
@@ -1663,7 +1663,7 @@ dependencies = [
 [[package]]
 name = "libdd-ipc"
 version = "2.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1691,7 +1691,7 @@ dependencies = [
 [[package]]
 name = "libdd-ipc-macros"
 version = "1.0.1"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1702,7 +1702,7 @@ dependencies = [
 [[package]]
 name = "libdd-library-config"
 version = "5.0.1"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "libc",
@@ -1718,7 +1718,7 @@ dependencies = [
 [[package]]
 name = "libdd-library-config-ffi"
 version = "0.0.2"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "build_common",
  "constcat",
@@ -1742,7 +1742,7 @@ dependencies = [
 [[package]]
 name = "libdd-live-debugger"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1771,7 +1771,7 @@ dependencies = [
 [[package]]
 name = "libdd-log"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "chrono",
  "tracing",
@@ -1782,7 +1782,7 @@ dependencies = [
 [[package]]
 name = "libdd-networking"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1811,12 +1811,12 @@ dependencies = [
 [[package]]
 name = "libdd-otel-thread-ctx"
 version = "2.0.1"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 
 [[package]]
 name = "libdd-otel-thread-ctx-ffi"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "build_common",
  "libdd-otel-thread-ctx",
@@ -1826,7 +1826,7 @@ dependencies = [
 [[package]]
 name = "libdd-process-utils"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "libc",
  "nix 0.29.0",
@@ -1837,7 +1837,7 @@ dependencies = [
 [[package]]
 name = "libdd-profiling"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "allocator-api2",
  "anyhow",
@@ -1872,7 +1872,7 @@ dependencies = [
 [[package]]
 name = "libdd-profiling-ffi"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "allocator-api2",
  "anyhow",
@@ -1898,7 +1898,7 @@ dependencies = [
 [[package]]
 name = "libdd-profiling-protobuf"
 version = "2.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "prost",
 ]
@@ -1906,7 +1906,7 @@ dependencies = [
 [[package]]
 name = "libdd-regex"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "regex",
 ]
@@ -1914,7 +1914,7 @@ dependencies = [
 [[package]]
 name = "libdd-remote-config"
 version = "9.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "base64",
@@ -1952,7 +1952,7 @@ dependencies = [
 [[package]]
 name = "libdd-shared-runtime"
 version = "8.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "async-trait",
  "futures",
@@ -1970,7 +1970,7 @@ dependencies = [
 [[package]]
 name = "libdd-shared-runtime-ffi"
 version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "build_common",
  "libdd-regex",
@@ -1981,7 +1981,7 @@ dependencies = [
 [[package]]
 name = "libdd-telemetry"
 version = "12.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2016,7 +2016,7 @@ dependencies = [
 [[package]]
 name = "libdd-tinybytes"
 version = "1.2.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "libdd-trace-model",
  "serde",
@@ -2025,12 +2025,12 @@ dependencies = [
 [[package]]
 name = "libdd-trace-model"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 
 [[package]]
 name = "libdd-trace-normalization"
 version = "4.3.1"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "libdd-trace-model",
@@ -2040,7 +2040,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-obfuscation"
 version = "12.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "fluent-uri",
@@ -2059,7 +2059,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-protobuf"
 version = "5.1.1"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "libdd-trace-model",
  "prost",
@@ -2070,7 +2070,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-semantics"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "libdd-trace-model",
  "proc-macro2",
@@ -2082,7 +2082,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-stats"
 version = "13.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2112,7 +2112,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-utils"
 version = "16.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "allocator-api2",
  "anyhow",
@@ -2156,7 +2156,7 @@ dependencies = [
 [[package]]
 name = "libdd-tracer-flare"
 version = "3.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2202,7 +2202,7 @@ dependencies = [
 [[package]]
 name = "libdd-types"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2216,7 +2216,7 @@ dependencies = [
 [[package]]
 name = "libdd-types-ffi"
 version = "52.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "anyhow",
  "build_common",
@@ -2231,7 +2231,7 @@ dependencies = [
 [[package]]
 name = "libdd-weak-waker"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=v52.0.0#1cff75afb82232eb1e7746c3c2531632628ffece"
+source = "git+https://github.com/DataDog/libdatadog?rev=ea1df53a36e9dc29694e037c40892151d745864a#ea1df53a36e9dc29694e037c40892151d745864a"
 dependencies = [
  "futures-util",
 ]

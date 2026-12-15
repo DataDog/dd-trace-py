@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: The profiler no longer pauses sampling, or application threads that record a sampled memory allocation
+    or lock event, while it serializes a profile for upload. For large profiles, these pauses could last tens of
+    milliseconds at every upload.
