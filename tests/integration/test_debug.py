@@ -167,9 +167,12 @@ class TestGlobalConfig(SubprocessTestCase):
             # regression: this used to cause an exception to be raised
             ddtrace.config.version = object()  # unserializable object to test error handling
             ddtrace.trace.tracer._generate_diagnostic_logs()
-        assert mock.call(logging.INFO, re_matcher("- DATADOG TRACER CONFIGURATION - ")) in mock_logger.mock_calls, (
-            mock_logger.mock_calls
-        )
+        assert (
+            mock.call(
+                logging.INFO, re_matcher("- DATADOG TRACER CONFIGURATION - "), extra={"_ddtrace_startup_log": True}
+            )
+            in mock_logger.mock_calls
+        ), mock_logger.mock_calls
 
     @run_in_subprocess(
         env_overrides=dict(
@@ -181,7 +184,12 @@ class TestGlobalConfig(SubprocessTestCase):
         logging.basicConfig(level=logging.INFO)
         with mock.patch.object(logging.Logger, "log") as mock_logger:
             ddtrace.trace.tracer._generate_diagnostic_logs()
-        assert mock.call(logging.INFO, re_matcher("- DATADOG TRACER CONFIGURATION - ")) in mock_logger.mock_calls
+        assert (
+            mock.call(
+                logging.INFO, re_matcher("- DATADOG TRACER CONFIGURATION - "), extra={"_ddtrace_startup_log": True}
+            )
+            in mock_logger.mock_calls
+        )
         assert mock.call(logging.WARNING, re_matcher("- DATADOG TRACER DIAGNOSTIC - ")) in mock_logger.mock_calls
 
     @run_in_subprocess(
@@ -356,7 +364,8 @@ def test_error_output_ddtracerun_debug_mode():
     )
     stdout, stderr = p.communicate()
     assert b"Test success" in stdout
-    assert b"DATADOG TRACER CONFIGURATION" in stderr
+    assert b"DATADOG TRACER CONFIGURATION" in stdout
+    assert b"DATADOG TRACER CONFIGURATION" not in stderr
     assert b"DATADOG TRACER DIAGNOSTIC - Agent not reachable" not in stderr
 
     # No connection to agent, debug mode enabled
@@ -373,7 +382,8 @@ def test_error_output_ddtracerun_debug_mode():
     )
     stdout, stderr = p.communicate()
     assert b"Test success" in stdout
-    assert b"DATADOG TRACER CONFIGURATION" in stderr
+    assert b"DATADOG TRACER CONFIGURATION" in stdout
+    assert b"DATADOG TRACER CONFIGURATION" not in stderr
     assert b"DATADOG TRACER DIAGNOSTIC - Agent not reachable" in stderr
 
 

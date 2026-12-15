@@ -68,7 +68,7 @@ class DdtraceRunTest(BaseTestCase):
                 ["ddtrace-run", "python", "tests/commands/ddtrace_run_no_debug.py"], stderr=subprocess.STDOUT
             )
             assert b"Test success" in out
-            assert b"DATADOG TRACER CONFIGURATION" not in out
+            assert b"DATADOG TRACER CONFIGURATION" in out
 
         with self.override_env(dict(DD_TRACE_DEBUG="true", DD_TRACE_STARTUP_LOGS="true")):
             out = subprocess.check_output(
@@ -211,8 +211,8 @@ class DdtraceRunTest(BaseTestCase):
 
         stdout, stderr = p.communicate()
         assert p.returncode == 0
-        assert stdout == b""
-        assert b' "debug": true' in stderr
+        assert b' "debug": true' in stdout
+        assert b"DATADOG TRACER CONFIGURATION" not in stderr
 
 
 def test_debug_flag_enables_startup_logs():
@@ -223,9 +223,9 @@ def test_debug_flag_enables_startup_logs():
         timeout=60,
     )
     assert process.returncode == 0, process.stderr
-    assert process.stdout == b""
+    assert b"DATADOG TRACER CONFIGURATION" in process.stdout
     assert b"DEBUG:" in process.stderr
-    assert b"DATADOG TRACER CONFIGURATION" in process.stderr
+    assert b"DATADOG TRACER CONFIGURATION" not in process.stderr
 
 
 @pytest.mark.skipif(sys.version_info > (3, 12), reason="Profiling unsupported with 3.13")
@@ -322,7 +322,7 @@ def test_otel_debug_logging(trace_debug, otel_log_level, expected_debug, python_
     code = "import logging; logging.getLogger('ddtrace').debug('otel debug probe')"
     out, err, status, _ = python_process(code, ddtrace_run=True, env=env)
     assert status == 0, err
-    assert out == b""
+    assert (b"DATADOG TRACER CONFIGURATION" in out) == expected_debug, out
     assert (b"otel debug probe" in err) == expected_debug, err
 
 
@@ -720,6 +720,7 @@ def test_startup_logs_enabled_by_default():
     ddtrace_run=True,
     # Nothing listens there, so the agent check fails right away.
     env={"DD_TRACE_STARTUP_LOGS": None, "DD_TRACE_AGENT_URL": "http://127.0.0.1:1"},
+    out=lambda s: s.startswith("INFO:") and "DATADOG TRACER CONFIGURATION" in s,
     err=lambda s: "DATADOG TRACER DIAGNOSTIC - Agent not reachable" in s,
 )
 def test_startup_diagnostics_logged_by_default():

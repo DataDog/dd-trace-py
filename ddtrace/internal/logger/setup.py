@@ -4,10 +4,12 @@ import logging
 from os import path
 import sys
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import Optional
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.telemetry import get_config
+from ddtrace.internal.telemetry.logging import DDTelemetryErrorHandler
 from ddtrace.internal.utils.formats import asbool
 
 
@@ -18,6 +20,63 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 DEFAULT_FILE_SIZE_BYTES = 15 << 20  # 15 MB
+
+_startup_logger = get_logger("ddtrace.startup")
+if _startup_logger.level == logging.NOTSET:
+    _startup_logger.setLevel(logging.INFO)
+_startup_logger.propagate = False
+
+
+def _exclude_startup_record(record: logging.LogRecord) -> bool:
+    return not getattr(record, "_ddtrace_startup_log", False)
+
+
+def _apply_startup_source_filters(record: logging.LogRecord) -> Any:
+    source = getattr(record, "_ddtrace_startup_source", None)
+    if source is None:
+        return True
+    handler = record.__dict__.pop("_ddtrace_startup_handler")
+    record.name = source
+    # Python 3.12 filters can replace records; older Python typings only allow bool.
+    filtered: Any = logging.getLogger(source).filter(record)
+    if not filtered:
+        return False
+    if isinstance(filtered, logging.LogRecord):
+        record = filtered
+    if record.levelno < handler.level:
+        return False
+    filtered = handler.filter(record)
+    return record if filtered is True else filtered
+
+
+_startup_logger.addFilter(_apply_startup_source_filters)
+
+
+def log_startup(logger: logging.Logger, msg: str) -> None:
+    """Use application logging when configured, otherwise the startup stdout handler."""
+    current: Optional[logging.Logger] = logger
+    explicit_level = logging.NOTSET
+    default_handler: Optional[logging.Handler] = None
+    while current is not None:
+        if explicit_level == logging.NOTSET and current is not logging.root:
+            explicit_level = current.level
+        for handler in current.handlers:
+            if isinstance(handler, DDTelemetryErrorHandler):
+                continue
+            if _exclude_startup_record not in handler.filters:
+                logger.log(logging.INFO, msg, extra={"_ddtrace_startup_log": True})
+                return
+            default_handler = handler
+        if not current.propagate:
+            break
+        current = current.parent
+
+    if default_handler is not None and not logger.disabled and explicit_level <= logging.INFO:
+        _startup_logger.log(
+            logging.INFO,
+            msg,
+            extra={"_ddtrace_startup_source": logger.name, "_ddtrace_startup_handler": default_handler},
+        )
 
 
 def configure_ddtrace_logger() -> None:
@@ -51,9 +110,16 @@ def configure_ddtrace_logger() -> None:
     """
     ddtrace_logger = logging.getLogger("ddtrace")
     if get_config("DD_TRACE_LOG_STREAM_HANDLER", True, asbool):
-        ddtrace_logger.addHandler(logging.StreamHandler())
+        handler = logging.StreamHandler()
+        handler.addFilter(_exclude_startup_record)
+        ddtrace_logger.addHandler(handler)
+        if not _startup_logger.handlers:
+            startup_handler = logging.StreamHandler(sys.stdout)
+            startup_handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+            _startup_logger.addHandler(startup_handler)
 
     _configure_ddtrace_debug_logger(ddtrace_logger)
+    _configure_ddtrace_debug_logger(_startup_logger)
     _configure_ddtrace_file_logger(ddtrace_logger)
     # Calling _configure_ddtrace_native_logger should come after Python logging has been configured.
     _configure_ddtrace_native_logger(ddtrace_logger)

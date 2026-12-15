@@ -53,6 +53,7 @@ from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.constants import TRACE_SOURCE_PROPAGATION_KEY
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.logger.setup import log_startup
 from ddtrace.internal.native import PyTracerMetadata
 from ddtrace.internal.native import store_metadata
 from ddtrace.internal.native_exceptions import is_panic_exception
@@ -420,7 +421,7 @@ class Tracer:
                 self._log_compat(logging.WARNING, "- DATADOG TRACER DIAGNOSTIC - %s" % msg)
             else:
                 msg = "- DATADOG TRACER CONFIGURATION - %s" % info_json
-                self._log_compat(logging.INFO, msg)
+                log_startup(log, msg)
 
                 # Always log errors since we're either in debug_mode or start up logs
                 # are enabled.

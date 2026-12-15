@@ -53,8 +53,6 @@ def _startup_process(env_overrides, code="import ddtrace.auto"):
             "DD_REMOTE_CONFIGURATION_ENABLED": "false",
             # Nothing listens there, so the tracer neither reaches an Agent nor waits on DNS.
             "DD_TRACE_AGENT_URL": "http://127.0.0.1:1",
-            # The configuration is an INFO record, which the default WARNING level filters out.
-            "DD_TRACE_LOG_LEVEL": "INFO",
         }
     )
     env.update(env_overrides)
@@ -67,7 +65,11 @@ def _startup_process(env_overrides, code="import ddtrace.auto"):
 def _startup_configurations(env_overrides):
     """Start a ddtrace process and return the configurations its startup logs report."""
     process = _startup_process(env_overrides)
-    return [json.loads(line.split(_MARKER, 1)[1]) for line in process.stderr.splitlines() if _MARKER in line]
+    return [
+        json.loads(line.split(_MARKER, 1)[1])
+        for line in (process.stdout + process.stderr).splitlines()
+        if _MARKER in line
+    ]
 
 
 def test_startup_logs_report_otel_configuration():
@@ -121,7 +123,7 @@ def test_startup_logs_report_otel_configuration():
     assert configuration["OTEL_EXPORTER_OTLP_METRICS_COMPRESSION"] == "gzip"
     assert configuration["OTEL_SERVICE_NAME"] == "otel-startup"
     assert configuration["OTEL_RESOURCE_ATTRIBUTES"]["service.name"] == "otel-startup"
-    assert configuration["OTEL_LOG_LEVEL"] == "info"
+    assert configuration["OTEL_LOG_LEVEL"] == "warn"
 
 
 def test_startup_logs_report_otel_defaults():
@@ -174,7 +176,7 @@ def test_startup_logs_disabled():
 )
 def test_startup_logs_use_application_logging(app_level, trace_level, handler_level, disabled, expected):
     process = _startup_process(
-        {"DD_TRACE_LOG_LEVEL": trace_level, "DD_TRACE_LOG_STREAM_HANDLER": "false"},
+        {"DD_TRACE_LOG_LEVEL": trace_level},
         code=(
             "import logging, sys\n"
             f"logging.basicConfig(level=logging.{app_level}, stream=sys.stdout, format='%(levelname)s:%(message)s')\n"
@@ -190,15 +192,42 @@ def test_startup_logs_use_application_logging(app_level, trace_level, handler_le
     assert _MARKER not in process.stderr
 
 
-def test_startup_logs_respect_default_log_level():
-    """Startup logs are not written when the ddtrace logger level filters out INFO records."""
-    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true", "DD_TRACE_LOG_LEVEL": None}) == []
-    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true", "DD_TRACE_LOG_LEVEL": "WARNING"}) == []
+def test_startup_logs_default_to_info_on_stdout():
+    process = _startup_process({})
+    records = [line for line in process.stdout.splitlines() if _MARKER in line]
+    assert len(records) == 1
+    assert records[0].startswith("INFO:")
+    assert _MARKER not in process.stderr
+    assert "DATADOG TRACER DIAGNOSTIC" in process.stderr
+
+
+def test_startup_logs_respect_explicit_log_level():
+    assert _startup_configurations({"DD_TRACE_LOG_LEVEL": "WARNING"}) == []
+
+
+def test_startup_logs_respect_stream_handler_opt_out():
+    assert _startup_configurations({"DD_TRACE_LOG_STREAM_HANDLER": "false"}) == []
+
+
+@pytest.mark.parametrize("accept,default_handler", [(False, False), (True, False), (False, True)])
+def test_startup_logs_respect_application_filters(accept, default_handler):
+    process = _startup_process(
+        {},
+        code=(
+            "import logging, ddtrace\n"
+            "target = logging.getLogger('ddtrace').handlers[0]\n"
+            + ("" if default_handler else "target = logging.getLogger('ddtrace._trace.tracer')\n")
+            + f"target.addFilter(lambda record: {accept!r})\n"
+            "import ddtrace.auto\n"
+        ),
+    )
+    assert (_MARKER in process.stdout) == accept
+    assert _MARKER not in process.stderr
 
 
 def test_startup_logs_do_not_wait_for_application_logging():
     process = _startup_process(
-        {"DD_TRACE_LOG_LEVEL": None},
+        {"DD_TRACE_LOG_LEVEL": "WARNING"},
         code=(
             "import ddtrace.auto\n"
             "import logging, sys\n"
