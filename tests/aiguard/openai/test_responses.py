@@ -2213,7 +2213,7 @@ def _reported_text(mock_execute_request, test_spans, caplog):
     for span in test_spans.spans:
         if span.name == AI_GUARD.RESOURCE_TYPE:
             reported.append(json.dumps(span.get_tags()))
-            reported.append(json.dumps(span._get_meta_structs(), default=str))
+            reported.append(json.dumps(span._get_struct_tags(), default=str))
     reported.append(caplog.text)
     return "\n".join(reported)
 

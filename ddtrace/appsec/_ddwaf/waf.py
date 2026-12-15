@@ -22,7 +22,6 @@ from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context_eval
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context_init
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_destroy
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_handle
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_init
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_known_addresses
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_object
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_object_free
@@ -66,10 +65,6 @@ class DDWafHandle:
 
     def __bool__(self) -> bool:
         return bool(self.handle)
-
-
-def py_ddwaf_init(ruleset_map: ddwaf_object, info: ddwaf_object) -> DDWafHandle:
-    return DDWafHandle(ddwaf_init(ruleset_map, info))
 
 
 def py_ddwaf_known_addresses(handle: DDWafHandle) -> list[str]:

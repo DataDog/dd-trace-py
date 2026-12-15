@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` 0.2.0 or
+    later were not checked as MCP tool calls when ``langchain_mcp_adapters.tools`` was imported first or the tools
+    were loaded from an MCP session.

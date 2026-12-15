@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from importlib.metadata import version
+from importlib.util import find_spec
 import os
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -9,6 +10,12 @@ import pytest
 
 from ddtrace.internal.opentelemetry.logs import API_VERSION
 from ddtrace.internal.opentelemetry.logs import MINIMUM_SUPPORTED_VERSION
+from tests.opentelemetry.utils import worker_port
+
+
+# The mock gRPC server binds a per-xdist-worker port, so the exporter is pointed at it explicitly. The global
+# endpoint is used because older gRPC log exporters (1.15) do not read OTEL_EXPORTER_OTLP_LOGS_ENDPOINT.
+GRPC_ENDPOINT = f"http://127.0.0.1:{worker_port(4317)}"
 
 
 try:
@@ -54,7 +61,22 @@ def create_mock_grpc_server():
             return ExportLogsServiceResponse()
 
     mock_service = MockLogsService()
-    server = create_grpc_server(mock_service, add_LogsServiceServicer_to_server)
+    server, _ = create_grpc_server(mock_service, add_LogsServiceServicer_to_server)
+
+    # The exporter retries against a closed port when the mock is stopped before the logger provider, which
+    # delays the process exit by tens of seconds. The mock used to share its port with the test agent, which
+    # absorbed whatever was left to export. Shut the provider down first, while the mock still listens.
+    stop_server = server.stop
+
+    def stop(grace=None):
+        from opentelemetry._logs import get_logger_provider
+
+        shutdown = getattr(get_logger_provider(), "shutdown", None)
+        if shutdown is not None:
+            shutdown()
+        return stop_server(grace)
+
+    server.stop = stop
     return mock_service, server
 
 
@@ -77,7 +99,7 @@ def find_log_record_by_message(captured_logs, log_message: str):
     return None, None
 
 
-def extract_resource_attributes(log_record, resource) -> dict:
+def extract_resource_attributes(log_record, resource) -> dict[str, str]:
     """Extract resource attributes from log record and resource."""
     attributes = {}
 
@@ -98,7 +120,7 @@ def extract_resource_attributes(log_record, resource) -> dict:
     return attributes
 
 
-def extract_log_correlation_attributes(captured_logs, log_message: str) -> dict:
+def extract_log_correlation_attributes(captured_logs, log_message: str) -> dict[str, str]:
     """Extract log correlation attributes and trace/span IDs from captured logs."""
     log_record, resource = find_log_record_by_message(captured_logs, log_message)
     return extract_resource_attributes(log_record, resource)
@@ -339,7 +361,11 @@ def test_otel_logs_exporter_otlp_protocol_unsupported():
 )
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"},
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
     err=None,
 )
 def test_otel_logs_exporter_auto_configured_grpc():
@@ -385,6 +411,7 @@ def test_otel_logs_exporter_auto_configured_grpc():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
         "DD_ENV": "test_env",
@@ -445,6 +472,7 @@ def test_ddtrace_log_injection_otlp_enabled():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": None,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
@@ -516,6 +544,7 @@ def test_ddtrace_log_correlation():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": "true",
         "OTEL_RESOURCE_ATTRIBUTES": "service.name=test_service,service.version=1.0,"
         "deployment.environment=test_env,host.name=test_host",
@@ -582,7 +611,13 @@ def test_otel_trace_log_correlation():
     reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
 )
 @pytest.mark.subprocess(
-    ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}, err=None
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
+    err=None,
 )
 def test_otel_logs_exporter_excludes_self_telemetry():
     """Test that the OTLP logs handler does not capture the tracer's own telemetry.
@@ -637,7 +672,12 @@ def test_otel_logs_exporter_excludes_self_telemetry():
 )
 @pytest.mark.snapshot()
 @pytest.mark.subprocess(
-    ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
 )
 def test_otel_logs_does_not_generate_client_grpc_spans():
     """
@@ -689,6 +729,184 @@ def test_otel_logs_does_not_generate_client_http_spans():
             for method, url, _ in (get_otlp_http_request(call) for call in mock_request.call_args_list)
         )
         assert log_request_found, f"Expected HTTP log export request but found none: {mock_request.call_args_list}"
+
+
+@pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
+@pytest.mark.subprocess(err=None)
+def test_otel_logs_preserves_application_provider():
+    import logging
+
+    from opentelemetry._logs import NoOpLoggerProvider
+    from opentelemetry._logs import get_logger_provider
+    from opentelemetry._logs import set_logger_provider
+
+    from ddtrace import config
+    from ddtrace.internal.opentelemetry import logs
+
+    provider = NoOpLoggerProvider()
+    set_logger_provider(provider)
+    handlers = list(logging.getLogger().handlers)
+    injection = config._logs_injection
+    logs.set_otel_logs_provider()
+    assert get_logger_provider() is provider
+    assert logging.getLogger().handlers == handlers
+    assert config._logs_injection == injection
+    assert not logs.DD_LOGS_PROVIDER_CONFIGURED
+
+
+@pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
+@pytest.mark.subprocess(
+    env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/protobuf"},
+    parametrize={"FORCE_LOGGING_CONFIG": ["false", "true"]},
+    err=None,
+)
+def test_otel_logs_after_basic_config():
+    import io
+    import logging
+    import os
+    import sys
+    from unittest.mock import patch
+
+    from opentelemetry._logs import get_logger_provider
+
+    from ddtrace.internal.opentelemetry import logs
+    from tests.opentelemetry.test_logs import decode_logs_request
+    from tests.opentelemetry.test_logs import get_otlp_http_request
+    from tests.opentelemetry.test_logs import mock_otlp_http_request
+
+    with patch.dict(sys.modules, {"opentelemetry.sdk._configuration": None}):
+        logs.set_otel_logs_provider()
+        assert logs.DD_LOGS_PROVIDER_CONFIGURED
+
+        stream = io.StringIO()
+        logging.basicConfig(stream=stream, level=logging.INFO, force=os.environ["FORCE_LOGGING_CONFIG"] == "true")
+        with mock_otlp_http_request() as request:
+            logging.getLogger("application").warning("after basicConfig")
+            logging.getLogger("ddtrace.test").warning("excluded ddtrace record")
+            get_logger_provider().force_flush()
+        records = [
+            record.body.string_value
+            for call in request.call_args_list
+            for method, url, body in [get_otlp_http_request(call)]
+            if method == "POST" and "/v1/logs" in url
+            for resource_logs in decode_logs_request(body).resource_logs
+            for scope_logs in resource_logs.scope_logs
+            for record in scope_logs.log_records
+        ]
+        assert records.count("after basicConfig") == 1
+        assert "excluded ddtrace record" not in records
+        assert "after basicConfig" in stream.getvalue()
+
+
+@pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
+@pytest.mark.subprocess(env={"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/protobuf"}, err=None)
+def test_otel_logs_concurrent_basic_config():
+    import io
+    import logging
+    from threading import Event
+    from threading import Thread
+    from threading import current_thread
+    from unittest.mock import patch
+
+    from ddtrace.internal.opentelemetry import logs
+
+    entered = Event()
+    release = Event()
+    second_started = Event()
+    second_entered = Event()
+    errors = []
+    original = logging.basicConfig
+
+    def gated_config(*args, **kwargs):
+        if current_thread() is first:
+            entered.set()
+            assert release.wait(5)
+        else:
+            second_entered.set()
+        return original(*args, **kwargs)
+
+    def configure(is_first):
+        try:
+            if not is_first:
+                second_started.set()
+            logging.basicConfig(force=True, stream=io.StringIO())
+        except Exception as error:
+            errors.append(error)
+
+    first = Thread(target=configure, args=(True,))
+    second = Thread(target=configure, args=(False,))
+    root = logging.getLogger()
+    previous = set(root.handlers)
+    with patch.object(logging, "basicConfig", gated_config):
+        logs.set_otel_logs_provider()
+        assert logs.DD_LOGS_PROVIDER_CONFIGURED
+        handler = next(h for h in root.handlers if h not in previous)
+        first.start()
+        try:
+            assert entered.wait(5)
+            second.start()
+            assert second_started.wait(5)
+            assert not second_entered.wait(1)
+        finally:
+            release.set()
+            first.join(5)
+            if second.ident is not None:
+                second.join(5)
+        assert not first.is_alive() and not second.is_alive()
+        assert not errors
+        assert second_entered.is_set()
+        assert handler in root.handlers
+
+
+@pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
+@pytest.mark.skipif(find_spec("opentelemetry._events") is None, reason="Requires the legacy events API")
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/protobuf"},
+    err=None,
+)
+def test_otel_logs_exports_legacy_events():
+    from opentelemetry._events import Event
+    from opentelemetry._events import get_event_logger
+    from opentelemetry._logs import get_logger_provider
+
+    from tests.opentelemetry.test_logs import decode_logs_request
+    from tests.opentelemetry.test_logs import get_otlp_http_request
+    from tests.opentelemetry.test_logs import mock_otlp_http_request
+
+    with mock_otlp_http_request() as request:
+        get_event_logger("application").emit(Event("application.event", body="legacy event"))
+        get_logger_provider().force_flush()
+    assert any(
+        record.body.string_value == "legacy event"
+        for call in request.call_args_list
+        for method, url, body in [get_otlp_http_request(call)]
+        if method == "POST" and "/v1/logs" in url
+        for resource_logs in decode_logs_request(body).resource_logs
+        for scope_logs in resource_logs.scope_logs
+        for record in scope_logs.log_records
+    )
+
+
+@pytest.mark.skipif(API_VERSION < (1, 46, 0), reason="Requires the separate logging handler")
+@pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
+@pytest.mark.subprocess(err=None)
+def test_otel_logs_missing_logging_instrumentation():
+    import logging
+    import sys
+    from unittest.mock import patch
+
+    from opentelemetry.logs import get_logger_provider
+
+    from ddtrace.internal.opentelemetry import logs
+
+    provider = get_logger_provider()
+    handlers = list(logging.getLogger().handlers)
+    with patch.dict(sys.modules, {"opentelemetry.instrumentation.logging.handler": None}):
+        logs.set_otel_logs_provider()
+    assert get_logger_provider() is provider
+    assert logging.getLogger().handlers == handlers
+    assert not logs.DD_LOGS_PROVIDER_CONFIGURED
 
 
 @pytest.mark.skipif(EXPORTER_VERSION == (0, 0, 0), reason="Requires OTLP exporters")

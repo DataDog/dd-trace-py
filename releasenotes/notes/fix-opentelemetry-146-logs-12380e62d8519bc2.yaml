@@ -1,0 +1,7 @@
+fixes:
+  - |
+    tracing: Fixes missing exported Python logs when using OpenTelemetry 1.46 or newer.
+    Install ``ddtrace[opentelemetry]`` to include the required logging instrumentation.
+  - |
+    tracing: Fixes missing exported Python logs after calling ``logging.basicConfig(force=True)``
+    when OpenTelemetry log export is enabled.

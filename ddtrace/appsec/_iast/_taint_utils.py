@@ -201,7 +201,7 @@ def _source_name_for_key(key: object, origin: OriginType) -> str:
     # Check real C types before calling unbound builtin methods to avoid subclass
     # overrides and __class__-spoofing proxies (e.g. SimpleLazyObject).
     key_type = type(key)
-    if issubclass(key_type, OriginType):
+    if issubclass(key_type, OriginType) and isinstance(key, OriginType):
         return origin_to_str(key)
     if issubclass(key_type, str) and isinstance(key, str):
         name = str.__str__(key)
@@ -232,7 +232,7 @@ class LazyTaintList:
     def __init__(self, original_list, origins=(0, 0), override_pyobject_tainted=False, source_name="[]"):
         self._obj: object = original_list._obj if _is_tainted_struct(original_list) else original_list
         self._origins = origins
-        self._origin_value = origins[1]
+        self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
         self._source_name = source_name
 
