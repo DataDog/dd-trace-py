@@ -77,6 +77,12 @@ def langchain_openai(langchain):
 
 
 @pytest.fixture
+def langchain_anthropic(langchain):
+    # Only the latest test environment installs langchain-anthropic.
+    return pytest.importorskip("langchain_anthropic")
+
+
+@pytest.fixture
 def openai_stream_evaluation(langchain_openai):
     """Patch OpenAI with stream analysis on; the flag must be on first, because patching installs the buffers."""
     from ddtrace.contrib.internal.openai.patch import patch as openai_patch

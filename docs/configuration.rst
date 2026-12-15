@@ -1027,8 +1027,8 @@ AI Guard
        OpenAI model, the check is the evaluation of the model response that requests the call, with
        the conversation and the call's MCP server; calls that evaluation does not cover, for example
        those of a streamed response that AI Guard does not evaluate, are checked on their own. For
-       stdio servers only the command and the package or module it launches are sent, never other
-       arguments or the environment.
+       stdio servers only the command and the package, module or script file name it launches are sent,
+       never other arguments or the environment.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that
@@ -1044,16 +1044,16 @@ AI Guard
        ``beta.messages.tool_runner`` of Anthropic SDK versions before 2.2.0: it calls
        ``beta.messages.parse``, which is not instrumented, so only its MCP tool calls are checked. The
        server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
-       or SSE server, or the command and package or module name of a stdio server. Headers, environment
-       variables and other command arguments are never sent. Calls of sessions on in-memory or
+       or SSE server, or the command and package, module or script file name of a stdio server. Headers,
+       environment variables and other command arguments are never sent. Calls of sessions on in-memory or
        unrecognized transports, or on a transport opened before AI Guard wrapped the MCP SDK transports
        (when the Anthropic or LangChain integration is enabled), are checked as ordinary tool calls,
        without MCP server details.
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
        evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
-       the command and package or module name, and the tools called through it. Tools loaded from a
-       session take these details from the MCP SDK client transport of that session, as for Anthropic;
+       the command and package, module or script file name, and the tools called through it. Tools loaded
+       from a session take these details from the MCP SDK client transport of that session, as for Anthropic;
        on an in-memory or unrecognized transport they have the server name alone, or are checked as
        ordinary tool calls without one. Calls made outside an agent are evaluated before the MCP request
        is sent. Headers, environment variables and other command arguments are never sent.
@@ -1063,10 +1063,10 @@ AI Guard
        including calls made outside an agent. For a call made outside an agent, the MCP server receives a
        copy of the evaluated arguments, so changes that the application makes to its own argument objects
        do not reach the server. The server is identified from the ``fastmcp`` client transport: the URL of
-       a streamable HTTP or SSE server, or the command and package or module name of a stdio server. Tools of a
-       ``ClientGroup`` report the group key of their server as its name, and tools of a client built from
-       an MCP configuration with one server report its configuration key. A group member or configured
-       server that runs in the application process reports the ``in_process`` transport. This includes a
+       a streamable HTTP or SSE server, or the command and package, module or script file name of a stdio
+       server. Tools of a ``ClientGroup`` report the group key of their server as its name, and tools of a
+       client built from an MCP configuration with one server report its configuration key. A group member
+       or configured server that runs in the application process reports the ``in_process`` transport. This includes a
        server entry with ``tools``, ``include_tags`` or ``exclude_tags``: ``fastmcp`` runs it through an
        in-process proxy, so it reports the proxy's tool names and URL or command policies do not match it.
        The client name and the name and version that the server reports are never sent. Tools of a single
@@ -1074,10 +1074,20 @@ AI Guard
        converted before AI Guard started carry no MCP server details: agents evaluate
        their calls as ordinary tool calls, and calls made outside an agent are not checked.
 
-       MCP checks are not applied to stdio servers that run neither a package with ``npx`` or ``uvx``
-       nor a module with ``python -m``, for example a script run by ``python`` or ``node``. This includes
-       a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock`` on, its default, which passes
-       ``--prefer-offline`` before the package.
+       A script run by ``node`` or ``python`` is identified by its file name alone, never its folder, so a
+       policy for ``node server.js`` applies to every ``server.js``. MCP checks are not applied to stdio
+       servers that run neither a package with ``npx`` or ``uvx``, a module with ``python -m``, nor a script
+       as the first argument of ``node`` or ``python``, for example ``docker``, ``uv run`` or
+       ``python -u server.py``. This includes a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock``
+       on, its default, which passes ``--prefer-offline`` before the package.
+
+       MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
+       a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
+       identified by the name of their MCP server. A blocking verdict withholds the response: the provider
+       has already run its calls, but an approval request does not reach the application. For streamed
+       responses, and for what LangChain reports to callbacks (tokens and the end of the run), this
+       requires DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED. Chat models that use the v1 output version of
+       LangChain are not covered.
 
 Code Security
 -------------
@@ -1256,15 +1266,24 @@ Test Visibility
      version_added:
         v4.17.0:
 
+   DD_CIVISIBILITY_CODE_COVERAGE_ENABLED:
+     type: Boolean
+     default: None
+
+     description: |
+        Overrides per-test coverage collection for a pytest run. Set to ``true`` to collect coverage or
+        ``false`` to disable it. When unset, this option does not override Test Impact Analysis settings.
+        It does not change test skipping, Test Visibility, or separate coverage report uploads.
+
    DD_CIVISIBILITY_ITR_ENABLED:
      type: Boolean
      default: True
 
      description: |
-        Configures the ``CIVisibility`` service to query the Datadog API to decide whether to enable the Datadog `Test
-        Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_ (formerly Intelligent Test
-        Runner). Setting the variable to ``false`` will skip querying the API and disable code coverage collection and
-        test skipping.
+        Controls Datadog `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_
+        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables test skipping and,
+        by default, per-test coverage collection without disabling Test Visibility. The plugin still fetches
+        settings for other Test Optimization features.
 
      version_added:
         v1.13.0:
