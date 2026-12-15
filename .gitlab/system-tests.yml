@@ -86,6 +86,10 @@ system-tests parametric:
     - echo -e "\e[0Ksection_start:`date +%s`:run_parametric\r\e[0KRunning PARAMETRIC scenario"
     - cd ${CI_PROJECT_DIR}/system-tests
     - source venv/bin/activate
+    - >-
+      docker buildx create --name system-tests-mirror --driver docker-container
+      --driver-opt image=registry.ddbuild.io/images/mirror/moby/buildkit:buildx-stable-1
+      --buildkitd-config utils/build/docker/buildkitd.toml --bootstrap
     - ./run.sh PARAMETRIC
     - echo -e "\e[0Ksection_end:`date +%s`:run_parametric\r\e[0K"
   variables:
