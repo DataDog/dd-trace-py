@@ -102,8 +102,11 @@ see `_api_client.py` for the signatures.
 MCP support lives in `ddtrace/aiguard/integrations/_mcp.py` (`mcp_servers` entries,
 the per-process MCP approval decision cache) and is wired into the OpenAI Responses listeners,
 the openai-agents MCP server listeners and the Anthropic listeners, gated by `DD_AI_GUARD_MCP_ENABLED`.
-The LiteLLM proxy guardrail uses the OpenAI Responses converters for the hosted MCP items of Responses
-answers, without the approval decision cache. Keep these invariants when changing it:
+The LiteLLM proxy guardrail uses the OpenAI Responses converters for hosted MCP items in Responses
+answers without the approval decision cache. It uses the Anthropic converters for MCP connector calls
+in Messages prompts and answers, including name-only server references for historical calls without a
+matching declaration.
+Keep these invariants when changing it:
 - Requests carry a request-level `mcp_servers` list; each MCP tool call carries only
   `mcp.server_id`, which must match an entry in the same request. Ordinary tools carry no `mcp`.
 - The server ID only joins the tool calls of one request to their entry: `mcp_1`, `mcp_2`... by
@@ -432,10 +435,10 @@ catch, retry or wrap every `Exception`.
 
 The LiteLLM guardrail keeps the handle in a ContextVar of the request task. It claims only when
 the data has `proxy_server_request`, the `post_call` mode applies, and the post-call hooks evaluate
-the answer: every chat or text completion, and a `responses`, `aresponses` or `anthropic_messages`
-request that is not streamed and uses a create route (`/responses` or `/v1/messages`). Thus streamed
-Responses and Messages requests, and `/cursor/chat/completions` (call type `aresponses` on LiteLLM
-1.82.6), are not claimed, and the provider listeners keep their checks. AI Guard must
+the answer: every chat or text completion, non-streamed Responses and Messages create requests
+(`/responses` or `/v1/messages`), and streamed Messages requests that declare MCP connector servers.
+Provider listeners keep their checks for streamed Responses, streamed Messages without connector
+servers, and `/cursor/chat/completions` (call type `aresponses` on LiteLLM 1.82.6). AI Guard must
 also complete the prompt evaluation: after an AI Guard error, the provider listeners evaluate the
 prompt again. For `anthropic_messages`, the Anthropic converter must also read the body: after the
 chat conversion fallback described below, the guardrail does not claim, so a provider listener that
@@ -478,11 +481,12 @@ these images) unless `use_chat_completions_url_for_anthropic_messages` is set. I
 adapter sends the `url`, or `data:<media_type>;base64,<data>` with `image/jpeg` as the default media
 type, as tool text only when the image is the only item of the list.
 
-In `post_call` mode, `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` controls a streamed chat or text
-answer. When it is on, the guardrail holds the answer, evaluates it, and can block it before the
-first chunk. When it is off, the chunks go out live, and the guardrail evaluates the full answer after
-the last chunk without blocking. Other streams, for example streamed Responses API and Anthropic
-Messages answers, pass through live without an answer evaluation, although the request is claimed.
+In `post_call` mode, `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` controls streamed chat and text
+answers and Anthropic Messages answers for requests with an MCP connector. When it is on, the
+guardrail holds the answer, evaluates it, and can block it before the first chunk. When it is off,
+the chunks go out live, and the guardrail evaluates the full answer after the last chunk in monitor
+mode. Streamed Responses answers and Anthropic Messages answers without connector servers pass
+through live.
 Some LiteLLM versions run the post-call success hook on the full stream, in a task that they start
 during a read of the model stream. The streaming hook sets a ContextVar around each read of the model
 stream, and the success hook skips while it is set. Do not use a key in the request metadata for this:
