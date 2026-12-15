@@ -151,16 +151,18 @@ def classify_media_type(content_type: Optional[str]) -> MediaType:
 
 
 def get_content_type(headers: object) -> Optional[str]:
-    """Return the Content-Type value of a header mapping, matching the name case-insensitively.
+    """Return the Content-Type value of a header container, matching the name case-insensitively.
 
-    Header names and values may be str or bytes, as http.client accepts both; a bytes value is
-    decoded as latin-1. Returns None when the header is missing or its value is neither str nor
-    bytes. Callers often pass headers taken from a customer's call, so anything that is not a
-    mapping also returns None.
+    Like http.client, this accepts any object with an items() method, such as a dict or an
+    HTTPMessage. Header names and values may be str or bytes; a bytes value is decoded as
+    latin-1. Returns None when the header is missing or its value is neither str nor bytes.
+    Callers often pass headers taken from a customer's call, so anything without items() also
+    returns None.
     """
-    if not isinstance(headers, Mapping):
+    items = getattr(headers, "items", None)
+    if not callable(items):
         return None
-    for key, value in headers.items():
+    for key, value in items():
         if (isinstance(key, str) and key.lower() == "content-type") or (
             isinstance(key, bytes) and key.lower() == b"content-type"
         ):
