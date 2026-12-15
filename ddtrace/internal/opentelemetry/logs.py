@@ -2,6 +2,7 @@ import logging
 from typing import Any
 from typing import Optional
 
+from opentelemetry.trace import get_current_span
 import opentelemetry.version
 
 from ddtrace import config
@@ -9,6 +10,7 @@ from ddtrace.internal.constants import LOG_ATTR_ENV
 from ddtrace.internal.constants import LOG_ATTR_SERVICE
 from ddtrace.internal.constants import LOG_ATTR_SPAN_ID
 from ddtrace.internal.constants import LOG_ATTR_TRACE_ID
+from ddtrace.internal.constants import LOG_ATTR_VALUE_ZERO
 from ddtrace.internal.constants import LOG_ATTR_VERSION
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.opentelemetry.utils import get_sdk_compression
@@ -19,6 +21,7 @@ from ddtrace.internal.settings._opentelemetry import otel_config
 from ddtrace.internal.settings._opentelemetry import otel_resource_attributes
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+from ddtrace.internal.utils.formats import format_trace_id
 
 
 log = get_logger(__name__)
@@ -190,6 +193,25 @@ class _SelfTelemetryLogFilter(logging.Filter):
         return not any(name == namespace or name.startswith(namespace + ".") for namespace in self._EXCLUDED_NAMESPACES)
 
 
+def _injected_for_current_context(attributes: dict[str, Any]) -> bool:
+    """Whether the record's dd.trace_id and dd.span_id are the ones log injection sets for the active context.
+
+    The OTLP handler builds the record synchronously on the thread that logged it, so the active span is the one
+    injection read when the record was created. With no active span, injection sets both fields to "0".
+    """
+    if not (config._logs_injection and getattr(logging, "_datadog_patch", False)):
+        return False
+    trace_id = attributes.get(LOG_ATTR_TRACE_ID)
+    span_id = attributes.get(LOG_ATTR_SPAN_ID)
+    if trace_id is None or span_id is None:
+        return False
+
+    span_context = get_current_span().get_span_context()
+    if not span_context.is_valid:
+        return bool(trace_id == LOG_ATTR_VALUE_ZERO and span_id == LOG_ATTR_VALUE_ZERO)
+    return bool(trace_id == format_trace_id(span_context.trace_id) and span_id == str(span_context.span_id))
+
+
 def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
     """Keep the log injection fields out of the OTLP log record built by the handler.
 
@@ -206,11 +228,10 @@ def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
     def _get_attributes(record: logging.LogRecord) -> dict[str, Any]:
         # The SDK builds a new dict for every record, so it can be changed in place.
         attributes: dict[str, Any] = get_attributes(record)
-        # Only drop the fields when log injection set them: injection is on and ddtrace patched logging (the
-        # logging integration sets logging._datadog_patch). Otherwise, for example with DD_LOGS_INJECTION=false or
-        # DD_PATCH_MODULES=logging:false, any dd.* field was supplied by the application (for example through
-        # ``extra``) and is exported as is.
-        if config._logs_injection and getattr(logging, "_datadog_patch", False):
+        # Only drop the fields when they duplicate the record's own trace context, i.e. ddtrace injected them for
+        # this record. dd.* fields the application set itself (for example through ``extra``, or on records that
+        # bypass injection such as socket-forwarded logs rebuilt with logging.makeLogRecord) are exported as is.
+        if _injected_for_current_context(attributes):
             for key in LOG_CORRELATION_ATTRIBUTES:
                 attributes.pop(key, None)
         return attributes

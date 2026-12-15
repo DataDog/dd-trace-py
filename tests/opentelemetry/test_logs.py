@@ -584,9 +584,66 @@ def test_app_supplied_correlation_kept_when_logging_unpatched():
     assert exported == {"dd.trace_id": "1234", "dd.span_id": "5678"}, exported
 
 
+@pytest.mark.skipif(
+    EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION,
+    reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
+)
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
+)
+def test_forwarded_record_correlation_kept():
+    """A record rebuilt with logging.makeLogRecord (for example a socket-forwarded log) bypasses log injection, so its
+    sender-supplied dd.* fields are exported even with injection on and inside a local span.
+    """
+    import logging
+
+    from opentelemetry._logs import get_logger_provider
+
+    from ddtrace import config
+    from ddtrace import tracer
+    from tests.opentelemetry.test_logs import create_mock_grpc_server
+    from tests.opentelemetry.test_logs import find_log_record_by_message
+
+    assert config._logs_injection is True
+    mock_service, server = create_mock_grpc_server()
+    try:
+        server.start()
+        with tracer.trace("receiver"):
+            record = logging.makeLogRecord(
+                {
+                    "name": "forwarded",
+                    "levelno": logging.ERROR,
+                    "levelname": "ERROR",
+                    "msg": "test_forwarded_record",
+                    "dd.trace_id": "1234",
+                    "dd.span_id": "5678",
+                }
+            )
+            logging.getLogger("forwarded").handle(record)
+        get_logger_provider().force_flush()
+    finally:
+        server.stop(2)
+
+    for request in mock_service.received_requests:
+        log_record, _ = find_log_record_by_message(request, "test_forwarded_record")
+        if log_record:
+            break
+    else:
+        assert False, "No OTLP log record with message 'test_forwarded_record' was exported"
+    exported = {
+        attr.key: attr.value.string_value for attr in log_record.attributes if attr.key in ("dd.trace_id", "dd.span_id")
+    }
+    assert exported == {"dd.trace_id": "1234", "dd.span_id": "5678"}, exported
+
+
 def test_exclude_log_correlation_attributes():
-    """With log injection on and logging patched, the OTLP handler's attributes lose the injected fields; with
-    injection off or logging unpatched, dd.* fields are kept; a handler without the SDK hook is left as is.
+    """The OTLP handler's attributes lose the dd.* fields only when log injection set them for the active context;
+    dd.* fields the application set itself are kept; a handler without the SDK hook is left as is.
     """
     import logging
     from unittest import mock
@@ -601,32 +658,29 @@ def test_exclude_log_correlation_attributes():
 
     handler = Handler()
     _exclude_log_correlation_attributes(handler)
-    record = logging.LogRecord("test", logging.INFO, __file__, 1, "message", None, None)
-    record.__dict__.update({"dd.trace_id": "1", "dd.span_id": "2", "dd.service": "s", "dd.env": "e", "dd.version": "v"})
-    with (
-        override_global_config(dict(_logs_injection=True)),
-        mock.patch.object(logging, "_datadog_patch", True, create=True),
-    ):
-        attributes = handler._get_attributes(record)
+
+    def attributes_for(trace_id, span_id, injection=True, patched=True):
+        record = logging.LogRecord("test", logging.INFO, __file__, 1, "message", None, None)
+        fields = {"dd.trace_id": trace_id, "dd.span_id": span_id, "dd.service": "s", "dd.env": "e", "dd.version": "v"}
+        record.__dict__.update(fields)
+        with (
+            override_global_config(dict(_logs_injection=injection)),
+            mock.patch.object(logging, "_datadog_patch", patched, create=True),
+        ):
+            attributes = handler._get_attributes(record)
+        assert getattr(record, "dd.trace_id") == trace_id, "The shared LogRecord must keep the injected fields"
+        return attributes
+
+    # No active span: injection sets both IDs to "0", which is what gets dropped.
+    attributes = attributes_for("0", "0")
     assert not [key for key in attributes if key.startswith("dd.")], attributes
     assert attributes["msg"] == "message"
-    assert getattr(record, "dd.trace_id") == "1", "The shared LogRecord must keep the injected fields"
 
-    with (
-        override_global_config(dict(_logs_injection=False)),
-        mock.patch.object(logging, "_datadog_patch", True, create=True),
-    ):
-        attributes = handler._get_attributes(record)
-    assert attributes["dd.trace_id"] == "1", "Fields the application set itself must be exported when injection is off"
-
-    with (
-        override_global_config(dict(_logs_injection=True)),
-        mock.patch.object(logging, "_datadog_patch", False, create=True),
-    ):
-        attributes = handler._get_attributes(record)
-    assert attributes["dd.trace_id"] == "1", (
-        "Fields the application set itself must be exported when logging is unpatched"
-    )
+    # IDs that don't match the active context were set by the application (e.g. a forwarded record): kept.
+    assert attributes_for("1234", "5678")["dd.trace_id"] == "1234"
+    # Injection off, or logging unpatched: ddtrace set nothing, so everything is kept.
+    assert attributes_for("0", "0", injection=False)["dd.trace_id"] == "0"
+    assert attributes_for("0", "0", patched=False)["dd.trace_id"] == "0"
 
     plain_handler = logging.Handler()
     _exclude_log_correlation_attributes(plain_handler)
