@@ -363,6 +363,8 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             except Exception:
                 log.debug("appsec::processor::waf::run", exc_info=True)
                 waf_results = Binding_error
+            if rule_type is None:
+                _asm_request_context.reset_sqli_no_match()
         _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
         if waf_results.return_code < 0:
             error_tag = APPSEC.RASP_ERROR if rule_type else APPSEC.WAF_ERROR
