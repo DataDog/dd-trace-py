@@ -103,7 +103,7 @@ def _profilers_from_env() -> dict[str, bool]:
 # read once, when this module is imported. profiling_config.parsed cannot be used instead: it holds the values from
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
-# GC Time is env-only (no remote-config key). Snapshot it so bootstrap and manual Profiler() keep the env opt-in
+# GC Time is env-only (not supported in remote config). Snapshot it so bootstrap and manual Profiler() keep the env opt-in
 # visible; remote all-off sets _GC_BOOTSTRAP_SUPPRESSED instead of clearing profiling_config.gc_time.enabled.
 _GC_TIME_FROM_ENV: bool = bool(profiling_config.gc_time.enabled)
 # When True, sitecustomize must not start a GC-only (or GC-inclusive) bootstrap from the env opt-in after remote
@@ -455,18 +455,19 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
 
 
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
-    """True when a payload explicitly disables an available Python profiler.
+    """True when a payload explicitly disables all available Python collectors.
 
     Unknown keys such as unknown or gcTime, and profilers that are not available
     on this runtime (for example exceptions before 3.12), are ignored elsewhere;
     they must not count as an explicit request that stops a GC-only profiler.
     """
+    available: dict[str, bool] = _wanted_collectors(dict.fromkeys(_PROFILERS_FROM_ENV, True))
     for config in configs:
         profilers: t.Any = config.get("profilers")
         if not isinstance(profilers, dict):
             continue
         disabled: dict[str, bool] = {name: True for name, enabled in profilers.items() if enabled is False}
-        if any(_wanted_collectors(disabled).values()):
+        if _wanted_collectors(disabled) == available:
             return True
     return False
 

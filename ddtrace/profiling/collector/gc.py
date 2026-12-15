@@ -76,7 +76,6 @@ class GCCollector(collector.Collector):
             if n > 1:
                 pause_handle.push_gctime(0, n - 1)
             pause_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
-            pause_handle.push_monotonic_ns(time.monotonic_ns())
             pause_handle.flush_sample()
 
         if LOG.isEnabledFor(logging.DEBUG):

@@ -368,6 +368,10 @@ class _ProfilerInstance(service.Service):
             except Exception:
                 LOG.error("[profiling] Failed to start ExceptionCollector, disabling.", exc_info=True)
 
+        if self._gc_collector_enabled and not gc_collector.gc_pause.is_available:
+            LOG.debug("[profiling] GCCollector unavailable: %s", gc_collector.gc_pause.failure_msg)
+            self._gc_collector_enabled = False
+
         if self._gc_collector_enabled:
             LOG.debug("[profiling] Profiling GCCollector enabled")
             try:
