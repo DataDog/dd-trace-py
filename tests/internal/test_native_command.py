@@ -35,3 +35,15 @@ def test_run_command_times_out():
 def test_run_command_rejects_invalid_timeout():
     with pytest.raises(ValueError):
         run_command(["true"], timeout=-1)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGCHLD is Unix-only")
+@pytest.mark.subprocess()
+def test_run_command_keeps_output_when_sigchld_is_ignored():
+    import signal
+
+    from ddtrace.internal.native import run_command
+
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
+    assert run_command(["sh", "-c", "printf out"], timeout=30) == (0, b"out", b"")

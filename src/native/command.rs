@@ -106,7 +106,15 @@ fn spawn(
 fn wait_until(child: &mut Child, deadline: Instant) -> io::Result<Option<ExitStatus>> {
     let mut interval = Duration::from_millis(1);
     loop {
-        if let Some(status) = child.try_wait()? {
+        let status = match child.try_wait() {
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ECHILD) => {
+                use std::os::unix::process::ExitStatusExt;
+                Some(ExitStatus::from_raw(0))
+            }
+            result => result?,
+        };
+        if let Some(status) = status {
             return Ok(Some(status));
         }
         let now = Instant::now();
