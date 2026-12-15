@@ -376,7 +376,10 @@ class DataDogProvider(AbstractProvider):
         # Warning rather than error: errors are forwarded to telemetry, and a routine
         # initialization timeout should not inflate its volume. Logged before the failure is
         # recorded, so a configuration that arrives meanwhile takes the success path.
-        logger.warning(
+        # A zero timeout is a caller that chose not to wait (e.g. a provider registered at product start),
+        # so no configuration yet is expected there, not a problem worth a warning on every startup.
+        log_timeout = logger.debug if self._initialization_timeout == 0 else logger.warning
+        log_timeout(
             "Feature Flags: provider failed to initialize: no configuration received after %.1fs; "
             "evaluations will return default values until configuration arrives",
             self._initialization_timeout,
