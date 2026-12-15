@@ -158,6 +158,7 @@ suites:
       - '@openai'
       - tests/aiguard/litellm_guardrail/*
       - tests/aiguard/litellm/*
+      - tests/aiguard/anthropic/mcp_echo_server.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2
@@ -174,6 +175,12 @@ suites:
         - name: ai_guard_litellm_guardrail
           python: ['3.10', '3.11', '3.12', '3.13', '3.14']
           dependencies: [pytest-asyncio, 'litellm[proxy]==1.82.6']
+        # A litellm version whose MCP gateway hooks get the MCP server and the request context of each tool call.
+        # Only the MCP gateway tests: the other tests do not support this litellm version yet.
+        - name: ai_guard_litellm_guardrail
+          python: ['3.10', '3.14']
+          dependencies: [pytest-asyncio, 'litellm[proxy]==1.113.1']
+          command: pytest {cmdargs} tests/aiguard/litellm_guardrail/ -k "mcp_gateway or MCPGateway"
         # The LiteLLM SDK hook with plain litellm, without the proxy extras. One suite for both keeps the pipeline
         # under its job limit. The pinned rows keep openai 2.x, like the guardrail locks.
         - name: ai_guard_litellm
