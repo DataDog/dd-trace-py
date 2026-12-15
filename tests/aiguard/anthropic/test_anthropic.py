@@ -286,14 +286,6 @@ class TestConvertAnthropicMessages:
         [
             {"type": "container_upload", "file_id": "file_abc123"},
             {"type": "tool_reference", "tool_name": "web_search"},
-            {
-                "type": "tool_search_tool_result",
-                "tool_use_id": "srv_search",
-                "content": {
-                    "type": "tool_search_tool_search_result",
-                    "tool_references": [{"type": "tool_reference", "tool_name": "get_weather"}],
-                },
-            },
         ],
     )
     def test_skipped_block_types_preserve_surrounding_text(self, block):
@@ -677,6 +669,54 @@ class TestConvertAnthropicMessages:
         result = _convert_anthropic_messages(None, messages)
         assert [m["role"] for m in result] == ["assistant", "tool"]
         assert result[1] == {"role": "tool", "tool_call_id": "srv_edit", **expected}
+
+    def test_tool_search_tool_result_ends_the_assistant_message(self):
+        """A tool search result has no content, but it answers the search call: the tool calls after it stand alone."""
+        messages = [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Let me find a weather tool."},
+                    {
+                        "type": "server_tool_use",
+                        "id": "srv_search",
+                        "name": "tool_search_tool_regex",
+                        "input": {"query": "weather"},
+                    },
+                    {
+                        "type": "tool_search_tool_result",
+                        "tool_use_id": "srv_search",
+                        "content": {
+                            "type": "tool_search_tool_search_result",
+                            "tool_references": [{"type": "tool_reference", "tool_name": "get_weather"}],
+                        },
+                    },
+                    {"type": "text", "text": "Checking the weather."},
+                    {"type": "tool_use", "id": "toolu_w", "name": "get_weather", "input": {"city": "Paris"}},
+                ],
+            }
+        ]
+        result = _convert_anthropic_messages(None, messages)
+        assert result == [
+            {
+                "role": "assistant",
+                "content": "Let me find a weather tool.",
+                "tool_calls": [
+                    {
+                        "id": "srv_search",
+                        "function": {"name": "tool_search_tool_regex", "arguments": '{"query": "weather"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "srv_search"},
+            {
+                "role": "assistant",
+                "content": "Checking the weather.",
+                "tool_calls": [
+                    {"id": "toolu_w", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
+                ],
+            },
+        ]
 
     def test_server_tool_result_without_matching_tool_use_is_kept(self):
         """A server tool result whose call is in an earlier message (a resumed turn) is still evaluated."""
@@ -1132,13 +1172,18 @@ def test_web_search_error_result_is_not_reported():
 
 @pytest.mark.parametrize("in_extra_body", [False, True])
 def test_before_hook_leaves_one_shot_nested_content_unread(in_extra_body):
-    """One-shot document source and web search result content stays unread, so the SDK still sends it."""
+    """One-shot document source, web search result and search result content stays unread, so the SDK still sends it."""
 
     source = iter([{"type": "text", "text": "Doc"}])
     results = iter([{"type": "web_search_result", "title": "T", "url": "https://example.com"}])
+    found = iter([{"type": "text", "text": "Found"}])
     messages = [
         {"role": "assistant", "content": [{"type": "web_search_tool_result", "tool_use_id": "s1", "content": results}]},
         {"role": "user", "content": [{"type": "document", "source": {"type": "content", "content": source}}]},
+        {
+            "role": "user",
+            "content": [{"type": "search_result", "title": "FAQ", "source": "kb://faq", "content": found}],
+        },
     ]
     kwargs = {"messages": [{"role": "user", "content": "Unsent"}], "extra_body": {"messages": messages}}
     if not in_extra_body:
@@ -1147,13 +1192,15 @@ def test_before_hook_leaves_one_shot_nested_content_unread(in_extra_body):
     client = _RecordingClient()
     _anthropic_messages_create_before(client, kwargs)
 
-    # Both blocks were converted, without their content.
+    # Every block was converted, without its one-shot content.
     assert client.evaluated == [
         {"role": "tool", "tool_call_id": "s1"},
         {"role": "user", "content": "[non-text document]"},
+        {"role": "user", "content": "FAQkb://faq"},
     ]
     assert next(source, None) is not None
     assert next(results, None) is not None
+    assert next(found, None) is not None
 
 
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")

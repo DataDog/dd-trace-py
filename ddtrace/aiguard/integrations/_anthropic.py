@@ -241,6 +241,7 @@ def _format_server_tool_result_block(block: Any) -> Message:
       ``"STDOUT: ..."`` / ``"STDERR: ..."`` lines joined by ``"\n"``.
     - web_fetch_tool_result: the fetched document, read as a document block.
     - text_editor_code_execution_tool_result: see _text_editor_result_text.
+    - tool_search_tool_result: no content, its tool references only name tools of the request.
     - Other server tool result types: empty content (structural placeholder).
     """
     tool_use_id = _get(block, "tool_use_id", "") or ""
@@ -307,9 +308,8 @@ _DROPPED_BLOCK_TYPES = frozenset(
         "redacted_thinking",
         # Only a file_id: the file content is not in the request.
         "container_upload",
-        # Only tool names, which resolve to the request's own tool definitions: no tool output.
+        # Only a tool name, which resolves to a tool definition of the request: no tool output.
         "tool_reference",
-        "tool_search_tool_result",
     ]
 )
 
@@ -376,6 +376,7 @@ _PROVIDER_TOOL_RESULT_TYPES = frozenset(
         "bash_code_execution_tool_result",
         "code_execution_tool_result",
         "text_editor_code_execution_tool_result",
+        "tool_search_tool_result",
         "mcp_tool_result",
     )
 )
