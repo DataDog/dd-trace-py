@@ -833,7 +833,14 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
     assert finished == ["response", "request"]
     # The server never receives the response, so the middleware closes it.
     assert closed == [None]
-    assert all(span.finished for span in test_spans.pop())
+    spans = test_spans.pop()
+    assert sorted(span.name for span in spans) == [
+        "wsgi.application",
+        "wsgi.request",
+        "wsgi.response",
+        "wsgi.start_response",
+    ]
+    assert all(span.finished for span in spans)
 
 
 def test_wsgi_response_setup_error_survives_failing_close_lookup(tracer: Any, test_spans: Any) -> None:
@@ -855,7 +862,37 @@ def test_wsgi_response_setup_error_survives_failing_close_lookup(tracer: Any, te
         DDWSGIMiddleware(app)(_environ(), lambda *args: None)
     # The server sees the setup failure, not the error from looking up close().
     assert raised.value is failure
-    assert all(span.finished for span in test_spans.pop())
+    spans = {span.name: span for span in test_spans.pop()}
+    assert set(spans) == {"wsgi.application", "wsgi.request", "wsgi.response", "wsgi.start_response"}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.request"].error == 1
+    assert spans["wsgi.response"].error == 1
+    assert spans["wsgi.application"].error == 0
+
+
+def test_wsgi_disconnect_skips_failing_response_modifier(tracer: Any, test_spans: Any) -> None:
+    disconnect = StopIteration()
+    modified: list[Any] = []
+
+    class Middleware(DDWSGIMiddleware):
+        def _response_span_modifier(self, span: Span, response: Any) -> None:
+            modified.append(response)
+            raise RuntimeError("modifier failed")
+
+    def app(environ: dict[str, Any], start_response: Any) -> Any:
+        # Servers such as Gunicorn raise StopIteration from the application when the client disconnects.
+        raise disconnect
+
+    with pytest.raises(StopIteration) as raised:
+        Middleware(app)(_environ(), lambda *args: None)
+    # The disconnect reaches the server unchanged, and there is no response to modify.
+    assert raised.value is disconnect
+    assert modified == []
+    spans = {span.name: span for span in test_spans.pop()}
+    assert set(spans) == {"wsgi.application", "wsgi.request", "wsgi.response"}
+    for span in spans.values():
+        assert span.finished
+        assert span.error == 0
 
 
 class _GreenletExit(BaseException):

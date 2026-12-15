@@ -537,12 +537,7 @@ def _on_app_exception(ctx):
     req_span.finish()
 
 
-def _on_request_complete(
-    ctx: core.ExecutionContext, closing_iterable: Iterable[Any], app_is_iterator: bool
-) -> _TracedIterable:
-    middleware = ctx.get_item("middleware")
-    req_span = ctx.get_item("req_span")
-    # start flask.response span. This span will be finished after iter(result) is closed.
+def _start_wsgi_response_span(middleware: Any, req_span: Span) -> Span:
     # start_span(child_of=...) is used to ensure correct parenting.
     resp_span = tracer.start_span(
         (
@@ -553,8 +548,24 @@ def _on_request_complete(
         child_of=req_span,
         activate=True,
     )
-
     resp_span._set_attribute(COMPONENT, middleware._config.integration_name)
+    return resp_span
+
+
+def _on_request_disconnected(ctx: core.ExecutionContext) -> None:
+    # The server closed the connection, so there is no response to modify or report as an error.
+    req_span = ctx.get_item("req_span")
+    _start_wsgi_response_span(ctx.get_item("middleware"), req_span).finish()
+    req_span.finish()
+
+
+def _on_request_complete(
+    ctx: core.ExecutionContext, closing_iterable: Iterable[Any], app_is_iterator: bool
+) -> _TracedIterable:
+    middleware = ctx.get_item("middleware")
+    req_span = ctx.get_item("req_span")
+    # start flask.response span. This span will be finished after iter(result) is closed.
+    resp_span = _start_wsgi_response_span(middleware, req_span)
 
     modifier = (
         middleware._response_call_modifier
@@ -1833,6 +1844,7 @@ def listen():
     core.on("wsgi.app.success", _on_app_success)
     core.on("wsgi.app.exception", _on_app_exception)
     core.on("wsgi.request.complete", _on_request_complete, "traced_iterable")
+    core.on("wsgi.request.disconnected", _on_request_disconnected)
     core.on("wsgi.response.prepared", _on_response_prepared)
     core.on("flask.start_response.pre", _on_start_response_pre)
     core.on("flask.request_call_modifier", _on_request_span_modifier)
