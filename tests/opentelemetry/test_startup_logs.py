@@ -45,8 +45,7 @@ _OTEL_KEYS = frozenset(
 )
 
 
-def _startup_configurations(env_overrides):
-    """Start a ddtrace process and return the configurations its startup logs report."""
+def _startup_process(env_overrides, code="import ddtrace.auto"):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DD_", "OTEL_"))}
     env.update(
         {
@@ -60,11 +59,19 @@ def _startup_configurations(env_overrides):
     )
     env.update(env_overrides)
     env = {k: v for k, v in env.items() if v is not None}
-    process = subprocess.run(
-        [sys.executable, "-c", "import ddtrace.auto"], env=env, capture_output=True, text=True, timeout=60
-    )
+    process = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
     assert process.returncode == 0, process.stderr
-    return [json.loads(line.split(_MARKER, 1)[1]) for line in process.stderr.splitlines() if _MARKER in line]
+    return process
+
+
+def _startup_configurations(env_overrides):
+    """Start a ddtrace process and return the configurations its startup logs report."""
+    process = _startup_process(env_overrides)
+    return [
+        json.loads(line.split(_MARKER, 1)[1])
+        for line in (process.stdout + process.stderr).splitlines()
+        if _MARKER in line
+    ]
 
 
 def test_startup_logs_report_otel_configuration():
@@ -154,14 +161,81 @@ def test_startup_logs_debug_mode_reports_otel_log_level():
     assert configuration["OTEL_LOG_LEVEL"] == "debug"
 
 
-def test_startup_logs_disabled():
-    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "false"}) == []
+@pytest.mark.parametrize("debug", ["false", "true"])
+def test_startup_logs_disabled(debug):
+    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "false", "DD_TRACE_DEBUG": debug}) == []
+
+
+@pytest.mark.parametrize(
+    "app_level,trace_level,handler_level,disabled,expected",
+    [
+        ("INFO", None, "NOTSET", False, True),
+        ("WARNING", None, "NOTSET", False, False),
+        ("INFO", "WARNING", "NOTSET", False, False),
+        ("INFO", None, "WARNING", False, False),
+        ("INFO", None, "NOTSET", True, False),
+    ],
+)
+def test_startup_logs_use_application_logging(app_level, trace_level, handler_level, disabled, expected):
+    process = _startup_process(
+        {"DD_TRACE_LOG_LEVEL": trace_level},
+        code=(
+            "import logging, sys\n"
+            f"logging.basicConfig(level=logging.{app_level}, stream=sys.stdout, format='%(levelname)s:%(message)s')\n"
+            f"logging.getLogger().handlers[0].setLevel(logging.{handler_level})\n"
+            + ("logging.disable(logging.INFO)\n" if disabled else "")
+            + "import ddtrace.auto\n"
+        ),
+    )
+    records = [line for line in process.stdout.splitlines() if _MARKER in line]
+    assert len(records) == int(expected)
+    if expected:
+        assert records[0].startswith("INFO:")
+    assert _MARKER not in process.stderr
 
 
 def test_startup_logs_respect_default_log_level():
     """Startup logs are not written when the ddtrace logger level filters out INFO records."""
     assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true", "DD_TRACE_LOG_LEVEL": None}) == []
     assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true", "DD_TRACE_LOG_LEVEL": "WARNING"}) == []
+
+
+def test_startup_logs_default_handler_uses_stdout():
+    process = _startup_process({"DD_TRACE_LOG_LEVEL": "INFO"})
+    records = [line for line in process.stdout.splitlines() if _MARKER in line]
+    assert len(records) == 1
+    assert records[0].startswith("INFO:")
+    assert _MARKER not in process.stderr
+
+
+def test_startup_logs_use_current_stdout_after_redirect_is_closed():
+    process = _startup_process(
+        {},
+        code=(
+            "import contextlib, io\n"
+            "with io.StringIO() as stream:\n"
+            "    with contextlib.redirect_stdout(stream):\n"
+            "        import ddtrace\n"
+            "import ddtrace.auto\n"
+            "assert ddtrace.bootstrap.sitecustomize.loaded\n"
+        ),
+    )
+    assert _MARKER in process.stdout
+    assert _MARKER not in process.stderr
+
+
+def test_startup_logs_do_not_wait_for_application_logging():
+    process = _startup_process(
+        {"DD_TRACE_LOG_LEVEL": None},
+        code=(
+            "import ddtrace.auto\n"
+            "import logging, sys\n"
+            "logging.basicConfig(level=logging.INFO, stream=sys.stdout)\n"
+            "logging.info('application started')\n"
+        ),
+    )
+    assert "application started" in process.stdout
+    assert _MARKER not in process.stdout + process.stderr
 
 
 def test_startup_logs_redact_otlp_credentials():

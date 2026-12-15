@@ -351,7 +351,7 @@ def test_logger_adds_handler_as_default():
     ddtrace_logger = logging.getLogger("ddtrace")
 
     assert len(ddtrace_logger.handlers) == 1
-    assert type(ddtrace_logger.handlers[0]) == logging.StreamHandler
+    assert isinstance(ddtrace_logger.handlers[0], logging.StreamHandler)
 
 
 @pytest.mark.subprocess(env=dict(DD_TRACE_LOG_STREAM_HANDLER="false"))
@@ -363,6 +363,43 @@ def test_logger_does_not_add_handler_when_configured():
     ddtrace_logger = logging.getLogger("ddtrace")
     assert len(ddtrace_logger.handlers) == 0
     assert ddtrace_logger.handlers == []
+
+
+@pytest.mark.subprocess()
+def test_startup_handler_resolves_routing_before_locking():
+    import contextlib
+    import io
+    import logging
+    import threading
+    from unittest.mock import patch
+
+    from ddtrace.internal.logger.setup import _DDTraceStreamHandler
+
+    handler = _DDTraceStreamHandler()
+    record = logging.LogRecord("startup-test", logging.INFO, __file__, 0, "startup", (), None)
+    record._ddtrace_startup_log = True
+    lookup_started = threading.Event()
+    get_logger = logging.getLogger
+
+    def lookup(name=None):
+        if name == record.name:
+            lookup_started.set()
+        return get_logger(name)
+
+    with contextlib.redirect_stdout(io.StringIO()), patch.object(logging, "getLogger", lookup):
+        logging._acquireLock()
+        worker = threading.Thread(target=handler.handle, args=(record,))
+        try:
+            worker.start()
+            assert lookup_started.wait(5)
+            acquired = handler.lock.acquire(timeout=5)
+            if acquired:
+                handler.lock.release()
+        finally:
+            logging._releaseLock()
+            worker.join(timeout=5)
+        assert acquired, "Routing held the handler lock while waiting for logging configuration"
+        assert not worker.is_alive()
 
 
 def test_logger_log_level_from_env(monkeypatch):
