@@ -194,31 +194,32 @@ class _SelfTelemetryLogFilter(logging.Filter):
         return not any(name == namespace or name.startswith(namespace + ".") for namespace in self._EXCLUDED_NAMESPACES)
 
 
-def _injected_for_current_context(attributes: dict[str, Any]) -> bool:
-    """Whether the record's dd.* fields are the ones log injection sets for the active context and this process.
+def _drop_injected_duplicates(attributes: dict[str, Any]) -> None:
+    """Drop each dd.* field whose value is exactly what log injection sets for this process and the active span.
 
-    The OTLP handler builds the record synchronously on the thread that logged it, so the active span is the one
-    injection read when the record was created. With no active span, injection sets both fields to "0".
+    Those values repeat the OTLP record's own trace context and resource attributes. A field with any other value
+    (set by the application through ``extra``, or carried by a forwarded record rebuilt with logging.makeLogRecord)
+    is kept. The OTLP handler builds the record synchronously on the thread that logged it, so the active span is
+    the one injection read when the record was created.
     """
     if not (config._logs_injection and getattr(logging, "_datadog_patch", False)):
-        return False
-    trace_id = attributes.get(LOG_ATTR_TRACE_ID)
-    span_id = attributes.get(LOG_ATTR_SPAN_ID)
-    if trace_id is None or span_id is None:
-        return False
-    # A forwarded record from another service can carry the same "0" IDs; injection also sets this process's
-    # service, env and version, so a mismatch there means the fields came from elsewhere.
-    if (
-        attributes.get(LOG_ATTR_SERVICE) != (config.service or LOG_ATTR_VALUE_EMPTY)
-        or attributes.get(LOG_ATTR_ENV) != (config.env or LOG_ATTR_VALUE_EMPTY)
-        or attributes.get(LOG_ATTR_VERSION) != (config.version or LOG_ATTR_VALUE_EMPTY)
-    ):
-        return False
-
+        return
     span_context = get_current_span().get_span_context()
-    if not span_context.is_valid:
-        return bool(trace_id == LOG_ATTR_VALUE_ZERO and span_id == LOG_ATTR_VALUE_ZERO)
-    return bool(trace_id == format_trace_id(span_context.trace_id) and span_id == str(span_context.span_id))
+    if span_context.is_valid:
+        injected_trace_id = format_trace_id(span_context.trace_id)
+        injected_span_id = str(span_context.span_id)
+    else:
+        injected_trace_id = injected_span_id = LOG_ATTR_VALUE_ZERO
+    injected = {
+        LOG_ATTR_TRACE_ID: injected_trace_id,
+        LOG_ATTR_SPAN_ID: injected_span_id,
+        LOG_ATTR_SERVICE: config.service or LOG_ATTR_VALUE_EMPTY,
+        LOG_ATTR_ENV: config.env or LOG_ATTR_VALUE_EMPTY,
+        LOG_ATTR_VERSION: config.version or LOG_ATTR_VALUE_EMPTY,
+    }
+    for key, value in injected.items():
+        if key in attributes and attributes[key] == value:
+            del attributes[key]
 
 
 def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
@@ -237,12 +238,8 @@ def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
     def _get_attributes(record: logging.LogRecord) -> dict[str, Any]:
         # The SDK builds a new dict for every record, so it can be changed in place.
         attributes: dict[str, Any] = get_attributes(record)
-        # Only drop the fields when they duplicate the record's own trace context, i.e. ddtrace injected them for
-        # this record. dd.* fields the application set itself (for example through ``extra``, or on records that
-        # bypass injection such as socket-forwarded logs rebuilt with logging.makeLogRecord) are exported as is.
-        if _injected_for_current_context(attributes):
-            for key in LOG_CORRELATION_ATTRIBUTES:
-                attributes.pop(key, None)
+        # Drop only the dd.* fields that duplicate what log injection set for this record.
+        _drop_injected_duplicates(attributes)
         return attributes
 
     setattr(handler, "_get_attributes", _get_attributes)

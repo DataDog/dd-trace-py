@@ -687,6 +687,11 @@ def test_exclude_log_correlation_attributes():
     sender = {"dd.service": "sender-svc", "dd.env": "sender-env", "dd.version": "9.9"}
     attributes = attributes_for("0", "0", sender=sender)
     assert {k: attributes[k] for k in sender} == sender, attributes
+    # Each field is judged on its own: if a logging filter removed dd.env, the remaining injected duplicates are
+    # still dropped, so they cannot push application attributes over the SDK's attribute limit.
+    partial = {k: v for k, v in local.items() if k != "dd.env"}
+    attributes = attributes_for("0", "0", sender=partial)
+    assert not [key for key in attributes if key.startswith("dd.")], attributes
     # Injection off, or logging unpatched: ddtrace set nothing, so everything is kept.
     assert attributes_for("0", "0", injection=False)["dd.trace_id"] == "0"
     assert attributes_for("0", "0", patched=False)["dd.trace_id"] == "0"
