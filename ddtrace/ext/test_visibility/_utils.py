@@ -23,7 +23,11 @@ def _catch_and_log_exceptions(func: Callable[..., Any]) -> Callable[..., Any]:
         try:
             return func(*args, **kwargs)
         except Exception:  # noqa: E722
-            log.error("Uncaught exception occurred while calling %s", func.__name__, exc_info=True)
+            log.error(
+                "Uncaught exception occurred while calling %s",
+                getattr(func, "__name__", str(func)),
+                exc_info=True,
+            )
 
     return wrapper
 
