@@ -224,7 +224,11 @@ def _drop_injected_duplicates(attributes: dict[str, Any], resource_values: dict[
         injected_trace_id = injected_span_id = LOG_ATTR_VALUE_ZERO
     duplicates = {LOG_ATTR_TRACE_ID: injected_trace_id, LOG_ATTR_SPAN_ID: injected_span_id, **resource_values}
     for key, value in duplicates.items():
-        if key in attributes and attributes[key] == value:
+        if key not in attributes:
+            continue
+        # An empty service, env or version is the placeholder injection sets when none is configured. It carries
+        # nothing, even when the resource holds an SDK fallback such as "unknown_service".
+        if attributes[key] == value or (key in resource_values and attributes[key] == LOG_ATTR_VALUE_EMPTY):
             del attributes[key]
 
 

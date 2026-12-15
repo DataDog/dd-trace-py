@@ -698,6 +698,10 @@ def test_exclude_log_correlation_attributes():
     # is information the record doesn't carry, so it is kept.
     attributes = attributes_for("0", "0", sender={**local, "dd.service": "svc-b"})
     assert attributes.get("dd.service") == "svc-b" and "dd.env" not in attributes, attributes
+    # The empty placeholder injection sets when no service is configured carries nothing, even if the resource
+    # holds an SDK fallback such as "unknown_service".
+    attributes = attributes_for("0", "0", sender={**local, "dd.service": ""})
+    assert not [key for key in attributes if key.startswith("dd.")], attributes
     # Injection off, or logging unpatched: ddtrace set nothing, so everything is kept.
     assert attributes_for("0", "0", injection=False)["dd.trace_id"] == "0"
     assert attributes_for("0", "0", patched=False)["dd.trace_id"] == "0"
