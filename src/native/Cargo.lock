@@ -436,7 +436,7 @@ dependencies = [
  "bytes",
  "libc",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-crashtracker",
  "libdd-data-pipeline",
  "libdd-ddsketch",
@@ -1079,7 +1079,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core",
 ]
 
 [[package]]
@@ -1419,7 +1419,7 @@ dependencies = [
  "http 1.4.2",
  "http-body-util",
  "libdd-capabilities",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-networking 1.0.0",
  "libdd-process-utils",
  "tokio",
@@ -1429,20 +1429,6 @@ dependencies = [
 name = "libdd-common"
 version = "9.0.0"
 source = "git+https://github.com/DataDog/libdatadog?rev=v51.0.1#9fc5398f1b25810e114fb9ab97d80d31183ef9f0"
-dependencies = [
- "anyhow",
- "arc-swap",
- "const_format",
- "hex",
- "http 1.4.2",
- "serde",
- "static_assertions",
-]
-
-[[package]]
-name = "libdd-common"
-version = "10.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=81a3dfecbbf31f61d3c968e88935b5f5c109425a#81a3dfecbbf31f61d3c968e88935b5f5c109425a"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1464,7 +1450,7 @@ dependencies = [
  "crossbeam-queue",
  "function_name",
  "hyper",
- "libdd-common 9.0.0",
+ "libdd-common",
  "serde",
 ]
 
@@ -1482,7 +1468,7 @@ dependencies = [
  "libc",
  "libdd-capabilities",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-env",
  "libdd-gotter",
  "libdd-libunwind-sys",
@@ -1528,7 +1514,7 @@ dependencies = [
  "hyper-util",
  "libdd-capabilities",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-data-pipeline-core",
  "libdd-ddsketch",
  "libdd-dogstatsd-client",
@@ -1564,7 +1550,7 @@ dependencies = [
  "anyhow",
  "http 1.4.2",
  "libdd-capabilities",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-host-identity",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "libdd-trace-obfuscation",
@@ -1581,7 +1567,7 @@ source = "git+https://github.com/DataDog/libdatadog?rev=v51.0.1#9fc5398f1b25810e
 dependencies = [
  "build_common",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-common-ffi",
  "libdd-data-pipeline",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
@@ -1612,7 +1598,7 @@ dependencies = [
  "async-trait",
  "cadence",
  "http 1.4.2",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-networking 1.0.0",
  "libdd-process-utils",
  "libdd-shared-runtime",
@@ -1629,14 +1615,15 @@ source = "git+https://github.com/DataDog/libdatadog?rev=v51.0.1#9fc5398f1b25810e
 [[package]]
 name = "libdd-ffe"
 version = "2.0.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=81a3dfecbbf31f61d3c968e88935b5f5c109425a#81a3dfecbbf31f61d3c968e88935b5f5c109425a"
+source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
 dependencies = [
  "chrono",
  "derive_more",
  "faststr",
- "libdd-common 10.0.0",
+ "hashbrown",
  "libdd-networking 0.1.0",
- "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=81a3dfecbbf31f61d3c968e88935b5f5c109425a)",
+ "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6)",
+ "libdd-types",
  "log",
  "md5",
  "prost",
@@ -1677,7 +1664,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-networking 1.0.0",
  "reqwest",
  "rustls",
@@ -1697,7 +1684,7 @@ dependencies = [
  "glibc_version",
  "io-lifetimes",
  "libc",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-ddsketch",
  "libdd-ipc-macros",
  "libdd-trace-protobuf",
@@ -1777,7 +1764,7 @@ dependencies = [
  "http 1.4.2",
  "libdd-capabilities",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-data-pipeline",
  "libdd-networking 1.0.0",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
@@ -1807,12 +1794,12 @@ dependencies = [
 [[package]]
 name = "libdd-networking"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=81a3dfecbbf31f61d3c968e88935b5f5c109425a#81a3dfecbbf31f61d3c968e88935b5f5c109425a"
+source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
 dependencies = [
  "anyhow",
  "hex",
  "http 1.4.2",
- "libdd-common 10.0.0",
+ "libdd-types",
 ]
 
 [[package]]
@@ -1831,7 +1818,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-host-identity",
  "libdd-process-utils",
  "pin-project",
@@ -1886,7 +1873,7 @@ dependencies = [
  "http 1.4.2",
  "indexmap",
  "libdd-alloc",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-host-identity",
  "libdd-networking 1.0.0",
  "libdd-profiling-protobuf",
@@ -1916,7 +1903,7 @@ dependencies = [
  "function_name",
  "hyper",
  "libc",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-common-ffi",
  "libdd-data-pipeline-ffi",
  "libdd-library-config-ffi",
@@ -1941,7 +1928,7 @@ dependencies = [
 [[package]]
 name = "libdd-regex"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog?rev=81a3dfecbbf31f61d3c968e88935b5f5c109425a#81a3dfecbbf31f61d3c968e88935b5f5c109425a"
+source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
 dependencies = [
  "regex",
 ]
@@ -1971,7 +1958,7 @@ dependencies = [
  "http-body-util",
  "libdd-capabilities",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-host-identity",
  "libdd-networking 1.0.0",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
@@ -2002,7 +1989,7 @@ dependencies = [
  "futures-util",
  "libdd-capabilities",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "tokio",
  "tracing",
@@ -2034,7 +2021,7 @@ dependencies = [
  "http 1.4.2",
  "libc",
  "libdd-capabilities",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-ddsketch",
  "libdd-env",
  "libdd-host-identity",
@@ -2122,7 +2109,7 @@ dependencies = [
  "http 1.4.2",
  "libdd-capabilities",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-ddsketch",
  "libdd-dogstatsd-client",
  "libdd-shared-runtime",
@@ -2159,7 +2146,7 @@ dependencies = [
  "itoa 1.0.18",
  "libdd-capabilities",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-host-identity",
  "libdd-networking 1.0.0",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
@@ -2192,7 +2179,7 @@ dependencies = [
  "bytes",
  "http 1.4.2",
  "libdd-capabilities-impl",
- "libdd-common 9.0.0",
+ "libdd-common",
  "libdd-networking 1.0.0",
  "libdd-remote-config",
  "libdd-trace-utils",
@@ -2226,6 +2213,20 @@ dependencies = [
  "thiserror 1.0.69",
  "untrusted 0.7.1",
  "url",
+]
+
+[[package]]
+name = "libdd-types"
+version = "0.1.0"
+source = "git+https://github.com/DataDog/libdatadog?rev=2fa336190204c5a8ce4cc67ff9b7db302aacf8d6#2fa336190204c5a8ce4cc67ff9b7db302aacf8d6"
+dependencies = [
+ "anyhow",
+ "arc-swap",
+ "const_format",
+ "hex",
+ "http 1.4.2",
+ "serde",
+ "static_assertions",
 ]
 
 [[package]]
@@ -4386,7 +4387,7 @@ version = "0.59.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f919aee0a93304be7f62e8e5027811bbba96bcb1de84d6618be56e43f8a32a1"
 dependencies = [
- "windows-core 0.59.0",
+ "windows-core",
  "windows-targets 0.53.5",
 ]
 
@@ -4396,7 +4397,7 @@ version = "0.59.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "810ce18ed2112484b0d4e15d022e5f598113e220c53e373fb31e67e21670c1ce"
 dependencies = [
- "windows-implement 0.59.0",
+ "windows-implement",
  "windows-interface",
  "windows-result 0.3.4",
  "windows-strings 0.3.1",
@@ -4404,34 +4405,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-core"
-version = "0.62.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
-dependencies = [
- "windows-implement 0.60.2",
- "windows-interface",
- "windows-link 0.2.1",
- "windows-result 0.4.1",
- "windows-strings 0.5.1",
-]
-
-[[package]]
 name = "windows-implement"
 version = "0.59.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "83577b051e2f49a058c308f17f273b570a6a758386fc291b5f6a934dd84e48c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.118",
-]
-
-[[package]]
-name = "windows-implement"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
 dependencies = [
  "proc-macro2",
  "quote",
