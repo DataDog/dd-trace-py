@@ -70,9 +70,10 @@ extern "C"
 struct UploadOutcome
 {
     UploadResult result;
-    // The ProfilerStats JSON captured at the swap boundary inside UploaderBuilder::build(). The stats
-    // reflect the exact completed period. Empty when the upload is not initialized, when build() fails
-    // before the swap, or when the stats snapshot cannot be allocated.
+    // The ProfilerStats JSON of the profile that UploaderBuilder::build() took, or dropped on a
+    // serialization failure. The stats reflect the exact completed period. Empty when the upload is
+    // not initialized, when build() fails before taking the stats, or when the stats snapshot cannot
+    // be allocated.
     std::string stats_json;
 };
 
