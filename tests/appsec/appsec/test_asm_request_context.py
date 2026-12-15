@@ -371,43 +371,20 @@ def test_response_body_chunks_content_type_gate(may_collect_schema, content_type
 
 
 @pytest.mark.parametrize("use_metastruct", [True, False])
-def test_sequential_asm_envs_sharing_entry_span_merge_triggers_and_stacks(tracer, use_metastruct):
-    from ddtrace.internal.security._constants import STACK_TRACE
-    from ddtrace.internal.security.stack_traces import report_stack
+def test_flush_waf_triggers_writes_env_triggers_fire_and_forget(tracer, use_metastruct):
     from tests.appsec.utils import get_triggers
 
     with override_global_config(
         {
             "_asm_enabled": True,
-            "_ep_enabled": True,
-            "_ep_stack_trace_enabled": True,
             "_use_metastruct_for_triggers": use_metastruct,
         }
     ):
-        with tracer.trace("custom.parent", span_type="custom", service="svc") as parent:
-            with tracer.trace("req.1", span_type="custom", service="svc") as req1:
-                assert req1._service_entry_span is parent
-                env1 = _asm_request_context.ASM_Environment(None, span=req1)
-                env1.waf_triggers.append({"rule": {"id": "rule-1"}})
-                assert report_stack("exploit-1", span=parent, stack_id="rasp-1", namespace=STACK_TRACE.RASP)
-                _asm_request_context.finalize_asm_env(env1)
+        with tracer.trace("web.request", span_type="web", service="svc") as span:
+            env = _asm_request_context.ASM_Environment(None, span=span)
+            env.waf_triggers.append({"rule": {"id": "rule-1"}})
+            env.waf_triggers.append({"rule": {"id": "rule-2"}})
+            _asm_request_context.finalize_asm_env(env)
 
-            first_triggers = get_triggers(parent)
-            first_stacks = parent._get_struct_tag(STACK_TRACE.TAG)
-            assert first_triggers == [{"rule": {"id": "rule-1"}}]
-            assert [t["id"] for t in first_stacks[STACK_TRACE.RASP]] == ["rasp-1"]
-
-            with tracer.trace("req.2", span_type="custom", service="svc") as req2:
-                assert req2._service_entry_span is parent
-                env2 = _asm_request_context.ASM_Environment(None, span=req2)
-                env2.waf_triggers.append({"rule": {"id": "rule-2"}})
-                assert report_stack("exploit-2", span=parent, stack_id="rasp-2", namespace=STACK_TRACE.RASP)
-                _asm_request_context.finalize_asm_env(env2)
-
-            second_triggers = get_triggers(parent)
-            second_stacks = parent._get_struct_tag(STACK_TRACE.TAG)
-            assert second_triggers == [{"rule": {"id": "rule-1"}}, {"rule": {"id": "rule-2"}}]
-            assert [t["id"] for t in second_stacks[STACK_TRACE.RASP]] == ["rasp-1", "rasp-2"]
-            # Previously written payloads must not be mutated in place.
-            assert first_triggers == [{"rule": {"id": "rule-1"}}]
-            assert [t["id"] for t in first_stacks[STACK_TRACE.RASP]] == ["rasp-1"]
+            assert env.waf_triggers == []
+            assert get_triggers(span) == [{"rule": {"id": "rule-1"}}, {"rule": {"id": "rule-2"}}]

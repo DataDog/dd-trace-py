@@ -417,17 +417,10 @@ def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> 
     span._set_attribute(name, value + (span._get_numeric_attribute(name) or 0.0))
 
 
-_WAF_TRIGGERS = "_dd.appsec.waf_triggers"
-
-
 def flush_waf_triggers(env: ASM_Environment) -> None:
     entry_span = env.entry_span
     if env.waf_triggers:
-        # Requests under one custom parent span each get an ASM environment but share that span
-        # as their entry span, so keep the combined list in the span's ctx-item store without
-        # reading back meta_struct.
-        report_list = (entry_span._get_ctx_item(_WAF_TRIGGERS) or []) + env.waf_triggers
-        entry_span._set_ctx_item(_WAF_TRIGGERS, report_list)
+        report_list = env.waf_triggers
         if asm_config._use_metastruct_for_triggers:
             entry_span._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
         else:
