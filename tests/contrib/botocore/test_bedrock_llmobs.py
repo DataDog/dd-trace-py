@@ -6,6 +6,7 @@ import pytest
 
 from ddtrace.contrib.internal.bedrock_inference_profiles import _clear_inference_profile_cache
 from ddtrace.contrib.internal.botocore.services.bedrock import _extract_streamed_response_metadata
+from ddtrace.contrib.internal.botocore.services.bedrock import get_cache_write_tokens_by_ttl
 from ddtrace.llmobs import LLMObs as llmobs_service
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import get_llmobs_input_messages
@@ -754,6 +755,66 @@ class TestLLMObsBedrock:
                 tags=BEDROCK_TAGS,
             )
 
+    @pytest.mark.skipif(BOTO_VERSION < (1, 42, 31), reason="Converse cache TTL fields require botocore 1.42.31")
+    def test_llmobs_converse_prompt_caching_1h_ttl(self, bedrock_client, request_vcr, bedrock_llmobs, test_spans):
+        """Test that the per-TTL cache write counts from usage.cacheDetails are captured."""
+        large_system_prompt = "Software architecture guidelines: " + "bye " * 1024
+        large_system_content = [
+            {"text": large_system_prompt},
+            {"cachePoint": {"type": "default", "ttl": "1h"}},
+        ]
+        with request_vcr.use_cassette("bedrock_converse_prompt_caching_1h_ttl.yaml"):
+            bedrock_client.converse(
+                **create_bedrock_converse_request(
+                    system=large_system_content,
+                    user_message="What is a service",
+                    modelId="us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+                )
+            )
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert _get_llmobs_data_metastruct(spans[0])["metrics"] == {
+            "input_tokens": 1039,
+            "output_tokens": 264,
+            "total_tokens": 1303,
+            "cache_write_input_tokens": 1028,
+            "cache_read_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 1028,
+            "ephemeral_5m_input_tokens": 0,
+        }
+
+    @pytest.mark.skipif(BOTO_VERSION < (1, 42, 31), reason="Converse cache TTL fields require botocore 1.42.31")
+    def test_llmobs_converse_stream_prompt_caching_1h_ttl(
+        self, bedrock_client, request_vcr, bedrock_llmobs, test_spans
+    ):
+        """Test that the per-TTL cache write counts from the stream metadata event are captured."""
+        large_system_prompt = "Software architecture guidelines: " + "hello " * 1024
+        large_system_content = [
+            {"text": large_system_prompt},
+            {"cachePoint": {"type": "default", "ttl": "1h"}},
+        ]
+        with request_vcr.use_cassette("bedrock_converse_stream_prompt_caching_1h_ttl.yaml"):
+            stream = bedrock_client.converse_stream(
+                **create_bedrock_converse_request(
+                    system=large_system_content,
+                    user_message="What is a service",
+                    modelId="us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+                )
+            )
+            for _ in stream["stream"]:
+                pass
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert _get_llmobs_data_metastruct(spans[0])["metrics"] == {
+            "input_tokens": 1039,
+            "output_tokens": 236,
+            "total_tokens": 1275,
+            "cache_write_input_tokens": 1028,
+            "cache_read_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 1028,
+            "ephemeral_5m_input_tokens": 0,
+        }
+
     @pytest.mark.skipif(BOTO_VERSION < (1, 34, 131), reason="Converse API not available until botocore 1.34.131")
     def test_llmobs_converse_tool_result_text(self, bedrock_client, request_vcr, bedrock_llmobs, test_spans):
         import botocore
@@ -1241,3 +1302,28 @@ def test_shadow_tags_invoke_when_llmobs_disabled(tracer):
     assert span.get_metric("_dd.llmobs.input_tokens") == 20
     assert span.get_metric("_dd.llmobs.output_tokens") == 10
     assert span.get_metric("_dd.llmobs.total_tokens") == 30
+
+
+@pytest.mark.parametrize(
+    "usage,expected",
+    [
+        ({}, {}),
+        ({"cacheDetails": []}, {}),
+        (
+            {"cacheDetails": [{"ttl": "1h", "inputTokens": 100}]},
+            {"ephemeral_1h_input_tokens": 100, "ephemeral_5m_input_tokens": 0},
+        ),
+        (
+            {"cacheDetails": [{"ttl": "1h", "inputTokens": 100}, {"ttl": "5m", "inputTokens": 20}]},
+            {"ephemeral_1h_input_tokens": 100, "ephemeral_5m_input_tokens": 20},
+        ),
+        (
+            {"cacheDetails": [{"ttl": "5m", "inputTokens": 20}, {"ttl": "5m", "inputTokens": 5}]},
+            {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 25},
+        ),
+        ({"cacheDetails": [{"ttl": "12h", "inputTokens": 100}]}, {}),
+        ({"cacheDetails": [{"ttl": "1h"}, "bad"]}, {}),
+    ],
+)
+def test_get_cache_write_tokens_by_ttl(usage, expected):
+    assert get_cache_write_tokens_by_ttl(usage) == expected

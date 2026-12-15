@@ -163,6 +163,34 @@ def safe_token_count(token_count) -> Optional[int]:
     return None
 
 
+def get_cache_write_tokens_by_ttl(usage: dict[str, Any]) -> dict[str, int]:
+    """
+    Return the cache write token counts per TTL from a Converse ``usage.cacheDetails`` list.
+
+    The keys are ``ephemeral_1h_input_tokens`` and ``ephemeral_5m_input_tokens``. Returns an empty dict when
+    the response has no ``cacheDetails``, so callers do not guess a TTL.
+    """
+    cache_details = usage.get("cacheDetails")
+    if not cache_details or not isinstance(cache_details, list):
+        return {}
+    tokens_by_ttl = {"1h": 0, "5m": 0}
+    found = False
+    for detail in cache_details:
+        if not isinstance(detail, dict):
+            continue
+        ttl = detail.get("ttl")
+        input_tokens = safe_token_count(detail.get("inputTokens"))
+        if ttl in tokens_by_ttl and input_tokens is not None:
+            tokens_by_ttl[ttl] += input_tokens
+            found = True
+    if not found:
+        return {}
+    return {
+        "ephemeral_1h_input_tokens": tokens_by_ttl["1h"],
+        "ephemeral_5m_input_tokens": tokens_by_ttl["5m"],
+    }
+
+
 def _set_usage(
     request: dict[str, Any],
     input_tokens: Optional[int],
@@ -170,6 +198,7 @@ def _set_usage(
     total_tokens: Optional[int] = None,
     cache_read_tokens: Optional[int] = None,
     cache_write_tokens: Optional[int] = None,
+    cache_write_tokens_by_ttl: Optional[dict[str, int]] = None,
 ) -> None:
     """Record the request's token usage, for products that tag the span when it finishes."""
     usage = {}
@@ -183,6 +212,8 @@ def _set_usage(
         usage["cache_read_input_tokens"] = cache_read_tokens
     if cache_write_tokens is not None:
         usage["cache_write_input_tokens"] = cache_write_tokens
+    if cache_write_tokens_by_ttl:
+        usage.update(cache_write_tokens_by_ttl)
     if usage:
         request["usage"] = usage
 
@@ -451,6 +482,7 @@ def handle_bedrock_response(
 
     cache_read_tokens = None
     cache_write_tokens = None
+    cache_write_tokens_by_ttl = None
 
     if operation == "Converse":
         if "metrics" in result:
@@ -468,6 +500,7 @@ def handle_bedrock_response(
                 cache_write_tokens = usage.get("cacheWriteInputTokenCount", None) or usage.get(
                     "cacheWriteInputTokens", None
                 )
+                cache_write_tokens_by_ttl = get_cache_write_tokens_by_ttl(usage)
 
         if "stopReason" in result:
             request["stop_reason"] = result.get("stopReason")
@@ -479,6 +512,7 @@ def handle_bedrock_response(
         safe_token_count(total_tokens),
         safe_token_count(cache_read_tokens),
         safe_token_count(cache_write_tokens),
+        cache_write_tokens_by_ttl,
     )
 
     if operation == "Converse":
