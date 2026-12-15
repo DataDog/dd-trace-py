@@ -1083,7 +1083,7 @@ async def _evaluate_direct_mcp_call(
 def install_langchain_fastmcp(client: AIGuardClient) -> None:
     """Wrap the langchain.mcp converter when langchain.mcp.tools is imported, or now if it already is.
 
-    With the connection checks on, MCPAdapter.__aenter__ too. Nothing is imported here: importing langchain.mcp
+    Also MCPAdapter.__aenter__. Nothing is imported here: importing langchain.mcp
     loads fastmcp and prints a beta warning.
     """
     if not aiguard_config._ai_guard_mcp_enabled:
@@ -1091,8 +1091,6 @@ def install_langchain_fastmcp(client: AIGuardClient) -> None:
     # One wrapper object each, so is_wrapped_with finds it if a hook runs again.
     wrapper = partial(_langchain_fastmcp_convert_tool, client)
     ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_TOOLS_MODULE, partial(_wrap_fastmcp_converter, wrapper))
-    if not aiguard_config._ai_guard_mcp_connections_enabled:
-        return
     enter = partial(_langchain_mcp_adapter_enter, client)
     ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter_enter, enter))
 
@@ -1137,10 +1135,8 @@ async def _langchain_fastmcp_convert_tool(
     try:
         fastmcp_client = get_argument_value(args, kwargs, 1, "client")
         mcp = await _fastmcp_tool_mcp(fastmcp_client, get_argument_value(args, kwargs, 0, "tool"))
-        connections = None
-        if aiguard_config._ai_guard_mcp_connections_enabled:
-            # Each call enters the client, which connects it unless it is connected already.
-            connections = partial(_fastmcp_connection_servers, fastmcp_client)
+        # Each call enters the client, which connects it unless it is connected already.
+        connections = partial(_fastmcp_connection_servers, fastmcp_client)
         if mcp is not None:
             # langchain.mcp tools take only the tool arguments (no langgraph runtime), so all their keywords are copied.
             _guard_mcp_tool(client, tool, mcp[0], mcp[1], None, copy_arguments=True, connections=connections)

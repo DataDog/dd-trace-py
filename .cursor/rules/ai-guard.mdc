@@ -273,7 +273,7 @@ The beta `langchain.mcp` namespace (`MCPAdapter`, `as_langchain_tool`; langchain
 take no langgraph runtime). Keep these rules:
 - `install_langchain_fastmcp`, called once from `_langchain_listen` at AI Guard start, returns at once when
   `DD_AI_GUARD_MCP_ENABLED` is false. Otherwise it registers a `ModuleWatchdog` hook on
-  `langchain.mcp.tools` (and `langchain.mcp.adapter` with the connection checks on) and imports nothing: importing `langchain.mcp` loads fastmcp and warns that the
+  `langchain.mcp.tools` (and `langchain.mcp.adapter`) and imports nothing: importing `langchain.mcp` loads fastmcp and warns that the
   namespace is beta. The hook is never unregistered: the LangChain unpatch leaves this converter wrapped,
   and while langchain_core is not patched it passes conversions through. It keeps no global state: the
   client is bound in one `partial` per hook, built once, so `is_wrapped_with` finds it again and another ddtrace

@@ -42,12 +42,6 @@ SEARCH = MCPTool(
 
 
 @pytest.fixture
-def connection_checks(langchain):
-    with override_ai_guard_config(dict(_ai_guard_mcp_connections_enabled=True)):
-        yield
-
-
-@pytest.fixture
 def events() -> list[Any]:
     """Ordered record of the connection checks and of the connections that reach a server."""
     return []
@@ -119,7 +113,7 @@ def _assert_no_secrets(execute) -> None:
 
 
 @pytest.mark.asyncio
-async def test_adapter_checks_its_server_before_connecting(connection_checks, ai_guard, events):
+async def test_adapter_checks_its_server_before_connecting(langchain, ai_guard, events):
     runs: list[Any] = []
     async with MCPAdapter(_remote("docs", events, runs)):
         pass
@@ -130,7 +124,7 @@ async def test_adapter_checks_its_server_before_connecting(connection_checks, ai
 
 
 @pytest.mark.asyncio
-async def test_stdio_client_reports_the_program_and_package_only(connection_checks, ai_guard, events):
+async def test_stdio_client_reports_the_program_and_package_only(langchain, ai_guard, events):
     stdio = StdioTransport(
         command="/opt/node/bin/npx", args=["-y", "@scope/pkg", "--token=arg-secret"], env={"TOKEN": "env-secret"}
     )
@@ -142,7 +136,7 @@ async def test_stdio_client_reports_the_program_and_package_only(connection_chec
 
 
 @pytest.mark.asyncio
-async def test_block_prevents_the_adapter_connection(connection_checks, ai_guard, events):
+async def test_block_prevents_the_adapter_connection(langchain, ai_guard, events):
     ai_guard.deny = {None}
 
     with pytest.raises(AIGuardAbortError):
@@ -153,7 +147,7 @@ async def test_block_prevents_the_adapter_connection(connection_checks, ai_guard
 
 
 @pytest.mark.asyncio
-async def test_failed_check_lets_the_connection_start(connection_checks, ai_guard, events):
+async def test_failed_check_lets_the_connection_start(langchain, ai_guard, events):
     ai_guard.execute.side_effect = TimeoutError("AI Guard did not answer")
 
     async with MCPAdapter(_remote("docs", events, [])):
@@ -163,7 +157,7 @@ async def test_failed_check_lets_the_connection_start(connection_checks, ai_guar
 
 
 @pytest.mark.asyncio
-async def test_listed_tools_check_each_call_made_outside_the_adapter(connection_checks, ai_guard, events):
+async def test_listed_tools_check_each_call_made_outside_the_adapter(langchain, ai_guard, events):
     """list_tools connects once; each later call connects again, after its tool-call evaluation."""
     runs: list[Any] = []
     adapter = MCPAdapter(_remote("docs", events, runs))
@@ -183,7 +177,7 @@ async def test_listed_tools_check_each_call_made_outside_the_adapter(connection_
 
 
 @pytest.mark.asyncio
-async def test_block_of_a_call_connection_prevents_it(connection_checks, ai_guard, events):
+async def test_block_of_a_call_connection_prevents_it(langchain, ai_guard, events):
     search = await as_langchain_tool(SEARCH, _remote("docs", events, []))
     ai_guard.deny = {None}
 
@@ -194,7 +188,7 @@ async def test_block_of_a_call_connection_prevents_it(connection_checks, ai_guar
 
 
 @pytest.mark.asyncio
-async def test_group_checks_each_member_under_its_alias(connection_checks, ai_guard, events):
+async def test_group_checks_each_member_under_its_alias(langchain, ai_guard, events):
     group = ClientGroup({"alpha": _in_process("alpha", events, []), "beta": _remote("beta", events, [])})
 
     async with MCPAdapter(group):
@@ -209,7 +203,7 @@ async def test_group_checks_each_member_under_its_alias(connection_checks, ai_gu
 
 
 @pytest.mark.asyncio
-async def test_block_of_one_member_prevents_the_group_connection(connection_checks, ai_guard, events):
+async def test_block_of_one_member_prevents_the_group_connection(langchain, ai_guard, events):
     """A group connects all its members at once, so the block of one stops every member's connection."""
     group = ClientGroup({"alpha": _in_process("alpha", events, []), "beta": _remote("beta", events, [])})
     ai_guard.deny = {"beta"}
@@ -222,7 +216,7 @@ async def test_block_of_one_member_prevents_the_group_connection(connection_chec
 
 
 @pytest.mark.asyncio
-async def test_multi_server_config_checks_each_server_by_its_key(connection_checks, ai_guard, events):
+async def test_multi_server_config_checks_each_server_by_its_key(langchain, ai_guard, events):
     """The block stops the adapter before fastmcp builds its router: nothing connects."""
     servers = {
         "docs": {"url": "https://docs.example.com/mcp", "headers": {"Authorization": "Bearer hdr-secret"}},
@@ -244,7 +238,7 @@ async def test_multi_server_config_checks_each_server_by_its_key(connection_chec
 
 
 @pytest.mark.asyncio
-async def test_multi_server_config_tool_checks_each_call(connection_checks, ai_guard, events):
+async def test_multi_server_config_tool_checks_each_call(langchain, ai_guard, events):
     """Its tools have no MCP metadata, but each call outside the adapter connects every configured server."""
     servers = {"docs": {"url": "https://docs.example.com/mcp"}, "wiki": {"url": "https://wiki.example.com/mcp"}}
     search = await as_langchain_tool(SEARCH, MCPAdapter({"mcpServers": servers}).client)
@@ -257,7 +251,7 @@ async def test_multi_server_config_tool_checks_each_call(connection_checks, ai_g
 
 
 @pytest.mark.asyncio
-async def test_filtered_one_server_config_reports_the_configured_url(connection_checks, ai_guard, events):
+async def test_filtered_one_server_config_reports_the_configured_url(langchain, ai_guard, events):
     """fastmcp reaches a filtered entry through an in-process proxy; the check names the server it proxies."""
     config = {"url": REMOTE_URL, "headers": {"Authorization": "Bearer hdr-secret"}, "include_tags": ["docs"]}
     ai_guard.deny = {"docs"}
@@ -271,7 +265,7 @@ async def test_filtered_one_server_config_reports_the_configured_url(connection_
 
 
 @pytest.mark.asyncio
-async def test_connected_prebuilt_client_copy_is_checked(connection_checks, ai_guard, events):
+async def test_connected_prebuilt_client_copy_is_checked(langchain, ai_guard, events):
     """The adapter copies a client without an elicitation handler, and the copy opens its own connection."""
     client = _remote("docs", events, [])
     async with client:
@@ -282,7 +276,7 @@ async def test_connected_prebuilt_client_copy_is_checked(connection_checks, ai_g
 
 
 @pytest.mark.asyncio
-async def test_connected_prebuilt_client_with_its_handler_is_not_checked(connection_checks, ai_guard, events):
+async def test_connected_prebuilt_client_with_its_handler_is_not_checked(langchain, ai_guard, events):
     """A client with its own elicitation handler is used as is: connected already, it opens no connection."""
 
     async def answer(message, response_type, params, context):
@@ -298,7 +292,7 @@ async def test_connected_prebuilt_client_with_its_handler_is_not_checked(connect
 
 
 @pytest.mark.asyncio
-async def test_in_process_server_without_a_name_is_not_checked(connection_checks, ai_guard, events):
+async def test_in_process_server_without_a_name_is_not_checked(langchain, ai_guard, events):
     """A bare FastMCP instance has nothing to identify it, as in the tool-call checks."""
     async with MCPAdapter(FastMCP("handshake-name")):
         pass
@@ -307,13 +301,8 @@ async def test_in_process_server_without_a_name_is_not_checked(connection_checks
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "config",
-    [dict(), dict(_ai_guard_mcp_connections_enabled=True, _ai_guard_mcp_enabled=False)],
-    ids=["off-by-default", "mcp-disabled"],
-)
-async def test_connections_are_not_checked_without_the_gate_or_mcp(langchain, ai_guard, events, config):
-    with override_ai_guard_config(config):
+async def test_connections_are_not_checked_with_mcp_disabled(langchain, ai_guard, events):
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
         async with MCPAdapter(_remote("docs", events, [])):
             pass
 
@@ -321,7 +310,7 @@ async def test_connections_are_not_checked_without_the_gate_or_mcp(langchain, ai
 
 
 @pytest.mark.asyncio
-async def test_unpatched_langchain_lets_connections_through(connection_checks, ai_guard, events):
+async def test_unpatched_langchain_lets_connections_through(langchain, ai_guard, events):
     from ddtrace.contrib.internal.langchain.patch import patch as langchain_patch
     from ddtrace.contrib.internal.langchain.patch import unpatch as langchain_unpatch
 
@@ -335,20 +324,20 @@ async def test_unpatched_langchain_lets_connections_through(connection_checks, a
     assert events == [("connect", "docs")]
 
 
-@pytest.mark.parametrize("gate", [True, False])
-def test_adapter_is_hooked_only_with_the_gate_on_at_start(gate):
+@pytest.mark.parametrize("mcp_enabled", [True, False])
+def test_adapter_is_hooked_only_with_mcp_enabled_at_start(mcp_enabled):
     from ddtrace.aiguard.integrations import _langchain
 
-    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=True, _ai_guard_mcp_connections_enabled=gate)):
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=mcp_enabled)):
         with patch.object(_langchain.ModuleWatchdog, "register_module_hook") as register:
             _langchain.install_langchain_fastmcp(object())
 
-    expected = ["langchain.mcp.tools"] + (["langchain.mcp.adapter"] if gate else [])
+    expected = ["langchain.mcp.tools", "langchain.mcp.adapter"] if mcp_enabled else []
     assert [call[0][0] for call in register.call_args_list] == expected
 
 
 @pytest.mark.asyncio
-async def test_adapter_hook_run_twice_checks_each_connection_once(connection_checks, ai_guard, events):
+async def test_adapter_hook_run_twice_checks_each_connection_once(langchain, ai_guard, events):
     import types
 
     from ddtrace.aiguard._api_client import AIGuardClient
