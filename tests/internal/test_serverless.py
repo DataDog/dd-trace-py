@@ -7,8 +7,10 @@ from typing import NamedTuple
 import pytest
 
 from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless import in_aws_lambda_snapstart
 from ddtrace.internal.serverless import in_azure_function
 from ddtrace.internal.serverless import in_gcp_function
+from ddtrace.internal.serverless import supports_runtime_identity_refresh
 from tests.utils import override_env
 
 
@@ -46,6 +48,34 @@ def test_not_azure_function():
 def test_is_aws_lambda_microvm(environment, expected):
     with override_env(environment, replace_os_env=True):
         assert in_aws_lambda_microvm() is expected
+
+
+@pytest.mark.parametrize(
+    "environment,expected",
+    [
+        ({"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start"}, True),
+        ({"AWS_LAMBDA_INITIALIZATION_TYPE": "on-demand"}, False),
+        ({"AWS_LAMBDA_INITIALIZATION_TYPE": "provisioned-concurrency"}, False),
+        ({}, False),
+    ],
+)
+def test_is_aws_lambda_snapstart(environment, expected):
+    with override_env(environment, replace_os_env=True):
+        assert in_aws_lambda_snapstart() is expected
+
+
+@pytest.mark.parametrize(
+    "environment,expected",
+    [
+        ({"AWS_LAMBDA_MICROVM_IMAGE_ARN": "arn:aws:lambda:us-east-1:123456789012:image:test"}, True),
+        ({"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start"}, True),
+        ({"AWS_LAMBDA_INITIALIZATION_TYPE": "on-demand"}, False),
+        ({}, False),
+    ],
+)
+def test_supports_runtime_identity_refresh(environment, expected):
+    with override_env(environment, replace_os_env=True):
+        assert supports_runtime_identity_refresh() is expected
 
 
 standard_blocklist = [
