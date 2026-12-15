@@ -1,6 +1,8 @@
 ---
 fixes:
   - |
-    AI Guard: Fixes an issue where the OpenAI integration evaluated a LiteLLM call again after the Datadog AI Guard
-    guardrail of the LiteLLM proxy, or the ``guardrails`` argument of a LiteLLM SDK call, already checked it. With
-    only the ``pre_call`` or ``during_call`` mode of the proxy guardrail, the answer is no longer evaluated.
+    AI Guard: Fixes an issue where the OpenAI integration evaluated a LiteLLM chat call again after the Datadog
+    AI Guard guardrail of the LiteLLM proxy, or the ``guardrails`` argument of a LiteLLM SDK call, already
+    checked it, for calls that LiteLLM sends through the OpenAI SDK (for example Azure OpenAI chat, and OpenAI
+    chat before LiteLLM 1.108.1). With only the ``pre_call`` or ``during_call`` mode of the proxy guardrail,
+    the answer is no longer evaluated.
