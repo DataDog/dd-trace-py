@@ -1,6 +1,5 @@
 import asyncio
 import copy
-import importlib
 import json
 import sys
 from types import SimpleNamespace
@@ -32,7 +31,6 @@ from ddtrace.aiguard.integrations.litellm import _call_type_from_route
 from ddtrace.aiguard.integrations.litellm import _check_gateway_tool_call
 from ddtrace.aiguard.integrations.litellm import _check_local_tool_call
 from ddtrace.aiguard.integrations.litellm import _gateway_tool_call
-from ddtrace.aiguard.integrations.litellm import _wrap_local_tools
 from ddtrace.aiguard.integrations.litellm import _wrap_mcp_gateway
 from ddtrace.internal.wrapping import is_wrapped_with
 from tests.aiguard.litellm_guardrail.conftest import _AI_GUARD_CONFIG
@@ -2353,41 +2351,39 @@ class TestMCPGatewayToolCall:
 
         mock_req.assert_not_called()
 
-    def test_no_wrap_when_the_hooks_get_the_request_context(self, monkeypatch):
-        """The litellm versions with guardrail_context send the MCP server name and the request context to the hooks."""
-
+    @pytest.mark.parametrize(
+        "version, gateway_checked, local_tools_checked",
+        [
+            pytest.param("1.83.14", True, True, id="local_tools_skip_pre_call_tool_check"),
+            pytest.param("1.84.0", True, False, id="local_tools_reach_pre_call_tool_check"),
+            # The hooks get the MCP server and the request context of the call, and evaluate it.
+            pytest.param("1.103.0", False, False, id="hooks_get_the_request_context"),
+            pytest.param("", False, False, id="unknown_version"),
+        ],
+    )
+    def test_gateway_wraps_by_litellm_version(self, monkeypatch, version, gateway_checked, local_tools_checked):
         class MCPServerManager:
             async def pre_call_tool_check(
-                self, name, arguments, server_name, user_api_key_auth, proxy_logging_obj, server, guardrail_context=None
+                self, name, arguments, server_name, user_api_key_auth, proxy_logging_obj, server
             ):
                 return {}
-
-        original = MCPServerManager.pre_call_tool_check
-        monkeypatch.setitem(sys.modules, "litellm.proxy.proxy_server", Mock())
-        module = SimpleNamespace(MCPServerManager=MCPServerManager)
-
-        with patch.object(importlib, "import_module", return_value=module):
-            assert _wrap_mcp_gateway() is False
-
-        assert MCPServerManager.pre_call_tool_check is original
-        assert not is_wrapped_with(original, _check_gateway_tool_call)
-
-    def test_no_local_tool_wrap_when_the_gateway_checks_local_tools(self):
-        """Some litellm versions run pre_call_tool_check before the local tools, so a second check is not needed."""
 
         async def _handle_local_mcp_tool(name, arguments):
             return []
 
-        async def execute_mcp_tool(name, arguments, manager):
-            await manager.pre_call_tool_check(name, arguments)
-            return await _handle_local_mcp_tool(name, arguments)
+        package = "litellm.proxy._experimental.mcp_server"
+        manager_module = SimpleNamespace(MCPServerManager=MCPServerManager)
+        server_module = SimpleNamespace(_handle_local_mcp_tool=_handle_local_mcp_tool)
+        monkeypatch.setitem(sys.modules, "litellm.proxy.proxy_server", Mock())
+        monkeypatch.setitem(
+            sys.modules, package, SimpleNamespace(mcp_server_manager=manager_module, server=server_module)
+        )
 
-        server = SimpleNamespace(execute_mcp_tool=execute_mcp_tool, _handle_local_mcp_tool=_handle_local_mcp_tool)
+        with patch("ddtrace.aiguard.integrations.litellm.get_version_for_package", return_value=version):
+            assert _wrap_mcp_gateway() is gateway_checked
 
-        with patch.object(importlib, "import_module", return_value=server):
-            _wrap_local_tools("litellm.proxy._experimental.mcp_server")
-
-        assert not is_wrapped_with(_handle_local_mcp_tool, _check_local_tool_call)
+        assert is_wrapped_with(MCPServerManager.pre_call_tool_check, _check_gateway_tool_call) is gateway_checked
+        assert is_wrapped_with(_handle_local_mcp_tool, _check_local_tool_call) is local_tools_checked
 
     @pytest.mark.parametrize(
         "event_hook, default_on",
@@ -2452,7 +2448,7 @@ class TestMCPGatewayToolCall:
         """The litellm SDK has no MCP gateway, and the guardrail does not import the proxy modules of the gateway."""
         monkeypatch.delitem(sys.modules, "litellm.proxy.proxy_server", raising=False)
 
-        with patch.object(importlib, "import_module") as import_module:
+        with patch("ddtrace.aiguard.integrations.litellm.get_version_for_package") as get_version:
             assert _wrap_mcp_gateway() is False
 
-        import_module.assert_not_called()
+        get_version.assert_not_called()
