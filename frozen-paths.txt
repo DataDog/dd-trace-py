@@ -47,7 +47,6 @@ ddtrace/internal/coverage/util.py=55a7001e282c763263aab4aed4b55f9e8ab2592fa93d2f
 
 # Package split: moving to ddtrace-native (DataDog/datadog-apm-python packages/ddtrace-native).
 # The remaining native paths are frozen after their open PRs land.
-cmake/AbseilDep.cmake=eb247c300cd0e33d36fa63427ef3c3e5c4b9e305cd254c63f08830cd894ad495
 ddtrace/internal/datadog/profiling/cmake/AnalysisFunc.cmake=8dba9f761daa8f89b5566acabdf05b8a499434abdcf8ad9406875a498afd26ee
 ddtrace/internal/datadog/profiling/cmake/FindClangtidy.cmake=77b005fac5a7f096db64a4e706517519bdd8518b6e8dafaefe5a70e9219ad299
 ddtrace/internal/datadog/profiling/cmake/FindCppcheck.cmake=1531f7a5b37b27d417ea075431393a65c8a939d2a9bed51025260a6fec8cd3ad
