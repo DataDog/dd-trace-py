@@ -355,9 +355,8 @@ apm-sdks-benchmarks:
 
 # Speedlab profiling: dedicated bare-metal benchmarks measuring the CPU
 # overhead of ddtrace's profiler on the synthetic workload app. Provisions an
-# m7i.metal-24xl instance with pinned CPUs and SMT off. The included job is
-# manual by default; override needs so it waits for the wheel upload, and
-# rules so it auto-runs on main and releases.
+# m7i.metal-24xl instance with pinned CPUs and SMT off.
+# Auto-runs when profiling source files change; manual otherwise.
 speedlab-python-synthetic-profiling:
   needs:
     - job: "upload manylinux2014_x86_64"
@@ -381,6 +380,15 @@ speedlab-python-synthetic-profiling:
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
+    # Auto-run when profiling files change on a push.
+    - if: $CI_PIPELINE_SOURCE == "push"
+      changes:
+        - ddtrace/profiling/**/*
+        - ddtrace/internal/datadog/profiling/**/*
+        - ddtrace/internal/profiling/**/*
+      when: on_success
+      allow_failure: true
+    # Otherwise, manual.
     - when: manual
       allow_failure: true
 
