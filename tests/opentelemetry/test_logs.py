@@ -659,9 +659,13 @@ def test_exclude_log_correlation_attributes():
     handler = Handler()
     _exclude_log_correlation_attributes(handler)
 
-    def attributes_for(trace_id, span_id, injection=True, patched=True):
+    from ddtrace import config
+
+    local = {"dd.service": config.service or "", "dd.env": config.env or "", "dd.version": config.version or ""}
+
+    def attributes_for(trace_id, span_id, injection=True, patched=True, sender=None):
         record = logging.LogRecord("test", logging.INFO, __file__, 1, "message", None, None)
-        fields = {"dd.trace_id": trace_id, "dd.span_id": span_id, "dd.service": "s", "dd.env": "e", "dd.version": "v"}
+        fields = {"dd.trace_id": trace_id, "dd.span_id": span_id, **(sender or local)}
         record.__dict__.update(fields)
         with (
             override_global_config(dict(_logs_injection=injection)),
@@ -678,6 +682,11 @@ def test_exclude_log_correlation_attributes():
 
     # IDs that don't match the active context were set by the application (e.g. a forwarded record): kept.
     assert attributes_for("1234", "5678")["dd.trace_id"] == "1234"
+    # A forwarded record from another service with no span on either side: same "0" IDs, but the sender's
+    # service, env and version differ from this process's, so they are kept.
+    sender = {"dd.service": "sender-svc", "dd.env": "sender-env", "dd.version": "9.9"}
+    attributes = attributes_for("0", "0", sender=sender)
+    assert {k: attributes[k] for k in sender} == sender, attributes
     # Injection off, or logging unpatched: ddtrace set nothing, so everything is kept.
     assert attributes_for("0", "0", injection=False)["dd.trace_id"] == "0"
     assert attributes_for("0", "0", patched=False)["dd.trace_id"] == "0"

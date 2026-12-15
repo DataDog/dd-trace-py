@@ -10,6 +10,7 @@ from ddtrace.internal.constants import LOG_ATTR_ENV
 from ddtrace.internal.constants import LOG_ATTR_SERVICE
 from ddtrace.internal.constants import LOG_ATTR_SPAN_ID
 from ddtrace.internal.constants import LOG_ATTR_TRACE_ID
+from ddtrace.internal.constants import LOG_ATTR_VALUE_EMPTY
 from ddtrace.internal.constants import LOG_ATTR_VALUE_ZERO
 from ddtrace.internal.constants import LOG_ATTR_VERSION
 from ddtrace.internal.logger import get_logger
@@ -194,7 +195,7 @@ class _SelfTelemetryLogFilter(logging.Filter):
 
 
 def _injected_for_current_context(attributes: dict[str, Any]) -> bool:
-    """Whether the record's dd.trace_id and dd.span_id are the ones log injection sets for the active context.
+    """Whether the record's dd.* fields are the ones log injection sets for the active context and this process.
 
     The OTLP handler builds the record synchronously on the thread that logged it, so the active span is the one
     injection read when the record was created. With no active span, injection sets both fields to "0".
@@ -204,6 +205,14 @@ def _injected_for_current_context(attributes: dict[str, Any]) -> bool:
     trace_id = attributes.get(LOG_ATTR_TRACE_ID)
     span_id = attributes.get(LOG_ATTR_SPAN_ID)
     if trace_id is None or span_id is None:
+        return False
+    # A forwarded record from another service can carry the same "0" IDs; injection also sets this process's
+    # service, env and version, so a mismatch there means the fields came from elsewhere.
+    if (
+        attributes.get(LOG_ATTR_SERVICE) != (config.service or LOG_ATTR_VALUE_EMPTY)
+        or attributes.get(LOG_ATTR_ENV) != (config.env or LOG_ATTR_VALUE_EMPTY)
+        or attributes.get(LOG_ATTR_VERSION) != (config.version or LOG_ATTR_VALUE_EMPTY)
+    ):
         return False
 
     span_context = get_current_span().get_span_context()
