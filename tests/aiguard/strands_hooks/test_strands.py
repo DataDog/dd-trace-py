@@ -723,8 +723,8 @@ class TestInvocationLifecycle:
         assert is_aiguard_context_active() is False
         assert invocation_state == {}
 
-    def test_after_invocation_without_before_is_noop(self, ai_guard_strands_hook):
-        # Should not raise even if BeforeInvocation never ran.
+    def test_after_invocation_without_model_call_is_noop(self, ai_guard_strands_hook):
+        # Should not raise when no model call took a claim.
         ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state={}))
         assert is_aiguard_context_active() is False
 

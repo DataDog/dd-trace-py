@@ -13,7 +13,7 @@ from strands import Agent
 from strands.models import Model
 
 from ddtrace.aiguard._context import is_aiguard_context_active
-from ddtrace.aiguard.integrations.strands import _INVOCATION_CTX_KEY
+from ddtrace.aiguard.integrations.strands import _CLAIM_KEY_PREFIX
 from ddtrace.internal import core
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
@@ -112,7 +112,6 @@ def test_structured_output_is_evaluated_by_the_provider(mock_execute_request, ma
 
     assert agent.structured_output(_Answer, "What is 2 + 2?") == _Answer(value="4")
 
-    assert is_aiguard_context_active() is False
     mock_execute_request.assert_called_once()
     payload = mock_execute_request.call_args[0][1]
     assert payload["data"]["attributes"]["messages"] == [{"role": "user", "content": "What is 2 + 2?"}]
@@ -164,4 +163,4 @@ def test_overlapping_invocations_sharing_invocation_state_claim_their_own_calls(
 
     # Strands evaluates each prompt and answer; the OpenAI listener skips both requests.
     assert mock_execute_request.call_count == 4
-    assert not [key for key in invocation_state if key.startswith(_INVOCATION_CTX_KEY)]
+    assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]

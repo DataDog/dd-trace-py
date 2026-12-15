@@ -86,12 +86,12 @@ logger = get_logger(__name__)
 _BLOCKED_MSG = "[DATADOG AI GUARD] has been canceled for security reasons"
 _BLOCKED_TOOL_MSG = "[DATADOG AI GUARD] '{}' has been canceled for security reasons"
 
-_INVOCATION_CTX_KEY = "_dd_ai_guard_ctx"
+_CLAIM_KEY_PREFIX = "_dd_ai_guard_ctx"
 
 
 def _claim_key(event: _BeforeModelCallEvent | _AfterInvocationEvent) -> str:
     """Key of the agent's claim handle: parallel Graph nodes share one invocation_state, each with its own agent."""
-    return f"{_INVOCATION_CTX_KEY}:{id(event.agent)}"
+    return f"{_CLAIM_KEY_PREFIX}:{id(event.agent)}"
 
 
 # Keys handled elsewhere (tool plumbing) or control-only (caching/reasoning);
