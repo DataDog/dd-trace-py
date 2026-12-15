@@ -10,6 +10,7 @@ from ddtrace.internal.opentelemetry.utils import get_sdk_compression
 from ddtrace.internal.opentelemetry.utils import set_http_exporter_marker
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agentless import config as agentless_config
+from ddtrace.internal.settings._opentelemetry import _exports_to_agentless_intake
 from ddtrace.internal.settings._opentelemetry import otel_config
 from ddtrace.internal.settings._opentelemetry import otel_resource_attributes
 from ddtrace.internal.telemetry import telemetry_writer
@@ -203,9 +204,7 @@ def _exclude_self_telemetry_from_otlp_handler(preexisting_handler_ids: set[int])
 
 def _prepare_agentless_export(endpoint_env_var: str, headers_env_var: str, protocol: str, signal: str) -> None:
     """Set up a direct-to-intake OTLP export, or warn when it cannot work."""
-    if not agentless_config.enabled:
-        return
-    if env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or env.get(endpoint_env_var):
+    if not _exports_to_agentless_intake(endpoint_env_var):
         return
 
     if protocol.lower() not in ("http/json", "http/protobuf"):
