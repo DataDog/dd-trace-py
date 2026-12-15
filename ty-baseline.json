@@ -775,66 +775,6 @@
         "startColumn": 50,
         "endColumn": 69,
         "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 25,
-        "endColumn": 46,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 49,
-        "endColumn": 72,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 26,
-        "endColumn": 40,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 73,
-        "endColumn": 85,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-iterable",
-        "startColumn": 49,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 62,
-        "endColumn": 115,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 33,
-        "endColumn": 86,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 32,
-        "endColumn": 99,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 53,
-        "endColumn": 65,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 29,
-        "endColumn": 51,
-        "lineCount": 1
       }
     ],
     "ddtrace/appsec/_iast/_handlers.py": [
@@ -1348,6 +1288,26 @@
         "rule": "not-subscriptable",
         "startColumn": 36,
         "endColumn": 52,
+        "lineCount": 1
+      }
+    ],
+    "ddtrace/appsec/_iast/taint_sinks/unvalidated_redirect.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 42,
+        "endColumn": 58,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 42,
+        "endColumn": 58,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 42,
+        "endColumn": 58,
         "lineCount": 1
       }
     ],
@@ -2888,6 +2848,36 @@
         "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 35,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 34,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 36,
         "lineCount": 1
       },
       {
@@ -5127,22 +5117,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/assembly.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 48,
-        "endColumn": 60,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/bytecode_injection/core.py": [
-      {
-        "rule": "unused-type-ignore-comment",
-        "startColumn": 77,
-        "endColumn": 91,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/ci_visibility/_api_client.py": [
       {
         "rule": "unsupported-operator",
@@ -5716,58 +5690,6 @@
         "rule": "deprecated",
         "startColumn": 5,
         "endColumn": 19,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/logger/__init__.py": [
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 18,
-        "endColumn": 62,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/module.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 20,
-        "endColumn": 35,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 8,
-        "endColumn": 23,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 16,
-        "endColumn": 36,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 8,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 50,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 32,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 50,
         "lineCount": 1
       }
     ],
@@ -6971,32 +6893,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/utils/cache.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 46,
-        "endColumn": 66,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 21,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 26,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 12,
-        "endColumn": 33,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/utils/importlib.py": [
       {
         "rule": "invalid-explicit-return",
@@ -8004,24 +7900,6 @@
         "rule": "unused-type-ignore-comment",
         "startColumn": 67,
         "endColumn": 81,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 71,
-        "endColumn": 78,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 60,
-        "endColumn": 67,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 42,
-        "endColumn": 71,
         "lineCount": 1
       }
     ],
