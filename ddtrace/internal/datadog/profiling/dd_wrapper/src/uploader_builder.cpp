@@ -1,9 +1,11 @@
 #include "uploader_builder.hpp"
 
+#include "defer.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_state.hpp"
 #include "sample.hpp"
 
+#include <chrono>
 #include <numeric>
 #include <string>
 #include <string_view>
@@ -198,10 +200,21 @@ Datadog::UploaderBuilder::build()
 
     // Perform profile encoding before creating the Uploader
     // Also take the Profiler Stats and reset the one being written to
-    ddog_prof_Profile_SerializeResult encoded;
+    ddog_prof_Profile previous{};
+    ddog_Timespec reset_time{};
     Datadog::ProfilerStats stats;
+    // If the reset or the serialize fails, the profile is not uploaded. Count it, with the earlier failures that
+    // the swapped-out stats were holding, in the stats of the next profile so that its upload reports them.
+    auto serialize_failed = [&](Datadog::ProfilerStats& next_stats, ddog_Error& err) {
+        next_stats.add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
+        std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
+        ddog_Error_drop(&err);
+        ddog_prof_Exporter_drop(ddog_exporter);
+        return UploaderBuildError{ UploaderBuildError::Kind::Serialize, std::move(errmsg) };
+    };
     {
-        // Only keep the lock for the duration of the encoding operation.
+        // Only keep the lock while swapping the profile data and stats out. Serialization happens below,
+        // outside the lock, so that samples can still be added in the meantime.
         auto borrowed = state.profile_state.borrow();
 
         // Swap the ProfilerStats (which replaces the one being written to with an empty state).
@@ -222,18 +235,27 @@ Datadog::UploaderBuilder::build()
             state.last_upload_stats_json.clear();
         }
 
-        // Try to encode the Profile (which will also reset it)
-        encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
-        if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
-            // The profile is dropped. Count it, with the earlier failures that the swapped-out stats
-            // were holding, in the stats of the next profile so that its upload reports them.
-            borrowed.stats().add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
-            auto err = encoded.err;
-            std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
-            ddog_Error_drop(&err);
-            ddog_prof_Exporter_drop(ddog_exporter);
-            return UploaderBuildError{ UploaderBuildError::Kind::Serialize, std::move(errmsg) };
+        // Reset the Profile and take its data. The reset profile starts now, so the previous one ends now.
+        auto reset = ddog_prof_Profile_reset_and_return_previous(&borrowed.profile());
+        const auto reset_ns =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count();
+        reset_time = { .seconds = reset_ns / 1'000'000'000,
+                       .nanoseconds = static_cast<uint32_t>(reset_ns % 1'000'000'000) };
+        if (reset.tag != DDOG_PROF_PROFILE_NEW_RESULT_OK) {
+            return serialize_failed(borrowed.stats(), reset.err);
         }
+        previous = reset.ok;
+    }
+    defer
+    {
+        ddog_prof_Profile_drop(&previous);
+    };
+
+    // Encode the previous Profile
+    auto encoded = ddog_prof_Profile_serialize(&previous, nullptr, &reset_time);
+    if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
+        return serialize_failed(state.profile_state.borrow().stats(), encoded.err);
     }
 
     // We create a std::variant here instead of creating a temporary Uploader object.
