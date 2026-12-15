@@ -210,7 +210,7 @@ python-platform = "linux"
 [tool.ty.analysis]
 # Integration targets are not installed in the lint environment (mypy.ini sets
 # ignore_missing_imports for the same reason). First-party imports stay checked.
-allowed-unresolved-imports = ["**", "!ddtrace.**"]
+allowed-unresolved-imports = ["**", "!ddtrace.**", "!ddtrace_commands.**"]
 
 [tool.ty.src]
 include = ["ddtrace", "ddtrace_commands", "docs"]
