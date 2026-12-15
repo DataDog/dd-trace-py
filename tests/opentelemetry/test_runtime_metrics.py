@@ -5,6 +5,8 @@ from unittest import mock
 from opentelemetry import version
 import pytest
 
+from tests.opentelemetry.utils import worker_port
+
 
 SDK_EXPORTER_INSTALLED = os.getenv("SDK_EXPORTER_INSTALLED", "").lower() in ("true", "1")
 OTEL_VERSION = tuple(int(x) for x in version.__version__.split(".")[:3])
@@ -19,7 +21,7 @@ OTLP_RUNTIME_METRICS_ENV = {
     "DD_RUNTIME_METRICS_ENABLED": "true",
     "DD_METRICS_OTEL_ENABLED": "true",
     "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
-    "DD_DOGSTATSD_URL": "udp://127.0.0.1:18125",
+    "DD_DOGSTATSD_URL": f"udp://127.0.0.1:{worker_port(18125)}",
 }
 
 
@@ -386,7 +388,8 @@ def test_runtime_metrics_fall_back_to_dogstatsd_without_otel_sdk():
 
 
 @pytest.mark.subprocess(
-    ddtrace_run=True, env={"DD_RUNTIME_METRICS_ENABLED": "true", "DD_DOGSTATSD_URL": "udp://127.0.0.1:18125"}
+    ddtrace_run=True,
+    env={"DD_RUNTIME_METRICS_ENABLED": "true", "DD_DOGSTATSD_URL": f"udp://127.0.0.1:{worker_port(18125)}"},
 )
 def test_runtime_metrics_sent_to_dogstatsd_by_default():
     from ddtrace.runtime import RuntimeMetrics

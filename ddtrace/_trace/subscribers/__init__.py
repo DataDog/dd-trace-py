@@ -7,7 +7,7 @@ from ddtrace.internal.utils.formats import asbool
 
 
 # Preserve manual instrumentation when global tracer creation is deferred.
-# Product startup owns the web and exception bundles in that mode.
+# Error notifications are part of manual tracing; product startup owns the web bundle in that mode.
 register_subscribers(MANUAL_SUBSCRIBER_BUNDLES)
 
 if asbool(env.get("_DD_GLOBAL_TRACER_INIT", "true")):
