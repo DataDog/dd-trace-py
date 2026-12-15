@@ -246,9 +246,8 @@ MCP is enabled. Supported: `langchain-mcp-adapters`
   can change the tool name or arguments sent to the MCP session; those rewrites are not re-evaluated.
 
 MCP connection checks evaluate a client-managed MCP server against the AI Guard policies before a connection
-to it starts. They run only with the private rollout gate `_DD_AI_GUARD_MCP_CONNECTIONS_ENABLED` (off by
-default), with `DD_AI_GUARD_MCP_ENABLED`, and while LangChain is patched. With the gate off at AI Guard start,
-no connection point is wrapped. Each connection attempt makes one `evaluate_policies_auto()` call per server, with the
+to it starts. They run with `DD_AI_GUARD_MCP_ENABLED` and while LangChain is patched. With MCP disabled at AI
+Guard start, no connection point is wrapped. Each connection attempt makes one `evaluate_policies_auto()` call per server, with the
 target of `mcp_connect_target()`: operation `connect` plus the `managed_by`, transport, name, URL, stdio command
 and safe args of the server's `mcp_servers` entry, so the safe-metadata rules above apply unchanged.
 `_check_mcp_connections` runs the checks off the event loop, in the task that connects, before the transport

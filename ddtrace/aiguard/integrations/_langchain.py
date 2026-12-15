@@ -11,7 +11,7 @@ from types import FunctionType
 from types import ModuleType
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import AsyncIterator
+from typing import AsyncGenerator
 from typing import Callable
 from typing import Iterable
 from typing import Iterator
@@ -822,14 +822,12 @@ def _session_server(session: Any, server_name: Any) -> Optional[MCPServer]:
 def install_langchain_mcp(client: AIGuardClient) -> None:
     """Wrap the langchain-mcp-adapters converter once its module is imported; runs at AI Guard start.
 
-    With the connection checks on, its connection points too. Registered before the app imports anything, so each
+    Also its connection points. Registered before the app imports anything, so each
     module is complete when its hook runs, even when the app imports langchain_mcp_adapters.tools before LangChain.
     """
     if not aiguard_config._ai_guard_mcp_enabled:
         return
     ModuleWatchdog.register_module_hook(_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter, client))
-    if not aiguard_config._ai_guard_mcp_connections_enabled:
-        return
     # One wrapper object each, so is_wrapped_with finds it if a hook runs again.
     load_tools = partial(_langchain_mcp_load_tools, client)
     session = partial(_langchain_mcp_session, client)
@@ -872,7 +870,7 @@ def _wrap_in_place(owner: Any, name: str, wrapper: Callable[..., Any]) -> None:
 def _connection_checks_enabled() -> bool:
     # The wrappers stay after a LangChain unpatch and then let connections through.
     patched = getattr(sys.modules.get("langchain_core"), "_datadog_patch", False)
-    return bool(patched and aiguard_config._ai_guard_mcp_enabled and aiguard_config._ai_guard_mcp_connections_enabled)
+    return bool(patched and aiguard_config._ai_guard_mcp_enabled)
 
 
 async def _check_mcp_connections(client: AIGuardClient, servers: Callable[[], Iterable[Optional[MCPServer]]]) -> None:
@@ -943,7 +941,7 @@ def _session_servers(args: Any, kwargs: Any) -> list[Optional[MCPServer]]:
 @contextlib.asynccontextmanager
 async def _checked_connection(
     client: AIGuardClient, servers: Callable[[], Iterable[Optional[MCPServer]]], context_manager: Any
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any, None]:
     await _check_mcp_connections(client, servers)
     async with context_manager as session:
         yield session
@@ -990,7 +988,7 @@ def _langchain_mcp_convert_tool(
             session = get_argument_value(args, kwargs, 0, "session")
             server = _mcp_client_server(kwargs.get("connection"), kwargs.get("server_name"), session)
             connections = None
-            if session is None and aiguard_config._ai_guard_mcp_connections_enabled:
+            if session is None:
                 # Without a session, each call of the tool opens a new connection.
                 connections = partial(_connection_servers, args, kwargs)
             # The keywords hold the langgraph runtime that ToolNode injects, so they are not copied.
