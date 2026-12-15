@@ -71,6 +71,7 @@ case "$cmd" in
   checks)
     "$SCRIPT_DIR/lint" style
     "$SCRIPT_DIR/lint" typing
+    "$SCRIPT_DIR/lint" ty
     "$SCRIPT_DIR/lint" spelling
     "$SCRIPT_DIR/lint" security
     "$SCRIPT_DIR/lint" suitespec-check
@@ -94,6 +95,9 @@ case "$cmd" in
   # --- individual checks ---
   typing)
     uv_lint mypy "$@"
+    ;;
+  ty)
+    uv_lint ty check "$@"
     ;;
   spelling)
     if [[ $# -gt 0 ]]; then
@@ -208,6 +212,7 @@ Subcommands:
   prepare                   Create/update the shared lint venv (used before parallel checks)
 
   typing [args]             mypy
+  ty [args]                 ty check (fails on diagnostics not in ty-baseline.json)
   spelling [paths]          codespell
   security [args]           bandit -c pyproject.toml
   fmt-snapshots [path]      ddapm-test-agent-fmt
