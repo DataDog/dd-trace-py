@@ -396,3 +396,19 @@ def test_start_context_reads_request_headers_from_event():
             ctx.set_item("headers", {"from": "context"})
             _asm_request_context.start_context(None, span, "")
             assert _asm_request_context.get_headers() == {"from": "context"}
+
+
+def test_start_context_skips_event_lookup_when_context_has_headers():
+    from unittest import mock
+
+    from ddtrace._trace.span import Span
+    from ddtrace.internal import core
+
+    span = Span("test")
+    with override_global_config(config_asm):
+        # Data-only contexts (ASGI, WSGI) provide headers and casing; their missing event is not read.
+        with core.context_with_data("test.data_only", headers=_TEST_HEADERS, headers_case_sensitive=True) as ctx:
+            with mock.patch.object(type(ctx), "event", new_callable=mock.PropertyMock) as event:
+                _asm_request_context.start_context(None, span, "")
+            event.assert_not_called()
+            assert _asm_request_context.get_headers() == _TEST_HEADERS

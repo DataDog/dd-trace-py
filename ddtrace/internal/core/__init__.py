@@ -122,7 +122,9 @@ after the ``with`` block exits. For example::
         return future
 """
 
+from collections.abc import Generator
 from collections.abc import Mapping
+import contextlib
 import contextvars
 import logging
 import types
@@ -402,6 +404,23 @@ def context_with_event(
     return _CONTEXT_CLASS(
         identifier, parent=(parent or _CURRENT_CONTEXT.get()), event=event, dispatch_end_event=dispatch_end_event
     )
+
+
+@contextlib.contextmanager
+def activate_context(ctx: ExecutionContext[Event]) -> Generator[ExecutionContext[Event], None, None]:
+    """Make an already-started context current without dispatching its started or ended events.
+
+    Use this to run code for a context from outside its lifecycle, for example when a deferred
+    callback fires while another request's context is current.
+    """
+    token = _CURRENT_CONTEXT.set(ctx)
+    try:
+        yield ctx
+    finally:
+        try:
+            _CURRENT_CONTEXT.reset(token)
+        except (ValueError, LookupError):
+            log.debug("Encountered error resetting context after activate_context for %s", ctx)
 
 
 def add_suppress_exception(exc_type: type[BaseException]) -> None:
