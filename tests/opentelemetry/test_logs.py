@@ -763,6 +763,7 @@ def test_otel_logs_preserves_application_provider():
 def test_otel_logs_after_basic_config():
     import io
     import logging
+    from logging import basicConfig
     import os
     import sys
     from unittest.mock import patch
@@ -779,7 +780,7 @@ def test_otel_logs_after_basic_config():
         assert logs.DD_LOGS_PROVIDER_CONFIGURED
 
         stream = io.StringIO()
-        logging.basicConfig(stream=stream, level=logging.INFO, force=os.environ["FORCE_LOGGING_CONFIG"] == "true")
+        basicConfig(stream=stream, level=logging.INFO, force=os.environ["FORCE_LOGGING_CONFIG"] == "true")
         with mock_otlp_http_request() as request:
             logging.getLogger("application").warning("after basicConfig")
             logging.getLogger("ddtrace.test").warning("excluded ddtrace record")

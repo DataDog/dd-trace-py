@@ -1,9 +1,10 @@
 import logging
+from types import FunctionType
 from typing import Any
 from typing import Optional
+from typing import cast
 
 import opentelemetry.version
-import wrapt
 
 from ddtrace import config
 from ddtrace.internal.logger import get_logger
@@ -15,6 +16,7 @@ from ddtrace.internal.settings._opentelemetry import otel_config
 from ddtrace.internal.settings._opentelemetry import otel_resource_attributes
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+from ddtrace.internal.wrapping import wrap
 
 
 log = get_logger(__name__)
@@ -241,7 +243,7 @@ def _initialize_logging(exporter_class, protocol, resource):
     root = logging.getLogger()
     root.addHandler(handler)
 
-    def basic_config(wrapped, instance, args, kwargs):
+    def basic_config(wrapped, args, kwargs):
         # Match basicConfig's lock so concurrent calls cannot leave the handler detached.
         with logging._lock:  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
             installed = handler in root.handlers
@@ -252,5 +254,5 @@ def _initialize_logging(exporter_class, protocol, resource):
                 if installed:
                     root.addHandler(handler)
 
-    wrapt.wrap_function_wrapper(logging, "basicConfig", basic_config)
+    wrap(cast(FunctionType, logging.basicConfig), basic_config)
     return True
