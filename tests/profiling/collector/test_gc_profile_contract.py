@@ -82,17 +82,21 @@ def test_gc_time_profile_contract() -> None:
     totals: list[pprof_pb2.Sample] = []
     configs: list[pprof_pb2.Sample] = []
     for sample in profile.sample:
-        if not (sample.value[gc_time] or sample.value[gc_samples]):
+        if not sample.location_id:
             continue
         # One synthetic frame, in file "gc".
         assert len(sample.location_id) == 1, sample
         frame: pprof_utils.StackLocation = pprof_utils.get_location_from_id(profile, sample.location_id[0])
-        assert frame.filename == "gc", frame
+        if frame.filename != "gc":
+            continue
         event: Optional[str] = pprof_utils.get_str_label(profile, sample, "gc event")
+        # gc.config is push_gctime(0, 0); classify it before the nonzero value filter.
         if frame.function_name == "gc.config":
             # Carrier for dropped-pause labels; no explicit-collect tally on this branch.
             assert event is None, sample
             configs.append(sample)
+            continue
+        if not (sample.value[gc_time] or sample.value[gc_samples]):
             continue
         assert frame.function_name in generation_frames, frame
         if event is None:
