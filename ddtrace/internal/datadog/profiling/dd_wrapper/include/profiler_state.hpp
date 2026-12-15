@@ -150,10 +150,10 @@ class ProfilerState
     std::atomic<bool> initialized_{ false };
     std::once_flag init_flag_;
 
-    // Profiles Dictionary: dict_owner_ owns it, dict_view_ is what other threads read.
+    // Profiles Dictionary: dict_owner_ owns it, dict_handle_ is what other threads read.
     // The ProfileDictionary methods take &self and are thread-safe.
     std::optional<rust::Box<ddprof::ProfileDictionary>> dict_owner_;
-    std::atomic<const ddprof::ProfileDictionary*> dict_view_{ nullptr };
+    std::atomic<const ddprof::ProfileDictionary*> dict_handle_{ nullptr };
 };
 
 } // namespace Datadog

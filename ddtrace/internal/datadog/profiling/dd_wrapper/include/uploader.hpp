@@ -3,11 +3,8 @@
 #include "ddup_interface.hpp"
 #include "libdatadog_helpers.hpp"
 
-#include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
-#include <utility>
 
 namespace Datadog {
 
@@ -30,7 +27,7 @@ class Uploader
     static void lock();
     static void unlock();
 
-    Uploader(std::string_view _output_filename,
+    Uploader(std::string_view _url,
              rust::Box<ddprof::ProfileExporter> profile_exporter,
              rust::Box<ddprof::EncodedProfile> encoded,
              std::string _internal_metadata_json,
@@ -42,20 +39,7 @@ class Uploader
     Uploader& operator=(const Uploader&) = delete;
 
     Uploader(Uploader&&) noexcept = default;
-    Uploader& operator=(Uploader&& other) noexcept
-    {
-        if (this != &other) {
-            if (profile_exporter.has_value()) {
-                cancel_inflight();
-            }
-            output_filename = std::move(other.output_filename);
-            profile_exporter = std::move(other.profile_exporter);
-            encoded_profile = std::move(other.encoded_profile);
-            internal_metadata_json = std::move(other.internal_metadata_json);
-            process_tags = std::move(other.process_tags);
-        }
-        return *this;
-    }
+    Uploader& operator=(Uploader&&) noexcept = default;
 };
 
 } // namespace Datadog

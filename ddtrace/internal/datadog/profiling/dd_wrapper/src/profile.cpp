@@ -2,38 +2,49 @@
 
 #include "profile_borrow.hpp"
 #include "profiler_state.hpp"
-#include "result.hpp"
+#include "profiler_stats.hpp"
 
 #include <iostream>
-#include <utility>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+// Inline helpers
 namespace {
 
-using ProfileResult = Datadog::Result<rust::Box<Datadog::ddprof::Profile>>;
-
-ProfileResult
-make_profile(const std::vector<Datadog::ddprof::SampleType>& sample_types, const Datadog::ddprof::Period& period)
+inline bool
+make_profile(const std::vector<Datadog::ddprof::SampleType>& sample_types,
+             const Datadog::ddprof::Period& period,
+             std::optional<rust::Box<Datadog::ddprof::Profile>>& profile)
 {
+    // Private helper function for creating a profile from arguments
+
+    static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     const auto* dict = Datadog::ProfilerState::get().get_profiles_dictionary();
     if (dict == nullptr) {
-        return Datadog::ErrorMessage{ "profiles dictionary is not initialized" };
+        return false;
     }
 
     rust::Vec<Datadog::ddprof::SampleType> cxx_sample_types;
     for (const auto sample_type : sample_types) {
         cxx_sample_types.push_back(sample_type);
     }
-    auto result = Datadog::ddprof::Profile::create_with_dictionary(std::move(cxx_sample_types), period, *dict);
-    if (!result->ok()) {
-        return Datadog::ErrorMessage{ std::string(result->message()) };
+    auto res = Datadog::ddprof::Profile::create_with_dictionary(std::move(cxx_sample_types), period, *dict);
+    if (!res->ok()) {
+        if (!already_warned) {
+            already_warned = true;
+            std::cerr << std::string(res->message()) << std::endl;
+        }
+        return false;
     }
-
-    auto profile = result->take_value();
-    profile->set_error_policy(Datadog::ddprof::ErrorPolicy::PrintOncePerOperation);
-    return ProfileResult{ std::in_place_type<rust::Box<Datadog::ddprof::Profile>>, std::move(profile) };
+    profile.emplace(res->take_value());
+    profile.value()->set_error_policy(Datadog::ddprof::ErrorPolicy::PrintOncePerOperation);
+    return true;
 }
 
-} // namespace
+}
 
 void
 Datadog::Profile::cleanup()
@@ -52,16 +63,14 @@ Datadog::Profile::reset()
     cur_profiler_stats.reset_state();
 
     // The CXX Profile has no reset(), so replace it with an empty one that starts now.
-    auto profile_result = make_profile(samplers, default_period);
-    if (const auto* err = Datadog::error_if_any(profile_result)) {
+    if (!make_profile(samplers, default_period, cur_profile)) {
         static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
         if (!already_warned) {
             already_warned = true;
-            std::cerr << "Error resetting profile: " << err->message << std::endl;
+            std::cerr << "Error resetting profile" << std::endl;
         }
         return false;
     }
-    cur_profile.emplace(std::move(std::get<rust::Box<ddprof::Profile>>(profile_result)));
     return true;
 }
 
@@ -184,15 +193,12 @@ Datadog::Profile::one_time_init_impl(SampleType type, unsigned int _max_nframes)
     setup_samplers();
 
     // We need to initialize the profiles
-    auto profile_result = make_profile(samplers, default_period);
-    if (const auto* err = Datadog::error_if_any(profile_result)) {
+    if (!make_profile(samplers, default_period, cur_profile)) {
         if (!already_warned) {
             already_warned = true;
-            std::cerr << "Error initializing cur_profile: " << err->message << std::endl;
+            std::cerr << "Error initializing cur_profile" << std::endl;
         }
-        return;
     }
-    cur_profile.emplace(std::move(std::get<rust::Box<ddprof::Profile>>(profile_result)));
 }
 
 const Datadog::ValueIndex&
@@ -254,11 +260,8 @@ Datadog::Profile::postfork_child()
     cur_profile.reset();
 
     // Create a new profile with the new dictionary
-    auto profile_result = make_profile(samplers, default_period);
-    if (const auto* err = Datadog::error_if_any(profile_result)) {
-        std::cerr << "Error re-initializing profile after fork: " << err->message << std::endl;
-    } else {
-        cur_profile.emplace(std::move(std::get<rust::Box<ddprof::Profile>>(profile_result)));
+    if (!make_profile(samplers, default_period, cur_profile)) {
+        std::cerr << "Error re-initializing profile after fork" << std::endl;
     }
 
     // Unlock profile_mtx, which was locked by prefork.

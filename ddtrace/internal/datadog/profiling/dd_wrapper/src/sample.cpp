@@ -29,7 +29,6 @@ Datadog::intern_string(std::string_view s)
         return std::nullopt;
     }
 
-    // Rust side handles lossy UTF-8 replacement, matching the previous C FFI CONVERT_LOSSY behavior.
     string_id id;
     if (!dict->intern_string_lossy(strings::bytes(s), id.id)) {
         return std::nullopt;
@@ -292,9 +291,9 @@ Datadog::Sample::push_label(const ExportLabelKey key, std::string_view val)
       .key = *maybe_key_id,
       // Do not intern this because it could be a memory leak if values are high-cardinality.
       // For example, asyncio Task names are dynamic and only persist for the duration of the Task.
-      // The bytes may be invalid UTF-8; libdatadog replaces invalid sequences.
       .str_bytes = strings::bytes(val_str),
       .num = 0,
+      // Do not intern this because it could be a memory leak if values are high-cardinality.
       .num_unit = {},
     });
     return true;

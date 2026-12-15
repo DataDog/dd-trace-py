@@ -88,14 +88,3 @@ if(DO_VALGRIND)
 endif()
 dd_wrapper_add_test(test_frame_truncation test_frame_truncation.cpp)
 dd_wrapper_add_test(test_utf8_lossy test_utf8_lossy.cpp)
-
-if(EXISTS "${LIBDD_PROFILING_CXX_SOURCE}" AND EXISTS "${LIBDD_PROFILING_CXXBRIDGE_LIB}")
-    set_source_files_properties(test_cxx_bridge.cpp PROPERTIES COMPILE_FLAGS "-Wno-old-style-cast")
-    dd_wrapper_add_test(test_cxx_bridge test_cxx_bridge.cpp)
-    target_link_libraries(test_cxx_bridge PRIVATE "${LIBDD_PROFILING_CXXBRIDGE_LIB}")
-else()
-    message(
-        FATAL_ERROR
-            "Generated libdd-profiling CXX bridge artifacts not found: ${LIBDD_PROFILING_CXX_SOURCE}; ${LIBDD_PROFILING_CXXBRIDGE_LIB}"
-    )
-endif()

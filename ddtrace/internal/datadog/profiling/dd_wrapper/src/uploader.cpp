@@ -1,14 +1,11 @@
 #include "uploader.hpp"
 
 #include "code_provenance.hpp"
+#include "libdatadog_helpers.hpp"
 #include "profiler_state.hpp"
 
-#include <exception>
-#include <fstream> // ofstream
-#include <iostream>
-#include <sstream> // ostringstream
-#include <string>
-#include <string_view>
+#include <fstream>  // ofstream
+#include <sstream>  // ostringstream
 #include <unistd.h> // getpid
 
 using namespace Datadog;
@@ -23,8 +20,8 @@ constexpr std::string_view http_status_rejection_prefix = "Failed to export prof
 bool
 is_http_status_rejection(const ddprof::Status& status)
 {
-    const std::string message(status.message());
-    return std::string_view(message).starts_with(http_status_rejection_prefix);
+    const rust::String message = status.message();
+    return std::string_view(message.data(), message.size()).starts_with(http_status_rejection_prefix);
 }
 
 } // namespace
@@ -129,42 +126,37 @@ Datadog::Uploader::upload_unlocked()
     }
 
     rust::Vec<ddprof::Tag> additional_tags;
+
+    // The profiler settings live in the `info` channel of the event so they
+    // are user-visible in the UI and indexed by the backend for filtering.
+    // Pass them through verbatim; the setter validated the shape.
     const auto& info_json = ProfilerState::get().profiler_settings_info_json;
 
-    // Keep one local exception boundary around upload setup so unexpected C++
-    // exceptions leave the Uploader in a clean state. Expected libdatadog upload
-    // failures are reported by Status below; this is not handling a thrown Rust
-    // Result<T> from libdatadog.
-    try {
-        // Before starting a new upload, we need to cancel the current one (if it exists).
-        // To do that, we exchange the current cancellation token with a new one (which will be used for our own
-        // upload). If the current cancellation token was not null, then we use it to cancel the ongoing upload, then
-        // drop it. Other threads can use our own cancellation token to cancel our upload as soon as we have exchanged
-        // it. Note: we need to make (and use) a clone of the new cancellation token for the request, in case another
-        // thread cancels our upload and drops the token.
-        auto new_cancel = ddprof::CancellationToken::create();
-        auto cancel_for_request = new_cancel->clone();
-        cancel_and_drop(ProfilerState::get().upload_cancel.exchange(into_upload_cancel(std::move(new_cancel))));
+    // Before starting a new upload, we need to cancel the current one (if it exists).
+    // To do that, we exchange the current cancellation token with a new one (which will be used for our own upload)
+    // If the current cancellation token was not null, then we use it to cancel the ongoing upload, then drop it.
+    // Other threads can use our own cancellation token to cancel our upload as soon as we have exchanged it.
+    // Note: we need to make (and use) a clone of the new cancellation token for the request, in case another thread
+    // cancels our upload and drops the handle (which would free the token).
+    auto new_cancel = ddprof::CancellationToken::create();
+    auto new_cancel_clone_for_request = new_cancel->clone();
+    cancel_and_drop(ProfilerState::get().upload_cancel.exchange(into_upload_cancel(std::move(new_cancel))));
 
-        auto encoded = std::move(*encoded_profile);
-        encoded_profile.reset();
+    auto encoded = std::move(*encoded_profile);
+    encoded_profile.reset();
 
-        const auto status = (*profile_exporter)
-                              ->send_encoded_profile_with_cancellation(std::move(encoded),
-                                                                       std::move(files_to_compress),
-                                                                       std::move(additional_tags),
-                                                                       strings::bytes(process_tags),
-                                                                       strings::bytes(internal_metadata_json),
-                                                                       strings::bytes(info_json),
-                                                                       *cancel_for_request);
-        if (!status.check_and_print()) {
-            return is_http_status_rejection(status) ? UploadResult::ExportRejected : UploadResult::ExportFailed;
-        }
-        return UploadResult::Ok;
-    } catch (const std::exception& err) {
-        std::cerr << "Error uploading (" << err.what() << ")" << std::endl;
-        return UploadResult::ExportFailed;
+    const auto status = (*profile_exporter)
+                          ->send_encoded_profile_with_cancellation(std::move(encoded),
+                                                                   std::move(files_to_compress),
+                                                                   std::move(additional_tags),
+                                                                   strings::bytes(process_tags),
+                                                                   strings::bytes(internal_metadata_json),
+                                                                   strings::bytes(info_json),
+                                                                   *new_cancel_clone_for_request);
+    if (!status.check_and_print()) {
+        return is_http_status_rejection(status) ? UploadResult::ExportRejected : UploadResult::ExportFailed;
     }
+    return UploadResult::Ok;
 }
 
 void

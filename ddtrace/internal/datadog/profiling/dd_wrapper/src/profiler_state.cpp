@@ -24,10 +24,10 @@ ProfilerState::get()
 bool
 ProfilerState::init_profiles_dictionary()
 {
-    // Guard against double-initialization: dict_view_ must be null before we create a new one.
+    // Guard against double-initialization: dict_handle_ must be null before we create a new one.
     // This is guaranteed by call_once in start() for the initial call, and by release_profiles_dictionary()
     // being called before this in postfork_child().
-    if (dict_view_.load(std::memory_order_acquire) != nullptr) {
+    if (dict_handle_.load(std::memory_order_acquire) != nullptr) {
         std::cerr << "profiles dictionary already initialized" << std::endl;
         return false;
     }
@@ -39,22 +39,22 @@ ProfilerState::init_profiles_dictionary()
     dict_owner_.emplace(result->take_value());
     dict_owner_.value()->set_error_policy(ddprof::ErrorPolicy::PrintOncePerOperation);
 
-    dict_view_.store(&*dict_owner_.value(), std::memory_order_release);
+    dict_handle_.store(&*dict_owner_.value(), std::memory_order_release);
     return true;
 }
 
 const ddprof::ProfileDictionary*
 ProfilerState::get_profiles_dictionary()
 {
-    return dict_view_.load(std::memory_order_acquire);
+    return dict_handle_.load(std::memory_order_acquire);
 }
 
 void
 ProfilerState::release_profiles_dictionary()
 {
-    // Atomically clear the view before dropping, so concurrent callers of
+    // Atomically swap out the handle before dropping, so concurrent callers of
     // get_profiles_dictionary() see nullptr rather than a pointer to freed memory.
-    if (dict_view_.exchange(nullptr, std::memory_order_acq_rel) != nullptr) {
+    if (dict_handle_.exchange(nullptr, std::memory_order_acq_rel) != nullptr) {
         dict_owner_.reset();
     }
 }

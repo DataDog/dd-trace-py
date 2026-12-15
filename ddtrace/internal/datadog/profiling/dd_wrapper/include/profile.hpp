@@ -5,7 +5,6 @@
 #include "profiler_stats.hpp"
 #include "types.hpp"
 
-#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -22,7 +21,7 @@ class Profile
   private:
     // Serialization for static state
     // - string table
-    // - profile
+    // - ddog_profile
     std::once_flag init_once{};
     std::mutex profile_mtx{};
 

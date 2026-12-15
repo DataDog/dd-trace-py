@@ -11,7 +11,6 @@
 #include <string_view>
 #include <unistd.h>
 #include <utility>
-#include <variant>
 #include <vector>
 
 void
@@ -140,7 +139,7 @@ Datadog::UploaderBuilder::build()
 
     rust::Vec<ddprof::Tag> tags;
 
-    // Add the tags. In the average case, the user has a structural problem with
+    // Add the tags.  In the average case, the user has a structural problem with
     // one of their tags, but it's really annoying to have to iteratively fix several
     // tags, so we'll just collect all the reasons and report them all at once.
     std::vector<std::string> reasons{};
@@ -158,18 +157,16 @@ Datadog::UploaderBuilder::build()
 
     for (const auto& [tag, data] : tag_data) {
         if (!data.empty()) {
-            std::string errmsg;
-            if (!add_tag(tags, tag, data, errmsg)) {
-                reasons.push_back(std::string(to_string(tag)) + ": " + errmsg);
+            if (!add_tag(tags, tag, data)) {
+                reasons.push_back(std::string(to_string(tag)) + ": ");
             }
         }
     }
 
     // Add the user-defined tags, if any.
     for (const auto& tag : state.user_tags) {
-        std::string errmsg;
-        if (!add_tag(tags, tag.first, tag.second, errmsg)) {
-            reasons.push_back(std::string(tag.first) + ": " + errmsg);
+        if (!add_tag(tags, tag.first, tag.second)) {
+            reasons.push_back(std::string(tag.first) + ": ");
         }
     }
 
@@ -179,7 +176,7 @@ Datadog::UploaderBuilder::build()
                                      join(reasons, ", ") };
     }
 
-    auto exporter_result = ddprof::ProfileExporter::create_agent_exporter(strings::bytes(g_library_name),
+    auto exporter_result = ddprof::ProfileExporter::create_agent_exporter(strings::bytes("dd-trace-py"),
                                                                           strings::bytes(state.profiler_version),
                                                                           strings::bytes(family),
                                                                           std::move(tags),

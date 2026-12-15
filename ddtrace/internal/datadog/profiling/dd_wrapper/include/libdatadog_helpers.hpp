@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cstdint>
-#include <exception>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -30,6 +29,9 @@ using function_id = ddprof::DictionaryFunctionId;
 // (or nullopt if interning failed).
 // Passing the same string twice will deduplicate the string and return
 // the same string ID.
+// Note: although this function is a wrapper around libdatadog utilities,
+// it maintains a local cache of string -> string ID mappings to avoid
+// redundant FFI boundary-crossing calls.
 std::optional<string_id>
 intern_string(std::string_view s);
 
@@ -113,38 +115,25 @@ to_string(ExportLabelKey key)
 }
 
 inline bool
-add_tag(rust::Vec<ddprof::Tag>& tags, std::string_view key, std::string_view val, std::string& errmsg)
+add_tag(rust::Vec<ddprof::Tag>& tags, std::string_view key, std::string_view val)
 {
-    static bool already_warned = false;
     if (key.empty() || val.empty()) {
         return false;
     }
 
-    // rust::Vec::push_back can still throw on allocation/panic. This is a local
-    // C++ guard for tag-vector construction, not libdatadog Rust Result<T>
-    // propagation through CXX.
-    try {
-        tags.push_back(ddprof::Tag{ strings::bytes(key), strings::bytes(val) });
-        return true;
-    } catch (const std::exception& err) {
-        if (!already_warned) {
-            already_warned = true;
-            errmsg = err.what();
-            std::cerr << errmsg << std::endl;
-        }
-        return false;
-    }
+    tags.push_back(ddprof::Tag{ strings::bytes(key), strings::bytes(val) });
+    return true;
 }
 
 inline bool
-add_tag(rust::Vec<ddprof::Tag>& tags, const ExportTagKey key, std::string_view val, std::string& errmsg)
+add_tag(rust::Vec<ddprof::Tag>& tags, const ExportTagKey key, std::string_view val)
 {
     const std::string_view key_sv = to_string(key);
     if (val.empty() || key_sv.empty()) {
         return false;
     }
 
-    return add_tag(tags, key_sv, val, errmsg);
+    return add_tag(tags, key_sv, val);
 }
 
 namespace internal {
