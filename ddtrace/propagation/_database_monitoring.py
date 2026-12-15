@@ -20,6 +20,7 @@ from ddtrace.vendor.sqlcommenter import _generate_comment_from_metadata
 from ddtrace.vendor.sqlcommenter import generate_sql_comment as _generate_sql_comment
 
 from ..internal import compat
+from ..internal.settings._database_monitoring import DBM_INJECTION_MODES
 from ..internal.settings._database_monitoring import dbm_config
 from ..internal.utils import get_argument_value
 from ..internal.utils import set_argument_value
@@ -40,7 +41,6 @@ DBM_SERVICE_HASH: Literal["ddsh"] = "ddsh"
 DBM_TRACE_PARENT_KEY: Literal["traceparent"] = "traceparent"
 DBM_TRACE_INJECTED_TAG: Literal["_dd.dbm_trace_injected"] = "_dd.dbm_trace_injected"
 DBM_PROPAGATION_MODE_DYNAMIC_SERVICE: Literal["dynamic_service"] = "dynamic_service"
-_DBM_INJECTION_MODES = ("full", "service", DBM_PROPAGATION_MODE_DYNAMIC_SERVICE)
 
 log = get_logger(__name__)
 
@@ -171,7 +171,7 @@ class _DBM_Propagator:
 
 def handle_dbm_injection(int_config, span, args, kwargs):
     # Checked per query, before injection samples the trace, so the listeners can stay registered across mode changes.
-    if dbm_config.propagation_mode not in _DBM_INJECTION_MODES:
+    if dbm_config.propagation_mode not in DBM_INJECTION_MODES:
         return span, args, kwargs
     # An explicit _dbm_propagator on the config is the legacy interface and wins over the declared adapter,
     # including None, which disables propagation for that integration.
