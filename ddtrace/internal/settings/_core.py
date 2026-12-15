@@ -38,6 +38,11 @@ def get_configuration_from_disk() -> tuple[dict[str, str], dict[str, str], dict[
         for entry in configurator.get_configuration():
             var_name = entry["name"]
             source = entry["source"]
+            if var_name.startswith("OTEL_") and entry["value"] == "":
+                # Like an empty OpenTelemetry environment variable (see settings.env), an empty OpenTelemetry setting is
+                # unset, as the OpenTelemetry specification requires, so it can't hide the environment variable. The
+                # setting of the local file is lost already: the configurator replaces it with that of the fleet file.
+                continue
             if source == "fleet_stable_config":
                 fleet_config[var_name] = entry["value"]
                 fleet_config_ids[var_name] = entry.get("config_id")
