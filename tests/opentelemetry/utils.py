@@ -7,6 +7,7 @@ import socket
 import socketserver
 from threading import Event
 from threading import Thread
+from typing import Any
 
 
 class _AllocatedPort(int):
@@ -37,6 +38,10 @@ def worker_port(base):
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
+    """Return an unstarted gRPC server and its bind result.
+
+    For TCP, the result is the bound port after any xdist worker offset. Set port to 0 to let the OS choose a free port.
+    """
     import grpc
 
     server_factory = grpc.server if instrumented else getattr(grpc.server, "__wrapped__", grpc.server)
@@ -47,9 +52,9 @@ def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port
     address = port if isinstance(port, str) else "[::]:%d" % port
     bound_port = server.add_insecure_port(address)
     assert bound_port > 0
-    if isinstance(port, int):
+    if isinstance(port, int) and port:
         assert bound_port == port
-    return server
+    return server, bound_port
 
 
 def metric_names(requests):
@@ -114,18 +119,23 @@ def _capture_grpc_traces(port):
         yield requests
 
 
+class _CapturedGRPCRequests(list[Any]):
+    port: int
+
+
 @contextmanager
 def _capture_grpc_requests(servicer_type, add_servicer_to_server, response_type, port):
     class Service(servicer_type):
         def __init__(self):
-            self.requests = []
+            self.requests = _CapturedGRPCRequests()
 
         def Export(self, request, context):
             self.requests.append(request)
             return response_type()
 
     service = Service()
-    server = create_grpc_server(service, add_servicer_to_server, instrumented=False, port=port)
+    server, bound_port = create_grpc_server(service, add_servicer_to_server, instrumented=False, port=port)
+    service.requests.port = _AllocatedPort(bound_port)
     server.start()
     try:
         yield service.requests
@@ -149,7 +159,7 @@ def _capture_http_traces(port):
         yield requests
 
 
-class _CapturedHTTPRequests(list):
+class _CapturedHTTPRequests(list[Any]):
     port: int
 
 
