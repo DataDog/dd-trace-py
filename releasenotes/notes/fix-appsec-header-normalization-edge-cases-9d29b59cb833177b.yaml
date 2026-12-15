@@ -1,11 +1,11 @@
 ---
 fixes:
   - |
-    App and API Protection: Fixes an issue where ``cookie`` and ``set-cookie`` headers on
-    outgoing HTTP requests and responses are dropped during In-App WAF evaluation.
+    App and API Protection: Fixes an issue where the In-App WAF does not inspect ``cookie``
+    and ``set-cookie`` headers of outgoing HTTP requests and their responses.
   - |
-    App and API Protection: Fixes an issue where repeated outgoing HTTP headers with mixed-case
-    or bytes names are malformed during In-App WAF evaluation.
+    App and API Protection: Fixes an issue where the In-App WAF receives malformed values for
+    repeated outgoing HTTP headers with mixed-case or bytes names.
   - |
     App and API Protection: Fixes an issue where outgoing JSON request bodies sent with
     ``http.client`` or ``urllib3`` (including ``requests``), and JSON response bodies received
