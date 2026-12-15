@@ -373,8 +373,7 @@ def assert_cmdi():
     assert vulnerability["type"] == VULN_CMDI
     assert vulnerability["evidence"]["valueParts"] == [
         {"source": 0, "value": "echo "},
-        {"pattern": "", "redacted": True, "source": 0},
-        {"source": 0, "value": "Hello World"},
+        {"pattern": "RSTUVWXYZ01", "redacted": True, "source": 0},
     ]
     assert "value" not in vulnerability["evidence"].keys()
     assert vulnerability["evidence"].get("pattern") is None
