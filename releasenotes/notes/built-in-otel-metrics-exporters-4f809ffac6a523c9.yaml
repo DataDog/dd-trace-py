@@ -1,4 +1,4 @@
 ---
 features:
   - |
-    OpenTelemetry: The ``opentelemetry`` extra now provides OTLP metrics and logs export over HTTP/protobuf and lightweight gRPC without requiring ``grpcio`` or ``requests``. The extra requires OpenTelemetry SDK 1.46.1 or newer on Python 3.10 and newer, and retains SDK 1.41.x on Python 3.9.
+    OpenTelemetry: The ``opentelemetry`` extra now provides OTLP metrics and logs export over HTTP/protobuf and lightweight gRPC without requiring ``grpcio`` or ``requests``. The extra requires Python 3.10 or newer and OpenTelemetry SDK 1.46.1 or newer.
