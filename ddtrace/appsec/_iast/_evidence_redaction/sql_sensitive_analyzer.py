@@ -31,6 +31,7 @@ _ORACLE_CLOSERS = {"<": ">", "(": ")", "{": "}", "[": "]"}
 class _Dialect(NamedTuple):
     ident_rx: re.Pattern[str]
     string_quotes: tuple[str, ...]
+    ident_quotes: tuple[str, ...] = ('"',)
     backslash_escapes: bool = False
     conservative_backslash: bool = False
     hash_comments: bool = False
@@ -39,8 +40,8 @@ class _Dialect(NamedTuple):
 
 
 _ANSI = _Dialect(_IDENT_SQL, ("'",))
-_MYSQL = _Dialect(_IDENT_SQL, ("'", '"'), backslash_escapes=True, hash_comments=True)
-_SQLITE = _Dialect(_IDENT_SQL, ("'", '"'), conservative_backslash=True)
+_MYSQL = _Dialect(_IDENT_SQL, ("'", '"'), ("`",), backslash_escapes=True, hash_comments=True)
+_SQLITE = _Dialect(_IDENT_SQL, ("'", '"'), ("`",), conservative_backslash=True)
 _POSTGRES = _Dialect(_IDENT_PG, ("'",), postgres=True)
 _ORACLE = _Dialect(_IDENT_SQL, ("'",), oracle=True)
 
@@ -134,6 +135,15 @@ def _scan(value: str, dialect: _Dialect) -> list[dict[str, int]]:
                 break
             ranges.append({"start": body_start, "end": close})
             i = close + len(tag)
+            continue
+
+        if c in dialect.ident_quotes:
+            close = _find_closing_quote(value, i + 1, c)
+            if close == -1:
+                # Unclosed quoted identifier cannot be parsed reliably; fail closed to EOF.
+                ranges.append({"start": i, "end": n})
+                break
+            i = close + 1
             continue
 
         if c in dialect.string_quotes:

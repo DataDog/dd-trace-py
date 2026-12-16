@@ -136,3 +136,14 @@ def test_check_and_report_sqli_no_metrics(args, integration_name, iast_context_d
         assert result is False
         mock_increment.assert_not_called()
         mock_set_metric.assert_not_called()
+
+
+def test_on_report_sqli_uses_db_system_dialect_when_provided(iast_context_defaults):
+    cursor = mock.Mock()
+    cursor.execute.__name__ = "execute"
+    query = 'SELECT "customer-secret" FROM users'
+    tainted = taint_pyobject(query, source_name="q", source_value=query, source_origin=OriginType.PARAMETER)
+
+    with mock.patch("ddtrace.appsec._iast.taint_sinks.sql_injection.SqlInjection.report") as mock_report:
+        assert _on_report_sqli((tainted,), {}, "django-database", cursor.execute, "mysql") is True
+        mock_report.assert_called_once_with(evidence_value=tainted, dialect="mysql")

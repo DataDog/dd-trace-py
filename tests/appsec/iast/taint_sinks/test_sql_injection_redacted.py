@@ -134,6 +134,7 @@ def test_sql_sensitive_analyzer_redacts_literals_after_an_unclosed_block_comment
         "1E" + "5" * 40_000 + "x",
         "-x'" + "a" * 40_000 + "g",
         "a" + "1" * 40_000,
+        '"' * 40_001,
     ],
     ids=[
         "unclosed-comments",
@@ -143,6 +144,7 @@ def test_sql_sensitive_analyzer_redacts_literals_after_an_unclosed_block_comment
         "long-rejected-exponent",
         "long-rejected-hex-literal",
         "long-identifier-with-digits",
+        "unclosed-quoted-identifiers",
     ],
 )
 def test_sql_sensitive_analyzer_takes_linear_time(dialect, value):
@@ -157,8 +159,14 @@ def test_sql_sensitive_analyzer_takes_linear_time(dialect, value):
         (None, None, []),
         (None, "", []),
         (None, "SELECT id AS \"super user id\", 'O''Brien'", ["O''Brien"]),
+        (None, """SELECT "foo'bar", 'secret'""", ["secret"]),
+        (None, """SELECT "foo""'bar", 'secret' """, ["secret"]),
+        (None, """SELECT "unclosed'quote, 'secret'""", [""""unclosed'quote, 'secret'"""]),
         ("django-database", "SELECT 'a''b', \"col\"", ["a''b"]),
         (DBAPI_MARIADB, r"""SELECT 'a\'b', "c\"d", 'e''f', 'g\\'""", [r"a\'b", r"c\"d", "e''f", r"g\\"]),
+        (DBAPI_MYSQL, "SELECT `foo'bar`, 'secret'", ["secret"]),
+        (DBAPI_MYSQL, 'SELECT `foo``\'bar`, "secret"', ["secret"]),
+        (DBAPI_MYSQL, "SELECT `unclosed'quote, 'secret'", ["`unclosed'quote, 'secret'"]),
         (DBAPI_MYSQL, "SELECT 1 # secret\nWHERE a = 'ok'", ["1", " secret", "ok"]),
         (DBAPI_MYSQL, "SELECT 'alpha''", ["'alpha''"]),
         (DBAPI_MYSQL, "SELECT 'alpha'' ", ["'alpha'' "]),
@@ -192,6 +200,8 @@ def test_sql_sensitive_analyzer_takes_linear_time(dialect, value):
         (DBAPI_PSYCOPG, r"SELECT E'April\'s $q$label$q$'", [r"April\'s $q$label$q$"]),
         (DBAPI_PSYCOPG, r"SELECT namE'a\'", ["a\\"]),
         (DBAPI_PSYCOPG, r"SELECT E'unclosed\'", [r"E'unclosed\'"]),
+        (DBAPI_PSYCOPG, "SELECT 1 AS \"$t$\", '$t$s3cr3t'", ["1", "$t$s3cr3t"]),
+        (DBAPI_PSYCOPG, "SELECT \"a/*\", 'secret'", ["secret"]),
         (DBAPI_PSYCOPG, "-- heading\r\nSELECT $$label$$", [" heading\r", "label"]),
     ],
 )
@@ -210,7 +220,16 @@ def test_postgresql_empty_dollar_literal_exact_offset():
 def test_sql_redaction_randomized_secrets_never_leak(dialect):
     rng = random.Random(0)
     handler = SensitiveHandler()
-    identifiers = ["users", "col_1", "name1e10", "col$1$tag$", "column0x1$q$", "namE", "😀1$q$"]
+    identifiers = [
+        "users",
+        "col_1",
+        "name1e10",
+        "col$1$tag$",
+        "column0x1$q$",
+        "namE",
+        "😀1$q$",
+    ]
+    quoted_ident_bodies = ["foo'bar", "$tag$", "a/*b", "a--b", "x'y$t$"]
     dollar_tags = ["$$", "$tag$", "$Tag_1$", "$é$"]
     oracle_delims = [("<", ">"), ("(", ")"), ("[", "]"), ("{", "}"), ("!", "!"), ("%", "%")]
 
@@ -220,7 +239,19 @@ def test_sql_redaction_randomized_secrets_never_leak(dialect):
         for idx in range(rng.randint(1, 6)):
             tok = f"SECRET_{case}_{idx}"
             kind = rng.choice(
-                ["single", "double", "number", "block", "line", "hash", "dollar", "pg_escape", "oracle", "ident"]
+                [
+                    "single",
+                    "double",
+                    "number",
+                    "block",
+                    "line",
+                    "hash",
+                    "dollar",
+                    "pg_escape",
+                    "oracle",
+                    "quoted_ident",
+                    "ident",
+                ]
             )
             if kind == "single":
                 if dialect == DBAPI_MYSQL:
@@ -257,6 +288,10 @@ def test_sql_redaction_randomized_secrets_never_leak(dialect):
                 opener, closer = rng.choice(oracle_delims)
                 parts.append(f"q'{opener}it's {tok}{closer}'")
                 secrets.append(tok)
+            elif kind == "quoted_ident":
+                q = "`" if dialect in (DBAPI_MYSQL, DBAPI_SQLITE) else '"'
+                body = rng.choice(quoted_ident_bodies)
+                parts.append(f"{q}{body}{q}")
             else:
                 parts.append(rng.choice(identifiers))
 
