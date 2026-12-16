@@ -270,6 +270,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
         }
         return frame;
     };
+
     std::unordered_map<PyObject*, TaskInfo*> running_task_frames;
     const auto n_running =
       std::count_if(all_tasks.cbegin(), all_tasks.cend(), [](const auto& task) { return task->is_on_cpu; });
@@ -280,6 +281,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             }
         }
     }
+
     const auto running_tasks_below = [&](const TaskInfo& task) {
         std::vector<TaskInfo*> below;
         auto* frame_addr = reinterpret_cast<_PyInterpreterFrame*>(innermost_coro_frame(task));
@@ -290,6 +292,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             if (!Frame::read(echion, frame_addr, &prev_addr)) {
                 break;
             }
+
             frame_addr = prev_addr;
             if (auto it = running_task_frames.find(reinterpret_cast<PyObject*>(frame_addr));
                 it != running_task_frames.end()) {
@@ -328,11 +331,13 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             eager_outermost = below.back();
         }
     }
+
     // A Task in the eager Task set is in an eager step even if the frame chain could not be read.
     if (eager_owner == nullptr && !eager_candidates.empty() && eager_candidates.front()->in_eager_step) {
         eager_owner = eager_candidates.front();
     }
 #endif
+
     if (eager_owner != nullptr) {
         std::erase_if(leaf_tasks, [eager_owner](const TaskInfo::Ref& task) {
             return task.get().is_on_cpu && &task.get() != eager_owner;
