@@ -218,13 +218,7 @@ class _TracedIterable:
 
 
 class _TracedSizedIterable(_TracedIterable):
-    """_TracedIterable for a WSGI server's sized file_wrapper.
-
-    Servers such as waitress detect their file_wrapper via isinstance() (which
-    _TracedIterable keeps transparent) and then call len(), __len__(), and
-    bool() on the wrapped buffer. Forward those only for file wrappers so
-    ordinary WSGI iterables keep hiding __len__.
-    """
+    """Forwards __len__/__bool__ for sized wsgi.file_wrapper responses so other iterables keep hiding __len__."""
 
     __slots__ = ()
 
