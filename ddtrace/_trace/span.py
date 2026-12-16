@@ -95,8 +95,6 @@ def _get_64_highest_order_bits_as_hex(large_int: int) -> str:
 
 class Span(SpanData):
     __slots__ = [
-        # Public span attributes
-        "_store",
         # Internal attributes
         "_struct_tags",
         "_ignored_exceptions",
@@ -148,7 +146,6 @@ class Span(SpanData):
 
         self._parent: Optional[Span] = None
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
-        self._store: Optional[dict[str, Any]] = None
         self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
 
     def _update_tags_from_context(self) -> None:
@@ -163,21 +160,6 @@ class Span(SpanData):
             self._ignored_exceptions = [exc]
         else:
             self._ignored_exceptions.append(exc)
-
-    def _set_ctx_item(self, key: str, val: Any) -> None:
-        if not self._store:
-            self._store = {}
-        self._store[key] = val
-
-    def _set_ctx_items(self, items: dict[str, Any]) -> None:
-        if not self._store:
-            self._store = {}
-        self._store.update(items)
-
-    def _get_ctx_item(self, key: str) -> Optional[Any]:
-        if not self._store:
-            return None
-        return self._store.get(key)
 
     # Struct tags are the transitional form of meta_struct: live, mutable dicts that products read
     # and edit in place until the trace processors have run. The writers encode them when they take
