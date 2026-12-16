@@ -22,6 +22,7 @@ def anthropic_llmobs(tracer, monkeypatch):
     ):
         LLMObs.enable(
             _tracer=tracer,
+            agentless_enabled=False,
             integrations_enabled=False,
             instrumented_proxy_urls={"http://localhost:4000"},
         )
