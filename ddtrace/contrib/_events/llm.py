@@ -4,15 +4,18 @@ from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
 from typing import Any
+from typing import Callable
 from typing import Optional
 
 from ddtrace._trace.events import TracingEvent
 from ddtrace.ext import SpanKind
+from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 
 
 class LlmEvents(Enum):
     LLM_REQUEST = "llm.request"
+    LLM_REQUEST_SEND = "llm.request.send"
 
 
 @dataclass
@@ -46,3 +49,23 @@ class LlmRequestEvent(TracingEvent):
     def __post_init__(self) -> None:
         self.operation_name = self.span_name or f"{self.component}.request"
         self.span_type = None
+
+
+@dataclass
+class LlmRequestSendEvent(Event):
+    """Dispatched just before an integration sends an LLM request.
+
+    A product that takes part in sending sets invoke; the integration then returns invoke(send)
+    instead of send(). send issues one attempt and reads request_kwargs when called, so invoke may
+    change them first, or call send once more after a failure. span is None when the integration
+    does not trace the call (a raw-response stream), in which case invoke is ignored.
+    """
+
+    event_name = LlmEvents.LLM_REQUEST_SEND.value
+    component: str
+    request_kwargs: dict[str, Any]
+    span: Optional[Any] = None
+    instance: Optional[Any] = None
+    operation_id: str = ""
+    is_async: bool = False
+    invoke: Optional[Callable[[Callable[[], Any]], Any]] = None

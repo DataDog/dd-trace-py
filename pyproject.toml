@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ddtrace"
-version = "4.18.0rc2"
+version = "4.18.0rc3"
 description = "Datadog APM client library"
 readme = "README.md"
 license = { text = "LICENSE.BSD3" }
@@ -94,6 +94,9 @@ typesafe = "ddtrace.llmobs._contrib.typesafe"
 mlflow = "ddtrace.llmobs._contrib.mlflow"
 vertexai = "ddtrace.llmobs._contrib.vertexai"
 vllm = "ddtrace.llmobs._contrib.vllm"
+
+[project.entry-points.'ddtrace.feature_flag_providers']
+openfeature = "ddtrace.internal.openfeature._feature_flags"
 
 [project.entry-points.'ddtrace.products']
 "apm-tracing-rc" = "ddtrace.internal.remoteconfig.products.apm_tracing"
