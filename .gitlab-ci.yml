@@ -8,7 +8,6 @@ stages:
   - benchmarks
   - release
   - shared-pipeline-publish
-  - speedlab-benchmarks
 
 variables:
   REPO_LANG: python # "python" is used everywhere rather than "py"
@@ -25,7 +24,7 @@ variables:
   SYSTEM_TESTS_REF: "4aa598cd841f4f1527b96ef5c90acac910c23900"
 
   # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
-  PROFILING_NATIVE_IMAGE: "registry.ddbuild.io/dd-trace-py:v148356102-1e18d4b-profiling_native"
+  PROFILING_NATIVE_IMAGE: "registry.ddbuild.io/dd-trace-py:v160797548-863049e-profiling_native"
   # Repository URL for CI Visibility
   DD_GIT_REPOSITORY_URL: "https://github.com/DataDog/dd-trace-py.git"
   # General purpose CI image (built from dd/images/dd-trace-py/ci-utils)
@@ -115,6 +114,9 @@ include:
   - project: 'DataDog/apm-reliability/speedlab'
     file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
     ref: 'main'
+    inputs:
+      stage: benchmarks
+      speedlab_ref: 'main'
   - local: ".gitlab/macos-wheel-smoke.yml"
     # Keep this include after the speedlab one: a later include overrides the jobs of an earlier one.
     rules:
@@ -247,7 +249,7 @@ microbenchmarks:
         matrix:
           - ARCH_TAG: "amd64"
             PYTHON_TAG: "cp312-cp312"
-            IMAGE_TAG: "v133965508-8f84bce-manylinux2014_x86_64"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
   rules:
     # Allow failures if explicitly asked
     - if: $RELEASE_ALLOW_BENCHMARK_FAILURES == "true"
@@ -276,7 +278,7 @@ macrobenchmarks:
         matrix:
           - ARCH_TAG: "amd64"
             PYTHON_TAG: "cp39-cp39"
-            IMAGE_TAG: "v133965508-8f84bce-manylinux2014_x86_64"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
   trigger:
     include: .gitlab/benchmarks/macrobenchmarks.yml
   variables:
@@ -357,7 +359,10 @@ apm-sdks-benchmarks:
 # manual by default; override needs so it waits for the wheel upload, and
 # rules so it auto-runs on main and releases.
 speedlab-python-synthetic-profiling:
-  needs: ["upload all"]
+  needs:
+    - job: "upload manylinux2014_x86_64"
+      optional: true
+      artifacts: false
   variables:
     GIT_DEPTH: "0"
   before_script:
@@ -376,8 +381,6 @@ speedlab-python-synthetic-profiling:
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
-    - if: $MACOS_WHEEL_SMOKE == "true"
-      when: never
     - when: manual
       allow_failure: true
 
