@@ -85,11 +85,66 @@ def item_to_test_ref(item: pytest.Item) -> TestRef:
     return test_ref
 
 
+_ADDRESS_REGEX = re.compile(r" at 0[xX][0-9a-fA-F]+")
+# The containers whose repr is rebuilt so that the elements of sets in them are written in a fixed order,
+# each with the text repr writes for it when it contains itself.
+_RECURSIVE_REPR: dict[type, str] = {
+    list: "[...]",
+    tuple: "(...)",
+    dict: "{...}",
+    set: "set(...)",
+    frozenset: "frozenset(...)",
+}
+# Values nested deeper than this keep their plain repr.
+_MAX_CANONICAL_REPR_DEPTH = 100
+
+
+def _remove_addresses(text: str) -> str:
+    # A repr can include an id(), which isn't constant across executions.
+    return _ADDRESS_REGEX.sub("", text)
+
+
 def _encode_test_parameter(parameter: t.Any) -> str:
-    param_repr = repr(parameter)
-    # if the representation includes an id() we'll remove it
-    # because it isn't constant across executions
-    return re.sub(r" at 0[xX][0-9a-fA-F]+", "", param_repr)
+    return _remove_addresses(_canonical_repr(parameter, set(), 0))
+
+
+def _canonical_repr(value: t.Any, active: set[int], depth: int) -> str:
+    """Return the repr of the value, with the elements of every set and frozenset in it sorted.
+
+    The repr of a set follows its iteration order, which depends on the string hash seed, so it
+    changes from one process to the next. Elements are sorted by their own text, without addresses,
+    because elements of different types can't be compared. Any other value gets the text that repr
+    gives it. Only exact built-in containers are rebuilt, because subclasses can override __repr__.
+    """
+    kind = type(value)
+    if kind not in _RECURSIVE_REPR or depth >= _MAX_CANONICAL_REPR_DEPTH:
+        return repr(value)
+    if id(value) in active:
+        return _RECURSIVE_REPR[kind]
+
+    active.add(id(value))
+    try:
+        if kind is dict:
+            items = (
+                _canonical_repr(key, active, depth + 1) + ": " + _canonical_repr(item, active, depth + 1)
+                for key, item in value.items()
+            )
+            return "{" + ", ".join(items) + "}"
+
+        elements = [_canonical_repr(element, active, depth + 1) for element in value]
+        if kind is list:
+            return "[" + ", ".join(elements) + "]"
+        if kind is tuple:
+            return "(" + ", ".join(elements) + (",)" if len(elements) == 1 else ")")
+
+        if not elements:
+            return kind.__name__ + "()"
+        elements.sort(key=_remove_addresses)
+        if kind is set:
+            return "{" + ", ".join(elements) + "}"
+        return "frozenset({" + ", ".join(elements) + "})"
+    finally:
+        active.discard(id(value))
 
 
 def _get_test_parameters_json(item: pytest.Item) -> t.Optional[str]:

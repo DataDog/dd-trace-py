@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    CI Visibility: Fixes an issue where a pytest test parametrized with a ``set`` or ``frozenset``, or with a value that
+    contains one, could report different ``test.parameters`` from one run to the next, so the same test did not match
+    across runs.
