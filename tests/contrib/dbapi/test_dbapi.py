@@ -737,13 +737,12 @@ def test_disabled_tracing_calls_driver_without_database_context(tracer, test_spa
     assert test_spans.spans == []
 
 
-@pytest.mark.parametrize("configured", [False, True])
 @pytest.mark.parametrize("method_name", ["execute", "executemany", "callproc", "fetchone"])
-def test_query_preparation_is_product_neutral(tracer, test_spans, method_name, configured):
+def test_query_preparation_is_product_neutral(tracer, test_spans, method_name):
     prepared = []
     parameters = object()
     cursor = mock.Mock(rowcount=1)
-    cfg = IntegrationConfig(Config(), "db-test", service="orders-db", _dbm_propagator=object() if configured else None)
+    cfg = IntegrationConfig(Config(), "db-test", service="orders-db")
     traced = FetchTracedCursor(cursor, cfg=cfg)
 
     def prepare(event):
@@ -761,7 +760,7 @@ def test_query_preparation_is_product_neutral(tracer, test_spans, method_name, c
     finally:
         core.reset_listeners(DatabaseQueryPrepareEvent.event_name, prepare)
 
-    if configured and method_name in ("execute", "executemany"):
+    if method_name in ("execute", "executemany"):
         assert len(prepared) == 1
         getattr(cursor, method_name).assert_called_once_with("/* prepared */ SELECT 1", parameters)
     else:
@@ -818,18 +817,13 @@ def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
     assert len(test_spans.spans) == 1
 
 
-@pytest.mark.parametrize("suppression", ["argument", "cursor"])
-def test_propagator_suppression(tracer, suppression):
+def test_query_preparation_can_be_skipped_per_call(tracer):
     cursor = mock.Mock(rowcount=1)
     traced = TracedCursor(cursor, cfg=IntegrationConfig(Config(), "db-test", _dbm_propagator=object()))
     prepare = mock.Mock()
     core.on(DatabaseQueryPrepareEvent.event_name, prepare)
     try:
-        if suppression == "cursor":
-            traced._self_dbm_propagator = None
-            traced.execute("SELECT 1")
-        else:
-            traced._trace_method(cursor.execute, "sql.query", "SELECT 1", {}, None, "SELECT 1")
+        traced._trace_method(cursor.execute, "sql.query", "SELECT 1", {}, False, "SELECT 1")
     finally:
         core.reset_listeners(DatabaseQueryPrepareEvent.event_name, prepare)
     prepare.assert_not_called()
@@ -919,17 +913,13 @@ def test_registered_listeners_follow_mode_changes(dbm_state, tracer, test_spans)
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
 
 
-def test_legacy_cursor_propagator_never_exposes_adapter(dbm_state, tracer, test_spans):
+def test_adapter_propagator_is_not_stored_on_config(dbm_state, tracer, test_spans):
     cursor, raw = configured_cursor("pymysql")
     dbm_state.DatabaseMonitoringSubscriber.register()
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-    # Adapter-built propagators belong to DBM; neither the config nor the legacy attribute exposes them.
+    # Adapter-built propagators belong to DBM, not to the integration config.
     assert "_dbm_propagator" not in cursor._self_config
-    assert cursor._self_dbm_propagator is None
-    explicit = _DBM_Propagator(0, "query")
-    cursor._self_config._dbm_propagator = explicit
-    assert cursor._self_dbm_propagator is explicit
 
 
 def test_explicit_none_config_propagator_disables_adapter(dbm_state, tracer, test_spans):
