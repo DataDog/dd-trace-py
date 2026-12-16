@@ -82,6 +82,9 @@ dd_wrapper_add_test(test_threading test_threading.cpp)
 dd_wrapper_add_test(test_forking test_forking.cpp)
 dd_wrapper_add_test(test_cleanup_race test_cleanup_race.cpp)
 dd_wrapper_add_test(test_oom test_oom.cpp)
+# test_oom calls rust::Str methods. They are defined in the CXX runtime archive, which dd_wrapper links with
+# --exclude-libs,ALL and so does not export, so the test links the archive itself.
+target_link_libraries(test_oom PRIVATE "${LIBDD_PROFILING_CXXBRIDGE_LIB}")
 dd_wrapper_add_test(test_profiler_stats test_profiler_stats.cpp)
 if(DO_VALGRIND)
     target_compile_definitions(test_oom PRIVATE DD_VALGRIND)

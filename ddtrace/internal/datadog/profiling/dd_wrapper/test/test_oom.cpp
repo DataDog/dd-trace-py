@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <sys/resource.h>
 
 #if defined(__has_feature)
@@ -35,7 +36,7 @@ vm_size_bytes()
 }
 
 // Interning must report a dictionary that runs out of memory as a failure
-// instead of handing back an unset string id.
+// instead of handing back the never-written out-parameter as a string id.
 void
 intern_string_under_address_space_cap()
 {
@@ -63,8 +64,8 @@ intern_string_under_address_space_cap()
         if (!id) {
             std::_Exit(0);
         }
-        // A null id means the empty string, so it cannot be the id of a non-empty string.
-        if (id->id.is_null()) {
+        const rust::Str out = maybe_dict->get_str(id->id);
+        if (out.size() != static_cast<size_t>(n) || std::memcmp(out.data(), buf, out.size()) != 0) {
             std::_Exit(2);
         }
     }
