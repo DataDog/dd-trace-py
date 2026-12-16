@@ -76,7 +76,7 @@ async def test_handler(app, test_spans, aiohttp_client, request_completed):
     assert span.get_tag(net.CLIENT_IP) == "127.0.0.1"
 
 
-async def test_request_tags_set_at_start_survive_completion(test_spans, aiohttp_client, request_completed):
+async def test_request_tags_set_at_start_survive_completion(snapshot_context, aiohttp_client, request_completed):
     from ddtrace.trace import tracer
 
     seen = {}
@@ -97,16 +97,12 @@ async def test_request_tags_set_at_start_survive_completion(test_spans, aiohttp_
     trace_app(app)
     app[CONFIG_KEY]["trace_query_string"] = True
     client = await aiohttp_client(app)
-    response = await client.get("/tagged?q=1")
-    assert response.status == 200
-    await request_completed()
+    with snapshot_context():
+        response = await client.get("/tagged?q=1", headers=CLIENT_HEADERS)
+        assert response.status == 200
+        await request_completed()
 
     assert seen == {"method": "GET", "url": str(client.make_url("/tagged")) + "?q=1", "query": "q=1"}
-    (span,) = test_spans.pop()
-    assert span.get_tag(http.URL) == "http://override/"
-    assert span.get_tag(http.METHOD) == "OVERRIDE"
-    assert span.get_tag(http.QUERY_STRING) == "q=1"
-    assert_span_http_status_code(span, 200)
 
 
 @pytest.mark.skipif(PYTEST_ASYNCIO_VERSION >= (1, 0), reason="'loop' fixture removed")

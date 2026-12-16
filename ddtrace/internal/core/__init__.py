@@ -290,6 +290,22 @@ class ExecutionContext(Generic[ContextEventType_co]):
             current = current._parent
         return default
 
+    def find_item_with_event(self, data_key: str, default: Optional[Any] = None) -> Any:
+        """Find the nearest non-None value in context data or event attributes.
+
+        At each context, local data takes precedence over the event, followed by the parent.
+        Unlike find_item(), None values do not stop the search.
+        """
+        current: Optional[ExecutionContext[Event]] = self
+        while current is not None:
+            value = current._data.get(data_key)
+            if value is None:
+                value = getattr(current._event, data_key, None)
+            if value is not None:
+                return value
+            current = current._parent
+        return default
+
     def get_item(self, data_key: str, default: Optional[Any] = None) -> Any:
         """Get an item from the local context only, without traversing up the context tree."""
         return self._data.get(data_key, default)
@@ -430,6 +446,11 @@ def add_suppress_exception(exc_type: type[BaseException]) -> None:
 def find_item(data_key: str, default: Optional[Any] = None) -> Any:
     """Find an item by its key, traversing up the context tree."""
     return _CURRENT_CONTEXT.get().find_item(data_key, default=default)
+
+
+def find_item_with_event(data_key: str, default: Optional[Any] = None) -> Any:
+    """Find the nearest non-None context data value or event attribute, preferring local data."""
+    return _CURRENT_CONTEXT.get().find_item_with_event(data_key, default=default)
 
 
 def get_item(data_key: str, default: Optional[Any] = None) -> Any:
