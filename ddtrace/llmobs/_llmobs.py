@@ -23,8 +23,6 @@ import ddtrace
 from ddtrace import config
 from ddtrace import patch
 from ddtrace._trace.processor import _NoopTraceProcessor
-from ddtrace._trace.span import Span
-from ddtrace._trace.tracer import Tracer
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
@@ -250,6 +248,8 @@ from ddtrace.llmobs.utils import Messages
 from ddtrace.llmobs.utils import extract_tool_definitions
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.propagation.http import _BaggageHeader
+from ddtrace.trace import Span
+from ddtrace.trace import Tracer
 from ddtrace.version import __version__
 
 

@@ -7015,14 +7015,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/llmobs/_evaluators/sampler.py": [
-      {
-        "rule": "incompatible-method-override",
-        "startColumn": 8,
-        "endColumn": 67,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/llmobs/_experiment.py": [
       {
         "rule": "conflicting-declarations",

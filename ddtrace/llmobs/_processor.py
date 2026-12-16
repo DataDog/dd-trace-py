@@ -21,7 +21,7 @@ from ddtrace.llmobs._writer import LLMObsSpanWriter
 
 
 if TYPE_CHECKING:
-    from ddtrace._trace.tracer import Tracer
+    from ddtrace.trace import Tracer
 
 
 log = get_logger(__name__)

@@ -259,7 +259,7 @@ LA-1 Dependencies point from products to shared code
 - ``internal-core`` does not import products. ``contrib`` imports no product other than
   tracing (`LA-5`_).
 - Products do not import other products. The exceptions are listed in ``layers.json``
-  (currently: contrib and CI Visibility may use tracing).
+  (currently: contrib, CI Visibility and LLMObs may use tracing).
 - Contrib depends on the tracer, not the other way around: integrations import tracing, but
   ``ddtrace/_trace`` and ``ddtrace/trace`` never import contrib. ``layers.py`` does not flag this
   edge, because contrib is not a product zone, so check it by hand. Tracing-side code that needs

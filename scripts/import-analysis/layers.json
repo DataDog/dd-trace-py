@@ -90,6 +90,11 @@
     "exceptions": [
       {"from_zone": "product:ci_visibility", "to_zone": "product:tracing", "//": "CI Visibility is built on the tracer; it subclasses Tracer, TraceFilter and DefaultContextProvider and exposes Span/Tracer through its API"},
       {
+        "from_zone": "product:llmobs",
+        "to_zone": "product:tracing",
+        "//": "LLMObs is built on the tracer: LLMObs spans are tracer spans, its public API returns and accepts Span, and it hooks a TraceProcessor and a DefaultContextProvider subclass into its own Tracer"
+      },
+      {
         "from_zone": "contrib",
         "to_zone": "product:tracing",
         "//": "contrib/* are tracer integrations; they attach to the Tracer/Pin/Span API by design"
