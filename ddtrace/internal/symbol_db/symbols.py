@@ -1,3 +1,4 @@
+import builtins
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
@@ -11,13 +12,13 @@ from inspect import CO_VARKEYWORDS
 from inspect import isasyncgenfunction
 from inspect import iscoroutinefunction
 from inspect import isgeneratorfunction
-from inspect import signature
 from itertools import chain
 from itertools import islice
 from itertools import tee
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from types import CodeType
 from types import FunctionType
@@ -55,6 +56,42 @@ from ddtrace.internal.wrapping import get_wrapped
 
 
 log = get_logger(__name__)
+
+if sys.version_info >= (3, 14):
+    import annotationlib
+
+    def function_annotations(f: FunctionType) -> dict[str, t.Any]:
+        # annotationlib's STRING format without the probe call it makes with the
+        # real globals (CPython gh-138764), which would evaluate the annotations.
+        annotate = f.__annotate__
+        if annotate is None:
+            return f.__annotations__
+        if not _isinstance(annotate, FunctionType):
+            return {}
+        try:
+            fake_globals = annotationlib._StringifierDict({}, format=annotationlib.Format.STRING)
+            closure, _ = annotationlib._build_closure(annotate, None, False, fake_globals, allow_evaluation=False)
+            stringifier = FunctionType(
+                annotate.__code__,
+                fake_globals,
+                closure=closure,
+                argdefs=annotate.__defaults__,
+                kwdefaults=annotate.__kwdefaults__,
+            )
+            annotations = stringifier(annotationlib.Format.VALUE_WITH_FAKE_GLOBALS)
+        except (AttributeError, TypeError, NotImplementedError):
+            log.debug("Cannot get the annotations of %s", f.__qualname__, exc_info=True)
+            return {}
+        return {name: annotationlib._stringify_single(value) for name, value in annotations.items()}
+
+else:
+
+    def function_annotations(f: FunctionType) -> dict[str, t.Any]:
+        return f.__annotations__
+
+
+_DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+_TYPING_MODULES = frozenset({"builtins", "types", "typing"})
 
 SOF = 0
 EOF = 2147483647
@@ -111,19 +148,63 @@ def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
         return None
 
 
-@cached()
-def type_qualname(_type: type) -> str:
+def renders_safely(obj: t.Any) -> bool:
+    if obj is None or obj is Ellipsis or _isinstance(obj, (type, str, bytes, int)):
+        return True
+    if object.__getattribute__(type(obj), "__module__") not in _TYPING_MODULES:
+        return False
+    for attr in ("__args__", "__metadata__"):
+        try:
+            parts = object.__getattribute__(obj, attr)
+        except AttributeError:
+            continue
+        if not (_isinstance(parts, tuple) and all(renders_safely(_) for _ in parts)):
+            return False
+    return True
+
+
+def type_qualname(_type: t.Any) -> str:
+    if not _isinstance(_type, type):
+        return str(_type) if renders_safely(_type) else type_qualname(type(_type))
+
+    try:
+        qualname: str = object.__getattribute__(_type, "__qualname__")
+    except AttributeError:
+        qualname = vars(type)["__qualname__"].__get__(_type)
+
     try:
         module = object.__getattribute__(_type, "__module__")
     except AttributeError:
         module = "<unknown>"
 
-    try:
-        qualname = object.__getattribute__(_type, "__qualname__")
-    except AttributeError:
-        qualname = str(_type)
-
     return qualname if module == int.__module__ or qualname.startswith(f"{module}.") else f"{module}.{qualname}"
+
+
+def resolve_name(f: FunctionType, name: str) -> t.Any:
+    first, *rest = name.split(".")
+    for namespace in (f.__globals__, vars(builtins)):
+        if _isinstance(namespace, dict) and first in dict.keys(namespace):
+            obj = dict.__getitem__(namespace, first)
+            break
+    else:
+        return None
+    for part in rest:
+        if _isinstance(obj, ModuleType):
+            namespace = vars(ModuleType)["__dict__"].__get__(obj)
+        elif _isinstance(obj, type):
+            namespace = vars(type)["__dict__"].__get__(obj)
+        else:
+            return None
+        obj = namespace.get(part)
+    return obj
+
+
+def annotation_name(f: FunctionType, ann: t.Any) -> str:
+    if not _isinstance(ann, str):
+        return type_qualname(ann)
+    if _DOTTED_NAME.fullmatch(ann) and _isinstance(obj := resolve_name(f, ann), type):
+        return type_qualname(obj)
+    return t.cast(str, ann)
 
 
 def func_origin(f: FunctionType) -> t.Optional[str]:
@@ -223,18 +304,24 @@ class Scope:
     def to_json(self) -> dict[str, t.Any]:
         return asdict(self)
 
+    @classmethod
+    def _get_from(cls, obj: t.Any, data: ScopeData) -> t.Optional["Scope"]:
+        # Not the singledispatchmethod call, which dispatches on obj.__class__: proxies override it.
+        handler = Scope.__dict__["_dispatch"].dispatcher.dispatch(type(obj))
+        return t.cast(t.Optional["Scope"], handler.__get__(None, cls)(obj, data))
+
     @singledispatchmethod
     @classmethod
-    def _get_from(cls, _: t.Any, data: ScopeData) -> t.Optional["Scope"]:
+    def _dispatch(cls, _: t.Any, data: ScopeData) -> t.Optional["Scope"]:
         return None
 
-    # DEV: We pass the type explicitly to all @_get_from.register() calls below
+    # DEV: We pass the type explicitly to all @_dispatch.register() calls below
     # rather than relying on annotation inference. When the type is omitted,
     # singledispatch calls get_type_hints() to determine the dispatch type, which
     # evaluates forward references (e.g. Optional["Scope"]) at class-definition
     # time — before Scope is fully defined — causing a NameError on Python 3.13+.
     # See https://github.com/python/cpython/issues/86153
-    @_get_from.register(ModuleType)
+    @_dispatch.register(ModuleType)
     @classmethod
     def _(cls, module: ModuleType, data: ScopeData) -> t.Optional["Scope"]:
         if module in data.seen:
@@ -321,7 +408,7 @@ class Scope:
             language_specifics={"file_hash": source_git_hash.hexdigest()},
         )
 
-    @_get_from.register(type)
+    @_dispatch.register(type)
     @classmethod
     def _(cls, obj: type, data: ScopeData) -> t.Optional["Scope"]:
         if obj in data.seen:
@@ -348,7 +435,7 @@ class Scope:
                 if _isinstance(child, FunctionType):
                     child = undecorated(child, name, type_origin)
                 try:
-                    if child.__module__ == "builtins":
+                    if object.__getattribute__(child, "__module__") == "builtins":
                         # We don't want to see builtins. This also stops an
                         # infinite recursion.
                         continue
@@ -411,7 +498,7 @@ class Scope:
             language_specifics={"super_classes": super_classes},
         )
 
-    @_get_from.register(CodeType)
+    @_dispatch.register(CodeType)
     @classmethod
     def _(cls, code: CodeType, data: ScopeData) -> t.Optional["Scope"]:
         # DEV: A code object with a mutable probe is currently not hashable, so
@@ -451,7 +538,7 @@ class Scope:
             has_injectible_lines=True,
         )
 
-    @_get_from.register(FunctionType)
+    @_dispatch.register(FunctionType)
     @classmethod
     def _(cls, f: FunctionType, data: ScopeData) -> t.Optional["Scope"]:
         if f in data.seen:
@@ -471,21 +558,12 @@ class Scope:
         # that this comes from a function scope, so we override the type.
         code_scope.scope_type = ScopeType.FUNCTION
 
-        # Get the signature of the function and add type annotations to the
-        # arguments.
-        sig = signature(f)
-        params = sig.parameters
-        for arg in (
-            _
-            for _ in code_scope.symbols
-            if _.symbol_type == SymbolType.ARG and params[_.name].annotation is not sig.empty
-        ):
-            ann = params[arg.name].annotation
-            arg.type = ann if isinstance(ann, str) else type_qualname(ann)
+        annotations = function_annotations(f)
+        for arg in (_ for _ in code_scope.symbols if _.symbol_type == SymbolType.ARG and _.name in annotations):
+            arg.type = annotation_name(f, annotations[arg.name])
 
-        if sig.return_annotation is not sig.empty:
-            ann = sig.return_annotation
-            code_scope.language_specifics["return_type"] = ann if isinstance(ann, str) else type_qualname(ann)
+        if "return" in annotations:
+            code_scope.language_specifics["return_type"] = annotation_name(f, annotations["return"])
 
         function_type = None
         if isasyncgenfunction(f):
@@ -500,7 +578,7 @@ class Scope:
 
         return code_scope
 
-    @_get_from.register(classmethod)
+    @_dispatch.register(classmethod)
     @classmethod
     def _(cls, method: "classmethod[t.Any, t.Any, t.Any]", data: ScopeData) -> t.Optional["Scope"]:
         scope = cls._get_from(method.__func__, data)
@@ -510,7 +588,7 @@ class Scope:
 
         return scope
 
-    @_get_from.register(staticmethod)
+    @_dispatch.register(staticmethod)
     @classmethod
     def _(cls, method: "staticmethod[t.Any, t.Any]", data: ScopeData) -> t.Optional["Scope"]:
         scope = cls._get_from(method.__func__, data)
@@ -520,7 +598,7 @@ class Scope:
 
         return scope
 
-    @_get_from.register(property)
+    @_dispatch.register(property)
     @classmethod
     def _(cls, pr: property, data: ScopeData) -> t.Optional["Scope"]:
         if pr.fget in data.seen:

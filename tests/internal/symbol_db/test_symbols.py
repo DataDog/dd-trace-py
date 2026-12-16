@@ -20,7 +20,10 @@ from ddtrace.internal.symbol_db.symbols import ScopeType
 from ddtrace.internal.symbol_db.symbols import Symbol
 from ddtrace.internal.symbol_db.symbols import SymbolType
 from ddtrace.internal.symbol_db.symbols import _line_ranges
+from ddtrace.internal.symbol_db.symbols import annotation_name
+from ddtrace.internal.symbol_db.symbols import function_annotations
 from ddtrace.internal.symbol_db.symbols import get_fields
+from ddtrace.internal.symbol_db.symbols import type_qualname
 
 
 @pytest.fixture(autouse=True, scope="function")
@@ -106,7 +109,7 @@ def test_symbols_class():
             return self
 
     module = ModuleType("test")
-    module.Sym = Sym  # type: ignore[attr-defined]
+    module.Sym = Sym
     module.__spec__ = ModuleSpec("test", None)
     module.__spec__.origin = __file__
 
@@ -134,10 +137,13 @@ def test_symbols_class():
 
     gen_scope = next(_ for _ in class_scope.scopes if _.name == "gen")
     assert gen_scope.language_specifics == {
-        "return_type": "typing.Generator[int, NoneType, NoneType]",
+        # Python 3.14+ reports unevaluated annotations as written in the source.
+        "return_type": "t.Generator[int, None, None]"
+        if sys.version_info >= (3, 14)
+        else "typing.Generator[int, NoneType, NoneType]",
         "function_type": "generator",
     }
-    gen_line = Sym.gen.__code__.co_firstlineno + 1  # type: ignore[attr-defined]
+    gen_line = Sym.gen.__code__.co_firstlineno + 1
     assert gen_scope.symbols == [
         Symbol(symbol_type=SymbolType.ARG, name="n", line=gen_line, type="int"),
         Symbol(symbol_type=SymbolType.ARG, name="_untyped", line=gen_line, type=None),
@@ -148,6 +154,123 @@ def test_symbols_class():
     assert next(_ for _ in class_scope.scopes if _.name == "bar").language_specifics == {"method_type": "class"}
 
     assert next(_ for _ in class_scope.scopes if _.name == "me").language_specifics == {"return_type": "Sym"}
+
+
+class _Hostile:
+    def __hash__(self):
+        raise AssertionError("__hash__ called")
+
+    def __eq__(self, other):
+        raise AssertionError("__eq__ called")
+
+    def __repr__(self):
+        raise AssertionError("__repr__ called")
+
+    __str__ = __repr__
+
+
+class _HostileRepr:
+    def __repr__(self):
+        raise AssertionError("__repr__ called")
+
+
+def test_type_qualname_does_not_call_user_methods():
+    assert type_qualname(_Hostile()) == "tests.internal.symbol_db.test_symbols._Hostile"
+    assert type_qualname(None) == "None"
+    assert type_qualname(list[int]) == "list[int]"
+    assert type_qualname(t.Optional[t.Literal["a", 1]]) == str(t.Optional[t.Literal["a", 1]])
+    assert type_qualname(t.Annotated[int, _HostileRepr()]) == "typing._AnnotatedAlias"
+
+
+def test_annotation_name_resolves_dotted_names():
+    module = ModuleType("annotated")
+    exec(
+        "import os\n"
+        "class Foo:\n    class Bar:\n        pass\n"
+        "def f(a: 'Foo', b: 'Foo.Bar', c: 'int', d: 'os.PathLike', e: 'list[Foo]', g: 'Missing'): pass\n",
+        vars(module),
+    )
+    f = module.f
+    names = {k: annotation_name(f, v) for k, v in function_annotations(f).items()}
+
+    assert names == {
+        "a": "annotated.Foo",
+        "b": "annotated.Foo.Bar",
+        "c": "int",
+        "d": "os.PathLike",
+        "e": "list[Foo]",
+        "g": "Missing",
+    }
+
+
+def test_annotation_name_does_not_call_module_dict_property():
+    class LazyModule(ModuleType):
+        @property
+        def __dict__(self):
+            raise AssertionError("__dict__ property called")
+
+    lazy = LazyModule("lazy_pkg")
+    vars(ModuleType)["__dict__"].__get__(lazy)["Thing"] = type("Thing", (), {"__module__": "lazy_pkg"})
+    module = ModuleType("annotated")
+    exec("def f(a: 'lazy_pkg.Thing'): pass\n", vars(module))
+    vars(module)["lazy_pkg"] = lazy
+
+    assert annotation_name(module.f, "lazy_pkg.Thing") == "lazy_pkg.Thing"
+
+
+def test_symbols_wrapped_function_keeps_annotations():
+    from ddtrace.internal.wrapping import unwrap
+    from ddtrace.internal.wrapping import wrap
+
+    def typed(n: int) -> str:
+        return str(n)
+
+    def wrapper(f, args, kwargs):
+        return f(*args, **kwargs)
+
+    wrap(typed, wrapper)
+    try:
+        scope = Scope._get_from(typed, ScopeData(Path(__file__), set()))
+    finally:
+        unwrap(typed, wrapper)
+
+    assert scope is not None
+    assert scope.language_specifics["return_type"] == "str"
+    assert [s.type for s in scope.symbols if s.symbol_type == SymbolType.ARG] == ["int"]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="lazy annotations are Python 3.14+")
+def test_function_annotations_are_not_evaluated():
+    module = ModuleType("lazy")
+    exec("def f(x: side_effect()) -> int: pass\n", vars(module))
+    module.side_effect = mock.Mock(side_effect=AssertionError("annotation evaluated"))
+
+    annotations = function_annotations(module.f)
+
+    assert annotations == {"x": "side_effect()", "return": "int"}
+    assert annotation_name(module.f, annotations["return"]) == "int"
+    module.side_effect.assert_not_called()
+
+
+def test_symbols_class_attribute_with_hostile_getattribute():
+    class Guarded:
+        def __getattribute__(self, name):
+            raise AssertionError("__getattribute__ called")
+
+    class Sym:
+        guarded = Guarded()
+
+        def method(self):
+            pass
+
+    module = ModuleType("test")
+    module.Sym = Sym
+    module.__spec__ = ModuleSpec("test", None)
+    module.__spec__.origin = __file__
+
+    (class_scope,) = Scope.from_module(module).scopes
+
+    assert Symbol(symbol_type=SymbolType.STATIC_FIELD, name="guarded", line=0) in class_scope.symbols
 
 
 def test_symbols_decorators():
@@ -161,7 +284,7 @@ def test_symbols_decorators():
         pass
 
     module = ModuleType("test")
-    module.foo = foo  # type: ignore[attr-defined]
+    module.foo = foo
     module.__spec__ = ModuleSpec("test", None)
     module.__spec__.origin = __file__
 
@@ -180,8 +303,8 @@ def test_symbols_decorators_included():
         pass
 
     module = ModuleType("test")
-    module.deco = deco  # type: ignore[attr-defined]
-    module.foo = foo  # type: ignore[attr-defined]
+    module.deco = deco
+    module.foo = foo
     module.__spec__ = ModuleSpec("test", None)
     module.__spec__.origin = __file__
 
@@ -556,7 +679,7 @@ def test_scope_context_upload_metadata():
         body = sender_mock.return_value.send.call_args[0][0]
         size = ctx._event_data["attachmentSize"]
         start = body.index(b"\x1f\x8b")  # gzip magic number
-        return json.loads(gzip.decompress(body[start : start + size]).decode("utf-8"))
+        return t.cast(dict[str, t.Any], json.loads(gzip.decompress(body[start : start + size]).decode("utf-8")))
 
     with mock.patch("ddtrace.internal.symbol_db.symbols.build_symdb_sender") as sender_mock:
         sender_mock.return_value.send.return_value.accepted = True
