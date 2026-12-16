@@ -22,8 +22,8 @@ log = get_logger(__name__)
 class _Sampleable(Protocol):
     """What the sampler needs of a span: a trace id to hash.
 
-    Declared here rather than importing ``Span`` so this module does not depend on the tracing
-    product (see the ``dependency-direction-analysis`` skill).
+    Declared here rather than importing ``Span`` because the sampler needs nothing else from a
+    span, which keeps it independent of the concrete tracing span class.
     """
 
     _trace_id_64bits: int

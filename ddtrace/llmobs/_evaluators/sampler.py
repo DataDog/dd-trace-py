@@ -17,7 +17,7 @@ logger = get_logger(__name__)
 
 
 class EvaluatorRunnerSamplingRule:
-    """A single ``DD_LLMOBS_EVALUATOR_SAMPLING_RULES`` entry.
+    """A single DD_LLMOBS_EVALUATOR_SAMPLING_RULES entry.
 
     Matches on the exact evaluator label and span name, and samples with the same deterministic
     trace-id hash as LLMObs trace sampling.
