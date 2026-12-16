@@ -16,7 +16,9 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
 #if defined PL_LINUX
 #include <ctime>
@@ -66,9 +68,9 @@ class ThreadInfo
     [[nodiscard]] Result<void> unwind(EchionSampler&, PyThreadState*, microsecond_t wall_time_us);
 
     // Number of frames in python_stack from the asyncio boundary frame (inclusive) up to the root,
-    // that is to say the asyncio machinery plus the synchronous entry point. Returns the size of the
-    // whole stack when the boundary frame is not there.
-    [[nodiscard]] size_t find_upper_python_stack_size(EchionSampler&) const;
+    // that is to say the asyncio machinery plus the synchronous entry point. Returns nullopt when the
+    // boundary frame is not there.
+    [[nodiscard]] std::optional<size_t> find_upper_python_stack_size(EchionSampler&) const;
 
     // ------------------------------------------------------------------------
 #if defined PL_LINUX
@@ -130,10 +132,14 @@ class ThreadInfo
     [[nodiscard]] Result<void> unwind_tasks(EchionSampler&, PyThreadState*, microsecond_t wall_time_us);
     void unwind_greenlets(EchionSampler&, PyThreadState*, unsigned long, microsecond_t wall_time_us);
     [[nodiscard]] Result<std::vector<TaskInfo::Ptr>> get_all_tasks(EchionSampler&, PyThreadState* tstate);
+    // When eager_task_origins is set, the Tasks read from the eager Task set are added to it.
     [[nodiscard]] Result<void> for_each_task_address(EchionSampler&,
                                                      PyThreadState* tstate,
-                                                     const TaskAddressCallback& callback);
+                                                     const TaskAddressCallback& callback,
+                                                     std::unordered_set<PyObject*>* eager_task_origins = nullptr);
 #if PY_VERSION_HEX >= 0x030e0000
+    // The thread's asyncio_running_task, which may be null, or nullopt when it cannot be read.
+    [[nodiscard]] std::optional<PyObject*> read_asyncio_running_task(EchionSampler&) const;
     [[nodiscard]] Result<void> for_each_task_address_from_thread_list(EchionSampler&,
                                                                       const TaskAddressCallback& callback);
     [[nodiscard]] Result<void> for_each_task_address_from_interpreter_list(EchionSampler&,

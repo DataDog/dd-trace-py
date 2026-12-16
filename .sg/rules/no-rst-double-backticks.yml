@@ -19,4 +19,4 @@ note: |
   Good: # `logging.__version__`
 
   Rendered docstrings (public API and automodule targets) stay rST and may
-  use double backticks. See AGENTS.md "Docstrings and Comments".
+  use double backticks. See "Docstrings and Comments" in docs/contributing.rst.

@@ -30,11 +30,10 @@ make_profile(const ddog_prof_Slice_SampleType& sample_types,
 
     auto& dict = maybe_dict.value();
     auto res = ddog_prof_Profile_with_dictionary(&profile, &dict, sample_types, period);
-    if (res.flags) { // NOLINT (cppcoreguidelines-pro-type-union-access)
+    if (Datadog::status_is_error(res)) {
         if (!already_warned) {
             already_warned = true;
-            const std::string errmsg = std::string(res.err);
-            std::cerr << errmsg << std::endl;
+            std::cerr << res.err << std::endl;
         }
         return false;
     }
@@ -186,18 +185,24 @@ Datadog::Profile::val()
 }
 
 bool
-Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns)
+Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns, const std::optional<FrameRecord>& frames)
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     const std::lock_guard<std::mutex> lock(profile_mtx);
     auto res = ddog_prof_Profile_add2(&cur_profile, sample, endtime_ns);
-    if (res.flags) { // NOLINT (cppcoreguidelines-pro-type-union-access)
+    if (status_is_error(res)) {
         if (!already_warned) {
             already_warned = true;
-            const std::string errmsg = std::string(res.err);
-            std::cerr << errmsg << std::endl;
+            std::cerr << res.err << std::endl;
         }
         return false;
+    }
+    if (frames) {
+        cur_profiler_stats.record_frame_truncation(
+          frames->collector, frames->kept_frames, frames->dropped_frames, frames->max_frames);
+        if (frames->memalloc_walk_ns > 0) {
+            cur_profiler_stats.add_memalloc_walk_ns(frames->memalloc_walk_ns);
+        }
     }
     return true;
 }
@@ -224,6 +229,8 @@ Datadog::Profile::postfork_child()
 {
     // Reset the profiler stats to clear any samples collected in the parent process
     cur_profiler_stats.reset_state();
+    // The parent reports its own failed serializations.
+    ProfilerState::get().process_stats.postfork_child();
 
     // Drop the old profile - it references the old (now-released) dictionary
     ddog_prof_Profile_drop(&cur_profile);

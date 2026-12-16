@@ -8,7 +8,11 @@ This module supports two modes:
 The mode is controlled by the _DD_COVERAGE_FILE_LEVEL environment variable.
 """
 
+from bisect import bisect_left
+from bisect import bisect_right
 import dis
+from heapq import heappop
+from heapq import heappush
 import sys
 from types import CodeType
 import typing as t
@@ -36,13 +40,27 @@ log = get_logger(__name__)
 assert sys.version_info >= (3, 12)  # nosec
 
 EXTENDED_ARG = dis.EXTENDED_ARG
+NOP = dis.opmap["NOP"]
 RESUME = dis.opmap["RESUME"]
 CACHE = 0  # CACHE opcode is always 0 across all CPython versions
 LOAD_CONST = dis.opmap["LOAD_CONST"]
 IMPORT_NAME = dis.opmap["IMPORT_NAME"]
 IMPORT_FROM = dis.opmap["IMPORT_FROM"]
+JUMP_FORWARD = dis.opmap["JUMP_FORWARD"]
+POP_JUMP_IF_FALSE = dis.opmap["POP_JUMP_IF_FALSE"]
+POP_JUMP_IF_TRUE = dis.opmap["POP_JUMP_IF_TRUE"]
+POP_JUMP_IF_NONE = dis.opmap["POP_JUMP_IF_NONE"]
+POP_JUMP_IF_NOT_NONE = dis.opmap["POP_JUMP_IF_NOT_NONE"]
 # LOAD_SMALL_INT was added in 3.14, replacing LOAD_CONST for small integer literals.
 LOAD_SMALL_INT = dis.opmap.get("LOAD_SMALL_INT")
+_BACKWARD_JUMP_OPCODES = frozenset(op for op in dis.hasjrel if "BACKWARD" in dis.opname[op])
+_FORWARD_JUMP_OPCODES = frozenset(op for op in dis.hasjrel if op not in _BACKWARD_JUMP_OPCODES)
+_ABS_JUMP_OPCODES = frozenset(dis.hasjabs)
+_CONDITIONAL_JUMP_OPCODES = frozenset((POP_JUMP_IF_FALSE, POP_JUMP_IF_TRUE, POP_JUMP_IF_NONE, POP_JUMP_IF_NOT_NONE))
+_RETURN_OPCODES = frozenset(op for name in ("RETURN_VALUE", "RETURN_CONST") if (op := dis.opmap.get(name)) is not None)
+# Hard bound on inner jump-target scans in _find_conditional_guard_regions so even adversarial
+# deeply-nested bytecode falls back conservatively instead of stalling module import.
+_MAX_BRANCH_ANALYSIS_STEPS = 50_000
 
 # In Python 3.15 (PEP 810 lazy imports), IMPORT_NAME's arg is bit-packed:
 # bits 2+ = name index into co_names, bits 0-1 = lazy/eager flags.
@@ -76,6 +94,13 @@ if _ACCURATE_IMPORTS_REQUESTED and not _USE_ACCURATE_IMPORTS:
 # works on 3.15+ and is used as the fallback.
 
 EVENT = sys.monitoring.events.PY_START if _USE_FILE_LEVEL_COVERAGE else sys.monitoring.events.LINE
+# On Python 3.14+, BRANCH_LEFT fires only on fallthrough and BRANCH_RIGHT only on taken jumps,
+# so untaken single-sided guards (like `if TYPE_CHECKING:`) incur zero Python callbacks.
+# On Python 3.12/3.13 only the unified BRANCH event exists.
+_BRANCH_LEFT_EVENT: t.Optional[int] = getattr(sys.monitoring.events, "BRANCH_LEFT", None)
+_BRANCH_RIGHT_EVENT: t.Optional[int] = getattr(sys.monitoring.events, "BRANCH_RIGHT", None)
+_HAS_SPLIT_BRANCH_EVENTS: bool = _BRANCH_LEFT_EVENT is not None and _BRANCH_RIGHT_EVENT is not None
+_BRANCH_EVENT: int = _BRANCH_LEFT_EVENT if _BRANCH_LEFT_EVENT is not None else sys.monitoring.events.BRANCH
 
 # NOTE: We try tool slots in priority order (4, 3, 1) to avoid colliding with other tools.
 # Slot 4 is preferred; slot 1 (COVERAGE_ID) is a last resort since other coverage tools may use it.
@@ -92,6 +117,14 @@ FileHookType = t.Optional[t.Callable[[str], None]]  # noqa: UP006
 ImportHookType = t.Optional[t.Callable[[str, ImportName], None]]  # noqa: UP006
 CodeHookData = t.Tuple[HookType, str, ImportNamesByLine, LineHookType, FileHookType, ImportHookType]  # noqa: UP006
 _CODE_HOOKS: t.Dict[CodeType, CodeHookData] = {}  # noqa: UP006
+# Guarded module-level conditional branches:
+# {branch_offset: (jump_target, fallthrough_imports, taken_jump_imports)}.
+# Populated only for <module> code objects with isolated conditional import regions in file-level mode.
+GuardedBranches = t.Dict[  # noqa: UP006
+    int, t.Tuple[int, t.Tuple[ImportName, ...], t.Tuple[ImportName, ...]]  # noqa: UP006
+]
+BranchHookData = t.Tuple[HookType, str, GuardedBranches, ImportHookType]  # noqa: UP006
+_BRANCH_HOOKS: t.Dict[CodeType, BranchHookData] = {}  # noqa: UP006
 
 # NOTE: When True (default), _event_handler returns sys.monitoring.DISABLE after recording a
 # line so Python stops firing that event for this code location — a performance optimisation that
@@ -133,6 +166,22 @@ def has_other_monitoring_tools() -> bool:
     return False
 
 
+def _branch_events_for_guards(guarded_branches: GuardedBranches) -> int:
+    """Return the local sys.monitoring branch event bitmask required for guarded_branches."""
+    if not guarded_branches:
+        return 0
+    if not _HAS_SPLIT_BRANCH_EVENTS:
+        return sys.monitoring.events.BRANCH
+    assert _BRANCH_LEFT_EVENT is not None and _BRANCH_RIGHT_EVENT is not None  # nosec
+    events = 0
+    for _, left_imports, right_imports in guarded_branches.values():
+        if left_imports:
+            events |= _BRANCH_LEFT_EVENT
+        if right_imports:
+            events |= _BRANCH_RIGHT_EVENT
+    return events
+
+
 def _rearm_all_events() -> None:
     """Re-enable Datadog line events that were DISABLE'd during the early-import window.
 
@@ -172,8 +221,11 @@ def _rearm_all_events() -> None:
         return
 
     for code in _CODE_HOOKS:
+        events = EVENT
+        if _USE_FILE_LEVEL_COVERAGE and (branch_data := _BRANCH_HOOKS.get(code)) is not None:
+            events |= _branch_events_for_guards(branch_data[2])
         sys.monitoring.set_local_events(_DD_TOOL_ID, code, 0)
-        sys.monitoring.set_local_events(_DD_TOOL_ID, code, EVENT)
+        sys.monitoring.set_local_events(_DD_TOOL_ID, code, events)
 
 
 def update_disable_optimization() -> bool:
@@ -223,6 +275,13 @@ def _ensure_registered() -> bool:
     mode = "file-level" if _USE_FILE_LEVEL_COVERAGE else "line-level"
     log.debug("Registered %s coverage tool (tool_id=%d)", mode, _DD_TOOL_ID)
     sys.monitoring.register_callback(_DD_TOOL_ID, EVENT, _event_handler)
+    if _USE_FILE_LEVEL_COVERAGE:
+        if _HAS_SPLIT_BRANCH_EVENTS:
+            assert _BRANCH_LEFT_EVENT is not None and _BRANCH_RIGHT_EVENT is not None  # nosec
+            sys.monitoring.register_callback(_DD_TOOL_ID, _BRANCH_LEFT_EVENT, _branch_left_handler)
+            sys.monitoring.register_callback(_DD_TOOL_ID, _BRANCH_RIGHT_EVENT, _branch_right_handler)
+        else:
+            sys.monitoring.register_callback(_DD_TOOL_ID, sys.monitoring.events.BRANCH, _branch_event_handler)
     return True
 
 
@@ -305,6 +364,96 @@ def _event_handler(code: CodeType, line: int) -> t.Optional[t.Literal[sys.monito
     return None
 
 
+def _emit_guarded_imports(
+    hook: HookType,
+    path: str,
+    import_hook: ImportHookType,
+    import_names: tuple[ImportName, ...],
+) -> None:
+    for import_name in import_names:
+        if import_hook is not None:
+            import_hook(path, import_name)
+        else:
+            hook((0, path, import_name))
+
+
+def _branch_left_handler(
+    code: CodeType, instruction_offset: int, destination_offset: int
+) -> t.Optional[t.Literal[sys.monitoring.DISABLE]]:
+    """Callback for BRANCH_LEFT (Python 3.14+): fires when a conditional jump falls through."""
+    branch_data = _BRANCH_HOOKS.get(code)
+    if branch_data is None:
+        return sys.monitoring.DISABLE
+
+    hook, path, guarded_branches, import_hook = branch_data
+    guard = guarded_branches.get(instruction_offset)
+    if guard is not None:
+        jump_target, left_imports, _ = guard
+        if destination_offset != jump_target and left_imports:
+            _emit_guarded_imports(hook, path, import_hook, left_imports)
+
+    # Disabling BRANCH_LEFT leaves BRANCH_RIGHT independently armed for the opposite direction.
+    if _use_disable_optimization:
+        return sys.monitoring.DISABLE
+    return None
+
+
+def _branch_right_handler(
+    code: CodeType, instruction_offset: int, destination_offset: int
+) -> t.Optional[t.Literal[sys.monitoring.DISABLE]]:
+    """Callback for BRANCH_RIGHT (Python 3.14+): fires when a conditional jump is taken."""
+    branch_data = _BRANCH_HOOKS.get(code)
+    if branch_data is None:
+        return sys.monitoring.DISABLE
+
+    hook, path, guarded_branches, import_hook = branch_data
+    guard = guarded_branches.get(instruction_offset)
+    if guard is not None:
+        jump_target, _, right_imports = guard
+        if destination_offset == jump_target and right_imports:
+            _emit_guarded_imports(hook, path, import_hook, right_imports)
+
+    # Disabling BRANCH_RIGHT leaves BRANCH_LEFT independently armed for the opposite direction.
+    if _use_disable_optimization:
+        return sys.monitoring.DISABLE
+    return None
+
+
+def _branch_event_handler(
+    code: CodeType, instruction_offset: int, destination_offset: int
+) -> t.Optional[t.Literal[sys.monitoring.DISABLE]]:
+    """Callback for unified BRANCH events (Python 3.12/3.13) on modules with conditional imports.
+
+    Guarded imports are withheld from PY_START and emitted here if and only if execution takes
+    the matching edge (fallthrough or taken jump) of the isolated conditional branch.
+    """
+    branch_data = _BRANCH_HOOKS.get(code)
+    if branch_data is None:
+        return sys.monitoring.DISABLE
+
+    hook, path, guarded_branches, import_hook = branch_data
+    guard = guarded_branches.get(instruction_offset)
+    if guard is None:
+        # Unrelated branch in the same module; silence it when DISABLE optimization is active.
+        if _use_disable_optimization:
+            return sys.monitoring.DISABLE
+        return None
+
+    jump_target, left_imports, right_imports = guard
+    is_right = destination_offset == jump_target
+    imports_to_emit = right_imports if is_right else left_imports
+    other_imports = left_imports if is_right else right_imports
+
+    if imports_to_emit:
+        _emit_guarded_imports(hook, path, import_hook, imports_to_emit)
+
+    # On 3.12/3.13 BRANCH covers both directions, so only disable when alone AND the opposite
+    # direction has no guarded imports that a later loop iteration or re-exec could still trigger.
+    if _use_disable_optimization and not other_imports:
+        return sys.monitoring.DISABLE
+    return None
+
+
 def _instrument_with_monitoring(
     code: CodeType, hook: HookType, path: str, package: str
 ) -> tuple[CodeType, CoverageLines]:
@@ -320,12 +469,13 @@ def _instrument_with_monitoring(
     track_lines = not _USE_FILE_LEVEL_COVERAGE
     accurate_file_imports = _USE_FILE_LEVEL_COVERAGE and _USE_ACCURATE_IMPORTS and collect_import_coverage
 
+    guarded_branches: GuardedBranches = {}
     if accurate_file_imports:
         lines = CoverageLines()
         import_names = {}
     elif track_lines or collect_import_coverage:
         # Keep the default path cheap: use raw co_code scanning for line numbers and conservative import metadata.
-        lines, import_names = _extract_lines_and_imports(
+        lines, import_names, guarded_branches = _extract_lines_and_imports(
             code, package, track_lines=track_lines, collect_imports=collect_import_coverage
         )
     else:
@@ -372,9 +522,15 @@ def _instrument_with_monitoring(
                 # current module's dependency on its containing package is not backed by an import opcode.
                 import_names = {0: import_names[0]} if 0 in import_names else {}
 
-        # Enable local PY_START events for the final code object.
-        sys.monitoring.set_local_events(_DD_TOOL_ID, code, EVENT)  # noqa
+        # Enable local PY_START events (plus branch events only for <module> code objects with
+        # bytecode-verified conditional import regions) for the final code object.
+        events = EVENT | _branch_events_for_guards(guarded_branches)
+        sys.monitoring.set_local_events(_DD_TOOL_ID, code, events)  # noqa
         _CODE_HOOKS[code] = (hook, path, import_names, line_hook, file_hook, import_hook)
+        if guarded_branches:
+            _BRANCH_HOOKS[code] = (hook, path, guarded_branches, import_hook)
+        else:
+            _BRANCH_HOOKS.pop(code, None)
 
         # Return CoverageLines with line 0 as sentinel to indicate file-level coverage.
         lines = CoverageLines()
@@ -411,17 +567,253 @@ def _add_package_dependency(
         import_names[package_dependency_line] = (package, ("",))
 
 
+def _parse_varint(iterator: t.Iterator[int]) -> int:
+    byte = next(iterator)
+    value = byte & 63
+    while byte & 64:
+        value <<= 6
+        byte = next(iterator)
+        value |= byte & 63
+    return value
+
+
+def _exception_handler_targets(code: CodeType) -> t.Optional[set[int]]:
+    """Decode exception-handler jump targets from CPython 3.11+ co_exceptiontable.
+
+    Returns None if the table is truncated/malformed so callers stay conservative.
+    """
+    table = code.co_exceptiontable
+    if not table:
+        return set()
+
+    targets: set[int] = set()
+    iterator = iter(table)
+    while True:
+        try:
+            _parse_varint(iterator)  # start
+        except StopIteration:
+            return targets
+        try:
+            _parse_varint(iterator)  # length
+            targets.add(_parse_varint(iterator) * 2)  # target byte offset
+            _parse_varint(iterator)  # depth/lasti
+        except StopIteration:
+            return None
+
+
+# (start_inclusive, end_exclusive, branch_offset, is_right_edge, jump_target)
+_GuardRegion = t.Tuple[int, int, int, bool, int]  # noqa: UP006
+
+
+def _decode_module_control_flow(
+    code: CodeType,
+) -> tuple[list[tuple[int, int, t.Optional[int]]], list[int]]:
+    """Decode instruction offsets, opcodes, jump targets, and IMPORT_NAME offsets directly from co_code.
+
+    Avoids dis.get_instructions() so constant formatting (for example repr() of large integers
+    under sys.int_max_str_digits) never runs and cannot fail valid module imports.
+    """
+    co_code = code.co_code
+    code_len = len(co_code)
+    instructions: list[tuple[int, int, t.Optional[int]]] = []
+    import_offsets: list[int] = []
+
+    ext = 0
+    i = 0
+    while i + 1 < code_len:
+        op = co_code[i]
+        arg = co_code[i + 1]
+        if op == CACHE:
+            i += 2
+            continue
+        if op == EXTENDED_ARG:
+            ext = (ext | arg) << 8
+            i += 2
+            continue
+
+        full_arg = ext | arg
+        ext = 0
+        nxt = i + 2
+        while nxt + 1 < code_len and co_code[nxt] == CACHE:
+            nxt += 2
+
+        target: t.Optional[int] = None
+        if op in _FORWARD_JUMP_OPCODES:
+            target = nxt + full_arg * 2
+        elif op in _BACKWARD_JUMP_OPCODES:
+            target = nxt - full_arg * 2
+        elif op in _ABS_JUMP_OPCODES:
+            target = full_arg * 2
+        elif op == IMPORT_NAME:
+            import_offsets.append(i)
+
+        instructions.append((i, op, target))
+        i = nxt
+
+    return instructions, import_offsets
+
+
+def _has_offset_in_range(sorted_offsets: list[int], lo: int, hi: int) -> bool:
+    idx = bisect_left(sorted_offsets, lo)
+    return idx < len(sorted_offsets) and sorted_offsets[idx] < hi
+
+
+def _find_conditional_guard_regions(code: CodeType) -> tuple[_GuardRegion, ...]:
+    """Identify isolated module-level conditional branch regions directly from executing bytecode.
+
+    Returns ``(start, end, branch_offset, is_right_edge, jump_target)`` tuples sorted by ``start``
+    for forward conditional jumps (``POP_JUMP_IF_FALSE``, ``POP_JUMP_IF_TRUE``,
+    ``POP_JUMP_IF_NONE``, ``POP_JUMP_IF_NOT_NONE``):
+
+    - Fallthrough regions ``(branch_offset + 1, jump_target)`` with no incoming external jump or
+      exception-handler target.
+    - Taken-jump (``else``) regions ``[jump_target, else_end)`` when the preceding instruction
+      cannot fall through (``JUMP_FORWARD`` or ``RETURN_*``) and ``branch_offset -> jump_target``
+      is the only external entry into the region.
+
+    Only the executing code object is inspected; no source file is read and constants are never
+    formatted. Only branches whose body contains at least one ``IMPORT_NAME`` are verified, and
+    incoming jumps are indexed by destination for bounded startup work.
+    """
+    exc_targets = _exception_handler_targets(code)
+    if exc_targets is None:
+        return ()
+
+    instructions, import_offsets = _decode_module_control_flow(code)
+    if not import_offsets:
+        return ()
+
+    sorted_exc = sorted(exc_targets)
+    offset_to_index: dict[int, int] = {}
+    prev_non_nop_idx: list[int] = []
+    sources_by_dst: dict[int, list[int]] = {}
+    last_non_nop = -1
+    for idx, (offset, op, target) in enumerate(instructions):
+        prev_non_nop_idx.append(last_non_nop)
+        offset_to_index[offset] = idx
+        if target is not None:
+            sources_by_dst.setdefault(target, []).append(offset)
+        if op != NOP:
+            last_non_nop = idx
+
+    unique_dsts = sorted(sources_by_dst)
+    # sources_by_dst[d] is appended in ascending instruction offset order, so [0] is min and [-1] is max.
+    dst_min_src = [sources_by_dst[d][0] for d in unique_dsts]
+    dst_max_src = [sources_by_dst[d][-1] for d in unique_dsts]
+
+    regions: list[_GuardRegion] = []
+    code_len = len(code.co_code)
+    steps = 0
+
+    for branch_offset, op, jump_target in instructions:
+        if op not in _CONDITIONAL_JUMP_OPCODES:
+            continue
+        if jump_target is None or jump_target <= branch_offset:
+            continue
+
+        # 1. Fallthrough (positive) region: (branch_offset, jump_target).
+        # Skip branches containing no imports before doing any isolation scan.
+        if _has_offset_in_range(import_offsets, branch_offset + 1, jump_target):
+            if not _has_offset_in_range(sorted_exc, branch_offset, jump_target):
+                lo_idx = bisect_right(unique_dsts, branch_offset)
+                hi_idx = bisect_left(unique_dsts, jump_target)
+                steps += hi_idx - lo_idx
+                if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                    return ()
+                has_external_left_jump = False
+                for k in range(lo_idx, hi_idx):
+                    if dst_min_src[k] <= branch_offset or dst_max_src[k] >= jump_target:
+                        has_external_left_jump = True
+                        break
+                if not has_external_left_jump:
+                    regions.append((branch_offset + 1, jump_target, branch_offset, False, jump_target))
+
+        # 2. Taken-jump (else) region: [jump_target, else_end).
+        # Valid only when the instruction immediately before jump_target cannot fall through into
+        # jump_target and branch_offset -> jump_target is the sole external entry.
+        target_idx = offset_to_index.get(jump_target)
+        if target_idx is None:
+            continue
+        prev_idx = prev_non_nop_idx[target_idx]
+        if prev_idx < 0:
+            continue
+
+        _, prev_op, prev_target = instructions[prev_idx]
+        else_end: t.Optional[int] = None
+        if prev_op == JUMP_FORWARD and prev_target is not None and prev_target > jump_target:
+            else_end = prev_target
+        elif prev_op in _RETURN_OPCODES:
+            # End-of-module else: stop before any cold exception handler or earlier external jump target.
+            exc_idx = bisect_left(sorted_exc, jump_target)
+            else_end = sorted_exc[exc_idx] if exc_idx < len(sorted_exc) else code_len
+            k = bisect_right(unique_dsts, jump_target)
+            while k < len(unique_dsts) and unique_dsts[k] < else_end:
+                steps += 1
+                if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                    return ()
+                if dst_min_src[k] < jump_target:
+                    else_end = unique_dsts[k]
+                    break
+                k += 1
+
+        if (
+            else_end is not None
+            and else_end > jump_target
+            and _has_offset_in_range(import_offsets, jump_target, else_end)
+            and not _has_offset_in_range(sorted_exc, jump_target, else_end)
+        ):
+            # At jump_target itself, only branch_offset -> jump_target may enter from outside.
+            target_sources = sources_by_dst.get(jump_target, ())
+            steps += len(target_sources)
+            if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                return ()
+            has_other_external_jump = any(
+                (j_off < jump_target or j_off >= else_end) and j_off != branch_offset for j_off in target_sources
+            )
+            if not has_other_external_jump:
+                lo_idx = bisect_right(unique_dsts, jump_target)
+                hi_idx = bisect_left(unique_dsts, else_end)
+                steps += hi_idx - lo_idx
+                if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                    return ()
+                for k in range(lo_idx, hi_idx):
+                    if dst_min_src[k] < jump_target or dst_max_src[k] >= else_end:
+                        has_other_external_jump = True
+                        break
+            if not has_other_external_jump:
+                regions.append((jump_target, else_end, branch_offset, True, jump_target))
+
+    regions.sort(key=lambda region: region[0])
+    return tuple(regions)
+
+
+def _record_import_entry(
+    target_map: ImportNamesByLine,
+    key: int,
+    import_package: str,
+    import_item: str,
+) -> None:
+    if key in target_map:
+        previous_package, previous_names = target_map[key]
+        target_map[key] = (
+            import_package or previous_package,
+            previous_names + (import_item,),
+        )
+    else:
+        target_map[key] = (import_package, (import_item,))
+
+
 def _extract_lines_and_imports(
     code: CodeType,
     package: str,
     track_lines: bool = True,
     collect_imports: bool = True,
-) -> tuple[CoverageLines, ImportNamesByLine]:
-    """Extract executable line numbers and conservative import metadata via raw bytecode iteration.
+) -> tuple[CoverageLines, ImportNamesByLine, GuardedBranches]:
+    """Extract executable line numbers, conservative import metadata, and guarded conditional imports.
 
     This intentionally avoids Bytecode.from_code()/dis.get_instructions() in the default path. Accurate import hook
-    injection needs richer bytecode objects, but conservative import metadata and line extraction can be decoded from
-    CPython wordcode directly with much lower overhead.
+    injection needs richer bytecode objects, but conservative import metadata, line extraction, and module-level
+    conditional import branch regions are all decoded directly from CPython wordcode with low overhead.
 
     This raw scanner handles CPython 3.12+ bytecode details that are easy to lose when editing:
     CACHE entries must not enter the argument history; 3.14+ LOAD_SMALL_INT stores the integer directly instead of
@@ -430,12 +822,47 @@ def _extract_lines_and_imports(
     """
     lines = CoverageLines()
     import_names: ImportNamesByLine = {}
+    guarded_branches: GuardedBranches = {}
 
     current_arg: int = 0
     current_import_name: t.Optional[str] = None
     current_import_package: t.Optional[str] = None
+    current_import_offset: int = 0
+    current_guard: t.Optional[_GuardRegion] = None
 
     linestarts = dict(dis.findlinestarts(code))
+
+    # Most code objects, functions in particular, import nothing: without an IMPORT_NAME there is no import
+    # metadata (IMPORT_FROM follows an IMPORT_NAME, and only <module> records its package), so their lines come
+    # from the line table alone, with the same RESUME and CACHE exclusions as the scan below. Opcodes sit at the
+    # even offsets of the wordcode.
+    co_code = code.co_code
+    opcodes = co_code[::2]
+    if not collect_imports or (code.co_name != "<module>" and IMPORT_NAME not in opcodes):
+        if track_lines:
+            for offset, start_line in linestarts.items():
+                if start_line is not None and co_code[offset] != RESUME and co_code[offset] != CACHE:
+                    lines.add(start_line)
+        return lines, import_names, guarded_branches
+
+    has_conditional_jump = (
+        POP_JUMP_IF_FALSE in opcodes
+        or POP_JUMP_IF_TRUE in opcodes
+        or POP_JUMP_IF_NONE in opcodes
+        or POP_JUMP_IF_NOT_NONE in opcodes
+    )
+    guard_regions: tuple[_GuardRegion, ...] = (
+        _find_conditional_guard_regions(code)
+        if not track_lines and code.co_name == "<module>" and IMPORT_NAME in opcodes and has_conditional_jump
+        else ()
+    )
+    # Min-heap sweep-line over start-sorted guard_regions keyed by (span, -start, region) so
+    # innermost active region lookup stays O((R + I) log R) even with many overlapping guards.
+    next_region_idx = 0
+    active_heap: list[tuple[int, int, _GuardRegion]] = []
+    # Keyed by (branch_offset, is_right_edge) -> (jump_target, {import_offset: ImportName})
+    guarded_imports_by_edge: dict[tuple[int, bool], tuple[int, ImportNamesByLine]] = {}
+
     line: t.Optional[int] = None
     package_dependency_recorded = False
 
@@ -488,28 +915,50 @@ def _extract_lines_and_imports(
                 current_import_package = (
                     ".".join(package.split(".")[: -import_depth + 1]) if import_depth > 1 else package
                 )
+                current_import_offset = offset
+                if guard_regions:
+                    while next_region_idx < len(guard_regions) and guard_regions[next_region_idx][0] <= offset:
+                        region = guard_regions[next_region_idx]
+                        if region[1] > offset:
+                            heappush(active_heap, (region[1] - region[0], -region[0], region))
+                        next_region_idx += 1
+                    while active_heap and active_heap[0][2][1] <= offset:
+                        heappop(active_heap)
+                    current_guard = active_heap[0][2] if active_heap else None
+                else:
+                    current_guard = None
 
-                if line in import_names:
-                    previous_package, previous_names = import_names[line]
-                    import_names[line] = (
-                        current_import_package or previous_package,
-                        previous_names + (current_import_name,),
+                if current_guard is not None:
+                    _, _, branch_offset, is_right_edge, jump_target = current_guard
+                    edge_key = (branch_offset, is_right_edge)
+                    if edge_key not in guarded_imports_by_edge:
+                        guarded_imports_by_edge[edge_key] = (jump_target, {})
+                    _record_import_entry(
+                        guarded_imports_by_edge[edge_key][1],
+                        current_import_offset,
+                        current_import_package,
+                        current_import_name,
                     )
                 else:
-                    import_names[line] = (current_import_package, (current_import_name,))
+                    _record_import_entry(import_names, line, current_import_package, current_import_name)
 
             # Also track import-from statements since the imported attribute can itself be a module, eg:
             # from my_package import my_module
             if opcode == IMPORT_FROM and line is not None and current_import_name is not None:
                 import_from_name = f"{current_import_name}.{code.co_names[current_arg]}"
-                if line in import_names:
-                    previous_package, previous_names = import_names[line]
-                    import_names[line] = (
-                        current_import_package or previous_package,
-                        previous_names + (import_from_name,),
+                if current_guard is not None and current_guard[0] <= offset < current_guard[1]:
+                    _, _, branch_offset, is_right_edge, jump_target = current_guard
+                    edge_key = (branch_offset, is_right_edge)
+                    if edge_key not in guarded_imports_by_edge:
+                        guarded_imports_by_edge[edge_key] = (jump_target, {})
+                    _record_import_entry(
+                        guarded_imports_by_edge[edge_key][1],
+                        current_import_offset,
+                        current_import_package or package,
+                        import_from_name,
                     )
                 else:
-                    import_names[line] = (current_import_package or package, (import_from_name,))
+                    _record_import_entry(import_names, line, current_import_package or package, import_from_name)
 
             # Decode argument value and shift history after opcode handling. IMPORT_NAME reads
             # prev_prev_value before this block because the import sequence is level, fromlist, IMPORT_NAME.
@@ -525,4 +974,21 @@ def _extract_lines_and_imports(
     except StopIteration:
         pass
 
-    return lines, import_names
+    if guarded_imports_by_edge:
+        grouped: dict[int, tuple[int, tuple[ImportName, ...], tuple[ImportName, ...]]] = {}
+        for (branch_offset, is_right_edge), (jump_target, edge_imports) in guarded_imports_by_edge.items():
+            imports_tuple = tuple(edge_imports.values())
+            prev = grouped.get(branch_offset)
+            if prev is None:
+                grouped[branch_offset] = (
+                    jump_target,
+                    () if is_right_edge else imports_tuple,
+                    imports_tuple if is_right_edge else (),
+                )
+            elif is_right_edge:
+                grouped[branch_offset] = (prev[0], prev[1], imports_tuple)
+            else:
+                grouped[branch_offset] = (prev[0], imports_tuple, prev[2])
+        guarded_branches.update(grouped)
+
+    return lines, import_names, guarded_branches

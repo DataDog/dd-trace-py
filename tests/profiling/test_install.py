@@ -13,7 +13,7 @@ import pytest
 from ddtrace.internal.datadog.profiling import stack as _stack_ext
 
 
-# Python 3.11.9 to 3.12.4 are not compatible with gevent, see tests/profiling/collector/test_stack.py
+# Python 3.11.9 to 3.12.4 are not compatible with gevent, see tests/profiling/collector/stack/test_stack.py
 GEVENT_COMPATIBLE_WITH_PYTHON_VERSION = os.getenv("DD_PROFILE_TEST_GEVENT", False) and (
     sys.version_info < (3, 11, 9) or sys.version_info >= (3, 12, 5)
 )
@@ -129,8 +129,11 @@ def test_install_enabled_profiling_disabled_installs_at_startup() -> None:
 
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    # DD_PROFILING_ENABLED wins over a stable config file that would start the profiler, which installs the hooks too.
-    env=dict(_DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="true", DD_PROFILING_ENABLED="false"),
+    env=dict(
+        _DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="true",
+        DD_REMOTE_CONFIGURATION_ENABLED="true",
+        DD_PROFILING_ENABLED=None,
+    ),
     out="OK\n",
     err=None,
 )
@@ -158,7 +161,71 @@ def test_install_remote_config_experiment_installs_at_startup() -> None:
 
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    env=dict(DD_PROFILING_ENABLED="1", DD_PROFILING_STACK_ENABLED="0"),
+    env=dict(
+        _DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="true",
+        DD_REMOTE_CONFIGURATION_ENABLED="false",
+        DD_PROFILING_ENABLED=None,
+    ),
+    out="OK\n",
+    err=None,
+)
+def test_install_remote_config_experiment_remote_config_disabled_installs_nothing() -> None:
+    # Nothing can start the profiler at runtime without Remote Config, so the experiment does not install the hooks.
+    import sys
+
+    assert "ddtrace.profiling._faulthandler" not in sys.modules
+
+    from ddtrace.internal._unpatched import _threading as ddtrace_threading
+    from ddtrace.internal.settings.profiling import config
+    from ddtrace.profiling.collector import _task
+    from ddtrace.profiling.collector import threading as profiling_threading
+
+    assert not config.install
+    assert profiling_threading._installed_thread_hooks == {}
+    set_native_id = ddtrace_threading.Thread._set_native_id  # type: ignore[attr-defined]
+    assert set_native_id.__module__ != profiling_threading.__name__
+    assert not _task._gevent_support_initialized  # type: ignore[attr-defined]
+
+    print("OK")
+
+
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env=dict(
+        _DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="true",
+        DD_REMOTE_CONFIGURATION_ENABLED="true",
+        DD_PROFILING_ENABLED="false",
+    ),
+    out="OK\n",
+    err=None,
+)
+def test_install_remote_config_experiment_profiling_explicitly_disabled_installs_nothing() -> None:
+    # An explicit DD_PROFILING_ENABLED=false opts out of the experiment, so Remote Config cannot start the profiler.
+    import sys
+
+    assert "ddtrace.profiling._faulthandler" not in sys.modules
+
+    from ddtrace.internal._unpatched import _threading as ddtrace_threading
+    from ddtrace.internal.native import RemoteConfigProduct
+    from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
+    from ddtrace.internal.settings.profiling import config
+    from ddtrace.profiling.collector import _task
+    from ddtrace.profiling.collector import threading as profiling_threading
+
+    assert not config.remote_config_experiment
+    assert not config.install
+    assert profiling_threading._installed_thread_hooks == {}
+    set_native_id = ddtrace_threading.Thread._set_native_id  # type: ignore[attr-defined]
+    assert set_native_id.__module__ != profiling_threading.__name__
+    assert not _task._gevent_support_initialized  # type: ignore[attr-defined]
+    assert remoteconfig_poller.get_registered(RemoteConfigProduct.ApmProfiling) is None
+
+    print("OK")
+
+
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env=dict(_DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="false", DD_PROFILING_ENABLED="1", DD_PROFILING_STACK_ENABLED="0"),
     out="OK\n",
     err=None,
 )
@@ -247,7 +314,7 @@ def test_install_disabled_profiling_disabled_stack_disabled_installs_nothing() -
 
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    env=dict(DD_PROFILING_ENABLED="1", DD_PROFILING_STACK_ENABLED="0"),
+    env=dict(_DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="false", DD_PROFILING_ENABLED="1", DD_PROFILING_STACK_ENABLED="0"),
     out="OK\n",
     err=None,
 )
@@ -619,7 +686,7 @@ def test_install_enabled_runtime_start_samples_pre_started_greenlet() -> None:
 
     from ddtrace.profiling import Profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_stack import _main_thread_has_native_id
+    from tests.profiling.collector.stack.test_stack import _main_thread_has_native_id
 
     p = Profiler()
     p.start()
@@ -847,7 +914,7 @@ def test_install_enabled_fork_resets_gevent_tracking_state() -> None:
     stale_thread_ident = 0x789
     _gevent._tracked_greenlets.add(stale_greenlet_id)
     _gevent._greenlet_parent_map[stale_greenlet_id] = stale_parent_id
-    _gevent._parent_greenlet_count[stale_parent_id] = 1
+    _gevent._parent_greenlet_children[stale_parent_id] = {stale_greenlet_id}
     _gevent._original_greenlet_tracers[stale_thread_ident] = None
 
     pid = os.fork()
@@ -855,7 +922,7 @@ def test_install_enabled_fork_resets_gevent_tracking_state() -> None:
         ok = (
             stale_greenlet_id not in _gevent._tracked_greenlets
             and stale_greenlet_id not in _gevent._greenlet_parent_map
-            and stale_parent_id not in _gevent._parent_greenlet_count
+            and stale_parent_id not in _gevent._parent_greenlet_children
             and stale_thread_ident not in _gevent._original_greenlet_tracers
             and current_thread_ident in _gevent._original_greenlet_tracers
         )
@@ -917,7 +984,7 @@ def test_install_enabled_reported_in_telemetry() -> None:
 
 
 @pytest.mark.subprocess(
-    env=dict(_DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="true", DD_PROFILING_ENABLED="false"),
+    env=dict(_DD_PROFILING_REMOTE_CONFIG_EXPERIMENT="true", DD_PROFILING_ENABLED=None),
     out="OK\n",
     err=None,
 )

@@ -13,6 +13,7 @@ from urllib import parse
 from ddtrace import config
 from ddtrace._trace._inferred_proxy import POSSIBLE_HEADER_PUBSUB_MESSAGE_ID
 from ddtrace._trace._inferred_proxy import POSSIBLE_HEADER_PUBSUB_SUBSCRIPTION
+from ddtrace._trace._inferred_proxy import _set_inferred_proxy_tags as _set_inferred_proxy_tags
 from ddtrace._trace._inferred_proxy import create_inferred_proxy_span_if_headers_exist
 from ddtrace._trace._span_link import SpanLinkKind as _SpanLinkKind
 from ddtrace._trace._span_pointer import _SpanPointerDescription
@@ -29,14 +30,17 @@ from ddtrace.constants import _HOSTNAME_KEY
 from ddtrace.constants import _INFERRED_SPAN_KEY
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ERROR_MSG
-from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.azure_cosmos.utils import normalize_resource_uri as _normalize_cosmos_resource_uri
 from ddtrace.contrib.internal.botocore.constants import BOTOCORE_STEPFUNCTIONS_INPUT_KEY
+from ddtrace.contrib.internal.google_cloud_pubsub.utils import PUBSUB_SUBSCRIPTION_NAME
+from ddtrace.contrib.internal.google_cloud_pubsub.utils import PUBSUB_TOPIC_NAME
 from ddtrace.contrib.internal.google_cloud_pubsub.utils import ensure_config_registered as _ensure_pubsub_config
 from ddtrace.contrib.internal.google_cloud_pubsub.utils import parse_resource_path as _parse_pubsub_resource_path
+from ddtrace.contrib.internal.google_cloud_pubsub.utils import subscription_path as _pubsub_subscription_path
+from ddtrace.contrib.internal.google_cloud_pubsub.utils import topic_path as _pubsub_topic_path
 
 # from ddtrace.internal.utils import _copy_trace_level_tags
 from ddtrace.contrib.internal.mlflow.constants import MLFLOW_EXPERIMENT_ID_TAG
@@ -78,9 +82,7 @@ from ddtrace.internal.constants import MESSAGING_SYSTEM
 from ddtrace.internal.constants import SPAN_LINK_KIND
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.inferred_spans import PUBSUB_PUSH_SPAN_NAME
-from ddtrace.internal.inferred_spans import is_inferred_span
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.sampling import _inherit_sampling_tags
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.span_bus import span_from_context
@@ -109,7 +111,15 @@ class _TracedIterableSpan(Protocol):
 
 
 class _TracedIterable:
-    __slots__ = ("__wrapped__", "_wrapped_iterator", "_self_span", "_self_parent_span", "_self_span_finished")
+    __slots__ = (
+        "__wrapped__",
+        "_wrapped_iterator",
+        "_self_span",
+        "_self_parent_span",
+        "_self_span_finished",
+        "_self_closed",
+        "_self_iterable",
+    )
 
     def __init__(
         self,
@@ -118,11 +128,18 @@ class _TracedIterable:
         parent_span: _TracedIterableSpan,
         wrapped_is_iterator: bool = False,
     ) -> None:
-        self._wrapped_iterator: Iterator[Any] = iter(wrapped)
-        self.__wrapped__ = wrapped if wrapped_is_iterator else self._wrapped_iterator
-        self._self_span = span
-        self._self_parent_span = parent_span
-        self._self_span_finished = False
+        # PERF: set slots directly; __setattr__ forwards other names to the wrapped object.
+        _set = object.__setattr__
+        iterator: Iterator[Any] = iter(wrapped)
+        _set(self, "_wrapped_iterator", iterator)
+        _set(self, "__wrapped__", wrapped if wrapped_is_iterator else iterator)
+        _set(self, "_self_span", span)
+        _set(self, "_self_parent_span", parent_span)
+        _set(self, "_self_span_finished", False)
+        _set(self, "_self_closed", False)
+        # PEP 3333 requires calling close() on the iterable the application returned,
+        # which differs from the iterator when its __iter__ returns a new object.
+        _set(self, "_self_iterable", wrapped)
 
     def __iter__(self) -> "_TracedIterable":
         return self
@@ -137,17 +154,40 @@ class _TracedIterable:
             self._self_span.set_exc_info(*sys.exc_info())
             self._finish_spans()
             raise
+        except BaseException:
+            # Shutdown signals such as GreenletExit, SystemExit and KeyboardInterrupt
+            # end the response without marking it as an error.
+            self._finish_spans()
+            raise
 
     def close(self) -> None:
-        if (close := getattr(self.__wrapped__, "close", None)) is not None:
-            close()
-        self._finish_spans()
+        if self._self_closed:
+            return
+        object.__setattr__(self, "_self_closed", True)
+        try:
+            # Look up close() only now: an iterable may add it once streaming starts.
+            iterable = self._self_iterable
+            close = getattr(iterable, "close", None)
+            # The iterator is closed only when the iterable has no close(). The iterable's
+            # close() may already close it, and closing a generator forwards to any source
+            # it delegates to, so closing both could reach that source twice.
+            if close is None and (iterator := self._wrapped_iterator) is not iterable:
+                close = getattr(iterator, "close", None)
+            if close is not None:
+                close()
+        except Exception:
+            # As in __next__, only exceptions mark the response as an error.
+            if not self._self_span_finished:
+                self._self_span.set_exc_info(*sys.exc_info())
+            raise
+        finally:
+            self._finish_spans()
 
     def _finish_spans(self) -> None:
         if not self._self_span_finished:
             self._self_span.finish()
             self._self_parent_span.finish()
-            self._self_span_finished = True
+            object.__setattr__(self, "_self_span_finished", True)
 
     @property  # type: ignore[misc]
     def __class__(self) -> type[Any]:
@@ -291,30 +331,12 @@ def _on_web_framework_finish_request(
         span.finish()
 
 
-def _set_inferred_proxy_tags(span: Span, status_code):
-    if span._parent and is_inferred_span(span._parent):
-        inferred_span = span._parent
-        # Proxy spans keep Datadog status attributes; only the source lookup follows active semantics.
-        if not status_code and config._otel_trace_semantics_enabled:
-            # The OTel status attribute is numeric, but the proxy's Datadog attribute is a string.
-            otel_status = span._get_attribute(otel_http.RESPONSE_STATUS_CODE)
-            status_code = str(otel_status) if otel_status else None
-        else:
-            status_code = status_code or span._get_attribute(http.STATUS_CODE)
-        if status_code:
-            inferred_span._set_attribute("http.status_code", status_code)
-        if span.error == 1:
-            inferred_span.error = span.error
-            if (error_msg := span._get_attribute(ERROR_MSG)) is not None:
-                inferred_span._set_attribute(ERROR_MSG, error_msg)
-            if (error_type := span._get_attribute(ERROR_TYPE)) is not None:
-                inferred_span._set_attribute(ERROR_TYPE, error_type)
-            if (error_stack := span._get_attribute(ERROR_STACK)) is not None:
-                inferred_span._set_attribute(ERROR_STACK, error_stack)
-
-
 def _set_pubsub_receive_attributes(
-    span: Span, project_id: str, subscription_id: str, message_id: Optional[str] = None
+    span: Span,
+    project_id: str,
+    subscription_id: str,
+    message_id: Optional[str] = None,
+    subscription_path: Optional[str] = None,
 ) -> None:
     """Set common span attributes for Pub/Sub receive operations (pull and push)."""
     span._set_attribute(COMPONENT, config.google_cloud_pubsub.integration_name)
@@ -326,6 +348,10 @@ def _set_pubsub_receive_attributes(
     span._set_attribute(_SPAN_MEASURED_KEY, 1)
     if message_id:
         span._set_attribute(MESSAGING_MESSAGE_ID, message_id)
+    # The topic of a received message is not known here (neither the subscriber client nor the
+    # push request carries it), so only the subscription identity is tagged.
+    if subscription := _pubsub_subscription_path(subscription_path):
+        span._set_attribute(PUBSUB_SUBSCRIPTION_NAME, subscription)
 
 
 def _create_inferred_pubsub_push_span_if_headers_exist(ctx: core.ExecutionContext, headers: Mapping[str, str]) -> None:
@@ -358,7 +384,7 @@ def _create_inferred_pubsub_push_span_if_headers_exist(ctx: core.ExecutionContex
         child_of=propagated_context if not config.google_cloud_pubsub.propagation_as_span_links else None,
     )
 
-    _set_pubsub_receive_attributes(span, project_id, subscription_id, message_id)
+    _set_pubsub_receive_attributes(span, project_id, subscription_id, message_id, subscription_name)
     span._set_attribute(_INFERRED_SPAN_KEY, 1)
 
     if propagated_context and config.google_cloud_pubsub.propagation_as_span_links:
@@ -511,12 +537,7 @@ def _on_app_exception(ctx):
     req_span.finish()
 
 
-def _on_request_complete(
-    ctx: core.ExecutionContext, closing_iterable: Iterable[Any], app_is_iterator: bool
-) -> _TracedIterable:
-    middleware = ctx.get_item("middleware")
-    req_span = ctx.get_item("req_span")
-    # start flask.response span. This span will be finished after iter(result) is closed.
+def _start_wsgi_response_span(middleware: Any, req_span: Span) -> Span:
     # start_span(child_of=...) is used to ensure correct parenting.
     resp_span = tracer.start_span(
         (
@@ -527,17 +548,52 @@ def _on_request_complete(
         child_of=req_span,
         activate=True,
     )
-
     resp_span._set_attribute(COMPONENT, middleware._config.integration_name)
+    return resp_span
+
+
+def _on_request_disconnected(ctx: core.ExecutionContext) -> None:
+    # The server closed the connection, so there is no response to modify or report as an error.
+    req_span = ctx.get_item("req_span")
+    _start_wsgi_response_span(ctx.get_item("middleware"), req_span).finish()
+    req_span.finish()
+
+
+def _on_request_complete(
+    ctx: core.ExecutionContext, closing_iterable: Iterable[Any], app_is_iterator: bool
+) -> _TracedIterable:
+    middleware = ctx.get_item("middleware")
+    req_span = ctx.get_item("req_span")
+    # start flask.response span. This span will be finished after iter(result) is closed.
+    resp_span = _start_wsgi_response_span(middleware, req_span)
 
     modifier = (
         middleware._response_call_modifier
         if hasattr(middleware, "_response_call_modifier")
         else middleware._response_span_modifier
     )
-    modifier(resp_span, closing_iterable)
-
-    return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
+    try:
+        modifier(resp_span, closing_iterable)
+        return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
+    except BaseException as exc:
+        # No iterable will finish the spans, so a failure while building it is reported on both.
+        # The traceback comes from sys.exc_info(): an exception may override __traceback__.
+        exc_tb = sys.exc_info()[2]
+        resp_span.set_exc_info(type(exc), exc, exc_tb)
+        resp_span.finish()
+        req_span.set_exc_info(type(exc), exc, exc_tb)
+        req_span.finish()
+        # The server never receives an iterable to close, so close the application's response here.
+        # Looking up close() runs application code too, so it is guarded with the call to keep
+        # the original setup failure.
+        try:
+            if (close := getattr(closing_iterable, "close", None)) is not None:
+                close()
+        except Exception:
+            log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+        # The middleware re-raises only this failure; other listener errors stay contained.
+        ctx.set_item("wsgi.response_setup_exception", exc)
+        raise
 
 
 def _on_response_prepared(resp_span, response):
@@ -692,7 +748,7 @@ def _on_request_span_modifier_post(ctx, flask_config, request, req_body):
 
 
 def _on_traced_get_response_pre(_, ctx: core.ExecutionContext, request, before_request_tags):
-    before_request_tags(ctx.get_item("pin"), span_from_context(ctx), request)
+    before_request_tags(span_from_context(ctx), request)
     span_from_context(ctx)._set_attribute(_SPAN_MEASURED_KEY, 1)
 
 
@@ -712,7 +768,7 @@ def _django_request_path_params(request):
 def _on_django_finalize_response_pre(ctx, after_request_tags, request, response):
     # DEV: Always set these tags, this is where `span.resource` is set
     span = span_from_context(ctx)
-    after_request_tags(ctx.get_item("pin"), span, request, response)
+    after_request_tags(span, request, response)
 
     # Forward request_path_params alongside route so AppSec normalized-route listeners can consult the matched
     # parameter map to resolve optional regex groups (RFC-1103 rule 6).
@@ -916,28 +972,6 @@ def _on_botocore_patched_stepfunctions_update_input(ctx, span, _, trace_data, __
     ctx.set_item(BOTOCORE_STEPFUNCTIONS_INPUT_KEY, trace_data)
 
 
-def _on_botocore_patched_bedrock_api_call_started(ctx, request_params):
-    span = span_from_context(ctx)
-    integration = ctx.get_item("bedrock_integration")
-    integration._tag_proxy_request(ctx)
-
-    span._set_attribute("bedrock.request.model_provider", ctx.get_item("model_provider"))
-    span._set_attribute("bedrock.request.model", ctx.get_item("model_name"))
-
-    if "n" in request_params:
-        ctx.set_item("num_generations", str(request_params["n"]))
-
-
-def _on_botocore_patched_bedrock_api_call_exception(ctx, exc_info, response=None):
-    span = span_from_context(ctx)
-    span.set_exc_info(*exc_info)
-    model_name = ctx.get_item("model_name")
-    integration = ctx.get_item("bedrock_integration")
-    if "embed" not in model_name:
-        integration.llmobs_set_tags(span, args=[ctx], kwargs={}, response=response)
-    span.finish()
-
-
 def _propagate_context(ctx, headers):
     distributed_tracing_enabled = ctx.get_item("integration_config").distributed_tracing_enabled
     span = span_from_context(ctx)
@@ -961,31 +995,6 @@ def _on_end_of_traced_method_in_fork(ctx):
     immediately after this method returns
     """
     tracer.flush()
-
-
-def _on_botocore_bedrock_process_response_converse(
-    ctx: core.ExecutionContext,
-    result: list[dict[str, Any]],
-):
-    ctx.get_item("bedrock_integration").llmobs_set_tags(
-        span_from_context(ctx),
-        args=[ctx],
-        kwargs={},
-        response=result,
-    )
-    span_from_context(ctx).finish()
-
-
-def _on_botocore_bedrock_process_response(
-    ctx: core.ExecutionContext,
-    formatted_response: dict[str, Any],
-) -> None:
-    with span_from_context(ctx) as span:
-        model_name = ctx.get_item("model_name")
-        integration = ctx.get_item("bedrock_integration")
-        if "embed" in model_name:
-            return
-        integration.llmobs_set_tags(span, args=[ctx], kwargs={}, response=formatted_response)
 
 
 def _on_botocore_sqs_recvmessage_post(
@@ -1020,37 +1029,18 @@ def _on_redis_command_post(ctx: core.ExecutionContext, rowcount):
 
 def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, args, instance, query):
     span = span_from_context(ctx)
-    if args is not None:
-        # PERF: avoid extra overhead from checks in Span.set_metric
+    if isinstance(args, int):
+        # Pipeline path: args is the pre-computed command count
+        if args:
+            span._set_attribute(redisx.PIPELINE_LEN, args)
+    elif args is not None:
+        # Single-command path: args is the command args tuple
         span._set_attribute(redisx.ARGS_LEN, len(args))
-    else:
-        for attr in ("command_stack", "_command_stack"):
-            if hasattr(instance, attr):
-                # PERF: avoid extra overhead from checks in Span.set_metric
-                span._set_attribute(redisx.PIPELINE_LEN, len(getattr(instance, attr)))
 
 
 def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):
     if rowcount is not None:
         span_from_context(ctx)._set_attribute(db.ROWCOUNT, rowcount)
-
-
-def _on_test_visibility_enable(config) -> None:
-    from ddtrace.internal.ci_visibility import CIVisibility
-
-    CIVisibility.enable(config=config)
-
-
-def _on_test_visibility_disable() -> None:
-    from ddtrace.internal.ci_visibility import CIVisibility
-
-    CIVisibility.disable()
-
-
-def _on_test_visibility_is_enabled() -> bool:
-    from ddtrace.internal.ci_visibility import CIVisibility
-
-    return CIVisibility.enabled
 
 
 def _set_span_pointer(span: "Span", span_pointer_description: _SpanPointerDescription) -> None:
@@ -1483,6 +1473,8 @@ def _on_pubsub_send_start(ctx: core.ExecutionContext) -> None:
     span._set_attribute(MESSAGING_DESTINATION_NAME, ctx.get_item("topic_id"))
     span._set_attribute(MESSAGING_OPERATION, "send")
     span._set_attribute(_SPAN_MEASURED_KEY, 1)
+    if topic := _pubsub_topic_path(ctx.get_item("topic_path")):
+        span._set_attribute(PUBSUB_TOPIC_NAME, topic)
 
     if config.google_cloud_pubsub.distributed_tracing_enabled:
         # publish(**attrs) passes extra kwargs as Pub/Sub message attributes.
@@ -1509,6 +1501,7 @@ def _on_pubsub_receive_start(ctx: core.ExecutionContext) -> None:
         ctx.get_item("project_id"),
         ctx.get_item("subscription_id"),
         message.message_id,
+        ctx.get_item("subscription_path"),
     )
 
     propagated_context = ctx.get_item("propagated_context")
@@ -1852,6 +1845,7 @@ def listen():
     core.on("wsgi.app.success", _on_app_success)
     core.on("wsgi.app.exception", _on_app_exception)
     core.on("wsgi.request.complete", _on_request_complete, "traced_iterable")
+    core.on("wsgi.request.disconnected", _on_request_disconnected)
     core.on("wsgi.response.prepared", _on_response_prepared)
     core.on("flask.start_response.pre", _on_start_response_pre)
     core.on("flask.request_call_modifier", _on_request_span_modifier)
@@ -1884,10 +1878,6 @@ def listen():
     core.on("botocore.stepfunctions.update_input", _on_botocore_patched_stepfunctions_update_input)
     core.on("botocore.eventbridge.update_messages", _on_botocore_update_messages)
     core.on("botocore.client_context.update_messages", _on_botocore_update_messages)
-    core.on("botocore.patched_bedrock_api_call.started", _on_botocore_patched_bedrock_api_call_started)
-    core.on("botocore.patched_bedrock_api_call.exception", _on_botocore_patched_bedrock_api_call_exception)
-    core.on("botocore.bedrock.process_response", _on_botocore_bedrock_process_response)
-    core.on("botocore.bedrock.process_response_converse", _on_botocore_bedrock_process_response_converse)
     core.on("botocore.sqs.ReceiveMessage.post", _on_botocore_sqs_recvmessage_post)
     core.on("botocore.kinesis.GetRecords.post", _on_botocore_kinesis_getrecords_post)
     core.on("redis.async_command.post", _on_redis_command_post)
@@ -1923,9 +1913,6 @@ def listen():
     core.on("inferred_proxy.start", _on_inferred_proxy_start)
     core.on("inferred_proxy.finish", _on_inferred_proxy_finish)
 
-    core.on("test_visibility.enable", _on_test_visibility_enable)
-    core.on("test_visibility.disable", _on_test_visibility_disable)
-    core.on("test_visibility.is_enabled", _on_test_visibility_is_enabled, "is_enabled")
     core.on("rq.worker.perform_job", _after_job_execution)
     core.on("rq.worker.after.perform.job", _on_end_of_traced_method_in_fork)
     core.on("rq.queue.enqueue_job", _propagate_context)
@@ -1969,7 +1956,6 @@ def listen():
         "django.middleware.process_view",
         "django.template.render",
         "django.traced_get_response",
-        "django.process_exception",
         "django.func.wrapped",
         "django.contrib.auth.login",
         # non web frameworks
@@ -1978,7 +1964,6 @@ def listen():
         "botocore.patched_kinesis_api_call",
         "botocore.patched_sqs_api_call",
         "botocore.patched_stepfunctions_api_call",
-        "botocore.patched_bedrock_api_call",
         "redis.command",
         "redis.execute_pipeline",
         "valkey.command",
@@ -1986,7 +1971,6 @@ def listen():
         "rq.traced_queue_fetch_job",
         "rq.worker.perform_job",
         "rq.job.perform",
-        "rq.job.fetch_many",
         "azure.eventhubs.patched_producer_batch",
         "azure.eventhubs.patched_producer_send",
         "azure.eventhubs.patched_producer_send_batch",

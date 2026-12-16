@@ -2,12 +2,11 @@ from collections import deque
 from types import CodeType
 from types import FunctionType
 from typing import Any
-from typing import Callable
 
+from _ddtrace_internal.bytecode_injection import HookType as HookType
 from bytecode import Bytecode
 from bytecode import Instr
 
-from ddtrace.internal.assembly import Assembly
 from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.compat import is_at_most_py
 from ddtrace.internal.logger import get_logger
@@ -19,7 +18,6 @@ from ddtrace.internal.wrapping import set_function_code
 
 log = get_logger(__name__)
 
-HookType = Callable[[Any], Any]
 HookInfoType = tuple[HookType, int, Any]
 
 HOOK_ARG_PREFIX = "_hook_arg"
@@ -249,52 +247,8 @@ if is_at_least_py(3, 15):
         return f
 
 else:
-    # DEV: This is the bytecode equivalent of
-    # >>> hook(arg)
-    # Additionally, we must discard the return value (top of the stack) to restore
-    # the stack to the state prior to the call.
-
-    INJECTION_ASSEMBLY = Assembly()
-    if is_at_least_py(3, 13):
-        INJECTION_ASSEMBLY.parse(
-            r"""
-            load_const      {hook}
-            push_null
-            load_const      {arg}
-            call            1
-            pop_top
-            """
-        )
-    elif is_at_least_py(3, 12):
-        INJECTION_ASSEMBLY.parse(
-            r"""
-            push_null
-            load_const      {hook}
-            load_const      {arg}
-            call            1
-            pop_top
-            """
-        )
-    elif is_at_least_py(3, 11):
-        INJECTION_ASSEMBLY.parse(
-            r"""
-            push_null
-            load_const      {hook}
-            load_const      {arg}
-            precall         1
-            call            1
-            pop_top
-            """
-        )
-    else:
-        INJECTION_ASSEMBLY.parse(
-            r"""
-            load_const      {hook}
-            load_const      {arg}
-            call_function   1
-            pop_top
-            """
-        )
+    # HookType and this hook-call bytecode template were extracted to ddtrace-internal.
+    from _ddtrace_internal.bytecode_injection import INJECTION_ASSEMBLY as INJECTION_ASSEMBLY
 
     _INJECT_HOOK_OPCODES = [_.name for _ in INJECTION_ASSEMBLY]
 
@@ -460,15 +414,16 @@ else:
 
         Returns the list of hooks that failed to be ejected.
         """
-        if is_obfuscated_code(f.__code__):
+        code = get_function_code(f)
+        if is_obfuscated_code(code):
             log.warning(
                 "Cannot eject hooks from %r: code object appears to be obfuscated (e.g. by PyArmor)",
-                f.__code__.co_name,
+                code.co_name,
             )
             return list(hooks)
 
         try:
-            abstract_code: Bytecode = Bytecode.from_code(f.__code__)
+            abstract_code: Bytecode = Bytecode.from_code(code)
         except Exception:
             return list(hooks)
 
@@ -484,7 +439,7 @@ else:
                 new_code = abstract_code.to_code()
             except Exception:
                 return list(hooks)
-            f.__code__ = new_code
+            set_function_code(f, new_code)
 
         return failed
 
@@ -495,18 +450,19 @@ else:
         argument. The latter is also used as an identifier for the hook. This should
         be kept in case the hook needs to be removed.
         """
-        if is_obfuscated_code(f.__code__):
+        code = get_function_code(f)
+        if is_obfuscated_code(code):
             log.warning(
                 "Cannot inject hook into %r: code object appears to be obfuscated (e.g. by PyArmor)",
-                f.__code__.co_name,
+                code.co_name,
             )
             return f
 
-        abstract_code: Bytecode = Bytecode.from_code(f.__code__)
+        abstract_code: Bytecode = Bytecode.from_code(code)
 
         _inject_hook(abstract_code, hook, line, arg)
 
-        f.__code__ = abstract_code.to_code()
+        set_function_code(f, abstract_code.to_code())
 
         return f
 
@@ -516,18 +472,19 @@ else:
         The hook is identified by its line number and the argument passed to the
         hook.
         """
-        if is_obfuscated_code(f.__code__):
+        code = get_function_code(f)
+        if is_obfuscated_code(code):
             log.warning(
                 "Cannot eject hook from %r: code object appears to be obfuscated (e.g. by PyArmor)",
-                f.__code__.co_name,
+                code.co_name,
             )
             return f
 
-        abstract_code: Bytecode = Bytecode.from_code(f.__code__)
+        abstract_code: Bytecode = Bytecode.from_code(code)
 
         _eject_hook(abstract_code, hook, line, arg)
 
-        f.__code__ = abstract_code.to_code()
+        set_function_code(f, abstract_code.to_code())
 
         return f
 

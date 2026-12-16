@@ -14,7 +14,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from ddtrace.internal.settings.integration import IntegrationConfig  # noqa:F401
 
 
-class _PinLike(Protocol):
+class _ServiceOverride(Protocol):
     service: Optional[str]
 
 
@@ -25,7 +25,7 @@ class _SpanLike(Protocol):
 
 
 def int_service(
-    pin: Optional[_PinLike], int_config: "IntegrationConfig", default: Optional[str] = None
+    pin: Optional[_ServiceOverride], int_config: "IntegrationConfig", default: Optional[str] = None
 ) -> Optional[str]:
     """Returns the service name for an integration which is internal
     to the application. Internal meaning that the work belongs to the
@@ -34,7 +34,7 @@ def int_service(
     For internal integrations we prioritize overrides, then global defaults and
     lastly the default provided by the integration.
     """
-    # Pin has top priority since it is user defined in code
+    # Explicit service overrides take precedence over integration configuration.
     if pin is not None and pin.service:
         return pin.service
 
@@ -51,7 +51,12 @@ def int_service(
     # defaults to _inferred_base_service when no DD_SERVICE is set. In this case, we want to not
     # use the inferred base service value, and instead use the integration default service. If we
     # didn't do this, we would have a massive breaking change from adding inferred_base_service.
-    if global_service and global_service != int_config.global_config._inferred_base_service:
+    # A user-provided service (e.g. DD_SERVICE) must still win when it happens to equal the
+    # inferred base service, matching Config._get_service().
+    if global_service and (
+        int_config.global_config._is_user_provided_service
+        or global_service != int_config.global_config._inferred_base_service
+    ):
         return cast(str, global_service)
 
     if "_default_service" in int_config and int_config._default_service is not None:
@@ -64,7 +69,7 @@ def int_service(
 
 
 def ext_service(
-    pin: Optional[_PinLike], int_config: "IntegrationConfig", default: Optional[str] = None
+    pin: Optional[_ServiceOverride], int_config: "IntegrationConfig", default: Optional[str] = None
 ) -> Optional[str]:
     """Returns the service name for an integration which is external
     to the application. External meaning that the integration generates

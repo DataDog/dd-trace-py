@@ -339,7 +339,7 @@ class TestWriterAttachDependencyMetadata:
 
         writer, tracker = _make_writer_and_tracker(sca_enabled=True)
 
-        with patch("importlib.metadata.version", return_value="2.28.0"):
+        with patch("ddtrace.internal.telemetry.dependency_tracker.get_version_for_package", return_value="2.28.0"):
             result = writer.attach_dependency_metadata("requests", "CVE-1", "mod", "func", 1)
 
         assert result is True
@@ -599,7 +599,7 @@ class TestWriterRegisterCveMetadata:
 
         writer, tracker = _make_writer_and_tracker(sca_enabled=True)
 
-        with patch("importlib.metadata.version", return_value="1.0"):
+        with patch("ddtrace.internal.telemetry.dependency_tracker.get_version_for_package", return_value="1.0"):
             result = writer.register_cve_metadata("flask", "CVE-NEW")
 
         assert result is True
@@ -685,7 +685,7 @@ class TestTrackerNameNormalization:
         appsec_telemetry_config.SCA_ENABLED = True
         tracker = DependencyTracker()
 
-        with patch("importlib.metadata.version", return_value="6.0"):
+        with patch("ddtrace.internal.telemetry.dependency_tracker.get_version_for_package", return_value="6.0"):
             # Telemetry discovers "PyYAML" first
             tracker._imported_dependencies["pyyaml"] = DependencyEntry(name="PyYAML", version="6.0", metadata=[])
             # SCA tries to ensure "pyyaml" — should find the existing entry
@@ -748,6 +748,20 @@ class TestTrackerNameNormalization:
         assert normalized in already_imported
         assert already_imported[normalized].name == "PyYAML"
 
+    def test_update_imported_dependencies_skips_the_resolved_library(self, monkeypatch):
+        from ddtrace.internal.telemetry import dependency_tracker
+        from ddtrace.internal.telemetry.inputs import Library
+
+        distributions = {"library": ("ddtrace-serverless", "1.0.0"), "yaml": ("PyYAML", "6.0")}
+        monkeypatch.setattr(dependency_tracker, "get_module_distribution_versions", distributions.__getitem__)
+        monkeypatch.setattr(dependency_tracker, "get_library", lambda: Library("DDTrace_Serverless", "1.0.0", "1.0.0"))
+
+        already_imported = {}
+        reported = dependency_tracker.update_imported_dependencies(already_imported, ["library", "yaml"])
+
+        assert [entry["name"] for entry in reported] == ["PyYAML"]
+        assert set(already_imported) == {"pyyaml"}
+
     def test_update_imported_dependencies_deduplicates_with_normalized_keys(self):
         """A second module mapping to the same dist (different casing) should not create a duplicate."""
         from unittest.mock import patch
@@ -801,7 +815,7 @@ class TestTrackerNameNormalization:
             def SCA_ENABLED(self):
                 raise RuntimeError("config module torn down")
 
-        with patch("ddtrace.internal.telemetry.dependency_tracker.appsec_telemetry_config", BrokenConfig()):
+        with patch("ddtrace.internal.settings.appsec_telemetry.config", BrokenConfig()):
             result = update_imported_dependencies({}, ["requests"])
 
         assert result == []

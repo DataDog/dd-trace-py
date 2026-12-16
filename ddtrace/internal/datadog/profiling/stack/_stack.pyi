@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Sequence
 from types import FrameType
+from types import ModuleType
 from typing import Any
 from typing import Optional
 from typing import Union
@@ -81,12 +82,15 @@ def weak_link_tasks(parent: asyncio.Task[Any], child: asyncio.Future[Any]) -> No
 def init_asyncio(
     scheduled_tasks: Sequence[asyncio.Task[Any]],
     eager_tasks: Optional[Sequence[asyncio.Task[Any]]],
-) -> None: ...
+    asyncio_c: Optional[ModuleType] = None,
+) -> bool: ...
+def _asyncio_task_lists() -> tuple[int, int, str]: ...
 
 # Greenlet support
 def track_greenlet(greenlet_id: int, name: str, frame: Union[FrameType, bool, None]) -> None: ...
 def untrack_greenlet(greenlet_id: int) -> None: ...
 def link_greenlets(greenlet_id: int, parent_id: int) -> None: ...
+def unlink_greenlet(greenlet_id: int) -> None: ...
 def record_greenlet_switch(
     origin_id: int,
     origin_frame: Union[FrameType, bool, None],

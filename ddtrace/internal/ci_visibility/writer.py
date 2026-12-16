@@ -2,10 +2,12 @@ from http.client import RemoteDisconnected
 import socket
 from typing import TYPE_CHECKING
 from typing import Optional
+from typing import cast
 
 from ddtrace import config
 from ddtrace.ext import SpanTypes
 from ddtrace.ext.test import TEST_SESSION_NAME
+from ddtrace.internal._encoding import BufferedEncoder
 from ddtrace.internal.ci_visibility.constants import MODULE_TYPE
 from ddtrace.internal.ci_visibility.constants import SESSION_TYPE
 from ddtrace.internal.ci_visibility.constants import SUITE_TYPE
@@ -15,12 +17,13 @@ from ddtrace.vendor.dogstatsd import DogStatsd  # noqa:F401
 from ddtrace.version import __version__
 
 from .. import service
+from .._runtime_id import get_runtime_id
 from ..evp_proxy.constants import EVP_PROXY_AGENT_ENDPOINT
 from ..evp_proxy.constants import EVP_SUBDOMAIN_HEADER_COVERAGE_VALUE
 from ..evp_proxy.constants import EVP_SUBDOMAIN_HEADER_NAME
-from ..runtime import get_runtime_id
 from ..writer import HTTPWriter
 from ..writer import WriterClientBase
+from ..writer import start_writer
 from .constants import AGENTLESS_BASE_URL
 from .constants import AGENTLESS_COVERAGE_BASE_URL
 from .constants import AGENTLESS_COVERAGE_ENDPOINT
@@ -45,7 +48,7 @@ from ddtrace.internal.settings import env
 
 
 class CIVisibilityEventClient(WriterClientBase):
-    def __init__(self):
+    def __init__(self) -> None:
         encoder = CIVisibilityEncoderV01(0, 0)
         encoder.set_metadata(
             "*",
@@ -69,7 +72,9 @@ class CIVisibilityEventClient(WriterClientBase):
 
 
 class CIVisibilityCoverageClient(WriterClientBase):
-    def __init__(self, intake_url, headers=None, itr_suite_skipping_mode=False):
+    def __init__(
+        self, intake_url: str, headers: Optional[dict[str, str]] = None, itr_suite_skipping_mode: bool = False
+    ) -> None:
         encoder = CIVisibilityCoverageEncoderV02(0, 0)
         if itr_suite_skipping_mode:
             encoder._set_itr_suite_skipping_mode(itr_suite_skipping_mode)
@@ -90,17 +95,19 @@ class CIVisibilityAgentlessCoverageClient(CIVisibilityCoverageClient):
 class CIVisibilityCoverageReportClient(WriterClientBase):
     """Client specifically for coverage report uploads."""
 
-    def __init__(self, intake_url, headers=None):
+    def __init__(self, intake_url: str, headers: Optional[dict[str, str]] = None) -> None:
         encoder = CIVisibilityCoverageReportEncoder()
         self._intake_url = intake_url
         if headers:
             self._headers = headers
-        super().__init__(encoder)
+        # The report encoder is not a BufferedEncoder: it uploads reports directly and stays empty, so the
+        # writer's buffered paths, which check its length first, never use it as one.
+        super().__init__(cast(BufferedEncoder, encoder))
 
     @property
     def coverage_encoder(self) -> CIVisibilityCoverageReportEncoder:
         """Get the properly typed coverage report encoder."""
-        return self.encoder  # type: ignore[return-value]
+        return cast(CIVisibilityCoverageReportEncoder, self.encoder)
 
 
 class CIVisibilityAgentlessCoverageReportClient(CIVisibilityCoverageReportClient):
@@ -224,9 +231,13 @@ class CIVisibilityWriter(HTTPWriter):
             use_gzip=use_gzip,
         )
 
-    def stop(self, timeout=None):
+    def stop(self, timeout: Optional[float] = None) -> None:
         if self.status != service.ServiceStatus.STOPPED:
             super().stop(timeout=timeout)
+            return
+        # A writer that was never started, e.g. one installed directly rather than created
+        # for use, sends what it holds, as stopping it would.
+        self.flush_queue()
 
     def recreate(
         self,
@@ -235,7 +246,9 @@ class CIVisibilityWriter(HTTPWriter):
         compute_stats_enabled: Optional[bool] = None,
         stats_opt_out: Optional[bool] = None,
     ) -> "CIVisibilityWriter":
-        return self.__class__(
+        # Stop this writer, which sends what it holds, before building its replacement.
+        self.stop()
+        replacement = self.__class__(
             intake_url=self.intake_url,
             processing_interval=self._interval,
             timeout=self._timeout,
@@ -249,6 +262,8 @@ class CIVisibilityWriter(HTTPWriter):
             coverage_report_upload_enabled=self._coverage_report_upload_enabled,
             itr_suite_skipping_mode=self._itr_suite_skipping_mode,
         )
+        start_writer(replacement)
+        return replacement
 
     def _put(self, data: bytes, headers: dict[str, str], client: WriterClientBase, no_trace: bool) -> "Response":
         request_error: Optional[REQUEST_ERROR_TYPE] = None

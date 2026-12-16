@@ -71,6 +71,7 @@ case "$cmd" in
   checks)
     "$SCRIPT_DIR/lint" style
     "$SCRIPT_DIR/lint" typing
+    "$SCRIPT_DIR/lint" ty
     "$SCRIPT_DIR/lint" spelling
     "$SCRIPT_DIR/lint" security
     "$SCRIPT_DIR/lint" suitespec-check
@@ -78,6 +79,7 @@ case "$cmd" in
     "$SCRIPT_DIR/lint" suitespec-duplicates
     "$SCRIPT_DIR/lint" profiling-native-check
     "$SCRIPT_DIR/lint" error-log-check
+    "$SCRIPT_DIR/lint" regex-linearity
     "$SCRIPT_DIR/lint" supported-config-check
     "$SCRIPT_DIR/lint" sg
     "$SCRIPT_DIR/lint" sg-test
@@ -94,14 +96,28 @@ case "$cmd" in
   typing)
     uv_lint mypy "$@"
     ;;
+  ty)
+    uv_lint ty check "$@"
+    # Only a full run sees every diagnostic, so stale baseline entries can only be detected then.
+    if [[ $# -eq 0 ]]; then
+      ty_tmp="$(mktemp -d)"
+      trap 'rm -rf "$ty_tmp"' EXIT
+      uv_lint ty check --baseline "$ty_tmp/ty-baseline.json" --update-baseline >/dev/null
+      if ! diff -u ty-baseline.json "$ty_tmp/ty-baseline.json"; then
+        echo "ty-baseline.json lists diagnostics that no longer occur." \
+          "Run 'scripts/lint ty --update-baseline' and commit the result." >&2
+        exit 1
+      fi
+    fi
+    ;;
   spelling)
     if [[ $# -gt 0 ]]; then
       uv_lint codespell -I docs/spelling_wordlist.txt \
-        --skip='ddwaf.h,*cassettes*,tests/tracer/fixtures/urls.txt,tests/appsec/iast/fixtures/*' \
+        --skip='ddwaf.h,*cassettes*,tests/internal/fixtures/urls.txt,tests/appsec/iast/fixtures/*' \
         "$@"
     else
       uv_lint codespell -I docs/spelling_wordlist.txt \
-        --skip='ddwaf.h,*cassettes*,tests/tracer/fixtures/urls.txt,tests/appsec/iast/fixtures/*' \
+        --skip='ddwaf.h,*cassettes*,tests/internal/fixtures/urls.txt,tests/appsec/iast/fixtures/*' \
         ddtrace/ tests/ releasenotes/ docs/
     fi
     ;;
@@ -130,6 +146,9 @@ case "$cmd" in
   error-log-check)
     uv_lint python scripts/check_constant_log_message.py "$@"
     ;;
+  regex-linearity)
+    uv_lint python scripts/check_regex_linearity.py "$@"
+    ;;
   type-comments-check)
     uv_lint python scripts/check_type_comments.py "$@"
     ;;
@@ -142,7 +161,7 @@ case "$cmd" in
 
   # --- ast-grep ---
   sg)
-    uv_lint ast-grep scan "${@:-.}"
+    uv_lint ast-grep scan --error=unused-suppression "${@:-.}"
     ;;
   sg-test)
     uv_lint ast-grep test "$@"
@@ -204,6 +223,8 @@ Subcommands:
   prepare                   Create/update the shared lint venv (used before parallel checks)
 
   typing [args]             mypy
+  ty [args]                 ty check (fails on diagnostics not in ty-baseline.json, and
+                            without args also on ty-baseline.json entries that are fixed)
   spelling [paths]          codespell
   security [args]           bandit -c pyproject.toml
   fmt-snapshots [path]      ddapm-test-agent-fmt
@@ -212,6 +233,7 @@ Subcommands:
   suitespec-duplicates      Check for duplicate/dead suitespec suites
   profiling-native-check    Check profiling native coverage
   error-log-check           Check constant log messages
+  regex-linearity [paths]   Fail on ddtrace regexes whose time grows superlinearly (reproduced)
   type-comments-check       Fail if new PEP 484 type comments were added
   supported-config-check    Check supported-configurations.json is in sync and complete
   ci-deps-check             scripts/check-ci-dependencies

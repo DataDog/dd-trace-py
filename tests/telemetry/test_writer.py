@@ -1,15 +1,21 @@
 from collections import deque
+from contextlib import contextmanager
+import io
 import os
 import sys
 import sysconfig
 import threading
+import time
+from types import MappingProxyType
 from typing import Any
 from typing import Optional
 from unittest import mock
 
 import pytest
 
+import ddtrace
 from ddtrace import config
+from ddtrace.internal._runtime_id import get_runtime_id
 import ddtrace.internal.settings._core as settings_core
 from ddtrace.internal.settings._core import DDConfig
 from ddtrace.internal.settings._telemetry import config as telemetry_config
@@ -18,11 +24,24 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.internal.telemetry.constants import TELEMETRY_LOG_LEVEL
 from ddtrace.internal.telemetry.data import get_application
 from ddtrace.internal.telemetry.data import get_host_info
+from ddtrace.internal.telemetry.logging import _SKIPPED_SUFFIX
+import ddtrace.internal.telemetry.writer as telemetry_writer_module
 from ddtrace.internal.telemetry.writer import TelemetryWriter
-from ddtrace.internal.telemetry.writer import get_runtime_id
 from ddtrace.internal.utils.version import _pep440_to_semver
 from tests.utils import call_program
 from tests.utils import override_global_config
+
+
+# Acquire the env submodule via sys.modules because ddtrace.internal.settings re-exports dd_environ as `env`.
+env_module = sys.modules["ddtrace.internal.settings.env"]
+
+
+@contextmanager
+def _patched_env_registry(**fields):
+    """Install a copy of the env registry snapshot with fields replaced for the duration of the block."""
+    registry = env_module._registry[None]
+    with mock.patch.object(env_module, "_registry", {None: registry._replace(**fields)}):
+        yield
 
 
 class _SyntheticDDConfig(DDConfig):
@@ -118,6 +137,8 @@ def test_app_started_event(telemetry_writer, test_agent_session, mock_time):
         app_started_events = test_agent_session.get_events("app-started")
         assert len(app_started_events) == 1
         validate_request_body(app_started_events[0], None, "app-started")
+        # The library identity is pulled from the ddtrace distribution's metadata.
+        assert app_started_events[0]["application"]["tracer_version"] == ddtrace.__version__
         # app-started carries at least a configuration list (products may be null when nothing is
         # activated before start, since the native worker reports activations as app-product-change).
         assert app_started_events[0]["payload"].get("configuration")
@@ -555,7 +576,9 @@ def test_app_product_change_event(mock_time: mock.Mock, telemetry_writer: Any, t
     }
 
 
-def validate_request_body(received_body: dict, payload: dict, payload_type: str, seq_id: Optional[int] = None) -> dict:
+def validate_request_body(
+    received_body: dict[str, Any], payload: dict[str, Any], payload_type: str, seq_id: Optional[int] = None
+) -> dict[str, Any]:
     """used to test the body of requests received by the testagent"""
     # The native worker serializes a fixed set of 8 top-level keys. Unlike the old Python
     # body, there is no ``debug`` key anymore.
@@ -578,7 +601,7 @@ def validate_request_body(received_body: dict, payload: dict, payload_type: str,
         assert received_body["seq_id"] == seq_id
     # The wire body omits empty/None application + host fields (serde skip_serializing_if),
     # so only compare against the fields actually present in the received body.
-    expected_application = get_application(config.service, config.version, config.env)
+    expected_application = get_application(config.service, config.version, config.env)  # type: ignore[arg-type]
     assert received_body["application"] == {
         k: v for k, v in expected_application.items() if k in received_body["application"]
     }
@@ -755,10 +778,11 @@ def test_otel_config_telemetry(test_agent_session, run_python_code_in_subprocess
         "origin": "otel_env_var",
         "value": "always_on",
     }
+    # OTEL_SDK_DISABLED=true takes precedence over OTEL_TRACES_EXPORTER=none.
     assert configurations["DD_TRACE_ENABLED"] == {
         "name": "DD_TRACE_ENABLED",
         "origin": "otel_env_var",
-        "value": "none",
+        "value": "true",
     }
     assert configurations["DD_TAGS"] == {
         "name": "DD_TAGS",
@@ -786,6 +810,56 @@ def test_otel_config_telemetry(test_agent_session, run_python_code_in_subprocess
 
     env_invalid_metrics = test_agent_session.get_metrics("otel.env.invalid")
     assert env_invalid_metrics == []
+
+
+def test_otel_exporter_list_ignored_entries_telemetry(test_agent_session, run_python_code_in_subprocess):
+    """An exporter list that selects an exporter but ignores other entries reports otel.env.unsupported."""
+    env = os.environ.copy()
+    env["OTEL_TRACES_EXPORTER"] = "otlp,zipkin,console"
+    env["OTEL_LOGS_EXPORTER"] = "none,otlp"
+    env["OTEL_METRICS_EXPORTER"] = "otlp,otlp"
+    env["DD_METRICS_OTEL_ENABLED"] = "true"
+
+    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=env)
+    assert status == 0, stderr
+
+    tags = sorted(m["tags"] for m in test_agent_session.get_metrics("otel.env.unsupported"))
+    assert tags == [["config_opentelemetry:otel_logs_exporter"], ["config_opentelemetry:otel_traces_exporter"]]
+    assert test_agent_session.get_metrics("otel.env.invalid") == []
+
+
+def test_otel_blank_exporter_list_telemetry(test_agent_session, run_python_code_in_subprocess):
+    """A blank exporter list is unset: it is neither reported nor counted as hidden by a Datadog setting."""
+    env = os.environ.copy()
+    env["OTEL_TRACES_EXPORTER"] = ""
+    env["DD_TRACE_ENABLED"] = "true"
+    env["OTEL_METRICS_EXPORTER"] = " , "
+    env["DD_METRICS_OTEL_ENABLED"] = "true"
+
+    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace.auto", env=env)
+    assert status == 0, stderr
+
+    assert test_agent_session.get_metrics("otel.env.hiding") == []
+    assert test_agent_session.get_metrics("otel.env.invalid") == []
+    configurations = {c["name"] for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
+    assert "OTEL_METRICS_EXPORTER" not in configurations
+
+
+def test_otel_sdk_disabled_overrides_dd_otel_signals_telemetry(test_agent_session, run_python_code_in_subprocess):
+    """OTEL_SDK_DISABLED=true disables DD_METRICS_OTEL_ENABLED and DD_LOGS_OTEL_ENABLED, and telemetry
+    reports OTEL_SDK_DISABLED as the source of their effective values.
+    """
+    env = os.environ.copy()
+    env["OTEL_SDK_DISABLED"] = "true"
+    env["DD_METRICS_OTEL_ENABLED"] = "true"
+    env["DD_LOGS_OTEL_ENABLED"] = "true"
+
+    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=env)
+    assert status == 0, stderr
+
+    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
+    for name in ("DD_METRICS_OTEL_ENABLED", "DD_LOGS_OTEL_ENABLED"):
+        assert configurations[name] == {"name": name, "origin": "otel_env_var", "value": "true"}
 
 
 def test_otel_exporter_otlp_headers_telemetry_omitted(test_agent_session, run_python_code_in_subprocess):
@@ -897,7 +971,7 @@ def test_microvm_identity_refresh_rebuilds_worker_with_new_runtime_id(monkeypatc
     with (
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", True),
         mock.patch.object(telemetry_config, "DEPENDENCY_COLLECTION", False),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=True),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=True),
         mock.patch.object(native, "TelemetryWorker", FakeTelemetryWorker),
         mock.patch("ddtrace.internal.native_runtime.get_native_runtime", return_value=object()),
     ):
@@ -977,7 +1051,7 @@ def test_microvm_identity_refresh_stop_failure_propagates():
     writer = TelemetryWriter.__new__(TelemetryWriter)
     writer._enabled = True
     writer._worker = worker
-    writer._is_microvm = True
+    writer._identity_refresh_enabled = True
     writer._enable_lock = threading.RLock()
     writer.started = True
     writer._dependency_tracker = mock.Mock()
@@ -1008,7 +1082,7 @@ def test_microvm_identity_refresh_retries_failed_rebuild():
     replacement_worker = mock.Mock()
     writer = TelemetryWriter.__new__(TelemetryWriter)
     writer._enabled = True
-    writer._is_microvm = True
+    writer._identity_refresh_enabled = True
     writer._worker = old_worker
     writer._enable_lock = lock
     writer._worker_subscribers = []
@@ -1048,7 +1122,7 @@ def _microvm_refresh_writer(workers):
     lock = threading.RLock()
     writer = TelemetryWriter.__new__(TelemetryWriter)
     writer._enabled = True
-    writer._is_microvm = True
+    writer._identity_refresh_enabled = True
     writer._worker = None
     writer._worker_runtime_id = None
     writer._enable_lock = lock
@@ -1058,7 +1132,6 @@ def _microvm_refresh_writer(workers):
     writer._configurations = deque(maxlen=5000)
     writer._integrations = {}
     writer._product_statuses = {}
-    writer._product_versions = {}
     writer.started = False
     writer._deps_collector = mock.Mock()
     writer._dependency_tracker = mock.Mock()
@@ -1319,7 +1392,7 @@ def test_microvm_disable_racing_rebuild_setup_leaves_no_collector():
 def test_enable_contains_native_panic_from_worker_build_only_in_microvm(is_microvm):
     """After a refresh whose rebuild panicked, the lazy rebuild runs on an app thread, so a MicroVM contains it."""
     writer = _microvm_refresh_writer([_FakePanicException("build panicked")])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
 
     if is_microvm:
         assert writer.enable() is False
@@ -1469,7 +1542,7 @@ def _enabled_root_writer():
     """A real non-MicroVM writer, constructed with telemetry disabled so it installs no global hooks."""
     with (
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", False),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=False),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=False),
     ):
         writer = TelemetryWriter(agentless=False)
     writer._enabled = True
@@ -1568,7 +1641,7 @@ def test_app_started_holds_enable_lock_only_in_microvm(is_microvm):
     """In a MicroVM a refresh must not land between start() and setting started; outside one nothing is locked."""
     worker = mock.Mock()
     writer = _microvm_refresh_writer([worker])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     lock_held = []
     worker.start.side_effect = lambda: lock_held.append(writer._enable_lock._is_owned())
 
@@ -1615,7 +1688,7 @@ def test_endpoint_replay_survives_route_registered_during_replay():
 def test_dependency_report_holds_enable_lock_only_in_microvm(is_microvm):
     """A MicroVM refresh must not land between reading the worker and consuming the dependency report."""
     writer = _microvm_refresh_writer([mock.Mock()])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     lock_held = []
     tracker = mock.Mock()
     tracker.collect_report.side_effect = lambda: lock_held.append(writer._enable_lock._is_owned()) or [
@@ -1639,7 +1712,7 @@ def test_start_retry_contains_native_panic_only_in_microvm(is_microvm):
     worker = mock.Mock()
     worker.start.side_effect = [_FakePanicException("start panicked"), None]
     writer = _microvm_refresh_writer([worker])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
 
     with mock.patch("ddtrace.internal.telemetry.writer._bind_metric_recorders"):
         if not is_microvm:
@@ -1679,7 +1752,7 @@ def test_microvm_replay_failure_stops_unpublished_worker(error):
 def test_periodic_skips_stale_worker_check_outside_microvm():
     worker = mock.Mock()
     writer = _microvm_refresh_writer([worker])
-    writer._is_microvm = False
+    writer._identity_refresh_enabled = False
 
     with mock.patch("ddtrace.internal.telemetry.writer._bind_metric_recorders"):
         writer.app_started()
@@ -1707,7 +1780,7 @@ def test_microvm_identity_refresh_emits_new_runtime_id(telemetry_writer, test_ag
     monkeypatch.setattr(_runtime_id, "_ON_RUNTIME_IDENTITY_REFRESH", callbacks)
     worker_has_drop = hasattr(telemetry_writer._worker, "drop")
 
-    telemetry_writer._is_microvm = True
+    telemetry_writer._identity_refresh_enabled = True
     # The fixture writer was built outside a MicroVM with a non-reentrant lock; refresh re-enters
     # it through enable(), so install the RLock a MicroVM writer would use.
     telemetry_writer._enable_lock = threading.RLock()
@@ -1744,13 +1817,13 @@ def test_non_microvm_writer_does_not_register_identity_refresh(monkeypatch):
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", True),
         mock.patch.object(TelemetryWriter, "enable", return_value=True),
         mock.patch.object(TelemetryWriter, "install_excepthook"),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=False),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=False),
         mock.patch("ddtrace.internal.telemetry.writer.atexit.register"),
         mock.patch("ddtrace.internal.telemetry.writer.forksafe.register"),
     ):
         writer = TelemetryWriter(agentless=False)
 
-    assert writer._is_microvm is False
+    assert writer._identity_refresh_enabled is False
     assert callbacks == set()
 
     with mock.patch.object(writer, "_refresh_runtime_identity_without_lock") as refresh:
@@ -1761,7 +1834,7 @@ def test_non_microvm_writer_does_not_register_identity_refresh(monkeypatch):
 @pytest.mark.parametrize("is_microvm", [True, False])
 def test_configuration_replay_store_is_microvm_only(is_microvm):
     writer = TelemetryWriter.__new__(TelemetryWriter)
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     writer._worker = mock.Mock()
     writer._enable_lock = threading.RLock()
     writer._configurations = deque(maxlen=5000)
@@ -1788,12 +1861,11 @@ def test_configuration_replay_store_is_microvm_only(is_microvm):
 def test_integration_and_product_replay_store_is_microvm_only(is_microvm):
     """Outside MicroVMs nothing is kept for replay, so a rebuilt worker gets no replayed state."""
     writer = TelemetryWriter.__new__(TelemetryWriter)
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     writer._worker = mock.Mock()
     writer._enable_lock = threading.RLock()
     writer._integrations = {}
     writer._product_statuses = {}
-    writer._product_versions = {}
     writer.enable = mock.Mock(return_value=True)
 
     writer.add_integration("flask", True, auto_patched=True, error_msg="", version="1.0")
@@ -1826,7 +1898,7 @@ def test_microvm_error_handler_skips_records_below_error(monkeypatch, is_microvm
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", True),
         mock.patch.object(TelemetryWriter, "enable", return_value=True),
         mock.patch.object(TelemetryWriter, "install_excepthook"),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=is_microvm),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=is_microvm),
         mock.patch("ddtrace.internal.telemetry.writer.atexit.register"),
         mock.patch("ddtrace.internal.telemetry.writer.forksafe.register"),
         mock.patch("ddtrace.internal.telemetry.writer.get_logger", return_value=ddtrace_logger),
@@ -2088,6 +2160,25 @@ def test_error_log_handler_strips_skipped_suffix(mock_time, telemetry_writer, te
 
 
 @pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("Error message \t [3 skipped]", "Error message"),
+        ("Error message[3 skipped]\n", "Error message\n"),
+        ("Error [3 skipped] later", "Error [3 skipped] later"),
+        ("[3 skipped]", ""),
+    ],
+)
+def test_skipped_suffix(message, expected):
+    assert _SKIPPED_SUFFIX.sub("", message) == expected
+
+
+def test_skipped_suffix_takes_linear_time():
+    start = time.perf_counter()
+    _SKIPPED_SUFFIX.sub("", " " * 40_000 + "x")
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize(
     "filename, result",
     [
         ("/path/to/file.py", "<REDACTED>"),
@@ -2184,11 +2275,7 @@ def test_report_configuration_walks_ddconfig(telemetry_writer, test_agent_sessio
     ):
         synthetic_config = _SyntheticDDConfig()
 
-    with mock.patch.object(
-        ddtrace.internal.telemetry,
-        "SENSITIVE_CONFIGURATIONS",
-        frozenset({"DD_TEST_SYNTHETIC_SENSITIVE_SETTING"}),
-    ):
+    with _patched_env_registry(sensitive=frozenset({"DD_TEST_SYNTHETIC_SENSITIVE_SETTING"})):
         ddtrace.internal.telemetry.report_configuration(synthetic_config)
 
     telemetry_writer.periodic(force_flush=True)
@@ -2251,7 +2338,11 @@ def test_get_config_respects_aliases_and_sensitive_configurations(telemetry_writ
     alias = "DD_TEST_SYNTHETIC_LEGACY_ALIAS"
     monkeypatch.setenv(alias, "aliased_value")
 
-    with mock.patch.dict(ddtrace.internal.telemetry.CONFIGURATION_ALIASES, {canonical: [alias]}):
+    registry = env_module._registry[None]
+    with _patched_env_registry(
+        aliases=MappingProxyType({**registry.aliases, canonical: (alias,)}),
+        alias_targets=registry.alias_targets | {alias},
+    ):
         assert ddtrace.internal.telemetry.get_config(canonical, "default_value") == "aliased_value"
 
     telemetry_writer.periodic(force_flush=True)
@@ -2261,16 +2352,32 @@ def test_get_config_respects_aliases_and_sensitive_configurations(telemetry_writ
 
     sensitive_name = "DD_TEST_SYNTHETIC_SENSITIVE_GET_CONFIG_SETTING"
     monkeypatch.setenv(sensitive_name, "leaked_value")
-    with mock.patch.object(
-        ddtrace.internal.telemetry,
-        "SENSITIVE_CONFIGURATIONS",
-        frozenset({sensitive_name}),
-    ):
+    with _patched_env_registry(sensitive=frozenset({sensitive_name})):
         assert ddtrace.internal.telemetry.get_config(sensitive_name, "default_value") == "leaked_value"
 
     telemetry_writer.periodic(force_flush=True)
     reported = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True)}
     assert sensitive_name not in reported
+
+
+def test_nothing_is_reported_without_a_registry(telemetry_writer, test_agent_session, monkeypatch):
+    """Without the registry, nothing is known to be sensitive, so get_config() and report_configuration() report
+    no configuration at all, instead of leaking values such as OTLP authentication headers.
+    """
+    headers_name = "OTEL_EXPORTER_OTLP_HEADERS"
+    monkeypatch.setenv(headers_name, "authorization=secret-token")
+    monkeypatch.setenv("DD_TEST_SYNTHETIC_PUBLIC_SETTING", "from_env")
+    synthetic_config = _SyntheticDDConfig()
+
+    with mock.patch.object(env_module, "_registry", {}):
+        # The value is still returned to the caller; it just isn't reported.
+        assert ddtrace.internal.telemetry.get_config(headers_name, "default_value") == "authorization=secret-token"
+        ddtrace.internal.telemetry.report_configuration(synthetic_config)
+
+    telemetry_writer.periodic(force_flush=True)
+    reported = {c["name"] for c in test_agent_session.get_configurations(remove_seq_id=True)}
+    assert headers_name not in reported
+    assert "DD_TEST_SYNTHETIC_PUBLIC_SETTING" not in reported
 
 
 # err=None: with telemetry debug enabled the native worker logs its actions to stderr, which is
@@ -2289,3 +2396,110 @@ def test_telemetry_debug_not_enabled_by_tracer_debug():
     from ddtrace.internal.telemetry import telemetry_writer
 
     assert telemetry_writer._debug is False
+
+
+_APP = ("/app/main.py", "__main__")
+_DDTRACE_ROOT = os.path.dirname(ddtrace.__file__)
+_DDTRACE = (os.path.join(_DDTRACE_ROOT, "internal/fake_caller.py"), "ddtrace.internal.fake_caller")
+_CONTRIB = (
+    os.path.join(_DDTRACE_ROOT, "contrib/internal/fakeintegration/patch.py"),
+    "ddtrace.contrib.internal.fakeintegration",
+)
+_WRAPT = ("/site-packages/wrapt/wrappers.py", "wrapt.wrappers")
+_WRAPPER = (os.path.join(_DDTRACE_ROOT, "appsec/fake_wrapper.py"), "ddtrace.appsec.fake_wrapper")
+
+
+def _forwarder(name: str, location: tuple[str, str]):
+    filename, module_name = location
+    namespace: dict[str, Any] = {"__name__": module_name}
+    source = f"def {name}(target, *args):\n    return target(*args)\n"
+    exec(compile(source, filename, "exec"), namespace)
+    return namespace[name]
+
+
+def _excepthook_calls(telemetry_writer, layers, registered, missing_path):
+    """Raise FileNotFoundError from io.open through the layers, outermost first, and run the excepthook on it."""
+    functions = [_forwarder(f"layer_{index}", location) for index, location in enumerate(layers)]
+    with mock.patch.object(telemetry_writer_module, "_PASSTHROUGH_CODES", set()):
+        for index in registered:
+            telemetry_writer.add_passthrough_wrapper(functions[index])
+        with pytest.raises(FileNotFoundError) as exc_info:
+            functions[0](*functions[1:], io.open, missing_path)
+        exc = exc_info.value
+        with mock.patch.object(telemetry_writer, "add_error_log") as add_error_log:
+            with mock.patch.object(telemetry_writer, "add_count_metric") as add_count_metric:
+                with mock.patch.object(telemetry_writer, "add_integration"):
+                    with mock.patch.object(telemetry_writer, "app_shutdown") as app_shutdown:
+                        telemetry_writer._telemetry_excepthook(type(exc), exc, exc.__traceback__)
+    app_shutdown.assert_called_once()
+    return add_error_log, add_count_metric
+
+
+@pytest.mark.parametrize(
+    "layers,registered,reported",
+    [
+        pytest.param([_APP, _WRAPPER], [1], False, id="application-caller"),
+        pytest.param([_DDTRACE, _WRAPPER], [1], True, id="ddtrace-caller"),
+        pytest.param([_APP, _WRAPPER], [], True, id="unregistered-wrapper"),
+        pytest.param([_APP, _WRAPPER, _WRAPPER], [1, 2], False, id="application-caller-two-wrappers"),
+        pytest.param([_DDTRACE, _WRAPPER, _WRAPPER], [1, 2], True, id="ddtrace-caller-two-wrappers"),
+        pytest.param([_APP, _WRAPT, _WRAPPER], [2], False, id="application-caller-wrapt-fallback"),
+        pytest.param([_DDTRACE, _WRAPT, _WRAPPER], [2], True, id="ddtrace-caller-wrapt-fallback"),
+    ],
+)
+def test_excepthook_attributes_passthrough_wrapper_errors_to_the_caller(
+    telemetry_writer, tmp_path, layers, registered, reported
+):
+    add_error_log, _ = _excepthook_calls(telemetry_writer, layers, registered, str(tmp_path / "missing"))
+
+    assert add_error_log.called is reported
+
+
+@pytest.mark.parametrize(
+    "layers",
+    [
+        pytest.param([_CONTRIB, _WRAPPER], id="contrib-caller"),
+        pytest.param([_APP, _CONTRIB, _WRAPPER], id="application-callable-run-by-contrib"),
+    ],
+)
+def test_excepthook_does_not_count_passthrough_wrapper_errors_against_an_integration(
+    telemetry_writer, tmp_path, layers
+):
+    _, add_count_metric = _excepthook_calls(telemetry_writer, layers, [len(layers) - 1], str(tmp_path / "missing"))
+
+    add_count_metric.assert_not_called()
+
+
+def _traceback_raised_in(filename):
+    try:
+        exec(compile("raise ValueError('boom')", filename, "exec"), {})
+    except ValueError as e:
+        return e.__traceback__
+    raise AssertionError("unreachable")
+
+
+@pytest.mark.parametrize(
+    "filename,is_ddtrace_code,integration",
+    [
+        (os.path.join(_DDTRACE_ROOT, "internal/x.py"), True, None),
+        (os.path.join(_DDTRACE_ROOT, "contrib/internal/flask/patch.py"), True, "flask"),
+        (os.path.join(_DDTRACE_ROOT, "contrib/flask/patch.py"), True, "flask"),
+        ("/app/_ddtrace_config.py", False, None),
+        ("/site-packages/flask/app.py", False, None),
+    ],
+)
+def test_excepthook_attributes_errors_by_package_ownership(filename, is_ddtrace_code, integration):
+    writer = mock.Mock(spec=TelemetryWriter)
+
+    TelemetryWriter._telemetry_excepthook(writer, ValueError, ValueError("boom"), _traceback_raised_in(filename))
+
+    assert writer.add_error_log.called is is_ddtrace_code
+    if integration is None:
+        writer.add_integration.assert_not_called()
+    else:
+        writer.add_integration.assert_called_once_with(integration, True, error_msg=mock.ANY)
+        assert writer.add_count_metric.call_args.args[3] == (
+            ("integration_name", integration),
+            ("error_type", "ValueError"),
+        )
+    writer.app_shutdown.assert_called_once_with()

@@ -445,6 +445,7 @@ class TraceMiddleware:
                     - Each sent message is attached to the current context
                     - Close spans include additional metadata like close codes and reasons
                 """
+                send_directly = False
                 try:
                     if (
                         scope["type"] == "websocket"
@@ -454,7 +455,7 @@ class TraceMiddleware:
                         # Close handshake span once connection is upgraded
                         if span and span.error == 0:
                             span.finish()
-                        return await send(message)
+                        send_directly = True
 
                     elif (
                         scope["type"] == "websocket"
@@ -469,14 +470,17 @@ class TraceMiddleware:
                         and message.get("type") == "websocket.close"
                     ):
                         self._handle_websocket_close_message(scope, message, span)
-                        return await send(message)
+                        send_directly = True
 
-                    response_headers = extract_headers(message)
+                    if not send_directly:
+                        response_headers = extract_headers(message)
                 except Exception:
                     log.warning("failed to extract response headers", exc_info=True)
                     response_headers = None
+                if send_directly:
+                    return await send(message)
                 self._handle_http_response(scope, message, span, method, response_headers)
-                core.dispatch("asgi.finalize_response", (message.get("body"), response_headers))
+                core.dispatch("asgi.finalize_response", (message.get("body"), response_headers, is_subapp))
                 blocked = get_blocked()
                 if blocked:
                     raise BlockingException(blocked)
@@ -511,13 +515,13 @@ class TraceMiddleware:
                 if span and message.get("type") == "http.response.start":
                     message["headers"] = headers
                     message["status"] = int(status)
-                    core.dispatch("asgi.finalize_response", (None, headers))
+                    core.dispatch("asgi.finalize_response", (None, headers, is_subapp))
                 elif message.get("type") == "http.response.body":
                     message["body"] = (
                         content if isinstance(content, bytes) else content.encode("utf-8", errors="ignore")
                     )
                     message["more_body"] = False
-                    core.dispatch("asgi.finalize_response", (content, None))
+                    core.dispatch("asgi.finalize_response", (content, None, is_subapp))
                 try:
                     return await send(message)
                 finally:

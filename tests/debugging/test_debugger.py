@@ -7,6 +7,7 @@ import sys
 import tempfile
 from threading import Thread
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 from mock.mock import call
@@ -14,8 +15,12 @@ import pytest
 
 import ddtrace
 from ddtrace.constants import _ORIGIN_KEY
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._debugger import DebuggerWrappingContext
+from ddtrace.debugging._debugger import _report_status
 from ddtrace.debugging._probe.model import DDExpression
+from ddtrace.debugging._probe.model import LiteralTemplateSegment
 from ddtrace.debugging._probe.model import MetricProbeKind
 from ddtrace.debugging._probe.model import ProbeEvalTiming
 from ddtrace.debugging._probe.model import SpanDecoration
@@ -124,8 +129,8 @@ def test_debugger_coordinated_sampling_caps_loop_probe_per_trace(stuff):
     # its own trace, and each probe emits at most once per trace, so the first
     # iteration fires and the rest of that trace's iterations are capped.
     # Keep the global budget out of the way: the per-probe cap is what is under
-    # test here, not the ingestion ceiling. The function probe keeps its own
-    # unlimited rate since it only ever fires once per call either way.
+    # test here, not the ingestion ceiling, and so are the probes' own rates,
+    # which hold back whichever probe admits each trace.
     with debugger(upload_interval_seconds=float("inf"), global_rate_limit=float("inf")) as d:
         d.add_probes(
             create_snapshot_function_probe(
@@ -138,6 +143,7 @@ def test_debugger_coordinated_sampling_caps_loop_probe_per_trace(stuff):
                 probe_id="loop-probe",
                 source_file="tests/submod/stuff.py",
                 line=134,  # the loop body of durationstuff
+                rate=float("inf"),
             ),
         )
 
@@ -216,13 +222,15 @@ def test_debugger_coordinated_sampling_shares_one_decision_across_a_trace(stuff)
 
 def test_debugger_coordinated_sampling_caps_per_trace(stuff):
     # The cap is scoped to the trace, not to the span the probe fired in, so the
-    # same probe emits once per trace however many spans it fires in.
+    # same probe emits once per trace however many spans it fires in. Its own
+    # rate is out of the way, as it admits both traces.
     with debugger(upload_interval_seconds=float("inf"), global_rate_limit=float("inf")) as d:
         d.add_probes(
             create_snapshot_function_probe(
                 probe_id="probe",
                 module="tests.submod.stuff",
                 func_qname="Stuff.instancestuff",
+                rate=float("inf"),
             ),
         )
 
@@ -270,6 +278,37 @@ def test_debugger_coordinated_sampling_drops_a_whole_chain(stuff):
             stuff.modulestuff(42)
 
         assert Counter(s.probe.probe_id for s in d.test_queue) == Counter(), d.test_queue
+
+
+def test_debugger_coordinated_sampling_parent_rate_drops_the_chain(stuff):
+    # The first probe to capture in a trace is held to its own rate, so that it
+    # cannot take the whole global budget across many requests. Once over it,
+    # the trace is dropped whole: the probe after it skips the trace too, even
+    # with headroom of its own, rather than sending the chain without its head.
+    with debugger(upload_interval_seconds=float("inf"), global_rate_limit=float("inf")) as d:
+        d.add_probes(
+            create_snapshot_function_probe(
+                probe_id="parent-probe",
+                module="tests.submod.stuff",
+                func_qname="Stuff.instancestuff",
+                rate=0.0,  # a single token that is never replenished
+            ),
+            create_snapshot_function_probe(
+                probe_id="child-probe",
+                module="tests.submod.stuff",
+                func_qname="modulestuff",
+                rate=float("inf"),
+            ),
+        )
+
+        for i in range(10):
+            with ddtrace.tracer.trace("request"):
+                stuff.Stuff().instancestuff(i)
+                stuff.modulestuff(i)
+
+        assert Counter(s.probe.probe_id for s in d.test_queue) == Counter({"parent-probe": 1, "child-probe": 1}), (
+            d.test_queue
+        )
 
 
 def test_debugger_starts_and_stops_the_sampler():
@@ -1055,6 +1094,67 @@ def test_debugger_metric_function_probe_fires_once_not_twice(mock_metrics, stuff
             )
 
 
+class _FloatRaises:
+    def __float__(self):
+        raise RuntimeError("customer-secret")
+
+
+@pytest.mark.parametrize(
+    "value,arg,message",
+    [
+        ({"getmember": [{"ref": "bar"}, "x"]}, {"x": 420}, "'dict' object has no attribute 'x'"),
+        ({"ref": "bar"}, {"x": 420}, "Value is not a number: dict"),
+        ({"ref": "bar"}, "customer-secret", "Value is not a number: str"),
+        ({"ref": "bar"}, 10**400, "Value is not a number: int"),
+        ({"ref": "bar"}, _FloatRaises(), "Value is not a number: _FloatRaises"),
+        ({"ref": "bar"}, float("nan"), "Value is not finite: nan"),
+        ({"ref": "bar"}, float("-inf"), "Value is not finite: -inf"),
+    ],
+)
+def test_debugger_metric_probe_value_error_reported(mock_metrics, stuff, value, arg, message):
+    with debugger() as d:
+        d.add_probes(create_stuff_line_metric_probe(MetricProbeKind.GAUGE, value))
+
+        for _ in range(100):
+            stuff.Stuff().instancestuff(arg)
+
+        (payload,) = d.uploader.wait_for_payloads()
+
+        assert not mock_metrics.gauge.mock_calls
+        assert d.signal_state_counter[SignalState.EVAL_ERROR] == 1
+        assert d.signal_state_counter[SignalState.SKIP_COND_ERROR] == 99
+        assert SignalState.DONE not in d.signal_state_counter
+        (error,) = payload["debugger"]["snapshot"]["evaluationErrors"]
+        assert error["expr"] == "test"
+        assert message in error["message"]
+        assert "customer-secret" not in error["message"]
+
+
+@pytest.mark.parametrize("evaluate_at", [ProbeEvalTiming.ENTRY, ProbeEvalTiming.EXIT, ProbeEvalTiming.DEFAULT])
+def test_debugger_metric_function_probe_value_error_reported(mock_metrics, stuff, evaluate_at):
+    probe = create_metric_function_probe(
+        probe_id="metric-function-probe-test",
+        module="tests.submod.stuff",
+        func_qname="mutator",
+        kind=MetricProbeKind.GAUGE,
+        name="test.gauge",
+        tags={"debugger.probeid": "metric-function-probe-test"},
+        evaluate_at=evaluate_at,
+        value=DDExpression(dsl="arg.x", callable=dd_compile({"getmember": [{"ref": "arg"}, "x"]})),
+    )
+    with debugger() as d:
+        d.add_probes(probe)
+
+        stuff.mutator([])
+
+        (payload,) = d.uploader.wait_for_payloads()
+
+        assert not mock_metrics.gauge.mock_calls
+        assert d.signal_state_counter[SignalState.EVAL_ERROR] == 1
+        (error,) = payload["debugger"]["snapshot"]["evaluationErrors"]
+        assert error["expr"] == "arg.x"
+
+
 def test_debugger_multiple_function_probes_on_same_function(stuff):
     probes = [
         create_snapshot_function_probe(
@@ -1346,6 +1446,45 @@ def test_probe_status_logging(remote_config_worker, stuff):
 
         d.log_probe_status()
         logger.wait(lambda q: count_status(q) == {"INSTALLED": 1, "RECEIVED": 2, "ERROR": 3, "EMITTING": 3})
+
+
+@pytest.mark.parametrize(
+    "create_probe,location",
+    [
+        (create_log_line_probe, {"source_file": "tests/submod/stuff.py", "line": 36}),
+        (create_log_function_probe, {"module": "tests.submod.stuff", "func_qname": "Stuff.instancestuff"}),
+    ],
+)
+def test_probe_budget(remote_config_worker, stuff, create_probe, location):
+    assert remoteconfig_poller.status == ServiceStatus.STOPPED
+
+    with rcm_endpoint(), debugger(enabled=True) as d:
+        d.add_probes(
+            create_probe(
+                probe_id="probe-budget",
+                **location,
+                template="budget",
+                segments=[LiteralTemplateSegment("budget")],
+                rate=float("inf"),
+                budget_spec=BudgetSpec(3, BudgetUnit.TOTAL),
+            ),
+        )
+
+        for _ in range(10):
+            stuff.Stuff().instancestuff(42)
+
+        logger = d.probe_status_logger
+
+        def count_status(queue):
+            return Counter(_["debugger"]["diagnostics"]["status"] for _ in queue)
+
+        # The exhaustion is reported once, not for every dropped event.
+        logger.wait(lambda q: count_status(q) == {"RECEIVED": 1, "INSTALLED": 1, "EMITTING": 1, "BUDGET_EXCEEDED": 1})
+        assert [_.probe.probe_id for _ in d.snapshots] == ["probe-budget"] * 3
+
+        # The periodic status reports that the budget is exhausted.
+        d.log_probe_status()
+        logger.wait(lambda q: count_status(q) == {"RECEIVED": 1, "INSTALLED": 1, "EMITTING": 1, "BUDGET_EXCEEDED": 2})
 
 
 def test_probe_status_logging_reemit_on_modify(remote_config_worker):
@@ -2387,3 +2526,40 @@ def test_on_run_module_via_m_flag():
     out, err, status, _ = call_program("ddtrace-run", sys.executable, "-m", "target", cwd=str(cwd), env=env)
 
     assert out.strip() == b"OK", err.decode()
+
+
+@pytest.mark.parametrize(
+    "state,emitted,status",
+    [
+        (SignalState.DONE, True, "set_emitting"),
+        (SignalState.COND_ERROR, True, "set_emitting"),
+        (SignalState.SKIP_PROBE_BUDGET, False, "set_budget_exceeded"),
+    ],
+)
+def test_report_status_passes_the_firing_version(state, emitted, status):
+    probe = create_log_line_probe(
+        probe_id="report-status", version=2, source_file="tests/submod/stuff.py", line=36, template="", segments=[]
+    )
+    # The probe fired at version 1, and was updated in place since.
+    signal = SimpleNamespace(probe=probe, probe_version=1, state=state)
+    registry = mock.Mock()
+
+    _report_status(registry, signal, emitted)
+
+    getattr(registry, status).assert_called_once_with(probe, 1)
+
+
+def test_report_status_needs_a_queued_event_for_a_probe_with_a_budget():
+    probe = create_log_line_probe(
+        probe_id="report-status", source_file="tests/submod/stuff.py", line=36, template="", segments=[]
+    )
+    assert probe.budget is not None
+    signal = SimpleNamespace(probe=probe, probe_version=probe.version, state=SignalState.DONE)
+    registry = mock.Mock()
+
+    # Completed, but its event was dropped, e.g. because the buffer was full.
+    _report_status(registry, signal, False)
+    registry.set_emitting.assert_not_called()
+
+    _report_status(registry, signal, True)
+    registry.set_emitting.assert_called_once_with(probe, probe.version)

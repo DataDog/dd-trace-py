@@ -16,6 +16,7 @@
 
     "ddtrace.appsec": "product:aap",
     "ddtrace.internal.appsec": "product:aap",
+    "ddtrace.internal.sca": "product:aap",
 
     "ddtrace.appsec._iast": "product:iast",
     "ddtrace.appsec.iast": "product:iast",
@@ -33,8 +34,12 @@
 
     "ddtrace.debugging": "product:debugging",
 
+    "ddtrace.data_streams": "product:datastreams",
+    "ddtrace.internal.datastreams": "product:datastreams",
+
     "ddtrace.internal.ci_visibility": "product:ci_visibility",
     "ddtrace.internal.test_visibility": "product:ci_visibility",
+    "ddtrace.contrib.internal.unittest": "product:ci_visibility",
 
     "ddtrace.errortracking": "product:errortracking",
 
@@ -57,11 +62,10 @@
       "falling through with no rules applied at all."
     ],
     "top_level": [
-      "ddtrace._logger",
+      "ddtrace._error_attribution",
       "ddtrace._monkey",
       "ddtrace.auto",
       "ddtrace.constants",
-      "ddtrace.data_streams",
       "ddtrace.version",
       "ddtrace.ext",
       "ddtrace.propagation",

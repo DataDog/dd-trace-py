@@ -21,17 +21,16 @@ This example shows how ``core.context_with_data`` might be used to create a node
     import flask
 
 
-    def _patched_request(pin, wrapped, args, kwargs):
+    def _patched_request(wrapped, instance, args, kwargs):
         with core.context_with_data(
             "flask._patched_request",
-            pin=pin,
             flask_request=flask.request,
             block_request_callable=_block_request_callable,
         ) as ctx, span_from_context(ctx):
             return wrapped(*args, **kwargs)
 
 
-This example looks a bit like a span created by ``tracer.trace()``: it has a name, a ``Pin`` instance, and
+This example looks a bit like a span created by ``tracer.trace()``: it has a name and
 ``__enter__`` and ``__exit__`` functionality as a context manager. In fact, it's so similar to a span that
 the Tracing code in ``ddtrace/tracing`` can create a span directly from it (that's what ``flask_request_call``
 is in this example).
@@ -123,7 +122,9 @@ after the ``with`` block exits. For example::
         return future
 """
 
+from collections.abc import Generator
 from collections.abc import Mapping
+import contextlib
 import contextvars
 import logging
 import types
@@ -230,24 +231,30 @@ class ExecutionContext(Generic[ContextEventType_co]):
         exc_value: Optional[BaseException],
         traceback: Optional[types.TracebackType],
     ) -> bool:
-        if self._dispatch_end_event and not self._end_event_dispatched:
-            # PERF: inline `dispatch_ended_event` here to avoid function call overhead in this branch
-            dispatch("context.ended." + self.identifier, (self, (exc_type, exc_value, traceback)))
-            self._end_event_dispatched = True
-            self._event = None
         try:
-            if self._token is not None:
-                _CURRENT_CONTEXT.reset(self._token)
-        except ValueError:
-            log.debug(
-                "Encountered ValueError during core contextvar reset() call. "
-                "This can happen when a span holding an executioncontext is "
-                "finished in a Context other than the one that started it."
-            )
-        except LookupError:
-            log.debug("Encountered LookupError during core contextvar reset() call. I don't know why this is possible.")
+            if self._dispatch_end_event and not self._end_event_dispatched:
+                # PERF: inline `dispatch_ended_event` here to avoid function call overhead in this branch
+                try:
+                    dispatch("context.ended." + self.identifier, (self, (exc_type, exc_value, traceback)))
+                finally:
+                    self._end_event_dispatched = True
+                    self._event = None
         finally:
-            self._token = None
+            try:
+                if self._token is not None:
+                    _CURRENT_CONTEXT.reset(self._token)
+            except ValueError:
+                log.debug(
+                    "Encountered ValueError during core contextvar reset() call. "
+                    "This can happen when a span holding an executioncontext is "
+                    "finished in a Context other than the one that started it."
+                )
+            except LookupError:
+                log.debug(
+                    "Encountered LookupError during core contextvar reset() call. I don't know why this is possible."
+                )
+            finally:
+                self._token = None
         return (
             True
             if exc_type is None
@@ -266,9 +273,11 @@ class ExecutionContext(Generic[ContextEventType_co]):
         """
         if self._end_event_dispatched:
             return
-        dispatch("context.ended." + self.identifier, (self, (exc_type, exc_value, traceback)))
-        self._end_event_dispatched = True
-        self._event = None
+        try:
+            dispatch("context.ended." + self.identifier, (self, (exc_type, exc_value, traceback)))
+        finally:
+            self._end_event_dispatched = True
+            self._event = None
 
     def find_item(self, data_key: str, default: Optional[Any] = None) -> Any:
         """Traverse up the context tree to find the first occurrence of `data_key`."""
@@ -277,6 +286,22 @@ class ExecutionContext(Generic[ContextEventType_co]):
         while current is not None:
             value = current._data.get(data_key, _MISSING)
             if value is not _MISSING:
+                return value
+            current = current._parent
+        return default
+
+    def find_item_with_event(self, data_key: str, default: Optional[Any] = None) -> Any:
+        """Find the nearest non-None value in context data or event attributes.
+
+        At each context, local data takes precedence over the event, followed by the parent.
+        Unlike find_item(), None values do not stop the search.
+        """
+        current: Optional[ExecutionContext[Event]] = self
+        while current is not None:
+            value = current._data.get(data_key)
+            if value is None:
+                value = getattr(current._event, data_key, None)
+            if value is not None:
                 return value
             current = current._parent
         return default
@@ -411,6 +436,23 @@ def context_with_event(
     )
 
 
+@contextlib.contextmanager
+def activate_context(ctx: ExecutionContext[Event]) -> Generator[ExecutionContext[Event], None, None]:
+    """Make an already-started context current without dispatching its started or ended events.
+
+    Use this to run code for a context from outside its lifecycle, for example when a deferred
+    callback fires while another request's context is current.
+    """
+    token = _CURRENT_CONTEXT.set(ctx)
+    try:
+        yield ctx
+    finally:
+        try:
+            _CURRENT_CONTEXT.reset(token)
+        except (ValueError, LookupError):
+            log.debug("Encountered error resetting context after activate_context for %s", ctx)
+
+
 def add_suppress_exception(exc_type: type[BaseException]) -> None:
     _CURRENT_CONTEXT.get().add_suppress_exception(exc_type)
 
@@ -418,6 +460,11 @@ def add_suppress_exception(exc_type: type[BaseException]) -> None:
 def find_item(data_key: str, default: Optional[Any] = None) -> Any:
     """Find an item by its key, traversing up the context tree."""
     return _CURRENT_CONTEXT.get().find_item(data_key, default=default)
+
+
+def find_item_with_event(data_key: str, default: Optional[Any] = None) -> Any:
+    """Find the nearest non-None context data value or event attribute, preferring local data."""
+    return _CURRENT_CONTEXT.get().find_item_with_event(data_key, default=default)
 
 
 def get_item(data_key: str, default: Optional[Any] = None) -> Any:

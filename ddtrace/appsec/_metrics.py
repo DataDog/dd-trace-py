@@ -56,10 +56,7 @@ def _safe_metric(
     return decorator
 
 
-@deduplication
-def report_error(msg: str, version: str, action: str, error_level: bool = True) -> None:
-    """used for waf configuration errors"""
-    # Two independent operations: log + metric. Each must not block the other.
+def _send_waf_error_log(msg: str, version: str, error_level: bool) -> None:
     try:
         log_tags = {
             "waf_version": asm_config._ddwaf_version,
@@ -70,6 +67,19 @@ def report_error(msg: str, version: str, action: str, error_level: bool = True) 
     except Exception:
         extra = {"product": "appsec", "exec_limit": 6, "more_info": ":waf:error"}
         logger.warning(WARNING_TAGS.TELEMETRY_LOGS, extra=extra, exc_info=True)
+
+
+@deduplication
+def log_waf_error(msg: str, version: str, error_level: bool = True) -> None:
+    """Send a WAF error to telemetry logs without counting it as a configuration error."""
+    _send_waf_error_log(msg, version, error_level)
+
+
+@deduplication
+def report_error(msg: str, version: str, action: str, error_level: bool = True) -> None:
+    """used for waf configuration errors"""
+    # Two independent operations: log + metric. Each must not block the other.
+    _send_waf_error_log(msg, version, error_level)
     try:
         tags = (
             ("waf_version", asm_config._ddwaf_version),
@@ -215,9 +225,12 @@ def report_api_security(route: bool, schemas: int, framework: str = "") -> None:
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:rasp_rule_skipped")
-def report_rasp_skipped(rule_type: str, import_error: bool) -> None:
-    tags = _TYPES_AND_TAGS.get(rule_type, ()) + (("reason", "app-startup" if import_error else "out-of-request"),)
-    telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.APPSEC, "rasp.rule.skipped", 1, tags=tags)
+def report_rasp_skipped(
+    rule_type: str, import_error: bool = False, reason: Optional[str] = None, count: int = 1
+) -> None:
+    skip_reason = reason if reason is not None else ("app-startup" if import_error else "out-of-request")
+    tags = _TYPES_AND_TAGS.get(rule_type, ()) + (("reason", skip_reason),)
+    telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.APPSEC, "rasp.rule.skipped", count, tags=tags)
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:sdk.event")

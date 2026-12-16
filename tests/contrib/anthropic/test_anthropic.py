@@ -1,11 +1,14 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import anthropic as anthropic_module
 import pytest
 
+from ddtrace.contrib.internal.anthropic._streaming import _construct_message
 from ddtrace.internal.utils.version import parse_version
 from tests.utils import override_global_config
 
+from .utils import sampling_kwargs
 from .utils import tools
 
 
@@ -99,7 +102,7 @@ def test_anthropic_llm_sync_multiple_prompts(anthropic, request_vcr):
             model="claude-3-opus-20240229",
             max_tokens=15,
             system="Respond only in all caps.",
-            temperature=0.8,
+            **sampling_kwargs(0.8),
             messages=[
                 {
                     "role": "user",
@@ -146,7 +149,8 @@ def test_anthropic_llm_sync_multiple_prompts_with_chat_history(anthropic, reques
 
 
 @pytest.mark.snapshot(
-    ignores=["meta.error.stack", "resource"], token="tests.contrib.anthropic.test_anthropic.test_anthropic_llm_error"
+    ignores=["meta.error.stack", "meta.error.message", "resource"],
+    token="tests.contrib.anthropic.test_anthropic.test_anthropic_llm_error",
 )
 def test_anthropic_llm_error(anthropic, request_vcr):
     llm = anthropic.Anthropic()
@@ -336,7 +340,7 @@ async def test_anthropic_llm_async_multiple_prompts(anthropic, request_vcr, snap
                 model="claude-3-opus-20240229",
                 max_tokens=15,
                 system="Respond only in all caps.",
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -389,7 +393,8 @@ async def test_anthropic_llm_async_multiple_prompts_with_chat_history(anthropic,
 @pytest.mark.asyncio
 async def test_anthropic_llm_error_async(anthropic, request_vcr, snapshot_context):
     with snapshot_context(
-        ignores=["meta.error.stack", "resource"],
+        # The BadRequestError message format differs across anthropic versions.
+        ignores=["meta.error.stack", "meta.error.message", "resource"],
         token="tests.contrib.anthropic.test_anthropic.test_anthropic_llm_error",
     ):
         llm = anthropic.AsyncAnthropic()
@@ -704,3 +709,15 @@ async def test_anthropic_beta_llm_async_stream_helper(anthropic, request_vcr, sn
             ) as stream:
                 async for _ in stream.text_stream:
                     pass
+
+
+@pytest.mark.parametrize("as_object", [False, True])
+def test_construct_message_error_chunk(as_object: bool) -> None:
+    error = {"type": "overloaded_error", "message": "Overloaded"}
+    chunk = {"type": "error", "error": error}
+    if as_object:
+        chunk = SimpleNamespace(type="error", error=SimpleNamespace(**error))
+
+    message = _construct_message([chunk])
+
+    assert message["error"] == {"type": "overloaded_error", "message": "Overloaded"}

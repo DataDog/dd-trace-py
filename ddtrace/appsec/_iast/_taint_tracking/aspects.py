@@ -62,7 +62,7 @@ _join_aspect = aspects.join_aspect
 add_aspect = aspects.add_aspect
 add_inplace_aspect = aspects.add_inplace_aspect
 index_aspect = aspects.index_aspect
-_modulo_aspect = aspects.modulo_aspect
+modulo_aspect = aspects.modulo_aspect
 rsplit_aspect = _aspect_rsplit
 slice_aspect = aspects.slice_aspect
 split_aspect = _aspect_split
@@ -600,47 +600,43 @@ def format_value_aspect(
 
 
 def incremental_translation(self, incr_coder, funcode, empty):
+    """Encode or decode self one item at a time, mapping each taint range to its output position.
+
+    Ranges are expected in ascending, non-overlapping order. A range covers the output produced
+    while consuming its input. A character split across a range boundary is produced by the item
+    that completes it, so it belongs to the range holding its last byte.
+    """
     tainted_ranges = iter(get_tainted_ranges(self))
     result_list, new_ranges = [], []
     result_length, i = 0, 0
     tainted_range = next(tainted_ranges, None)
-    tainted_new_length = 0
-    in_tainted = False
     tainted_start = 0
-    bytes_iterated = 0
     try:
         for i in range(len(self)):
             if tainted_range is None:
-                # no more tainted ranges, finish decoding all at once
+                # No ranges left to map, so the rest can be converted in a single call.
                 new_prod = funcode(self[i:])
                 result_list.append(new_prod)
                 break
             if i == tainted_range.start:
-                # start new tainted range
-                tainted_start = bytes_iterated
-                tainted_new_length = 0
-                in_tainted = True
+                tainted_start = result_length
 
             new_prod = funcode(self[i : i + 1])
             result_list.append(new_prod)
             result_length += len(new_prod)
 
-            if in_tainted:
-                tainted_new_length += len(new_prod)
-            else:
-                bytes_iterated += len(new_prod)
-
-            if i + 1 == tainted_range.start + tainted_range.length and tainted_new_length > 0:
-                # end range. Do no taint partial multi-bytes character that comes next.
-                new_ranges.append(
-                    TaintRange(
-                        start=tainted_start,
-                        length=tainted_new_length,
-                        source=tainted_range.source,
-                        secure_marks=tainted_range.secure_marks,
+            if i + 1 == tainted_range.start + tainted_range.length:
+                # A range holding only part of a character produces no output and is dropped,
+                # but the next range must still be mapped.
+                if result_length > tainted_start:
+                    new_ranges.append(
+                        TaintRange(
+                            start=tainted_start,
+                            length=result_length - tainted_start,
+                            source=tainted_range.source,
+                            secure_marks=tainted_range.secure_marks,
+                        )
                     )
-                )
-
                 tainted_range = next(tainted_ranges, None)
         result_list.append(funcode(self[:0], True))
     except UnicodeDecodeError as e:
@@ -1114,7 +1110,7 @@ def re_findall_aspect(
             string = args[0]
             ranges = get_tainted_ranges(string)
             if ranges:
-                result = copy_ranges_to_iterable_with_strings(result, ranges)
+                result = copy_ranges_to_iterable_with_strings(result, ranges, type(result))
     except Exception as e:
         iast_propagation_error_log("re_findall_aspect", e)
 
@@ -1336,7 +1332,7 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
         return result
 
     try:
-        return copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+        return copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
     except Exception as e:
         iast_propagation_error_log("re_groups_aspect", e)
         return result
@@ -1359,7 +1355,7 @@ def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
 
     try:
         if isinstance(result, tuple):
-            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
         else:
             result = copy_ranges_to_string(result, get_ranges(self))
     except Exception as e:
@@ -1614,14 +1610,3 @@ def _strip_lstrip_aspect(candidate_text, result) -> None:
                 )
                 ranges_new.append(new_range)
         taint_pyobject_with_ranges(result, tuple(ranges_new))
-
-
-def modulo_aspect(*args: Any, **kwargs: Any) -> Any:
-    result = args[0] % args[1]
-    if result is not None and isinstance(args[0], IAST.TEXT_TYPES):
-        try:
-            return _modulo_aspect(args[0], args[1], result)
-        except Exception as e:
-            iast_propagation_error_log("modulo_aspect", e)
-
-    return result

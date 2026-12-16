@@ -30,9 +30,9 @@ typedef struct
    object-oriented approach and allocate a context per object.
 */
 static memalloc_context_t global_memalloc_ctx;
-#ifdef _PY312_AND_LATER
+#ifdef PY312_AND_LATER
 static memalloc_context_t global_memalloc_ctx_mem;
-#endif // _PY312_AND_LATER
+#endif // PY312_AND_LATER
 
 static bool memalloc_enabled = false;
 static std::once_flag memalloc_fork_handler_once_flag;
@@ -51,20 +51,81 @@ static PyInterpreterState* g_owning_interp = nullptr;
  * g_saved_alloc_pub.  Hooks load the pointer atomically, so a hook from
  * cycle N always refers to g_saved_alloc_buf[N%2] while start() for cycle
  * N+1 writes to g_saved_alloc_buf[(N+1)%2].  These are disjoint memory
- * locations, so no data race exists on the struct fields themselves. */
+ * locations, so no data race exists on the struct fields themselves.
+ *
+ * g_saved_alloc_pub is published before the hooks are first installed and is
+ * never cleared, so a hook that runs after stop() always forwards to a valid
+ * allocator.  That happens when a third party saved our hooks while they were
+ * installed and reinstalls them later, as tracemalloc.stop() does. */
 static PyMemAllocatorEx g_saved_alloc_buf[2];
 static int g_saved_alloc_slot = 0;
 static std::atomic<const PyMemAllocatorEx*> g_saved_alloc_pub{ nullptr };
 
-#ifdef _PY312_AND_LATER
+/* Whether the OBJ hooks are installed.  stop() only uninstalls them while they
+ * are the current allocator, and start() doesn't reinstall hooks left installed
+ * (see "Allocator hooks are uninstalled only while they are on top" in
+ * docs/Architecture.md).  CPython never unloads extension modules, so hooks left
+ * installed stay valid after the module object is freed. */
+static bool g_obj_hooks_installed = false;
+/* The OBJ hooks start() installs, so stop() can tell whether they are current. */
+static PyMemAllocatorEx g_alloc_obj;
+
+#ifdef PY312_AND_LATER
 /* MEM-domain saved allocator — same two-slot scheme as OBJ above, kept as
  * an independent buffer + atomic pair so each domain's lifecycle is fully
  * isolated from OBJ. */
 static PyMemAllocatorEx g_saved_alloc_mem_buf[2];
 static int g_saved_alloc_mem_slot = 0;
-/* Also tracks whether stop() needs to restore MEM hooks; cleared after restoration. */
 static std::atomic<const PyMemAllocatorEx*> g_saved_alloc_mem_pub{ nullptr };
-#endif // _PY312_AND_LATER
+/* Whether the MEM hooks are installed, like g_obj_hooks_installed. */
+static bool g_mem_hooks_installed = false;
+static PyMemAllocatorEx g_alloc_mem;
+/* Whether the MEM hooks track allocations.  A start() without the MEM domain
+ * can leave the MEM hooks of an earlier start() installed. */
+static bool g_mem_tracking = false;
+#endif // PY312_AND_LATER
+
+/* Save current as the allocator the hooks forward to, unless current routes
+ * into the hooks themselves.  That happens when a third party saved our hooks
+ * while they were installed and reinstalled them after stop(); saving them
+ * would make every hook call itself forever, so keep forwarding to the
+ * allocator saved by an earlier start() instead.
+ *
+ * Called with the GIL held.  slot is the buffer index that is not published,
+ * so writing it cannot race with a hook copying the published one. */
+static void
+memalloc_save_original_allocator(const PyMemAllocatorEx& current,
+                                 const PyMemAllocatorEx& hooks,
+                                 PyMemAllocatorEx (&buf)[2],
+                                 int& slot,
+                                 std::atomic<const PyMemAllocatorEx*>& pub)
+{
+    if (current.malloc == hooks.malloc || current.calloc == hooks.calloc || current.realloc == hooks.realloc ||
+        current.free == hooks.free) {
+        return;
+    }
+    buf[slot] = current;
+    pub.store(&buf[slot], std::memory_order_release);
+    slot = 1 - slot;
+}
+
+/* Return whether allocator calls any of hooks directly. */
+static bool
+memalloc_allocator_calls_hooks(const PyMemAllocatorEx& allocator, const PyMemAllocatorEx& hooks)
+{
+    return allocator.malloc == hooks.malloc || allocator.calloc == hooks.calloc || allocator.realloc == hooks.realloc ||
+           allocator.free == hooks.free;
+}
+
+/* Return whether the current allocator of domain is exactly hooks, ctx included. */
+static bool
+memalloc_hooks_are_current(PyMemAllocatorDomain domain, const PyMemAllocatorEx& hooks)
+{
+    PyMemAllocatorEx current;
+    PyMem_GetAllocator(domain, &current);
+    return current.ctx == hooks.ctx && current.malloc == hooks.malloc && current.calloc == hooks.calloc &&
+           current.realloc == hooks.realloc && current.free == hooks.free;
+}
 
 static void
 memalloc_free(void* Py_UNUSED(ctx), void* ptr)
@@ -77,14 +138,15 @@ memalloc_free(void* Py_UNUSED(ctx), void* ptr)
      * In production we can't abort or skip untrack (skipping would leak
      * heap tracker entries), so we just let it proceed — direct struct
      * access frame walking avoids calling CPython APIs that could free and is thus safe. */
-    if (_MEMALLOC_ON_THREAD) {
+    if (MEMALLOC_ON_THREAD) {
         _memalloc_abort_free_reentry();
     }
 #endif // MEMALLOC_ASSERT_ON_REENTRY
 
     /* Load atomically so we see a consistent slot written by start() even if
-     * a concurrent restart is in progress.  A NULL guard matches alloc and
-     * realloc: leaking is safer than crashing through a torn pointer. */
+     * a concurrent restart is in progress.  It is only NULL before the first
+     * start(), when the hooks are not installed; the guard matches alloc and
+     * realloc. */
     const PyMemAllocatorEx* const saved = g_saved_alloc_pub.load(std::memory_order_acquire);
     if (!saved)
         return;
@@ -169,7 +231,7 @@ memalloc_realloc(void* ctx, void* ptr, size_t new_size)
     return ptr2;
 }
 
-#ifdef _PY312_AND_LATER
+#ifdef PY312_AND_LATER
 /* ---------------------------------------------------------------------------
  * PYMEM_DOMAIN_MEM hooks — direct copies of the OBJ hooks above, reading
  * the MEM-domain saved-allocator atomic pair. Kept as separate function
@@ -184,7 +246,7 @@ memalloc_free_mem(void* Py_UNUSED(ctx), void* ptr)
         return;
 
 #ifdef MEMALLOC_ASSERT_ON_REENTRY
-    if (_MEMALLOC_ON_THREAD) {
+    if (MEMALLOC_ON_THREAD) {
         _memalloc_abort_free_reentry();
     }
 #endif // MEMALLOC_ASSERT_ON_REENTRY
@@ -195,7 +257,8 @@ memalloc_free_mem(void* Py_UNUSED(ctx), void* ptr)
     PyMemAllocatorEx alloc = *saved;
     if (!alloc.free)
         return;
-    memalloc_heap_untrack_no_cpython(ptr);
+    if (g_mem_tracking)
+        memalloc_heap_untrack_no_cpython(ptr);
     alloc.free(alloc.ctx, ptr);
 }
 
@@ -220,7 +283,7 @@ memalloc_alloc_mem(int use_calloc, void* ctx, size_t nelem, size_t elsize)
         ptr = alloc.malloc(alloc.ctx, nelem * elsize);
     }
 
-    if (ptr) {
+    if (ptr && g_mem_tracking) {
         memalloc_heap_track_invokes_cpython(memalloc_ctx->max_nframe, ptr, nelem * elsize, memalloc_ctx->domain);
     }
 
@@ -250,6 +313,9 @@ memalloc_realloc_mem(void* ctx, void* ptr, size_t new_size)
     if (!alloc.realloc)
         return nullptr;
     void* ptr2 = alloc.realloc(alloc.ctx, ptr, new_size);
+    if (!g_mem_tracking) {
+        return ptr2;
+    }
     if (ptr2) {
         memalloc_heap_untrack_no_cpython(ptr);
         memalloc_heap_track_invokes_cpython(memalloc_ctx->max_nframe, ptr2, new_size, memalloc_ctx->domain);
@@ -259,9 +325,9 @@ memalloc_realloc_mem(void* ctx, void* ptr, size_t new_size)
 
     return ptr2;
 }
-#endif // _PY312_AND_LATER
+#endif // PY312_AND_LATER
 
-PyDoc_STRVAR(memalloc_start__doc__,
+PyDoc_STRVAR(memalloc_start_doc,
              "start($module, max_nframe, heap_sample_interval, mem_domain_enabled)\n"
              "--\n"
              "\n"
@@ -273,7 +339,11 @@ PyDoc_STRVAR(memalloc_start__doc__,
              "heap_sample_interval.\n"
              "If heap_sample_interval is set to 0, it is disabled entirely.\n"
              "Enables profiling of PyMem_Malloc/Calloc/Realloc events (allocations in the Mem domain).\n"
-             "Requires Python 3.12 or later.\n");
+             "Requires Python 3.12 or later.\n"
+             "Returns True if memalloc's hooks are the current allocator afterwards.\n"
+             "Returns False if they were left installed under another allocator, or another\n"
+             "allocator replaced some of them: they aren't installed again, so the memory\n"
+             "profile may be incomplete.\n");
 static PyObject*
 memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
 {
@@ -334,7 +404,7 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
         return nullptr;
     }
 
-    PyMemAllocatorEx alloc;
+    PyMemAllocatorEx& alloc = g_alloc_obj;
 
     alloc.malloc = memalloc_malloc;
     alloc.calloc = memalloc_calloc;
@@ -350,15 +420,24 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
      * pointer atomically.  Because start() and the previous stop() hold the
      * GIL sequentially, all in-flight hooks from the prior cycle are already
      * using the *old* slot; writing to the new slot is therefore data-race-free. */
-    const int slot = g_saved_alloc_slot;
-    g_saved_alloc_slot = 1 - slot;
-    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &g_saved_alloc_buf[slot]);
-    g_saved_alloc_pub.store(&g_saved_alloc_buf[slot], std::memory_order_release);
-    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &alloc);
+    PyMemAllocatorEx current;
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &current);
+    bool hooks_on_top = true;
+    if (memalloc_allocator_calls_hooks(current, alloc)) {
+        g_obj_hooks_installed = true;
+        /* Another allocator may have replaced some of the hooks. */
+        hooks_on_top = memalloc_hooks_are_current(PYMEM_DOMAIN_OBJ, alloc);
+    } else if (g_obj_hooks_installed) {
+        hooks_on_top = false;
+    } else {
+        memalloc_save_original_allocator(current, alloc, g_saved_alloc_buf, g_saved_alloc_slot, g_saved_alloc_pub);
+        PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &alloc);
+        g_obj_hooks_installed = true;
+    }
 
-#ifdef _PY312_AND_LATER
+#ifdef PY312_AND_LATER
     if (enable_mem_domain) {
-        PyMemAllocatorEx alloc_mem;
+        PyMemAllocatorEx& alloc_mem = g_alloc_mem;
         alloc_mem.malloc = memalloc_malloc_mem;
         alloc_mem.calloc = memalloc_calloc_mem;
         alloc_mem.realloc = memalloc_realloc_mem;
@@ -368,23 +447,32 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
         global_memalloc_ctx_mem.max_nframe = (uint16_t)max_nframe;
         global_memalloc_ctx_mem.domain = PYMEM_DOMAIN_MEM;
 
-        const int mem_slot = g_saved_alloc_mem_slot;
-        g_saved_alloc_mem_slot = 1 - mem_slot;
-        PyMem_GetAllocator(PYMEM_DOMAIN_MEM, &g_saved_alloc_mem_buf[mem_slot]);
-        g_saved_alloc_mem_pub.store(&g_saved_alloc_mem_buf[mem_slot], std::memory_order_release);
-        PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &alloc_mem);
+        PyMemAllocatorEx current_mem;
+        PyMem_GetAllocator(PYMEM_DOMAIN_MEM, &current_mem);
+        if (memalloc_allocator_calls_hooks(current_mem, alloc_mem)) {
+            g_mem_hooks_installed = true;
+            hooks_on_top = hooks_on_top && memalloc_hooks_are_current(PYMEM_DOMAIN_MEM, alloc_mem);
+        } else if (g_mem_hooks_installed) {
+            hooks_on_top = false;
+        } else {
+            memalloc_save_original_allocator(
+              current_mem, alloc_mem, g_saved_alloc_mem_buf, g_saved_alloc_mem_slot, g_saved_alloc_mem_pub);
+            PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &alloc_mem);
+            g_mem_hooks_installed = true;
+        }
     }
+    g_mem_tracking = enable_mem_domain != 0;
 #else
     (void)enable_mem_domain; // silence -Wunused-variable on Python < 3.12
-#endif // _PY312_AND_LATER
+#endif // PY312_AND_LATER
 
     memalloc_enabled = true;
     g_owning_interp = PyInterpreterState_Get();
 
-    Py_RETURN_NONE;
+    return PyBool_FromLong(hooks_on_top);
 }
 
-PyDoc_STRVAR(memalloc_stop__doc__,
+PyDoc_STRVAR(memalloc_stop_doc,
              "stop($module, /)\n"
              "--\n"
              "\n"
@@ -399,36 +487,32 @@ memalloc_stop(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(args))
         return NULL;
     }
 
-    /* First, uninstall our wrappers. There may still be calls to our wrapper in progress,
+    /* First, uninstall our wrappers where they are the current allocator (see
+     * g_obj_hooks_installed). There may still be calls to our wrapper in progress,
      * if they happened to release the GIL.
      * NB: We're assuming here that this is not called concurrently with iter_events
      * or memalloc_heap. The higher-level collector deals with this.
      *
-     * Load atomically so we see the fully-written slot published by start(). */
+     * Load atomically so we see the fully-written slot published by start().
+     * The saved allocators stay published: hooks still running, or reinstalled
+     * later by a third party, keep forwarding to them.  With the heap tracker
+     * gone they record nothing. */
     const PyMemAllocatorEx* saved = g_saved_alloc_pub.load(std::memory_order_acquire);
-    if (saved) {
+    if (saved && memalloc_hooks_are_current(PYMEM_DOMAIN_OBJ, g_alloc_obj)) {
         PyMemAllocatorEx restore = *saved;
         PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &restore);
+        g_obj_hooks_installed = false;
     }
-    /* Null out so hooks that have not yet loaded g_saved_alloc_pub will
-     * fast-exit rather than call through to the saved allocator.
-     */
-    g_saved_alloc_pub.store(nullptr, std::memory_order_release);
 
-    /* Null out so hooks that have not yet loaded g_saved_alloc_pub will
-     * fast-exit rather than call through to the saved allocator.
-     */
-    g_saved_alloc_pub.store(nullptr, std::memory_order_release);
-
-#ifdef _PY312_AND_LATER
+#ifdef PY312_AND_LATER
     const PyMemAllocatorEx* saved_mem = g_saved_alloc_mem_pub.load(std::memory_order_acquire);
-    if (saved_mem) {
+    if (g_mem_hooks_installed && saved_mem && memalloc_hooks_are_current(PYMEM_DOMAIN_MEM, g_alloc_mem)) {
         PyMemAllocatorEx restore_mem = *saved_mem;
         PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &restore_mem);
-        /* Null out so the MEM free hook fast-exits after stop. */
-        g_saved_alloc_mem_pub.store(nullptr, std::memory_order_release);
+        g_mem_hooks_installed = false;
     }
-#endif // _PY312_AND_LATER
+    g_mem_tracking = false;
+#endif // PY312_AND_LATER
 
     memalloc_heap_tracker_deinit_no_cpython();
 
@@ -438,7 +522,7 @@ memalloc_stop(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(args))
     Py_RETURN_NONE;
 }
 
-PyDoc_STRVAR(memalloc_heap_py__doc__,
+PyDoc_STRVAR(memalloc_heap_py_doc,
              "heap($module, /)\n"
              "--\n"
              "\n"
@@ -455,7 +539,7 @@ memalloc_heap_py(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(args))
     Py_RETURN_NONE;
 }
 
-PyDoc_STRVAR(memalloc_is_started__doc__,
+PyDoc_STRVAR(memalloc_is_started_doc,
              "is_started($module, /)\n"
              "--\n"
              "\n"
@@ -489,21 +573,24 @@ memalloc_module_free(void* Py_UNUSED(module))
     if (PyInterpreterState_Get() != g_owning_interp)
         return;
 
+    /* As in stop(), the saved allocators stay published for any hook that
+     * still runs. */
     const PyMemAllocatorEx* saved = g_saved_alloc_pub.load(std::memory_order_acquire);
-    if (saved) {
+    if (saved && memalloc_hooks_are_current(PYMEM_DOMAIN_OBJ, g_alloc_obj)) {
         PyMemAllocatorEx restore = *saved;
         PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &restore);
+        g_obj_hooks_installed = false;
     }
-    g_saved_alloc_pub.store(nullptr, std::memory_order_release);
 
-#ifdef _PY312_AND_LATER
+#ifdef PY312_AND_LATER
     const PyMemAllocatorEx* saved_mem = g_saved_alloc_mem_pub.load(std::memory_order_acquire);
-    if (saved_mem) {
+    if (g_mem_hooks_installed && saved_mem && memalloc_hooks_are_current(PYMEM_DOMAIN_MEM, g_alloc_mem)) {
         PyMemAllocatorEx restore_mem = *saved_mem;
         PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &restore_mem);
-        g_saved_alloc_mem_pub.store(nullptr, std::memory_order_release);
+        g_mem_hooks_installed = false;
     }
-#endif // _PY312_AND_LATER
+    g_mem_tracking = false;
+#endif // PY312_AND_LATER
 
     memalloc_heap_tracker_deinit_no_cpython();
     memalloc_enabled = false;
@@ -529,11 +616,52 @@ memalloc_test_m_free_registered(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED
     return PyBool_FromLong(g_module_def_m_free == memalloc_module_free);
 }
 
+/* Reseed the running heap tracker's PRNG with the given seed and return the next sampling target it
+ * draws, so tests can check the draw for a heap sample size deterministically. */
+static PyObject*
+memalloc_test_heap_next_sample_size(PyObject* Py_UNUSED(module), PyObject* seed_obj)
+{
+    const unsigned long long seed = PyLong_AsUnsignedLongLong(seed_obj);
+    if (seed == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
+        return nullptr;
+    }
+    uint64_t sample_size = 0;
+    if (!memalloc_heap_test_next_sample_size_no_cpython(seed, &sample_size)) {
+        PyErr_SetString(PyExc_RuntimeError, "the memalloc module was not started");
+        return nullptr;
+    }
+    return PyLong_FromUnsignedLongLong(sample_size);
+}
+
+/* Reseed the running heap tracker's PRNG with the given seed and return the total heap-live-samples
+ * count of n sampled allocations of the given size, so tests can check the weights deterministically. */
+static PyObject*
+memalloc_test_heap_live_count_sum(PyObject* Py_UNUSED(module), PyObject* args)
+{
+    Py_ssize_t size = 0;
+    unsigned long long seed = 0;
+    Py_ssize_t n = 0;
+    if (!PyArg_ParseTuple(args, "nKn", &size, &seed, &n)) {
+        return nullptr;
+    }
+    if (size < 0 || n < 0) {
+        PyErr_SetString(PyExc_ValueError, "size and n must be non-negative");
+        return nullptr;
+    }
+    uint64_t sum = 0;
+    if (!memalloc_heap_test_live_count_sum_no_cpython(
+          static_cast<size_t>(size), seed, static_cast<uint64_t>(n), &sum)) {
+        PyErr_SetString(PyExc_RuntimeError, "the memalloc module was not started");
+        return nullptr;
+    }
+    return PyLong_FromUnsignedLongLong(sum);
+}
+
 static PyMethodDef module_methods_all[] = {
-    { "start", (PyCFunction)memalloc_start, METH_VARARGS, memalloc_start__doc__ },
-    { "stop", (PyCFunction)memalloc_stop, METH_NOARGS, memalloc_stop__doc__ },
-    { "heap", (PyCFunction)memalloc_heap_py, METH_NOARGS, memalloc_heap_py__doc__ },
-    { "is_started", (PyCFunction)memalloc_is_started, METH_NOARGS, memalloc_is_started__doc__ },
+    { "start", (PyCFunction)memalloc_start, METH_VARARGS, memalloc_start_doc },
+    { "stop", (PyCFunction)memalloc_stop, METH_NOARGS, memalloc_stop_doc },
+    { "heap", (PyCFunction)memalloc_heap_py, METH_NOARGS, memalloc_heap_py_doc },
+    { "is_started", (PyCFunction)memalloc_is_started, METH_NOARGS, memalloc_is_started_doc },
     { "_test_invoke_module_free",
       (PyCFunction)memalloc_test_invoke_module_free,
       METH_NOARGS,
@@ -542,6 +670,14 @@ static PyMethodDef module_methods_all[] = {
       (PyCFunction)memalloc_test_m_free_registered,
       METH_NOARGS,
       "Test helper: True iff module_def.m_free == memalloc_module_free." },
+    { "_test_heap_next_sample_size",
+      (PyCFunction)memalloc_test_heap_next_sample_size,
+      METH_O,
+      "Test helper: reseed the heap tracker's PRNG and return its next sampling target." },
+    { "_test_heap_live_count_sum",
+      (PyCFunction)memalloc_test_heap_live_count_sum,
+      METH_VARARGS,
+      "Test helper: reseed the heap tracker's PRNG and return the summed heap-live-samples of n samples." },
     /* sentinel */
     { NULL, NULL, 0, NULL }
 };
@@ -552,7 +688,7 @@ static struct PyModuleDef module_def = {
 };
 
 PyMODINIT_FUNC
-PyInit__memalloc(void)
+PyInit__memalloc(void) // NOLINT(bugprone-reserved-identifier)
 {
     PyObject* m;
     m = PyModule_Create(&module_def);

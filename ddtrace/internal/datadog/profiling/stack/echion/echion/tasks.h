@@ -90,6 +90,10 @@ class GenInfo
     // Whether the coroutine, or the coroutine it awaits, is currently running (on CPU)
     bool is_running = false;
 
+    // Set on the outermost GenInfo when the chain has more than MAX_RECURSION_DEPTH coroutines, so the innermost
+    // ones were not read.
+    bool chain_cut = false;
+
     [[nodiscard]] static Result<GenInfo::Ptr> create(PyObject* gen_addr);
     GenInfo(PyObject* origin, PyObject* frame, GenInfo::Ptr await, bool is_running)
       : origin(origin)
@@ -125,6 +129,10 @@ class TaskInfo
     // This will not be true if the Task is currently awaiting another Task, and this other Task is on CPU.
     bool is_on_cpu = false;
 
+    // Whether the Task is running its first, eager step, i.e. it is in asyncio's eager Task set. Only set on Python
+    // 3.12 and 3.13: from 3.14, native Tasks are not added to that set.
+    bool in_eager_step = false;
+
     // The coroutine wrapped by the Task, i.e. the coroutine passed to asyncio.create_task
     // or equivalent (e.g. asyncio.run, etc.)
     GenInfo::Ptr coro = nullptr;
@@ -145,7 +153,9 @@ class TaskInfo
     {
     }
 
-    size_t unwind(EchionSampler& echion, FrameStack&, bool using_uvloop);
+    // Append up to max_depth coroutine frames to the stack, innermost first. The truncation is Truncated when the
+    // Task has coroutine frames that were not appended.
+    UnwindResult unwind(EchionSampler& echion, FrameStack&, bool using_uvloop, size_t max_depth);
 };
 
 // Checks whether a Frame is the uvloop.run coroutine wrapper.

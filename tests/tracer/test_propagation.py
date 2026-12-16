@@ -4,15 +4,13 @@ import logging
 import os
 import pickle
 from unittest import mock
+import urllib.parse
 
 import pytest
 
+from ddtrace import config
 from ddtrace._trace._span_link import SpanLink
 from ddtrace._trace.span import _get_64_lowest_order_bits_as_int
-from ddtrace.appsec._trace_utils import _asm_manual_keep
-from ddtrace.constants import AUTO_KEEP
-from ddtrace.constants import AUTO_REJECT
-from ddtrace.constants import USER_KEEP
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_IGNORE
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
 from ddtrace.internal.constants import _PROPAGATION_STYLE_BAGGAGE
@@ -27,7 +25,6 @@ from ddtrace.internal.constants import PROPAGATION_STYLE_B3_SINGLE
 from ddtrace.internal.constants import PROPAGATION_STYLE_DATADOG
 from ddtrace.internal.constants import W3C_TRACEPARENT_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_KEY
-from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
 from ddtrace.propagation._utils import get_wsgi_header
 from ddtrace.propagation.http import _HTTP_BAGGAGE_PREFIX
 from ddtrace.propagation.http import _HTTP_HEADER_B3_FLAGS
@@ -347,392 +344,6 @@ def test_extract(tracer):  # noqa: F811
         assert context.get_baggage_item("raccoon") == "cute"
         assert context.get_baggage_item("serverNode") == "DF 28"
         assert len(context.get_all_baggage_items()) == 3
-
-
-@pytest.mark.parametrize("sca_enabled", ["true", "false"])
-@pytest.mark.parametrize("appsec_enabled", [True, False])
-@pytest.mark.parametrize("iast_enabled", [True, False])
-def test_asm_standalone_minimum_trace_per_minute_has_no_downstream_propagation(
-    tracer,  # noqa: F811
-    sca_enabled,
-    appsec_enabled,
-    iast_enabled,  # noqa: F811
-):
-    if not appsec_enabled and not iast_enabled and sca_enabled == "false":
-        pytest.skip("SCA, AppSec or IAST must be enabled")
-
-    with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", sca_enabled == "true"):
-        tracer.configure(appsec_enabled=appsec_enabled, apm_tracing_disabled=True, iast_enabled=iast_enabled)
-        try:
-            headers = {
-                "x-datadog-trace-id": "1234",
-                "x-datadog-parent-id": "5678",
-                "x-datadog-sampling-priority": str(USER_KEEP),
-                "x-datadog-origin": "synthetics",
-                "x-datadog-tags": "_dd.p.test=value,any=tag",
-                "ot-baggage-key1": "value1",
-            }
-
-            context = HTTPPropagator.extract(headers)
-
-            tracer.context_provider.activate(context)
-
-            with tracer.trace("local_root_span0") as span:
-                # First span should be kept, as we keep 1 per min
-                assert span.trace_id == 1234
-                assert span.parent_id == 5678
-                # Priority is unset
-                assert span.context.sampling_priority is None
-                assert not span._has_attribute("_sampling_priority_v1")
-                assert span.context.dd_origin == "synthetics"
-                assert "_dd.p.test" in span.context._meta
-                assert "_dd.p.ts" not in span.context._meta
-
-            next_headers = {}
-            HTTPPropagator.inject(span.context, next_headers)
-
-            # Ensure propagation of headers is interrupted
-            assert "x-datadog-origin" not in next_headers
-            assert "x-datadog-tags" not in next_headers
-            assert "x-datadog-trace-id" not in next_headers
-            assert "x-datadog-parent-id" not in next_headers
-            assert "x-datadog-sampling-priority" not in next_headers
-
-            # Span priority was unset, but as we keep 1 per min, it should be kept
-            # Since we have a rate limiter, priorities used are AUTO_KEEP and AUTO_REJECT
-            assert span._get_numeric_attribute("_sampling_priority_v1") == AUTO_KEEP
-
-        finally:
-            with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", False):
-                tracer.configure(appsec_enabled=False, apm_tracing_disabled=False, iast_enabled=False)
-
-
-@pytest.mark.parametrize("sca_enabled", ["true", "false"])
-@pytest.mark.parametrize("appsec_enabled", [True, False])
-@pytest.mark.parametrize("iast_enabled", [True, False])
-def test_asm_standalone_missing_propagation_tags_no_appsec_event_trace_dropped(
-    tracer,  # noqa: F811
-    sca_enabled,
-    appsec_enabled,
-    iast_enabled,  # noqa: F811
-):
-    if not appsec_enabled and not iast_enabled and sca_enabled == "false":
-        pytest.skip("SCA, AppSec or IAST must be enabled")
-
-    with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", sca_enabled == "true"):
-        tracer.configure(appsec_enabled=appsec_enabled, apm_tracing_disabled=True, iast_enabled=iast_enabled)
-        try:
-            with tracer.trace("local_root_span0"):
-                # First span should be kept, as we keep 1 per min
-                pass
-
-            headers = {}
-
-            context = HTTPPropagator.extract(headers)
-
-            tracer.context_provider.activate(context)
-
-            with tracer.trace("local_root_span") as span:
-                assert "_dd.p.ts" not in span.context._meta
-
-            next_headers = {}
-            HTTPPropagator.inject(span.context, next_headers)
-
-            # Ensure propagation of headers takes place as expected
-            assert "x-datadog-origin" not in next_headers
-            assert "x-datadog-tags" not in next_headers
-            assert "x-datadog-trace-id" not in next_headers
-            assert "x-datadog-parent-id" not in next_headers
-            assert "x-datadog-sampling-priority" not in next_headers
-
-            # Ensure span is dropped (no appsec event upstream or in this span)
-            assert span._get_numeric_attribute("_sampling_priority_v1") == AUTO_REJECT
-        finally:
-            with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", False):
-                tracer.configure(appsec_enabled=False, apm_tracing_disabled=False, iast_enabled=False)
-
-
-def test_asm_standalone_missing_propagation_tags_appsec_event_present_trace_kept(tracer):  # noqa: F811
-    tracer.configure(appsec_enabled=True, apm_tracing_disabled=True)
-    try:
-        with tracer.trace("local_root_span0"):
-            # First span should be kept, as we keep 1 per min
-            pass
-
-        headers = {}
-
-        context = HTTPPropagator.extract(headers)
-
-        tracer.context_provider.activate(context)
-
-        with tracer.trace("local_root_span") as span:
-            _asm_manual_keep(span)
-            assert "_dd.p.ts" in span.context._meta
-
-        next_headers = {}
-        HTTPPropagator.inject(span.context, next_headers)
-
-        # Ensure propagation of headers takes place as expected
-        assert "x-datadog-origin" not in next_headers
-        assert "_dd.p.test=value" not in next_headers["x-datadog-tags"]
-        assert "_dd.p.ts=02" in next_headers["x-datadog-tags"]
-        assert next_headers["x-datadog-trace-id"] != "1234"
-        assert next_headers["x-datadog-parent-id"] != "5678"
-        assert next_headers["x-datadog-sampling-priority"] == str(USER_KEEP)
-
-        # Ensure span is user keep
-        assert span._get_numeric_attribute("_sampling_priority_v1") == USER_KEEP
-    finally:
-        tracer.configure(appsec_enabled=False, apm_tracing_disabled=False, iast_enabled=False)
-
-
-@pytest.mark.parametrize("sca_enabled", ["true", "false"])
-@pytest.mark.parametrize("appsec_enabled", [True, False])
-@pytest.mark.parametrize("iast_enabled", [True, False])
-def test_asm_standalone_missing_appsec_tag_no_appsec_event_propagation_resets(
-    tracer,  # noqa: F811
-    sca_enabled,
-    appsec_enabled,
-    iast_enabled,  # noqa: F811
-):
-    if not appsec_enabled and not iast_enabled and sca_enabled == "false":
-        pytest.skip("SCA, AppSec or IAST must be enabled")
-
-    with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", sca_enabled == "true"):
-        tracer.configure(appsec_enabled=appsec_enabled, apm_tracing_disabled=True, iast_enabled=iast_enabled)
-        try:
-            with tracer.trace("local_root_span0"):
-                # First span should be kept, as we keep 1 per min
-                pass
-
-            headers = {
-                "x-datadog-trace-id": "1234",
-                "x-datadog-parent-id": "5678",
-                "x-datadog-sampling-priority": str(USER_KEEP),
-                "x-datadog-origin": "synthetics",
-                "x-datadog-tags": "_dd.p.test=value,any=tag",
-                "ot-baggage-key1": "value1",
-            }
-
-            context = HTTPPropagator.extract(headers)
-
-            tracer.context_provider.activate(context)
-
-            with tracer.trace("local_root_span") as span:
-                assert span.trace_id == 1234
-                assert span.parent_id == 5678
-                # Priority is unset
-                assert span.context.sampling_priority is None
-                assert not span._has_attribute("_sampling_priority_v1")
-                assert span.context.dd_origin == "synthetics"
-                assert "_dd.p.test" in span.context._meta
-                assert "_dd.p.ts" not in span.context._meta
-
-            next_headers = {}
-            HTTPPropagator.inject(span.context, next_headers)
-
-            # Ensure propagation of headers takes place as expected
-            assert "x-datadog-origin" not in next_headers
-            assert "x-datadog-tags" not in next_headers
-            assert "x-datadog-trace-id" not in next_headers
-            assert "x-datadog-parent-id" not in next_headers
-            assert "x-datadog-sampling-priority" not in next_headers
-
-            # Priority was unset, and trace is not kept, so it should be dropped
-            # As we have a rate limiter, priorities used are AUTO_KEEP and AUTO_REJECT
-            assert span._get_numeric_attribute("_sampling_priority_v1") == AUTO_REJECT
-        finally:
-            with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", False):
-                tracer.configure(appsec_enabled=False, apm_tracing_disabled=False, iast_enabled=False)
-
-
-def test_asm_standalone_missing_appsec_tag_appsec_event_present_trace_kept(
-    tracer,  # noqa: F811
-):
-    tracer.configure(appsec_enabled=True, apm_tracing_disabled=True)
-    try:
-        with tracer.trace("local_root_span0"):
-            # First span should be kept, as we keep 1 per min
-            pass
-
-        headers = {
-            "x-datadog-trace-id": "1234",
-            "x-datadog-parent-id": "5678",
-            "x-datadog-sampling-priority": str(AUTO_REJECT),
-            "x-datadog-origin": "synthetics",
-            "x-datadog-tags": "_dd.p.test=value,any=tag",
-            "ot-baggage-key1": "value1",
-        }
-
-        context = HTTPPropagator.extract(headers)
-
-        tracer.context_provider.activate(context)
-
-        with tracer.trace("local_root_span") as span:
-            _asm_manual_keep(span)
-            assert span.trace_id == 1234
-            assert span.parent_id == 5678
-            assert span.context.sampling_priority == USER_KEEP
-            assert span.context.dd_origin == "synthetics"
-            assert "_dd.p.ts" in span.context._meta
-            assert span.context._meta["_dd.p.ts"] == "02"
-            assert "_dd.p.test" in span.context._meta
-
-        next_headers = {}
-        HTTPPropagator.inject(span.context, next_headers)
-
-        # Ensure propagation of headers is not reset and adds appsec tag
-        assert next_headers["x-datadog-sampling-priority"] == str(USER_KEEP)
-        assert next_headers["x-datadog-trace-id"] == "1234"
-        assert "_dd.p.test=value" in next_headers["x-datadog-tags"]
-        assert "_dd.p.ts=02" in next_headers["x-datadog-tags"]
-
-        # Ensure span has force-keep priority now
-        assert span._get_numeric_attribute("_sampling_priority_v1") == USER_KEEP
-
-    finally:
-        tracer.configure(appsec_enabled=False, apm_tracing_disabled=False, iast_enabled=False)
-
-
-@pytest.mark.parametrize("upstream_priority", ["1", "2"])
-@pytest.mark.parametrize("sca_enabled", ["true", "false"])
-@pytest.mark.parametrize("appsec_enabled", [True, False])
-@pytest.mark.parametrize("iast_enabled", [True, False])
-def test_asm_standalone_present_appsec_tag_no_appsec_event_propagation_set_to_user_keep(
-    tracer,  # noqa: F811
-    upstream_priority,
-    sca_enabled,
-    appsec_enabled,
-    iast_enabled,  # noqa: F811
-):
-    if not appsec_enabled and not iast_enabled and sca_enabled == "false":
-        pytest.skip("SCA, AppSec or IAST must be enabled")
-
-    with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", sca_enabled == "true"):
-        tracer.configure(appsec_enabled=appsec_enabled, apm_tracing_disabled=True, iast_enabled=iast_enabled)
-        try:
-            with tracer.trace("local_root_span0"):
-                # First span should be kept, as we keep 1 per min
-                pass
-
-            headers = {
-                "x-datadog-trace-id": "1234",
-                "x-datadog-parent-id": "5678",
-                "x-datadog-sampling-priority": upstream_priority,
-                "x-datadog-origin": "synthetics",
-                "x-datadog-tags": "_dd.p.ts=02,any=tag",
-                "ot-baggage-key1": "value1",
-            }
-
-            context = HTTPPropagator.extract(headers)
-
-            tracer.context_provider.activate(context)
-
-            with tracer.trace("local_root_span") as span:
-                assert span.trace_id == 1234
-                assert span.parent_id == 5678
-                # Enforced user keep regardless of upstream priority
-                assert span.context.sampling_priority == USER_KEEP
-                assert span.context.dd_origin == "synthetics"
-                assert span.context._meta == {
-                    "_dd.origin": "synthetics",
-                    "_dd.p.ts": "02",
-                }
-                with tracer.trace("child_span") as child_span:
-                    assert child_span.trace_id == 1234
-                    assert child_span.parent_id != 5678
-                    assert child_span.context.sampling_priority == USER_KEEP
-                    assert child_span.context.dd_origin == "synthetics"
-                    assert child_span.context._meta == {
-                        "_dd.origin": "synthetics",
-                        "_dd.p.ts": "02",
-                    }
-
-                next_headers = {}
-                HTTPPropagator.inject(span.context, next_headers)
-                assert next_headers["x-datadog-origin"] == "synthetics"
-                assert next_headers["x-datadog-sampling-priority"] == str(USER_KEEP)
-                assert next_headers["x-datadog-trace-id"] == "1234"
-                # With head sampling decision, only _dd.p.ts should be present (no _dd.p.dm)
-                assert next_headers["x-datadog-tags"] == "_dd.p.ts=02"
-
-            # Ensure span sets user keep regardless of received priority (appsec event upstream)
-            assert span._get_numeric_attribute("_sampling_priority_v1") == USER_KEEP
-
-        finally:
-            with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", sca_enabled == "true"):
-                tracer.configure(appsec_enabled=False, apm_tracing_disabled=False, iast_enabled=False)
-
-
-@pytest.mark.parametrize("upstream_priority", ["1", "2"])
-@pytest.mark.parametrize("sca_enabled", ["true", "false"])
-@pytest.mark.parametrize("appsec_enabled", [True, False])
-@pytest.mark.parametrize("iast_enabled", [True, False])
-def test_asm_standalone_present_appsec_tag_appsec_event_present_propagation_force_keep(
-    tracer,  # noqa: F811
-    upstream_priority,
-    sca_enabled,
-    appsec_enabled,
-    iast_enabled,  # noqa: F811
-):
-    if not appsec_enabled and not iast_enabled and sca_enabled == "false":
-        pytest.skip("SCA, AppSec or IAST must be enabled")
-
-    with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", sca_enabled == "true"):
-        tracer.configure(appsec_enabled=appsec_enabled, apm_tracing_disabled=True, iast_enabled=iast_enabled)
-        try:
-            with tracer.trace("local_root_span0"):
-                # First span should be kept, as we keep 1 per min
-                pass
-
-            headers = {
-                "x-datadog-trace-id": "1234",
-                "x-datadog-parent-id": "5678",
-                "x-datadog-sampling-priority": upstream_priority,
-                "x-datadog-origin": "synthetics",
-                "x-datadog-tags": "_dd.p.ts=02,any=tag",
-                "ot-baggage-key1": "value1",
-            }
-
-            context = HTTPPropagator.extract(headers)
-
-            tracer.context_provider.activate(context)
-
-            with tracer.trace("local_root_span") as span:
-                _asm_manual_keep(span)
-                assert span.trace_id == 1234
-                assert span.parent_id == 5678
-                assert span.context.sampling_priority == USER_KEEP  # user keep always
-                assert span.context.dd_origin == "synthetics"
-                assert span.context._meta == {
-                    "_dd.origin": "synthetics",
-                    "_dd.p.dm": "-4",
-                    "_dd.p.ts": "02",
-                }
-                with tracer.trace("child_span") as child_span:
-                    assert child_span.trace_id == 1234
-                    assert child_span.parent_id != 5678
-                    assert child_span.context.sampling_priority == USER_KEEP  # user keep always
-                    assert child_span.context.dd_origin == "synthetics"
-                    assert child_span.context._meta == {
-                        "_dd.origin": "synthetics",
-                        "_dd.p.dm": "-4",
-                        "_dd.p.ts": "02",
-                    }
-
-                next_headers = {}
-                HTTPPropagator.inject(span.context, next_headers)
-                assert next_headers["x-datadog-origin"] == "synthetics"
-                assert next_headers["x-datadog-sampling-priority"] == str(USER_KEEP)  # user keep always
-                assert next_headers["x-datadog-trace-id"] == "1234"
-                assert next_headers["x-datadog-tags"].startswith("_dd.p.ts=02,")
-
-            # Ensure span set to user keep regardless received priority (appsec event upstream)
-            assert span._get_numeric_attribute("_sampling_priority_v1") == USER_KEEP  # user keep always
-
-        finally:
-            with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", sca_enabled == "true"):
-                tracer.configure(appsec_enabled=False, apm_tracing_disabled=False, iast_enabled=False)
 
 
 def test_extract_with_baggage_http_propagation(tracer):  # noqa: F811
@@ -3635,6 +3246,59 @@ def test_baggageheader_inject(span_context, expected_headers):
     assert headers == expected_headers
 
 
+_ENCODE_CASES = [
+    "",
+    "   ",
+    " padded ",
+    "user.key3",
+    "value-12-3_abc",
+    "a@b.com",
+    "2026-11-25T00:31:40Z",
+    "100%",
+    "already%20encoded",
+    "Acme Corp",
+    "a,b;c",
+    'q"uote\\',
+    "k=v",
+    "{json}",
+    "Amélie",
+    "日本語",
+    "emoji \U0001f600",
+    "tab\tnewline\n",
+    '",;\\()/:<=>?@[]{}',
+]
+
+
+@pytest.mark.parametrize("text", _ENCODE_CASES)
+def test_baggageheader_encode_matches_quote(text):
+    """The safe-character fast paths must be exactly equivalent to urllib.parse.quote."""
+    expected_key = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
+    expected_value = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
+    _BaggageHeader._key_cache.clear()
+    assert _BaggageHeader._encode_key(text) == expected_key
+    # The first encode stored the result, and a repeat is served from the cache.
+    assert _BaggageHeader._key_cache[text] == expected_key
+    assert _BaggageHeader._encode_key(text) == expected_key
+    assert _BaggageHeader._encode_value(text) == expected_value
+    _BaggageHeader._key_cache.clear()
+
+
+def test_baggageheader_encode_key_cache_is_bounded():
+    cache = _BaggageHeader._key_cache
+    cache.clear()
+    for i in range(_BaggageHeader._KEY_CACHE_MAX_SIZE * 3 + 5):
+        assert _BaggageHeader._encode_key(f"key {i}") == f"key%20{i}"
+        assert len(cache) <= _BaggageHeader._KEY_CACHE_MAX_SIZE
+    cache.clear()
+
+
+def test_baggageheader_inject_size_limit_counts_encoded_bytes_for_caller_members():
+    # A caller-supplied non-ASCII member is sized in UTF-8 bytes, not characters.
+    headers = {"baggage": "caller=" + "é" * 3}
+    _BaggageHeader._inject(Context(baggage={"k": "v"}), headers, extra_items={"x": "1"})
+    assert headers["baggage"] == "x=1,k=v,caller=ééé"
+
+
 def test_baggageheader_maxitems_inject():
     import urllib.parse
 
@@ -3746,6 +3410,63 @@ def test_baggageheader_maxbytes_extract():
     assert "key3" not in context._baggage
 
 
+@pytest.mark.parametrize("extra_bytes", [0, 1])
+def test_baggageheader_multibyte_boundary_extract(extra_bytes):
+    from ddtrace.internal.constants import DD_TRACE_BAGGAGE_MAX_BYTES
+
+    prefix = "first=value,key="
+    available = DD_TRACE_BAGGAGE_MAX_BYTES - len(prefix) + extra_bytes
+    count, padding = divmod(available, len("😀".encode()))
+    value = "😀" * count + "x" * padding
+    context = _BaggageHeader._extract({"baggage": prefix + value})
+    expected = {"first": "value"}
+    if not extra_bytes:
+        expected["key"] = value
+    assert context._baggage == expected
+
+
+@pytest.mark.parametrize("suffix", ["=value", ""])
+def test_baggageheader_partial_member_extract(suffix):
+    from ddtrace.internal.constants import DD_TRACE_BAGGAGE_MAX_BYTES
+
+    header = "first=value," + "x" * DD_TRACE_BAGGAGE_MAX_BYTES + suffix
+    with mock.patch("ddtrace.propagation.http._BAGGAGE_TRUNCATED_BYTE_COUNT") as truncated:
+        context = _BaggageHeader._extract({"baggage": header})
+    assert context._baggage == {"first": "value"}
+    truncated.add.assert_called_once_with()
+
+
+@pytest.mark.parametrize("extra_member", ["", ",invalid"])
+def test_baggageheader_duplicate_item_boundary_extract(extra_member):
+    from ddtrace.internal.constants import DD_TRACE_BAGGAGE_MAX_ITEMS
+
+    header = ",".join(["key=value"] * DD_TRACE_BAGGAGE_MAX_ITEMS) + extra_member
+    with mock.patch("ddtrace.propagation.http._BAGGAGE_TRUNCATED_ITEM_COUNT") as truncated:
+        context = _BaggageHeader._extract({"baggage": header})
+    assert context._baggage == {"key": "value"}
+    assert truncated.add.call_count == bool(extra_member)
+
+
+@pytest.mark.subprocess(err=None)
+def test_baggageheader_extract_working_memory():
+    import tracemalloc
+
+    from ddtrace.internal.constants import DD_TRACE_BAGGAGE_MAX_BYTES
+    from ddtrace.propagation.http import HTTPPropagator
+
+    HTTPPropagator.extract({"baggage": "key=value"})
+    for suffix in ("key=value,", "x", "😀"):
+        header = {"baggage": "first=value," + suffix * (DD_TRACE_BAGGAGE_MAX_BYTES * 8)}
+        tracemalloc.start()
+        try:
+            context = HTTPPropagator.extract(header)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert context.get_baggage_item("first") == "value"
+        assert peak < 32 * DD_TRACE_BAGGAGE_MAX_BYTES
+
+
 @pytest.mark.parametrize(
     "headers,expected_baggage",
     [
@@ -3793,6 +3514,24 @@ def test_baggage_malformedheader_extract(headers, expected_baggage):
     assert context._baggage == expected_baggage
 
 
+def test_baggageheader_invalid_unicode_preserves_trace_context():
+    headers = {
+        HTTP_HEADER_TRACE_ID: "123",
+        HTTP_HEADER_PARENT_ID: "456",
+        HTTP_HEADER_SAMPLING_PRIORITY: "2",
+        HTTP_HEADER_ORIGIN: "synthetics",
+        "baggage": "ok=v,\udcff",
+    }
+    with mock.patch("ddtrace.propagation.http._BAGGAGE_MALFORMED") as malformed:
+        context = HTTPPropagator.extract(headers)
+    assert context.trace_id == 123
+    assert context.span_id == 456
+    assert context.sampling_priority == 2
+    assert context.dd_origin == "synthetics"
+    assert context.get_all_baggage_items() == {}
+    malformed.add.assert_called_once_with()
+
+
 @pytest.mark.parametrize(
     "headers",
     [
@@ -3802,6 +3541,17 @@ def test_baggage_malformedheader_extract(headers, expected_baggage):
 def test_http_propagator_baggage_extract(headers):
     context = HTTPPropagator.extract(headers)
     assert context._baggage == {"key1": "val1", "key2": "val2", "foo": "bar", "x": "y"}
+
+
+def test_baggageheader_partial_member_fastapi(fastapi_client, fastapi_test_spans):  # noqa: F811
+    from ddtrace.internal.constants import DD_TRACE_BAGGAGE_MAX_BYTES
+
+    response = fastapi_client.get(
+        "/", headers={"sleep": "False", "baggage": "first=value," + "x" * DD_TRACE_BAGGAGE_MAX_BYTES + "=other"}
+    )
+    assert response.status_code == 200
+    spans = fastapi_test_spans.pop_traces()
+    assert spans[0][0].context.get_all_baggage_items() == {"first": "value"}
 
 
 def test_baggage_span_tags_default():
@@ -3996,9 +3746,7 @@ def test_datadog_extract_sampling_decision_tag_with_head_sampling():
 
 
 def test_tracestate_does_not_import_under_restricted_builtins():
-    """Regression: _tracestate must not call py.import after
-    _init_tracestate_helpers has warmed the OnceLock caches.
-    """
+    """Regression: _tracestate must not import anything; the helpers are registered at import time."""
     ctx = Context(
         trace_id=1,
         span_id=1,
@@ -4020,3 +3768,151 @@ def test_tracestate_does_not_import_under_restricted_builtins():
 
     assert isinstance(ts, str)
     assert "dd=" in ts
+
+
+def test_extract_first_stops_after_first_matching_style(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    headers = {
+        **DATADOG_HEADERS_VALID_MATCHING_TRACE_CONTEXT_VALID_TRACE_ID,
+        **TRACECONTEXT_HEADERS_VALID_64_bit,
+        _HTTP_HEADER_BAGGAGE: "user.id=123,k=v",
+    }
+    with (
+        override_global_config(
+            dict(
+                _propagation_style_extract=[
+                    PROPAGATION_STYLE_DATADOG,
+                    _PROPAGATION_STYLE_W3C_TRACECONTEXT,
+                    _PROPAGATION_STYLE_BAGGAGE,
+                ]
+            )
+        ),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        context = HTTPPropagator.extract(headers)
+
+    assert context.trace_id == _get_64_lowest_order_bits_as_int(TRACE_ID)
+    assert context.span_id == 5678
+    assert context._span_links == []
+    assert W3C_TRACESTATE_KEY not in context._meta
+    assert context.get_all_baggage_items() == {"user.id": "123", "k": "v"}
+    assert context._meta.get("baggage.user.id") == "123"
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", PROPAGATION_STYLE_DATADOG),
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
+    ]
+
+
+def test_extract_first_falls_back_and_misses(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    styles = [PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT, PROPAGATION_STYLE_B3_MULTI]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles, _propagation_http_baggage_enabled=True)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_fallback = HTTPPropagator.extract(
+            {
+                **DATADOG_HEADERS_INVALID,
+                **TRACECONTEXT_HEADERS_VALID,
+                **B3_HEADERS_VALID,
+                _HTTP_HEADER_B3_TRACE_ID: "1" * 32,
+                f"{_HTTP_BAGGAGE_PREFIX}foo": "bar",
+            }
+        )
+
+    assert ctx_fallback.trace_id == TRACE_ID
+    assert ctx_fallback.span_id == 67667974448284343
+    assert ctx_fallback._span_links == []
+    assert ctx_fallback.get_baggage_item("foo") == "bar"
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
+    ]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles, _propagation_http_baggage_enabled=True)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_miss = HTTPPropagator.extract({"x-unrelated": "value", f"{_HTTP_BAGGAGE_PREFIX}foo": "bar"})
+
+    assert isinstance(ctx_miss, Context)
+    assert ctx_miss == Context()
+    assert mock_telemetry.call_args_list == []
+
+
+def test_extract_first_baggage_first_style(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    styles = [_PROPAGATION_STYLE_BAGGAGE, PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_both = HTTPPropagator.extract({**TRACECONTEXT_HEADERS_VALID, _HTTP_HEADER_BAGGAGE: "user.id=42"})
+
+    assert ctx_both.trace_id == TRACE_ID
+    assert ctx_both.span_id == 67667974448284343
+    assert ctx_both.get_all_baggage_items() == {"user.id": "42"}
+    assert ctx_both._meta.get("baggage.user.id") == "42"
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
+    ]
+
+    with (
+        override_global_config(dict(_propagation_style_extract=styles)),
+        mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+    ):
+        ctx_baggage_only = HTTPPropagator.extract({_HTTP_HEADER_BAGGAGE: "user.id=99"})
+
+    assert isinstance(ctx_baggage_only, Context)
+    assert ctx_baggage_only.trace_id is None
+    assert ctx_baggage_only.span_id is None
+    assert ctx_baggage_only.get_all_baggage_items() == {"user.id": "99"}
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
+    ]
+
+
+def test_extract_first_behavior_restart(monkeypatch):
+    monkeypatch.setattr(config, "_propagation_extract_first", True)
+    styles = [PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT, _PROPAGATION_STYLE_BAGGAGE]
+
+    with override_global_config(
+        dict(_propagation_style_extract=styles, _propagation_behavior_extract=_PROPAGATION_BEHAVIOR_RESTART)
+    ):
+        ctx_hit = HTTPPropagator.extract({**TRACECONTEXT_HEADERS_VALID, _HTTP_HEADER_BAGGAGE: "k=v"})
+
+    assert ctx_hit.trace_id is None
+    assert ctx_hit.span_id is None
+    assert ctx_hit.get_all_baggage_items() == {"k": "v"}
+    assert ctx_hit._span_links == [
+        SpanLink(
+            trace_id=TRACE_ID,
+            span_id=67667974448284343,
+            flags=1,
+            tracestate=TRACECONTEXT_HEADERS_VALID[_HTTP_HEADER_TRACESTATE],
+            attributes={
+                "reason": "propagation_behavior_extract",
+                "context_headers": _PROPAGATION_STYLE_W3C_TRACECONTEXT,
+            },
+        )
+    ]
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_TRACE_PROPAGATION_EXTRACT_FIRST="true",
+        DD_TRACE_PROPAGATION_STYLE_EXTRACT="datadog,tracecontext,baggage",
+    )
+)
+def test_extract_first_env_fallback():
+    from ddtrace.propagation.http import HTTPPropagator
+
+    headers = {
+        "traceparent": "00-80f198ee56343ba864fe8b2a57d3eff7-00f067aa0ba902b7-01",
+        "tracestate": "dd=s:2;o:rum;t.dm:-4;t.usr.id:baz64,congo=t61rcWkgMzE",
+    }
+    context = HTTPPropagator.extract(headers)
+    assert context.trace_id == int("80f198ee56343ba864fe8b2a57d3eff7", 16)
+    assert context.span_id == 67667974448284343

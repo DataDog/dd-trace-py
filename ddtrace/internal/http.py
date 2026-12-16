@@ -6,9 +6,9 @@ from typing import Any
 from typing import Optional
 from urllib.parse import urlsplit
 
+from ddtrace.internal import container
 from ddtrace.internal import forksafe
 from ddtrace.internal.native import ConnectionFailedError
-from ddtrace.internal.runtime import container
 
 
 log = logging.getLogger(__name__)
@@ -47,10 +47,16 @@ class _CaseInsensitiveHeaders:
     """Minimal case-insensitive header map."""
 
     def __init__(self, headers: list[tuple[str, str]]) -> None:
+        self._headers = headers
         self._data = {k.lower(): v for k, v in headers}
 
     def get(self, name: str, default: Optional[str] = None) -> Optional[str]:
         return self._data.get(name.lower(), default)
+
+    def get_all(self, name: str, failobj: Optional[list[str]] = None) -> Optional[list[str]]:
+        """Return every value of ``name`` in response order, or ``failobj``, like ``http.client.HTTPMessage``."""
+        lowered = name.lower()
+        return [v for k, v in self._headers if k.lower() == lowered] or failobj
 
     def __getitem__(self, name: str) -> str:
         return self._data[name.lower()]

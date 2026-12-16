@@ -6,13 +6,13 @@ from types import ModuleType
 import typing as t
 
 from ddtrace.internal import forksafe
-from ddtrace.internal._threads import PERIODIC_STOP
-from ddtrace.internal._threads import PeriodicThread as _PeriodicThread
-from ddtrace.internal._threads import periodic_threads
 from ddtrace.internal.locks import Lock
 from ddtrace.internal.locks import RLock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.native._threads import PERIODIC_STOP
+from ddtrace.internal.native._threads import PeriodicThread as _PeriodicThread
+from ddtrace.internal.native._threads import periodic_threads
 
 
 log = get_logger(__name__)
@@ -53,12 +53,29 @@ _app_threading = _threading
 _main_thread_ident = _threading.main_thread().ident
 
 
-@ModuleWatchdog.after_module_imported("threading")
-def _(threading: ModuleType) -> None:
+def _on_threading_imported(threading: ModuleType) -> None:
     global _app_threading
 
     # Same module, as far as typing is concerned.
     _app_threading = t.cast(t.Any, threading)
+
+
+def register_threading_hook() -> None:
+    """Register the import hook that follows the application's copy of threading.
+
+    Only the bootstrap enables module cloning, which is what gives the application a copy of
+    threading distinct from ours, and it registers this hook when it does. Registering it here
+    unconditionally would install the module watchdog, a process-wide import hook, in every
+    process that imports this module without the tracer (e.g. the extracted testing package).
+    """
+    ModuleWatchdog.register_module_hook("threading", _on_threading_imported)
+
+
+if ModuleWatchdog.is_installed():
+    # With the watchdog installed, cloning may give the application its own copy of threading
+    # at any time: follow it. Without it there is no cloning, so the copy imported above is the
+    # application's and no hook is needed.
+    register_threading_hook()
 
 
 def current_thread() -> _threading.Thread:
@@ -100,19 +117,22 @@ class BoundMethod(t.Protocol):
 _threads_to_start_after_fork: list[BoundMethod] = []
 
 
-def _safe_restart(start: t.Callable[[], None], name: t.Optional[str] = None) -> None:
-    """Invoke a post-fork thread-start callable, logging resource errors instead of raising.
+def _safe_restart(start: t.Callable[[], None]) -> t.Optional[Exception]:
+    """Invoke a post-fork thread-start callable, returning resource errors instead of raising.
 
     The native layer translates pthread_create failures (EAGAIN, ENOMEM) into
     OSError. Post-fork restart is triggered automatically by forksafe hooks —
     there is no explicit caller that can handle the error, so losing a
     periodic thread to resource exhaustion must not crash the host.
     Explicit start() calls let OSError propagate so the caller can react.
+    The error is returned rather than logged so the caller can log it after
+    releasing _forking_lock.
     """
     try:
         start()
     except Exception as e:
-        log.error("failed to start periodic thread %s: %s", name, e)
+        return e
+    return None
 
 
 class PeriodicThread(_PeriodicThread):
@@ -129,6 +149,19 @@ class PeriodicThread(_PeriodicThread):
                 super().start()
             else:
                 _threads_to_start_after_fork.append(t.cast(BoundMethod, super().start))
+
+    def shut_down(self) -> None:
+        """Stop the thread, which then runs its shutdown callback.
+
+        A thread that a fork stopped waits for ThreadRestartTimer, which restarts it only to run the shutdown
+        callback. Restart it now instead, so that callers that join it, e.g. at exit, see the callback run even when
+        the process exits before the timer runs.
+        """
+        self.stop()
+        with _forking_lock:
+            if not _forking and self in _threads_to_restart_after_fork:
+                _threads_to_restart_after_fork.discard(self)
+                self._after_fork(force=True)
 
     def cancel_if_not_started(self) -> bool:
         """Return True if the thread is not running, cancelling any start deferred by a fork so it never runs.
@@ -185,6 +218,21 @@ class ThreadRestartTimer(PeriodicThread):
 
     def _restart_threads(self) -> None:
         # Restart the threads after we have stopped calling fork for a while.
+        # Errors are logged only after _forking_lock is released: a log handler
+        # (e.g. telemetry log forwarding) can take a lock whose holder is itself
+        # waiting for _forking_lock, such as a thread stopping a periodic service.
+        # Each entry is (failed_after_fork_restart, thread name, error).
+        errors: list[tuple[bool, str, Exception]] = []
+        try:
+            self._restart_threads_locked(errors)
+        finally:
+            for restarting, name, error in errors:
+                if restarting:
+                    log.error("failed to restart periodic thread %s after fork: %s", name, error)
+                else:
+                    log.error("failed to start periodic thread %s: %s", name, error)
+
+    def _restart_threads_locked(self, errors: list[tuple[bool, str, Exception]]) -> None:
         with _forking_lock:
             # If we are forking, we will try again later.
             if _forking:
@@ -210,7 +258,7 @@ class ThreadRestartTimer(PeriodicThread):
                     try:
                         thread._after_fork(force=self._force_restart)
                     except Exception as e:
-                        log.error("failed to restart periodic thread %s after fork: %s", thread.name, e)
+                        errors.append((True, thread.name, e))
                 _threads_to_restart_after_fork.clear()
 
                 for thread_start in _threads_to_start_after_fork:
@@ -220,7 +268,9 @@ class ThreadRestartTimer(PeriodicThread):
                         # above: don't start it in the child either.
                         continue
                     log.debug("Starting thread %s after fork", thread_start.__self__.name)
-                    _safe_restart(thread_start, thread_start.__self__.name)
+                    error = _safe_restart(thread_start)
+                    if error is not None:
+                        errors.append((False, thread_start.__self__.name, error))
                 _threads_to_start_after_fork.clear()
 
                 # We no longer need this thread so we clear it.

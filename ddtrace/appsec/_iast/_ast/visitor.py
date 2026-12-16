@@ -159,9 +159,9 @@ if is_at_least_py(3, 12) or os.name == "nt":
 class AstVisitor(ast.NodeTransformer):
     def __init__(
         self,
-        filename="",
-        module_name="",
-    ):
+        filename: str = "",
+        module_name: str = "",
+    ) -> None:
         self._sinkpoints_spec = {
             "definitions_module": "ddtrace.appsec._iast.taint_sinks",
             "alias_module": _PREFIX + "taint_sinks",
@@ -197,7 +197,7 @@ class AstVisitor(ast.NodeTransformer):
         self.update_location(filename, module_name)
         self.allowed_replacements = {CODE_TYPE_FIRST_PARTY, CODE_TYPE_SITE_PACKAGES}
 
-    def update_location(self, filename: str = "", module_name: str = ""):
+    def update_location(self, filename: str = "", module_name: str = "") -> None:
         self.filename = filename
         self.module_name = module_name
         self.ast_modified = False
@@ -346,15 +346,6 @@ class AstVisitor(ast.NodeTransformer):
         name_node = self._name_node(from_node, name_attr, ctx=ctx)
         return self._node(ast.Attribute, from_node, attr=attr_attr, ctx=ctx, value=name_node)
 
-    def _assign_node(self, from_node: Any, targets: list[Any], value: Any) -> Any:
-        return self._node(
-            ast.Assign,
-            from_node,
-            targets=targets,
-            value=value,
-            type_comment=None,
-        )
-
     @staticmethod
     def find_insert_position(module_node: ast.Module) -> int:
         insert_position = 0
@@ -414,7 +405,7 @@ class AstVisitor(ast.NodeTransformer):
     def _call_node(self, from_node: Any, func: Any, args: list[Any]) -> Any:
         return self._node(ast.Call, from_node, func=func, args=args, keywords=[])
 
-    def visit_Module(self, module_node: ast.Module) -> Any:
+    def visit_Module(self, module_node: ast.Module) -> ast.Module:
         """
         Insert the import statement for the replacements module
         """
@@ -466,7 +457,8 @@ class AstVisitor(ast.NodeTransformer):
         module_node.body.insert(insert_position, replacements_import)
         # Must be called here instead of the start so the line offset is already
         # processed
-        return self.generic_visit(module_node)
+        self.generic_visit(module_node)
+        return module_node
 
     def visit_FunctionDef(self, def_node: ast.FunctionDef) -> Any:
         """

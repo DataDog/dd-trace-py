@@ -6,9 +6,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use libdd_common::Endpoint;
 use libdd_live_debugger::sender::{self, Config as SenderConfig};
 use libdd_shared_runtime::ForkSafeRuntime;
+use libdd_types::Endpoint;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
@@ -95,7 +95,7 @@ impl SymDBSenderPy {
     fn __repr__(&self) -> String {
         format!(
             "SymDBSender(url={:?}, agentless={})",
-            self.url.url.to_string(),
+            self.url.url().to_string(),
             self.agentless,
         )
     }

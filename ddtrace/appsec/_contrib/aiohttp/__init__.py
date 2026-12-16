@@ -20,6 +20,7 @@ from ddtrace.appsec._contrib.aiohttp._utils import decode_text
 from ddtrace.appsec._contrib.aiohttp._utils import parse_form
 from ddtrace.appsec._contrib.aiohttp._utils import single_or_list
 from ddtrace.appsec._utils import Block_config
+from ddtrace.appsec._utils import build_blocked_response
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
@@ -27,7 +28,6 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.http import MediaType
-from ddtrace.internal.utils.http import _get_blocked_template
 from ddtrace.internal.utils.http import classify_media_type
 from ddtrace.internal.utils.http import inspectable_charset
 from ddtrace.internal.utils.http import is_punycode_charset
@@ -147,6 +147,12 @@ def _block_request() -> None:
 def _on_request_start(ctx: core.ExecutionContext[Any], request: Any, max_body_size: int) -> None:
     if not asm_config._asm_enabled or get_active_asm_context() is None:
         return
+    # AppSec reads the request before the application, and these reads must not become IAST sources.
+    with iast_disabled_taint_sources():
+        _start_request(ctx, request, max_body_size)
+
+
+def _start_request(ctx: core.ExecutionContext[Any], request: Any, max_body_size: int) -> None:
     logger.debug("aiohttp::srb_on_request")
     set_block_request_callable(_block_request)
     span = span_from_context(ctx)
@@ -233,12 +239,8 @@ def _on_response(request: Any, response: Any) -> None:
 
 
 def _on_block(ctx: core.ExecutionContext[Any], block: Block_config) -> None:
-    if block.type == "none":
-        headers = {"Content-Type": "text/plain; charset=utf-8", "Location": block.location}
-        content = b""
-    else:
-        headers = {"Content-Type": block.content_type}
-        content = _get_blocked_template(block.content_type, block.block_id).encode("utf-8")
+    block_headers, content = build_blocked_response(block)
+    headers = {name.title(): value for name, value in block_headers}
     _set_response_addresses(block.status_code, headers, content)
     ctx.set_item("aiohttp_block_response", (block.status_code, headers, content))
 

@@ -13,6 +13,7 @@
 #include "sampler.hpp"
 #include "span_links.hpp"
 
+#include "echion/cpython/asyncio_discovery.h"
 #include "echion/echion_sampler.h"
 #include "echion/vm.h"
 
@@ -40,15 +41,22 @@ stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
         return nullptr;
     }
 
+    // Seed before start() launches the sampling thread. Seeding after return races
+    // with that thread writing non-atomic fast_copy_* strategy flags.
+    update_fast_copy_process_flags();
+
     if (Sampler::get().start()) {
         // Enable only after start() succeeds so one_time_setup() has completed
         // before executor work can mutate the origin-task map.
         Py_BEGIN_ALLOW_THREADS;
         OriginTaskLinks::get_instance().enable();
         Py_END_ALLOW_THREADS;
-        seed_fast_copy_profiler_stats();
         Py_RETURN_TRUE;
     }
+
+    // start() may have latched failed_safe_copy / cleared active without launching;
+    // reseed so uploads do not keep the pre-start snapshot.
+    update_fast_copy_process_flags();
 
     if (Sampler::get().gc_enabled() && !GCFrameTracker::get().uninstall_current_interpreter()) {
         // Do not surface the error, start() should return False in this case.
@@ -86,14 +94,17 @@ stack_stop(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     // executor workers cannot re-populate the map during shutdown.
     OriginTaskLinks::get_instance().disable_and_reset();
 
-    Sampler::get().stop();
+    const bool sampling_thread_exited = Sampler::get().stop();
 
     // Clear SpanLinks so thread-to-span links from this run don't carry over to the next start().
     SpanLinks::get_instance().reset();
 
-    // Clear the native call registry. This is safe because we stop the
-    // Sampler above.
-    ProfilerState::get().native_call_registry.reset();
+    // Clearing the native call registry frees the entries that the sampling thread reads, so only clear it once
+    // the thread has exited. After a stop timeout, the next start() clears it instead.
+    if (sampling_thread_exited) {
+        ProfilerState::get().native_call_registry.reset();
+    }
+    Sampler::get().set_native_call_registry_reset_pending(!sampling_thread_exited);
 
     Py_END_ALLOW_THREADS; // Re-acquire GIL
 
@@ -162,7 +173,7 @@ stack_thread_unregister(PyObject* self, PyObject* args)
 
     Py_BEGIN_ALLOW_THREADS;
     Sampler::get().unregister_thread(id);
-    SpanLinks::get_instance().unlink_span(id);
+    SpanLinks::get_instance().unlink_span(SpanLinkKey::thread(id));
     OriginTaskLinks::get_instance().unlink_origin_task(id);
     Py_END_ALLOW_THREADS;
 
@@ -203,7 +214,7 @@ stack_link_span_impl(PyObject* self, PyObject* args, PyObject* kwargs)
     links.on_link_start(span_id);
 
     Py_BEGIN_ALLOW_THREADS;
-    links.link_span(thread_id, span_id, local_root_span_id, std::string(span_type));
+    links.link_span(SpanLinkKey::thread(thread_id), span_id, local_root_span_id, std::string(span_type));
     Py_END_ALLOW_THREADS;
 
     if (links.on_link_end(span_id)) {
@@ -236,7 +247,7 @@ stack_unlink_span(PyObject* self, PyObject* args)
     uint64_t thread_id = state->thread_id;
 
     Py_BEGIN_ALLOW_THREADS;
-    SpanLinks::get_instance().unlink_span(thread_id, expected_span_id);
+    SpanLinks::get_instance().unlink_span(SpanLinkKey::thread(thread_id), expected_span_id);
     Py_END_ALLOW_THREADS;
 
     Py_RETURN_NONE;
@@ -254,7 +265,7 @@ stack_clear_span(PyObject* self, PyObject* args)
     }
 
     Py_BEGIN_ALLOW_THREADS;
-    SpanLinks::get_instance().unlink_span(state->thread_id);
+    SpanLinks::get_instance().unlink_span(SpanLinkKey::thread(state->thread_id));
     Py_END_ALLOW_THREADS;
 
     Py_RETURN_NONE;
@@ -355,31 +366,53 @@ stack_track_asyncio_loop(PyObject* self, PyObject* args)
     Py_RETURN_NONE;
 }
 
+// Returns whether the native asyncio task lists can be walked. Always true before Python 3.14, which has no such
+// lists. On 3.14+, the head offsets come from CPython's AsyncioDebug table, found through the state of the _asyncio
+// module passed as the optional third argument, and stay published for the process lifetime once found.
 static PyObject*
 stack_init_asyncio(PyObject* self, PyObject* args)
 {
     (void)self;
     PyObject* asyncio_scheduled_tasks;
     PyObject* asyncio_eager_tasks;
+    PyObject* asyncio_c = Py_None;
 
-    if (!PyArg_ParseTuple(args, "OO", &asyncio_scheduled_tasks, &asyncio_eager_tasks)) {
+    if (!PyArg_ParseTuple(args, "OO|O", &asyncio_scheduled_tasks, &asyncio_eager_tasks, &asyncio_c)) {
         return nullptr;
     }
 
 #if PY_VERSION_HEX >= 0x030e0000
-    // AsyncioOffsets uses 0 to mean unavailable, so a real offset must never be 0.
-    static_assert(offsetof(PyInterpreterState, asyncio_tasks_head) != 0,
-                  "PyInterpreterState.asyncio_tasks_head must not be at offset 0");
-    static_assert(offsetof(_PyThreadStateImpl, asyncio_tasks_head) != 0,
-                  "_PyThreadStateImpl.asyncio_tasks_head must not be at offset 0");
-    Sampler::get().get_echion().set_asyncio_offsets(AsyncioOffsets{
-      .interpreter_tasks_head = offsetof(PyInterpreterState, asyncio_tasks_head),
-      .thread_tasks_head = offsetof(_PyThreadStateImpl, asyncio_tasks_head),
-    });
+    auto& echion = Sampler::get().get_echion();
+    bool native_task_lists =
+      echion.asyncio_thread_tasks_head_offset() != 0 && echion.asyncio_interpreter_tasks_head_offset() != 0;
+    // Discovery keeps the thread attached, so finalization cannot start before it returns.
+    if (!native_task_lists && asyncio_c != Py_None && !Py_IsFinalizing()) {
+        if (auto offsets = discover_asyncio_offsets(asyncio_c)) {
+            echion.set_asyncio_offsets(*offsets);
+            native_task_lists = true;
+        }
+    }
+#else
+    (void)asyncio_c;
+    const bool native_task_lists = true;
 #endif
     Sampler::get().init_asyncio(asyncio_scheduled_tasks, asyncio_eager_tasks);
 
-    Py_RETURN_NONE;
+    return PyBool_FromLong(native_task_lists);
+}
+
+// Test hook: (interpreter list-head offset, thread list-head offset, source) as published to the sampler. Only
+// discovery publishes offsets in the extension, so non-zero offsets came from the runtime table.
+static PyObject*
+stack_asyncio_task_lists(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
+{
+    auto& echion = Sampler::get().get_echion();
+    const size_t interpreter_head = echion.asyncio_interpreter_tasks_head_offset();
+    const size_t thread_head = echion.asyncio_thread_tasks_head_offset();
+    return Py_BuildValue("(nns)",
+                         static_cast<Py_ssize_t>(interpreter_head),
+                         static_cast<Py_ssize_t>(thread_head),
+                         interpreter_head != 0 && thread_head != 0 ? "runtime-table" : "none");
 }
 
 static PyObject*
@@ -644,6 +677,31 @@ link_greenlets(PyObject* Py_UNUSED(m), PyObject* args)
 }
 
 static PyObject*
+unlink_greenlet(PyObject* Py_UNUSED(m), PyObject* args)
+{
+    uintptr_t greenlet_id;
+    if (!PyArg_ParseTuple(args, "l", &greenlet_id))
+        return nullptr;
+
+#if PY_VERSION_HEX >= 0x030d0000
+    const bool finalizing = Py_IsFinalizing();
+#else
+    const bool finalizing = _Py_IsFinalizing();
+#endif
+    // Once finalization has started, a thread that releases the GIL cannot take it back. The process is
+    // exiting, so skip the unlink: a leftover link for a finished greenlet is harmless.
+    if (finalizing) {
+        Py_RETURN_NONE;
+    }
+
+    Py_BEGIN_ALLOW_THREADS;
+    Sampler::get().unlink_greenlet(greenlet_id);
+    Py_END_ALLOW_THREADS;
+
+    Py_RETURN_NONE;
+}
+
+static PyObject*
 record_greenlet_switch(PyObject* Py_UNUSED(m), PyObject* args)
 {
     uintptr_t origin_id;
@@ -665,7 +723,10 @@ record_greenlet_switch(PyObject* Py_UNUSED(m), PyObject* args)
 
 // ---- Native call monitoring (C callback for sys.monitoring CALL events) ----
 
-// Cached sys.monitoring.DISABLE sentinel and tool ID (looked up at runtime)
+// Cached sys.monitoring.DISABLE sentinel and tool ID (looked up at runtime).
+// The sentinel is never released: the CALL handler can still be running when
+// stop_native_monitoring() is called, because its attribute lookups may run Python code.
+// DISABLE is a static CPython object, so keeping the reference costs nothing.
 static constexpr const char* g_tool_name = "dd-profiling";
 static PyObject* g_disable_sentinel = nullptr;
 static int g_tool_id = -1;
@@ -981,8 +1042,6 @@ stop_native_monitoring(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     Py_DECREF(result);
     g_tool_id = -1;
 
-    Py_CLEAR(g_disable_sentinel);
-
     Py_RETURN_NONE;
 }
 
@@ -1001,7 +1060,25 @@ stack_pause_sampling(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     // Returns None  if the sampler is running but timed out waiting for it to
     //               reach a safe pause point; the caller must NOT swap signal
     //               handlers in this case to avoid a race with safe_memcpy.
-    switch (Sampler::get().pause()) {
+    // The wait can last a whole sampling cycle, so release the GIL: pause() touches no Python state.
+    // Once finalization has started, a thread that releases the GIL cannot take it back, so wait
+    // with it held instead: the wait is bounded. Finalization starting during the wait is the same
+    // as for any GIL release on a daemon thread.
+    PauseResult result;
+#if PY_VERSION_HEX >= 0x030d0000
+    const bool finalizing = Py_IsFinalizing();
+#else
+    const bool finalizing = _Py_IsFinalizing();
+#endif
+    if (finalizing) {
+        result = Sampler::get().pause();
+    } else {
+        Py_BEGIN_ALLOW_THREADS;
+        result = Sampler::get().pause();
+        Py_END_ALLOW_THREADS;
+    }
+
+    switch (result) {
         case PauseResult::Paused:
             Py_RETURN_TRUE;
         case PauseResult::NotRunning:
@@ -1034,10 +1111,13 @@ stack_set_fast_copy(PyObject* Py_UNUSED(self), PyObject* args)
     }
 
     const bool want = static_cast<bool>(enabled);
-    if (!want) {
-        fast_copy_user_disabled = true;
-    }
+    // Runtime set_fast_copy(True) clears a prior set_fast_copy(False) latch so
+    // metadata does not report both "user disabled" and "desired". Env/embedded
+    // init still leave safe_memcpy_initialized false, so desired stays off.
+    fast_copy_user_disabled = !want;
+    fast_copy_desired = want && safe_memcpy_initialized;
     set_fast_copy_enabled(want);
+    update_fast_copy_process_flags();
 
     Py_RETURN_NONE;
 }
@@ -1045,25 +1125,19 @@ stack_set_fast_copy(PyObject* Py_UNUSED(self), PyObject* args)
 static PyObject*
 stack_uninstall_segv_handler(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
 {
-    // Temporarily remove our SIGSEGV/SIGBUS handlers, restoring the saved
-    // previous handlers. Call this before letting another component (e.g.,
-    // faulthandler) install its own handler so it doesn't record ours as its
-    // previous handler (which would create a signal-handler cycle).
-    // Follow with stack_reinstall_segv_handler to reinstall on top.
-    if (fast_copy_active) {
-        uninstall_segv_handler();
+    // Step out before a coordinated install (e.g. faulthandler) so it doesn't chain to us.
+    if (!fast_copy_handler_ops_enabled()) {
+        Py_RETURN_NONE;
     }
+    uninstall_segv_handler();
     Py_RETURN_NONE;
 }
 
 static PyObject*
 stack_reinstall_segv_handler(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
 {
-    // Reinstall SIGSEGV/SIGBUS handlers if fast_copy (safe_memcpy) is active.
-    // This is used to reclaim the handler after another component (e.g., Python's
-    // faulthandler module) overwrites it. Our handler chains to the previous one
-    // for non-recovery faults, so both systems coexist correctly.
-    if (fast_copy_active) {
+    // Reclaim after coordinated swap when we still want or hold memcpy recovery.
+    if (fast_copy_handler_ops_enabled()) {
         init_segv_catcher();
     }
     Py_RETURN_NONE;
@@ -1176,12 +1250,17 @@ static PyMethodDef stack_methods[] = {
     // asyncio task support
     { "track_asyncio_loop", stack_track_asyncio_loop, METH_VARARGS, "Map the name of a task with its identifier" },
     { "init_asyncio", stack_init_asyncio, METH_VARARGS, "Initialise asyncio tracking" },
+    { "_asyncio_task_lists",
+      stack_asyncio_task_lists,
+      METH_NOARGS,
+      "Return the published asyncio task-list head offsets and their source (test hook)" },
     { "link_tasks", stack_link_tasks, METH_VARARGS, "Link two tasks" },
     { "weak_link_tasks", stack_weak_link_tasks, METH_VARARGS, "Weakly link two tasks" },
     // greenlet support
     { "track_greenlet", track_greenlet, METH_VARARGS, "Map a greenlet with its identifier" },
     { "untrack_greenlet", untrack_greenlet, METH_VARARGS, "Untrack a terminated greenlet" },
     { "link_greenlets", link_greenlets, METH_VARARGS, "Link two greenlets" },
+    { "unlink_greenlet", unlink_greenlet, METH_VARARGS, "Remove the link from a greenlet to its parent" },
     { "record_greenlet_switch", record_greenlet_switch, METH_VARARGS, "Record a greenlet context switch" },
 
     { "set_adaptive_sampling", stack_set_adaptive_sampling, METH_VARARGS, "Set adaptive sampling" },

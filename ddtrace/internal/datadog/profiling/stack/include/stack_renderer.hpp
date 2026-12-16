@@ -15,6 +15,8 @@
 #include <string_view>
 
 #include "dd_wrapper/include/sample.hpp"
+#include "origin_task_links.hpp"
+#include "span_links.hpp"
 
 #include "echion/frame.h"
 #include "echion/timing.h"
@@ -65,7 +67,12 @@ struct ThreadState
     std::string name;
     microsecond_t wall_time_ns = 0;
     microsecond_t cpu_time_ns = 0;
+    // Whether a sample already holds cpu_time_ns. A thread's CPU time goes to one sample per sampling cycle.
+    bool cpu_time_charged = false;
     int64_t now_time_ns = 0;
+    // The thread's span and origin task links, read once per thread pass before its stack is unwound.
+    std::optional<Span> active_span;
+    std::optional<OriginTask> origin_task;
 };
 
 class StackRenderer
@@ -87,6 +94,10 @@ class StackRenderer
     std::unordered_map<StringTable::Key, string_id> string_id_cache;
     std::unordered_map<internal::PtrPair, function_id, internal::PtrPairHash, internal::PtrPairEq> function_id_cache;
 
+    void push_thread_context();
+    void push_thread_links();
+    void charge_cpu_time();
+
   public:
     StackRenderer();
     void render_thread_begin(PyThreadState* tstate,
@@ -99,9 +110,15 @@ class StackRenderer
                            uint64_t task_id,
                            std::optional<int64_t> walltime_ns_override = std::nullopt);
     void render_frame(Frame& frame);
-    void mark_truncated();
+    void mark_truncated(size_t count);
+    [[nodiscard]] bool frame_limit_reached() const;
     void render_gc_frame();
+    // Charges the thread's CPU time to the current sample.
     void render_cpu_time(microsecond_t cpu_time_us);
+    // Records the thread's CPU time for render_task_begin to charge to the on-CPU task, if any.
+    void defer_cpu_time(microsecond_t cpu_time_us);
+    // Starts a sample that carries only the thread's CPU time, when no task sample took it. Returns whether it did.
+    bool render_cpu_only_thread_begin();
     void render_native_frame(const std::string& name, const std::string& module);
     void render_stack_end();
 

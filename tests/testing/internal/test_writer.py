@@ -1,6 +1,5 @@
 """Tests for ddtrace.testing.internal.writer module."""
 
-import http.client
 import threading
 import typing as t
 from unittest.mock import Mock
@@ -9,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+import ddtrace
 from ddtrace.testing.internal.constants import ITRSkippingLevel
 from ddtrace.testing.internal.http import BackendConnector
 from ddtrace.testing.internal.http import BackendConnectorAgentlessSetup
@@ -20,6 +20,7 @@ from ddtrace.testing.internal.test_data import TestSession
 from ddtrace.testing.internal.test_data import TestStatus
 from ddtrace.testing.internal.test_data import TestSuite
 from ddtrace.testing.internal.tracer_api import msgpack_packb
+from ddtrace.testing.internal.version import __version__
 from ddtrace.testing.internal.writer import BaseWriter
 from ddtrace.testing.internal.writer import Event
 from ddtrace.testing.internal.writer import TestCoverageWriter
@@ -73,56 +74,49 @@ class _ConcreteWriter(BaseWriter):
 
 class TestBaseWriterStartup:
     @pytest.mark.parametrize("scheme", ["http", "https"])
-    def test_first_upload_uses_connection_initialized_before_http_client_patching(self, scheme: str) -> None:
-        initialized_connections: list[http.client.HTTPConnection] = []
+    def test_first_upload_goes_through_the_native_client_when_http_client_is_patched(self, scheme: str) -> None:
+        response = Mock(status_code=200)
+        response.header.side_effect = lambda name: {"content-length": "2"}.get(name.lower())
+        response.body.return_value = b"ok"
+        with patch("ddtrace.testing.internal.http.HTTPClient") as http_client:
+            http_client.return_value.post.return_value = response
+            connector = BackendConnector(f"{scheme}://api.example.com")
+            results: list[BackendResult] = []
 
-        class _RecordingConnector(BackendConnector):
-            def __init__(self, url: str) -> None:
-                super().__init__(url)
-                initialized_connections.append(self.conn)
+            class _SendingWriter(_ConcreteWriter):
+                def _send_events(self, events: list[Event]) -> bool:
+                    results.append(connector.request("POST", "/upload", data=b"payload", max_attempts=1))
+                    return super()._send_events(events)
 
-        connector = _RecordingConnector(f"{scheme}://api.example.com")
-        results: list[BackendResult] = []
-
-        class _SendingWriter(_ConcreteWriter):
-            def _send_events(self, events: list[Event]) -> bool:
-                results.append(connector.request("POST", "/upload", data=b"payload", max_attempts=1))
-                return super()._send_events(events)
-
-        writer = _SendingWriter(async_flush_events=1)
-        writer._connectors = [connector]
-        with patch("socket.create_connection", side_effect=AssertionError("startup must not open a socket")):
-            writer.start()
-        assert len(initialized_connections) == 2
-        writer_connection = initialized_connections[-1]
-        response = Mock(status=200, headers={"Content-Length": "2"})
-        response.read.return_value = b"ok"
-        try:
-            # Simulate a cassette replacing both connection classes during the first background upload.
-            with (
-                patch.object(writer_connection, "request") as request,
-                patch.object(writer_connection, "getresponse", return_value=response),
-                patch(
-                    "http.client.HTTPConnection", side_effect=AssertionError("patched HTTP constructor")
-                ) as http_constructor,
-                patch(
-                    "http.client.HTTPSConnection", side_effect=AssertionError("patched HTTPS constructor")
-                ) as https_constructor,
-            ):
-                writer.put_event(Event(n=1))
-                assert writer.sent_event.wait(timeout=5), "first upload did not complete"
-                assert len(results) == 1
-                assert results[0].error_type is None
-                assert results[0].response_body == b"ok"
-                upload_calls = [
-                    request_call for request_call in request.call_args_list if request_call.args[1] == "/upload"
-                ]
-                assert upload_calls == [call("POST", "/upload", body=b"payload", headers={})]
-                http_constructor.assert_not_called()
-                https_constructor.assert_not_called()
-        finally:
-            writer.signal_finish()
-            writer.wait_finish(timeout=5)
+            writer = _SendingWriter(async_flush_events=1)
+            writer._connectors = [connector]
+            with patch("socket.create_connection", side_effect=AssertionError("startup must not open a socket")):
+                writer.start()
+            # The connector is thread-local: the writer's thread builds its own client at startup.
+            assert http_client.call_count == 2
+            try:
+                # Simulate a cassette replacing both connection classes during the first background upload.
+                with (
+                    patch(
+                        "http.client.HTTPConnection", side_effect=AssertionError("patched HTTP constructor")
+                    ) as http_constructor,
+                    patch(
+                        "http.client.HTTPSConnection", side_effect=AssertionError("patched HTTPS constructor")
+                    ) as https_constructor,
+                ):
+                    writer.put_event(Event(n=1))
+                    assert writer.sent_event.wait(timeout=5), "first upload did not complete"
+                    assert len(results) == 1
+                    assert results[0].error_type is None
+                    assert results[0].response_body == b"ok"
+                    assert http_client.return_value.post.call_args_list == [
+                        call("/upload", headers=[], timeout_ms=int(connector.timeout_seconds * 1000), body=b"payload")
+                    ]
+                    http_constructor.assert_not_called()
+                    https_constructor.assert_not_called()
+            finally:
+                writer.signal_finish()
+                writer.wait_finish(timeout=5)
 
     def test_start_waits_for_all_connectors(self) -> None:
         initializing = threading.Event()
@@ -536,6 +530,9 @@ class TestTestOptWriter:
         # Check metadata structure
         assert "language" in writer.metadata["*"]
         assert writer.metadata["*"]["language"] == "python"
+        # Test events report the version of the distribution that ships ddtrace.testing, which is
+        # ddtrace in dd-trace-py.
+        assert writer.metadata["*"]["library_version"] == __version__ == ddtrace.__version__
         assert "_dd.origin" in writer.metadata["*"]
 
         # Check test capabilities
@@ -560,50 +557,43 @@ class TestTestOptWriter:
         assert writer.metadata["test"]["_dd.library_capabilities.coverage_report_upload"] == "1"
 
     @patch("ddtrace.testing.internal.http.BackendConnector")
-    @patch("ddtrace.testing.internal.writer.msgpack_packb")
-    def test_send_events(self, mock_packb: Mock, mock_backend_connector: Mock) -> None:
+    def test_send_events(self, mock_backend_connector: Mock) -> None:
         """Test sending events to backend."""
+        # Do not patch the module-level msgpack_packb: under pytest --ddtrace the session's own
+        # writer thread calls it concurrently, so a module-global mock would also record its calls.
         mock_connector = Mock()
         mock_backend_connector.return_value = mock_connector
         mock_connector.request.return_value = BackendResult(
             response=Mock(status=200), response_length=42, elapsed_seconds=1.2
         )
-        mock_packb.return_value = b"packed_data"
 
         writer = TestOptWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))
         events = [Event(type="test1"), Event(type="test2")]
 
         writer._send_events(events)
 
-        # Check msgpack packaging
+        # Check msgpack packaging and HTTP request
         expected_payload = {
             "version": 1,
             "metadata": writer.metadata,
             "events": events,
         }
-        mock_packb.assert_called_once_with(expected_payload)
-
-        # Check HTTP request
         mock_connector.request.assert_called_once_with(
             "POST",
             "/api/v2/citestcycle",
-            data=b"packed_data",
+            data=msgpack_packb(expected_payload),
             headers={"Content-Type": "application/msgpack"},
             send_gzip=True,
         )
 
     @patch("ddtrace.testing.internal.http.BackendConnector")
-    @patch("ddtrace.testing.internal.writer.msgpack_packb")
-    def test_send_events_truncates_payload_metadata_and_event_meta(
-        self, mock_packb: Mock, mock_backend_connector: Mock
-    ) -> None:
+    def test_send_events_truncates_payload_metadata_and_event_meta(self, mock_backend_connector: Mock) -> None:
         """Test that test-cycle payload tag values are truncated without mutating originals."""
         mock_connector = Mock()
         mock_backend_connector.return_value = mock_connector
         mock_connector.request.return_value = BackendResult(
             response=Mock(status=200), response_length=42, elapsed_seconds=1.2
         )
-        mock_packb.return_value = b"packed_data"
         long_metadata_value = "m" * (MAX_META_TAG_VALUE_LENGTH + 1)
         exact_metadata_value = "e" * MAX_META_TAG_VALUE_LENGTH
         long_event_meta_value = "x" * (MAX_META_TAG_VALUE_LENGTH + 1)
@@ -624,9 +614,22 @@ class TestTestOptWriter:
             },
         )
 
-        writer._send_events([event])
+        # Capture the payload on this writer instance only; patching the module-level msgpack_packb
+        # would also intercept the session writer thread under pytest --ddtrace.
+        payloads: list[dict[str, t.Any]] = []
+        build_payload = writer._test_cycle_payload
 
-        payload = mock_packb.call_args.args[0]
+        def capture_payload(events: list[Event]) -> dict[str, t.Any]:
+            payload = build_payload(events)
+            payloads.append(payload)
+            return payload
+
+        with patch.object(writer, "_test_cycle_payload", side_effect=capture_payload):
+            writer._send_events([event])
+
+        assert len(payloads) == 1
+        payload = payloads[0]
+        assert mock_connector.request.call_args.kwargs["data"] == msgpack_packb(payload)
         metadata = payload["metadata"]["*"]
         meta = payload["events"][0]["content"]["meta"]
         assert metadata["long_metadata"] == "m" * MAX_META_TAG_VALUE_LENGTH
@@ -767,23 +770,18 @@ class TestTestCoverageWriter:
         assert len(event["files"]) == 2
 
     @patch("ddtrace.testing.internal.http.BackendConnector")
-    @patch("ddtrace.testing.internal.writer.msgpack_packb")
-    def test_send_coverage_events(self, mock_packb: Mock, mock_backend_connector: Mock) -> None:
+    def test_send_coverage_events(self, mock_backend_connector: Mock) -> None:
         """Test sending coverage events."""
         mock_connector = Mock()
         mock_backend_connector.return_value = mock_connector
         mock_connector.post_files.return_value = BackendResult(
             response=Mock(status=200), response_length=42, elapsed_seconds=1.2
         )
-        mock_packb.return_value = b"packed_coverage_data"
 
         writer = TestCoverageWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))
         events = [Event(type="coverage1"), Event(type="coverage2")]
 
         writer._send_events(events)
-
-        # Check msgpack packaging
-        mock_packb.assert_called_once_with({"version": 2, "coverages": events})
 
         # Check file attachment structure
         mock_connector.post_files.assert_called_once()
@@ -794,6 +792,8 @@ class TestTestCoverageWriter:
         assert len(files) == 2
         assert files[0].name == "coverage1"
         assert files[0].content_type == "application/msgpack"
+        # Check msgpack packaging
+        assert files[0].data == msgpack_packb({"version": 2, "coverages": events})
         assert files[1].name == "event"
         assert files[1].content_type == "application/json"
         assert call_args[1]["send_gzip"] is True
@@ -908,6 +908,7 @@ class TestSerializationFunctions:
         suite.name = "TestSuite"
         suite.session.item_id = 666
         suite.module.item_id = 777
+        suite.module.module_path = "/path/to/test_module"
         suite.item_id = 888
         suite.tags = {"suite.custom": "suite_value"}
         suite.metrics = {"suite.metric": 100}
@@ -932,6 +933,8 @@ class TestSerializationFunctions:
         # Check metadata
         meta = event["content"]["meta"]
         assert meta["span.kind"] == "test"
+        assert meta["test.module"] == "test_module"
+        assert meta["test.module_path"] == "/path/to/test_module"
         assert meta["test.suite"] == "TestSuite"
         assert meta["test.status"] == "pass"
         assert meta["type"] == "test_suite_end"

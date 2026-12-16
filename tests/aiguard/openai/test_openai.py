@@ -18,6 +18,7 @@ import ddtrace.aiguard._initialization as ai_guard_mod
 from ddtrace.aiguard.integrations._openai_chat import _convert_openai_messages
 from ddtrace.aiguard.integrations._openai_chat import _convert_openai_response
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_before
+from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
 from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_chat
 from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_response
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
@@ -26,20 +27,6 @@ from ddtrace.trace import tracer
 from tests.aiguard.openai._span_helpers import assert_block_emits_both_spans
 from tests.aiguard.utils import mock_evaluate_response
 from tests.aiguard.utils import override_ai_guard_config
-
-
-@pytest.fixture
-def aiguard_active_context():
-    """Mark the current task as under active AI Guard evaluation for the test.
-
-    Always resets on teardown — even if the test raises — so subsequent tests
-    do not observe a leaked active counter.
-    """
-    token = set_aiguard_context_active()
-    try:
-        yield
-    finally:
-        reset_aiguard_context_active(token)
 
 
 @pytest.fixture
@@ -369,6 +356,25 @@ class TestConvertOpenAIResponse:
         assert len(result[0]["tool_calls"]) == 1
         tc = result[0]["tool_calls"][0]
         assert tc["id"].startswith("fc_")
+        assert tc["function"]["name"] == "get_weather"
+        assert tc["function"]["arguments"] == '{"city": "NYC"}'
+
+    def test_streamed_legacy_function_call(self):
+        """A legacy function_call rebuilt from stream chunks keeps its name and its full arguments."""
+
+        def chunk(**function_call):
+            delta = SimpleNamespace(content=None, function_call=SimpleNamespace(**function_call), tool_calls=None)
+            return SimpleNamespace(choices=[SimpleNamespace(index=0, delta=delta)])
+
+        chunks = [
+            chunk(name="get_weather", arguments=""),
+            chunk(name=None, arguments='{"city": '),
+            chunk(name=None, arguments='"NYC"}'),
+        ]
+
+        result = _convert_openai_response(reconstruct_openai_chat(chunks))
+
+        tc = result[0]["tool_calls"][0]
         assert tc["function"]["name"] == "get_weather"
         assert tc["function"]["arguments"] == '{"city": "NYC"}'
 
@@ -1602,9 +1608,9 @@ def test_openai_kill_switch_enabled_registers_listeners():
     with override_ai_guard_config(dict(_ai_guard_openai_enabled=True)):
         with patch.object(_listener.core, "on") as mock_on:
             _listener._openai_listen(Mock())
-            # 4 evaluation listeners (chat/responses before+after) plus the
-            # patch/unpatch listeners that install the streaming buffer wrappers.
-            assert mock_on.call_count == 6
+            # 4 evaluation listeners (chat/responses before+after), stream.created (stream buffer)
+            # and the patch/unpatch listeners that list iterable tools.
+            assert mock_on.call_count == 7
 
 
 def test_openai_kill_switch_disabled_skips_listeners():
