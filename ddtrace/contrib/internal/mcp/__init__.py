@@ -58,8 +58,8 @@ Configuration
    authentication backend authenticated (its ``identity``, ``username`` or ``display_name``). Register a callback with
    :meth:`LLMObs.register_mcp_identify() <ddtrace.llmobs.LLMObs.register_mcp_identify>` to add to it or replace it,
    for example on servers that authenticate users in other ways.
-   The user ID is always hashed, in the ``anon_<hash>`` format, and recorded as the LLM Observability span's user
-   (``@usr.id``). The role and scope are recorded as the ``mcp_user_role`` and ``mcp_user_scope`` tags. Nothing is added
+   The user ID is hashed, in the ``anon_<hash>`` format, unless ``hash_user_id`` is off, and recorded as the LLM
+   Observability span's user (``@usr.id``). The role and scope are recorded as the ``mcp_user_role`` and ``mcp_user_scope`` tags. Nothing is added
    to the APM span. Emails, names, the raw token and other claims are never recorded.
    The ``mcp_user_source`` tag shows where the user ID came from: ``sdk_auth``, ``auth_middleware`` or ``callback``.
    On HTTP transports, the ``mcp_auth`` tag shows how the call was authenticated: ``sdk`` (a token verified by the MCP
@@ -68,5 +68,11 @@ Configuration
    The ``mcp_auth_client_id`` tag is the hashed OAuth ``client_id`` of an SDK-verified token. It is not used as the user
    ID, because it usually names the client application.
    Alternatively, set this option with the ``DD_MCP_CAPTURE_USER`` environment variable.
+   Default: ``True``
+
+.. py:data:: ddtrace.config.mcp["hash_user_id"]
+   Whether to hash the user ID and the ``mcp_auth_client_id`` tag of MCP server tool calls before they are recorded.
+   Turn it off to record them as they are, for example to look up a specific user.
+   Alternatively, set this option with the ``DD_MCP_HASH_USER_ID`` environment variable.
    Default: ``True``
 """  # noqa: E501

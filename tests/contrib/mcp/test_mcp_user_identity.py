@@ -41,10 +41,10 @@ def _llmobs_user_id(span):
     return ((_get_llmobs_data_metastruct(span) or {}).get("usr") or {}).get("id")
 
 
-def _user_tags(http_request, tool_name="calculator"):
+def _user_tags(http_request):
     """The span's LLMObs user ID (as "usr.id") and mcp_* LLMObs tags."""
-    with LLMObs.tool(name=tool_name) as span:
-        get_integration("mcp").set_user_tags(span, http_request, tool_name)
+    with LLMObs.tool(name="calculator") as span:
+        get_integration("mcp").set_user_tags(span, http_request)
     # The user is recorded for LLMObs only
     assert not [k for k in span.get_tags() if k.startswith("usr.")]
     tags = {k: v for k, v in get_llmobs_tags(span).items() if k.startswith("mcp_")}
@@ -107,7 +107,7 @@ def test_identify_callback_replaces_fields(mcp_llmobs):
 
     LLMObs.register_mcp_identify(identify)
     token = _token(subject="alice-sub", claims={"email": "alice@example.com"})
-    tags, _ = _user_tags(_http_request(token, authorization="Bearer x"), tool_name="get_weather")
+    tags, _ = _user_tags(_http_request(token, authorization="Bearer x"))
 
     assert tags == {
         "usr.id": hash_user_value("user-1"),
@@ -119,7 +119,6 @@ def test_identify_callback_replaces_fields(mcp_llmobs):
     }
     assert requests[0].access_token is token
     assert requests[0].headers == {"authorization": "Bearer x"}
-    assert requests[0].tool_name == "get_weather"
 
 
 def test_auth_middleware_user(mcp_llmobs):
@@ -150,7 +149,7 @@ def test_identifiers_are_hashed_as_they_are(mcp_llmobs):
 def test_identify_request_repr_has_no_credentials():
     from ddtrace.llmobs.types import MCPIdentifyRequest
 
-    request = MCPIdentifyRequest(_token(), {"authorization": "Bearer " + RAW_TOKEN}, "calculator")
+    request = MCPIdentifyRequest(_token(), {"authorization": "Bearer " + RAW_TOKEN})
 
     assert RAW_TOKEN not in repr(request)
 
@@ -187,10 +186,17 @@ def test_user_is_set_on_the_tool_span_only(mcp_llmobs, root_user):
         if root_user:
             root.set_tag("usr.id", root_user)
         with LLMObs.tool(name="calculator") as span:
-            get_integration("mcp").set_user_tags(span, _http_request(_token(subject="alice-sub")), "calculator")
+            get_integration("mcp").set_user_tags(span, _http_request(_token(subject="alice-sub")))
 
     assert root.get_tag("usr.id") == root_user
     assert _llmobs_user_id(span) == hash_user_value("alice-sub")
+
+
+def test_hashing_off(mcp_llmobs):
+    with override_config("mcp", dict(hash_user_id=False)):
+        tags, _ = _user_tags(_http_request(_token(subject="alice-sub")))
+
+    assert (tags["usr.id"], tags["mcp_auth_client_id"]) == ("alice-sub", "claude-code")
 
 
 def test_long_plain_values_are_cut(mcp_llmobs):
@@ -236,17 +242,17 @@ def _server_span_tags(test_spans):
 
 
 def test_identify_callback_runs_on_tool_calls(mcp_llmobs, test_spans):
-    names = []
+    requests = []
 
     def identify(request):
-        names.append(request.tool_name)
+        requests.append(request)
         return {"id": "user-1"}
 
     LLMObs.register_mcp_identify(identify)
     _call_tool_in_memory()
 
     tags = _server_span_tags(test_spans)
-    assert names == ["calculator"]
+    assert len(requests) == 1
     assert (tags["usr.id"], tags["mcp_user_source"]) == (hash_user_value("user-1"), "callback")
     # In-memory transports have no HTTP request, so there is no auth to report
     assert "mcp_auth" not in tags

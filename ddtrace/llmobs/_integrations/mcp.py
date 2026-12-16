@@ -476,10 +476,10 @@ class MCPIntegration(BaseLLMIntegration):
             span._set_ctx_item(STRUCTURED_CONVERSATION_ID, conversation_id)
         _annotate_llmobs_span_data(span, session_id=conversation_id, tags={MCP_SESSION_SOURCE_TAG: source})
 
-    def set_user_tags(self, span: _LLMObsSpan, http_request: Any, tool_name: Optional[str]) -> None:
+    def set_user_tags(self, span: _LLMObsSpan, http_request: Any) -> None:
         if not self.llmobs_enabled:
             return
-        user_id, tags = user_tags(http_request, tool_name)
+        user_id, tags = user_tags(http_request, hash_ids=config.mcp.hash_user_id)
         # LLMObs only: the APM span's usr.* tags are read by other products
         if user_id:
             span._set_ctx_item(LLMOBS_USER_ID, user_id)

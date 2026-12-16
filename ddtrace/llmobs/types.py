@@ -366,7 +366,9 @@ class PromptServerError(PromptAPIError):
 
 
 class MCPUser(TypedDict, total=False):
-    """The user of an MCP server tool call. ``id`` is hashed before it is recorded."""
+    """The user of an MCP server tool call. ``id`` is hashed before it is recorded, unless ``DD_MCP_HASH_USER_ID``
+    is false.
+    """
 
     id: str
     role: str
@@ -383,7 +385,6 @@ class MCPIdentifyRequest:
 
     access_token: Any
     headers: Any
-    tool_name: Optional[str]
 
 
 MCPIdentifyCallback = Callable[[MCPIdentifyRequest], Optional[MCPUser]]

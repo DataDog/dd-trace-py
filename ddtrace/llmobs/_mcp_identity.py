@@ -18,8 +18,9 @@ MCP_AUTH_TAG = "mcp_auth"
 MCP_USER_SOURCE_TAG = "mcp_user_source"
 MCP_USER_TAG_PREFIX = "mcp_user_"
 # The OAuth client the token was issued to: a client app, or with some verifiers the user. Never used as the user ID.
+# Unless DD_MCP_HASH_USER_ID is false, both IDs are recorded as hashes.
 MCP_CLIENT_ID_TAG = "mcp_auth_client_id"
-# The id is recorded only as a hash. Like AppSec's anonymized users, emails and names are not recorded.
+# Like AppSec's anonymized users, emails and names are not recorded.
 PLAIN_FIELDS = ("role", "scope")
 USER_FIELDS = ("id",) + PLAIN_FIELDS
 MAX_PLAIN_VALUE_LENGTH = 256
@@ -93,8 +94,15 @@ def _user_attribute(user: Any, attr: str) -> Optional[str]:
         return None
 
 
-def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str], dict[str, str]]:
-    """A tool call's hashed user ID and LLMObs tags: the SDK-verified token's user, updated by the identify callback."""
+def _identifier(value: str, hash_ids: bool) -> str:
+    return hash_user_value(value) if hash_ids else value[:MAX_PLAIN_VALUE_LENGTH]
+
+
+def user_tags(http_request: Any, hash_ids: bool = True) -> tuple[Optional[str], dict[str, str]]:
+    """A tool call's user ID and LLMObs tags: the SDK-verified token's user, updated by the identify callback.
+
+    The user and client IDs are hashed unless hash_ids is False.
+    """
     tags: dict[str, str] = {}
     scope = _get_attr(http_request, "scope", None)
     user = scope.get("user") if isinstance(scope, dict) else None
@@ -118,13 +126,13 @@ def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str
         fields = _token_user(token)
         client_id = _clean(_get_attr(token, "client_id", None))
         if client_id:
-            tags[MCP_CLIENT_ID_TAG] = hash_user_value(client_id)
+            tags[MCP_CLIENT_ID_TAG] = _identifier(client_id, hash_ids)
     else:
         fields = {"id": middleware_user_id} if middleware_user_id else {}
     source = ("sdk_auth" if token is not None else "auth_middleware") if _clean(fields.get("id")) else None
     if _identify is not None:
         try:
-            result = _identify(MCPIdentifyRequest(token, headers, tool_name))
+            result = _identify(MCPIdentifyRequest(token, headers))
         except Exception as e:
             log.warning("MCP identify callback raised %s, so the call keeps the SDK auth user", type(e).__name__)
             result = None
@@ -142,4 +150,4 @@ def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str
             tags[MCP_USER_TAG_PREFIX + field] = value[:MAX_PLAIN_VALUE_LENGTH]
     if source:
         tags[MCP_USER_SOURCE_TAG] = source
-    return (hash_user_value(user_id) if user_id else None), tags
+    return (_identifier(user_id, hash_ids) if user_id else None), tags

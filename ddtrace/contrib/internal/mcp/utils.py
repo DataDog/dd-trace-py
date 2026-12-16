@@ -227,7 +227,7 @@ def start_server_request(method: str, ctx: Any) -> tuple[core.ExecutionContext[L
         try:
             span = span_from_context(request_ctx)
             if config.mcp.capture_user:
-                core.dispatch(TOOL_CALL_USER_EVENT, (span, ctx.request, (ctx.params or {}).get("name")))
+                core.dispatch(TOOL_CALL_USER_EVENT, (span, ctx.request))
             ctx = strip_telemetry_argument(span, ctx)
         except Exception:
             finish_request(request_ctx)

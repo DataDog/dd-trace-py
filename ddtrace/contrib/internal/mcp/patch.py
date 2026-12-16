@@ -57,6 +57,7 @@ def _mcp_config() -> dict[str, bool]:
         # DD_MCP_CAPTURE_INTENT predates DD_MCP_ENRICHMENT_ENABLED and can only turn intent capture off
         "capture_intent": enrichment_enabled and asbool(env.get("DD_MCP_CAPTURE_INTENT", default=True)),
         "capture_user": asbool(env.get("DD_MCP_CAPTURE_USER", default=True)),
+        "hash_user_id": asbool(env.get("DD_MCP_HASH_USER_ID", default=True)),
     }
 
 
@@ -219,10 +220,7 @@ def traced_request_responder_enter(func, instance, args: tuple, kwargs: dict):
             (span, request_root, get_transport_session_id(headers), connection, connection, get_user_agent(headers)),
         )
         if config.mcp.capture_user:
-            core.dispatch(
-                TOOL_CALL_USER_EVENT,
-                (span, _get_http_request(instance), _get_attr(_get_attr(request_root, "params", None), "name", None)),
-            )
+            core.dispatch(TOOL_CALL_USER_EVENT, (span, _get_http_request(instance)))
 
     return func(*args, **kwargs)
 

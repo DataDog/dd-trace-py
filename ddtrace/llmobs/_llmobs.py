@@ -1406,8 +1406,8 @@ class LLMObs(Service):
         The MCP integration records the user that the MCP SDK's auth verified. The callback adds to it or replaces it,
         for servers that authenticate users themselves. It runs on every server tool call, before the tool, and
         returns a dict with any of ``id``, ``role`` and ``scope``, or ``None`` to keep the SDK auth user. Returned
-        fields replace the same fields from SDK auth. ``id`` is hashed before it is recorded. If the callback raises,
-        the tool call keeps the SDK auth user.
+        fields replace the same fields from SDK auth. ``id`` is hashed before it is recorded, unless
+        ``DD_MCP_HASH_USER_ID`` is false. If the callback raises, the tool call keeps the SDK auth user.
 
         :param callback: Called with an :class:`ddtrace.llmobs.types.MCPIdentifyRequest`. ``None`` removes it.
         """

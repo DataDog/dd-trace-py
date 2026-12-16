@@ -40,10 +40,10 @@ def _on_telemetry_argument(
         integration.process_telemetry_argument(span, request, transport_session_id, connection, session, user_agent)
 
 
-def _on_tool_call_user(span: Any, http_request: Any, tool_name: Optional[str]) -> None:
+def _on_tool_call_user(span: Any, http_request: Any) -> None:
     integration = _integration()
     if integration is not None:
-        integration.set_user_tags(span, http_request, tool_name)
+        integration.set_user_tags(span, http_request)
 
 
 def _on_tool_result(span: Any, result: Any) -> None:
