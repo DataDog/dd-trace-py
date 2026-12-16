@@ -2,6 +2,7 @@
 #include "_memalloc_frame.h"
 
 #include "_memalloc_tb.h"
+#include "clock.hpp"
 
 #include <string_view>
 
@@ -146,7 +147,10 @@ traceback_t::init_sample(size_t size, size_t weighted_size, uint16_t max_nframe,
     sample.push_allocator_domain(to_allocator_domain(domain));
 
     push_threadinfo_to_sample(sample);
+
+    const int64_t walk_start_ns = Datadog::get_monotonic_ns();
     push_stacktrace_to_sample_no_refcount(sample, max_nframe);
+    sample.set_walk_ns(static_cast<uint64_t>(Datadog::get_monotonic_ns() - walk_start_ns));
 }
 
 // Constructor calls init_sample() which reads CPython structs directly
