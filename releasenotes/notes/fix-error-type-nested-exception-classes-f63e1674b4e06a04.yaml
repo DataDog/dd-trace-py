@@ -4,7 +4,9 @@ upgrade:
     tracing: ``error.type`` now includes the enclosing class or function for exception classes defined
     inside one, such as Django's per-model ``DoesNotExist`` (``myapp.models.DoesNotExist`` becomes
     ``myapp.models.Order.DoesNotExist``) and ``RelatedObjectDoesNotExist``. Error Tracking opens new issues
-    for these exceptions, and monitors or queries on the old ``error.type`` value need updating.
+    for these exceptions, and monitors or queries on the old ``error.type`` value need updating. The
+    ``exception.type`` attribute of span events recorded by ``Span.record_exception``, handled-exception
+    reporting and the OpenTelemetry API changes the same way.
 fixes:
   - |
     tracing: Fixes an issue where different exception classes with the same name, such as
