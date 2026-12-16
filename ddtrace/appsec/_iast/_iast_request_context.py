@@ -43,8 +43,9 @@ def _create_and_attach_iast_report_to_span(req_span: SpanData) -> None:
         data = report_data.build_and_scrub_value_parts()
         if asm_config._use_metastruct_for_iast:
             for source in data.get("sources", []):
-                if isinstance(source.get("origin"), OriginType):
-                    source["origin"] = origin_to_str(source["origin"])
+                origin = source.get("origin")
+                if isinstance(origin, OriginType):
+                    source["origin"] = origin_to_str(origin)
             req_span._set_struct_tag(IAST.STRUCT, data)
         else:
             req_span._set_attribute(IAST.JSON, report_data._to_str(data))
