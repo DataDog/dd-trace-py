@@ -8,7 +8,7 @@ Native Pre-Dependencies
 
 ``ddtrace`` builds its Cython and C/C++ extensions locally and installs the
 tracer's Rust extension and the native profiler from ``ddtrace-native``.
-Rust and Cargo are required only for the opt-in native heap-gotter build or
+Rust and Cargo are required only for the opt-in ``native_heap_gotter`` build or
 for installing tools such as ``sccache`` using Cargo.
 
 For C++, requirements vary by system, but you’ll need a C++ compiler and `cmake`. Install them as follows:
@@ -366,9 +366,10 @@ CI wheel builds retain the complete output in ``debugwheelhouse/build_*.log`` an
 stream cache health messages to the job log. On stalled macOS ``amd64`` jobs, the watchdog
 also prints the latest build log's last 100 lines before collecting process samples.
 
-The build system compiles native extensions (CMake C++ and Cython plus the opt-in Rust heap-gotter). In CI,
-``ext_cache.py`` caches compiled ``.so`` files between runs. On a warm run (extensions
-already in cache), the entire ``pip install -e .`` should complete in **under 30s**.
+The build system compiles native extensions (CMake C++ and Cython plus the
+opt-in Rust ``native_heap_gotter``). In CI, ``ext_cache.py`` caches compiled
+``.so`` files between runs. On a warm run (extensions already in cache), the
+entire ``pip install -e .`` should complete in **under 30s**.
 
 How the Build Works
 ^^^^^^^^^^^^^^^^^^^
