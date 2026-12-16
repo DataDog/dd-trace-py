@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import struct
@@ -932,6 +933,54 @@ def test_heap_live_samples_aggregate_accuracy(tmp_path: Path) -> None:
         )
 
         del live_objects
+
+
+def _fill_tracked_slots(objs: list[Optional[bytes]], sizes: list[int], indices: list[int]) -> None:
+    for i in indices:
+        objs[i] = bytes(sizes[i])
+
+
+def test_heap_profile_exact_after_frees_in_random_order(tmp_path: Path) -> None:
+    """The heap profile holds exactly the live allocations after many tracked blocks are freed in random order.
+
+    heap_sample_size=1 tracks every allocation with its own size as its weight, so the result doesn't depend
+    on the sampling draws. With 20,000 live samples, thousands of tracked pointers share a counter of the
+    heap tracker's free-path filter, and freeing or reusing one of them must not hide the others.
+    """
+    output_filename = _setup_profiling_prelude(tmp_path, "test_heap_profile_exact_after_frees_in_random_order")
+    rng = random.Random(0)
+    count = 20_000
+    sizes = [rng.randrange(16, 2048) for _ in range(count)]
+    objs: list[Optional[bytes]] = [None] * count
+    order = list(range(count))
+
+    mc = memalloc.MemoryCollector(heap_sample_size=1)
+    with mc:
+        _fill_tracked_slots(objs, sizes, order)
+        rng.shuffle(order)
+        for i in order[: count // 2]:
+            objs[i] = None
+        # Allocate again where blocks were just freed, then free a different random subset.
+        _fill_tracked_slots(objs, sizes, order[: count // 4])
+        rng.shuffle(order)
+        for i in order[: count // 4]:
+            objs[i] = None
+        mc.snapshot()
+    ddup.upload()
+
+    live = [obj for obj in objs if obj is not None]
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    heap_space_idx = pprof_utils.get_sample_type_index(profile, "heap-space")
+    heap_live_idx = pprof_utils.get_sample_type_index(profile, "heap-live-samples")
+    samples = [
+        sample
+        for sample in profile.sample
+        if sample.value[heap_space_idx] > 0
+        and has_function_in_profile_sample(profile, sample, _fill_tracked_slots, leaf_only=True)
+    ]
+    assert sum(sample.value[heap_live_idx] for sample in samples) == len(live)
+    assert sum(sample.value[heap_space_idx] for sample in samples) == sum(sys.getsizeof(obj) for obj in live)
+    del live, objs
 
 
 # The sampling-sequence tests below allocate once from each of _PROBE_SITE_COUNT functions and
