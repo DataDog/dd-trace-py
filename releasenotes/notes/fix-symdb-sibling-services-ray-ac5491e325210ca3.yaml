@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    dynamic instrumentation: Fixes an issue where Symbol Database does not upload symbols
+    for a service whose processes are started by the same parent process as another
+    service's, such as Ray workers started alongside other Ray processes.

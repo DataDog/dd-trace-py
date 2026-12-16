@@ -13,6 +13,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal._runtime_id import get_runtime_id
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native import REMOTE_CONFIG_AGENTLESS_SUPPORTED
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native_exceptions import is_panic_exception
 from ddtrace.internal.native_exceptions import is_recoverable_error
@@ -102,7 +103,8 @@ class RemoteConfigClient:
 
     def __init__(self) -> None:
         self.id = uuid4()
-        self.agentless = agentless_config.any_enabled
+        # Serverless builds leave agentless Remote Config out and always use the agent.
+        self.agentless = agentless_config.any_enabled and REMOTE_CONFIG_AGENTLESS_SUPPORTED
         self.agent_url = agent_config.trace_agent_url
 
         # Product callbacks for single subscriber architecture
@@ -165,10 +167,15 @@ class RemoteConfigClient:
             self._unconfirmed = set(self._applied)
         return self._native
 
-    def switch_to_agentless(self) -> None:
+    def switch_to_agentless(self) -> bool:
+        """Point the client at the intake. Returns False when this build lacks agentless support."""
+        if not REMOTE_CONFIG_AGENTLESS_SUPPORTED:
+            log.debug("Cannot switch remote configuration to agentless mode: not supported by this build")
+            return False
         self.agentless = True
         self._native = None
         self._reader = None
+        return True
 
     def renew_id(self) -> None:
         self.id = uuid4()
