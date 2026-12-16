@@ -58,7 +58,7 @@ class TimeoutChannel:
         self._original_signal = signal.getsignal(sig)
 
         def wrap_signals(*args, **kwargs):
-            if self._original_signal is not None:
+            if callable(self._original_signal):
                 self._original_signal(*args, **kwargs)
             f(*args, **kwargs)
 

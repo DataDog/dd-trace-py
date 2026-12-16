@@ -82,9 +82,11 @@ class ProfilerState
     // Uploaded via the `info` channel of the libdatadog exporter, which the
     // backend auto-indexes for filtering profiles by configuration. Lives on
     // ProfilerState (not on the per-profile ProfilerStats) because it is
-    // process-global static configuration; ProfilerStats is std::swap-ped on
-    // every upload in UploaderBuilder::build, which would drop the value.
+    // process-global static configuration; ProfilerStats is reset on every
+    // upload in UploaderBuilder::build, which would drop the value.
     std::string profiler_settings_info_json;
+
+    ProcessStats process_stats{};
 
     // ========================================================================
     // Native call tracking state
@@ -92,7 +94,7 @@ class ProfilerState
     NativeCallRegistry native_call_registry{};
 
     // ========================================================================
-    // Telemetry: stats JSON captured at the swap boundary inside build().
+    // Telemetry: stats JSON of the profile that build() last took or dropped.
     // Written under the upload lock by build()
     // ========================================================================
     std::string last_upload_stats_json;
