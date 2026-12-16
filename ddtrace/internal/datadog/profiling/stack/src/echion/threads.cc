@@ -461,7 +461,8 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             const FrameStack* task_stack = nullptr;
             size_t task_stack_size = 0;
             size_t task_frames_to_push = 0;
-            if (auto it = task_coro_stacks.find(task.origin); !is_eager_owner && it != task_coro_stacks.end()) {
+            if (auto it = task_coro_stacks.find(task.origin);
+                push_frames && !is_eager_owner && it != task_coro_stacks.end()) {
                 task_stack = &it->second.frames;
                 task_stack_size = task_stack->size();
                 if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
