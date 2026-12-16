@@ -774,12 +774,19 @@ def test_installed_excepthook():
     assert sys.excepthook.__name__ == "_ddtrace_excepthook"
 
 
-def test_telemetry_multiple_sources(test_agent_session, run_python_code_in_subprocess):
+def test_telemetry_multiple_sources(test_agent_session, run_python_code_in_subprocess, tmp_path):
     """Test that a config is submitted for multiple sources with increasing seq_id"""
+    local_config = tmp_path / "application_monitoring.yaml"
+    local_config.write_text(
+        """
+apm_configuration_default:
+  DD_TRACE_ENABLED: true
+"""
+    )
 
     env = os.environ.copy()
+    env["_DD_SC_LOCAL_FILE_OVERRIDE"] = str(local_config)
     env["OTEL_TRACES_EXPORTER"] = "none"
-    env["DD_TRACE_ENABLED"] = "false"
 
     _, err, status, _ = run_python_code_in_subprocess(
         "from ddtrace import config; config._tracing_enabled = True", env=env
@@ -799,11 +806,13 @@ def test_telemetry_multiple_sources(test_agent_session, run_python_code_in_subpr
     assert sorted_configs[0]["value"] == "true"
     assert sorted_configs[0]["origin"] == "default"
 
-    assert sorted_configs[1]["value"] == "none"
-    assert sorted_configs[1]["origin"] == "otel_env_var"
+    assert sorted_configs[1]["value"] == "true"
+    assert sorted_configs[1]["origin"] == "local_stable_config"
 
+    # OTEL_TRACES_EXPORTER=none in the environment overrides the local stable configuration, and the value it decides
+    # is calculated
     assert sorted_configs[2]["value"] == "false"
-    assert sorted_configs[2]["origin"] == "env_var"
+    assert sorted_configs[2]["origin"] == "calculated"
 
     assert sorted_configs[3]["value"] == "true"
     assert sorted_configs[3]["origin"] == "code"

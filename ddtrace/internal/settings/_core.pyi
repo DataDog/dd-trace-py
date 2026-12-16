@@ -15,7 +15,6 @@ class ValueSource(str, Enum):
     CODE = cast(str, ...)
     DEFAULT = cast(str, ...)
     UNKNOWN = cast(str, ...)
-    OTEL_ENV_VAR = cast(str, ...)
 
 class DDConfig(Env):  # type: ignore[misc]
     fleet_source: dict[str, str]

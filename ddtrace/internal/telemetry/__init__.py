@@ -56,7 +56,8 @@ def get_config(
     5. Default value (lowest)
 
     When multiple OpenTelemetry variables are provided, later entries take precedence.
-    Reports telemetry for every detected configuration source.
+    Reports telemetry for every detected configuration source. A value an OpenTelemetry variable decides is reported
+    as calculated: the OpenTelemetry variables are reported under their own names by report_otel_configurations.
     """
     if isinstance(envs, str):
         envs = [envs]
@@ -90,6 +91,8 @@ def get_config(
             effective_val = val
             break
 
+    # Whether the effective value is decided by an OpenTelemetry variable, which is only known after every source
+    otel_decided = False
     for otel_env_name in otel_envs:
         if otel_env_name in env:
             if not _is_otel_env_set(otel_env_name):
@@ -102,12 +105,10 @@ def get_config(
                 if modifier:
                     val = modifier(val)
 
-                if report_telemetry:
-                    # OpenTelemetry configurations always report the raw value
-                    telemetry_writer.add_configuration(telemetry_name, raw_val, "otel_env_var")
                 if otel_env_name in OTEL_EXPORTER_ENV_VARS and has_ignored_exporter(raw_val):
                     _ignored_otel_exporters(otel_env_name)
                 effective_val = val
+                otel_decided = True
             else:
                 _invalid_otel_config(otel_env_name)
 
@@ -123,6 +124,7 @@ def get_config(
                     if _is_otel_env_set(otel_env_name):
                         _hiding_otel_config(otel_env_name, env_name)
             effective_val = val
+            otel_decided = False
             break
 
     for env_name in envs:
@@ -138,8 +140,11 @@ def get_config(
                     if _is_otel_env_set(otel_env_name):
                         _hiding_otel_config(otel_env_name, env_name)
             effective_val = val
+            otel_decided = False
             break
 
+    if report_telemetry and otel_decided:
+        telemetry_writer.add_configuration(telemetry_name, effective_val, "calculated")
     return effective_val
 
 
@@ -220,6 +225,15 @@ def validate_otel_envs():
             pass
 
 
+def report_otel_configurations() -> None:
+    """Report the OpenTelemetry variables mapped onto Datadog settings under their own names, including the values
+    ddtrace doesn't support.
+    """
+    for otel_env in ENV_VAR_MAPPINGS:
+        if is_reportable(otel_env) and _is_otel_env_set(otel_env):
+            telemetry_writer.add_configuration(otel_env, env[otel_env], "env_var")
+
+
 def validate_and_report_otel_metrics_exporter_enabled():
     metrics_exporter_enabled = True
     user_envs = {key.upper(): value for key, value in env.items()}
@@ -230,14 +244,9 @@ def validate_and_report_otel_metrics_exporter_enabled():
             _ignored_otel_exporters("OTEL_METRICS_EXPORTER")
         if exporter == "none":
             metrics_exporter_enabled = False
-        elif exporter is None:
+        elif exporter is None and not is_unset_exporter_list(otel_value):
             # Without a supported entry the value is ignored, like an unset one: metrics keep the otlp default.
-            if is_unset_exporter_list(otel_value):
-                return metrics_exporter_enabled
             _invalid_otel_config("OTEL_METRICS_EXPORTER")
-
-        # Report to configuration telemetry
-        telemetry_writer.add_configuration("OTEL_METRICS_EXPORTER", otel_value, "env_var")
 
     return metrics_exporter_enabled
 
