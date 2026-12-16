@@ -31,7 +31,7 @@ jobs:
           if git diff --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            NEW_SHA=$(git diff .github/workflows/system-tests.yml | grep '^+.*ref:' | grep -oE "[0-9a-f]{40}" | head -1)
+            NEW_SHA=$(sed -nE 's/^  SYSTEM_TESTS_REF: "([0-9a-f]{40})"$/\1/p' .gitlab-ci.yml)
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "new_sha=${NEW_SHA}" >> "$GITHUB_OUTPUT"
           fi
@@ -56,7 +56,7 @@ jobs:
           title: "ci: update system-tests pin to ${{ steps.changes.outputs.new_sha }}"
           labels: changelog/no-changelog
           body: |
-            Automated bump of the system-tests SHA pin to the latest `main`.
+            Automated bump of the system-tests SHA and its CI runner image to the latest `main`.
 
             Run by the [Update system-tests pin](https://github.com/DataDog/dd-trace-py/actions/workflows/update-system-tests.yml) workflow.
 
