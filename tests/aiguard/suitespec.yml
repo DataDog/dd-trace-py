@@ -110,6 +110,7 @@ suites:
       - tests/aiguard/suitespec.yml
     services:
       - testagent
+    venvs_per_job: 9
     matrix:
       command: pytest {cmdargs} tests/aiguard/anthropic/
       variants:
