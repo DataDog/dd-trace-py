@@ -674,7 +674,7 @@ computation to the OpenTelemetry Collector or Datadog intake by default.
         When used with ``ddtrace-run`` this configuration enables support for exporting OTLP metrics generated
         by the OpenTelemetry Metrics API. Install ``ddtrace[opentelemetry]`` to include the lightweight
         gRPC and HTTP/protobuf exporters without requiring ``grpcio`` or ``requests``.
-        The extra requires OpenTelemetry SDK 1.46.1 or newer on Python 3.10 and newer; Python 3.9 uses SDK 1.41.x.
+        The extra requires Python 3.10 or newer and OpenTelemetry SDK 1.46.1 or newer.
         gRPC compression and proxy support require installing
         ``opentelemetry-exporter-otlp-proto-grpc`` separately.
         Custom credential-provider plug-ins require the upstream exporter for their protocol.
@@ -1563,6 +1563,7 @@ Logs
          ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
          ``DD_LOGS_OTEL_ENABLED`` takes precedence. Install ``ddtrace[opentelemetry]`` to include the lightweight
          gRPC and HTTP/protobuf exporters without requiring ``grpcio`` or ``requests``.
+         The extra requires Python 3.10 or newer and OpenTelemetry SDK 1.46.1 or newer.
          gRPC compression and proxy support require installing
          ``opentelemetry-exporter-otlp-proto-grpc`` separately.
          Custom credential-provider plug-ins require the upstream exporter for their protocol.

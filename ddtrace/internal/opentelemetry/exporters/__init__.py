@@ -16,7 +16,7 @@ from ddtrace.vendor.otel_exporters.grpc import grpc_proxy_required
 log = get_logger(__name__)
 
 _MINIMUM_SUPPORTED_VERSION = (1, 15, 0)
-_MINIMUM_LIGHTWEIGHT_VERSION = (1, 41, 1)
+_MINIMUM_LIGHTWEIGHT_VERSION = (1, 46, 1)
 
 
 def get_metrics_exporter(protocol: str, compression: Any = None) -> type[Any] | None:
@@ -95,13 +95,18 @@ def _supports_lightweight_exporter(exporter_version: str) -> bool:
 
 
 def _discover_exporter(signal: str, transport: str, use_builtin: bool) -> Any:
-    module_name = "metric_exporter" if signal == "metrics" else "_log_exporter"
+    module_name = "metric_exporter" if signal == "metrics" else "log_exporter"
     if use_builtin:
         try:
             return import_module(f"ddtrace.vendor.otel_exporters.{transport}.{module_name}")
         except ImportError:
             pass
-    return import_module(f"opentelemetry.exporter.otlp.proto.{transport}.{module_name}")
+    try:
+        return import_module(f"opentelemetry.exporter.otlp.proto.{transport}.{module_name}")
+    except ImportError:
+        if signal != "logs":
+            raise
+        return import_module(f"opentelemetry.exporter.otlp.proto.{transport}._log_exporter")
 
 
 def _custom_transport_configured(protocol: str, signal: str) -> bool:

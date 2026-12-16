@@ -11,8 +11,8 @@ import pytest
 
 pytest.importorskip("opentelemetry.sdk")
 pytest.importorskip("grpclib")
-if tuple(map(int, version("opentelemetry-sdk").split(".")[:3])) < (1, 41, 1):
-    pytest.skip("Vendored exporters require SDK 1.41.1", allow_module_level=True)
+if tuple(map(int, version("opentelemetry-sdk").split(".")[:3])) < (1, 46, 1):
+    pytest.skip("Vendored exporters require SDK 1.46.1", allow_module_level=True)
 
 from ddtrace.internal.constants import OTLP_HTTP_EXPORT_HEADER  # noqa: E402
 from ddtrace.internal.constants import OTLP_HTTP_EXPORT_HEADER_VALUE  # noqa: E402

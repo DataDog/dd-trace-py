@@ -17,8 +17,8 @@ import pytest
 
 
 pytest.importorskip("opentelemetry.sdk")
-if tuple(map(int, version("opentelemetry-sdk").split(".")[:2])) < (1, 41):
-    pytest.skip("The vendored exporters require OpenTelemetry SDK 1.41.1 or later", allow_module_level=True)
+if tuple(map(int, version("opentelemetry-sdk").split(".")[:2])) < (1, 46):
+    pytest.skip("The vendored exporters require OpenTelemetry SDK 1.46.1 or later", allow_module_level=True)
 pytest.importorskip("grpclib")
 
 
@@ -41,6 +41,7 @@ def receiver(
     protocol,
     signal,
     retry=False,
+    retry_status=503,
     tls=None,
     reject=False,
     status=200,
@@ -70,8 +71,12 @@ def receiver(
                         "path": self.path,
                     }
                 )
-                self.send_response(400 if reject else 503 if retry and len(received) == 1 else status)
+                if on_request is not None:
+                    on_request()
+                self.send_response(400 if reject else retry_status if retry and len(received) == 1 else status)
                 self.send_header("Content-Length", "1" if incomplete else "0")
+                if retry:
+                    self.send_header("Retry-After", "0")
                 if redirect:
                     self.send_header("Location", redirect)
                 if incomplete:
@@ -146,7 +151,7 @@ def receiver(
 
 
 def exporter_type(signal, protocol):
-    module = "metric_exporter" if signal == "metrics" else "_log_exporter"
+    module = "metric_exporter" if signal == "metrics" else "log_exporter"
     name = "OTLPMetricExporter" if signal == "metrics" else "OTLPLogExporter"
     return getattr(import_module(f"ddtrace.vendor.otel_exporters.{protocol}.{module}"), name)
 
@@ -210,6 +215,88 @@ def test_export_payload_and_result(monkeypatch, protocol, signal, outcome):
     assert received[-1]["headers"]["x-exporter-test"] == "configured"
     if protocol == "http":
         assert received[-1]["path"] == f"/v1/{signal}"
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+@pytest.mark.parametrize("max_request_size", [1, 0])
+def test_http_request_size_limit(signal, max_request_size):
+    with receiver("http", signal) as (endpoint, received), export_payload(signal) as payload:
+        exporter = exporter_type(signal, "http")(endpoint=endpoint, max_request_size=max_request_size)
+        try:
+            assert exporter.export(payload).name == ("FAILURE" if max_request_size else "SUCCESS")
+        finally:
+            exporter.shutdown()
+    assert len(received) == (0 if max_request_size else 1)
+    if received:
+        assert_exported(received[0], signal)
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_http_rate_limit_retry(signal):
+    with (
+        receiver("http", signal, retry=True, retry_status=429) as (endpoint, received),
+        export_payload(signal) as payload,
+    ):
+        exporter = exporter_type(signal, "http")(endpoint=endpoint, timeout=5)
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 2
+    assert_exported(received[-1], signal)
+
+
+def test_http_unlimited_timeout():
+    def delay_first_response():
+        if len(received) == 1:
+            Event().wait(2.3)
+
+    with (
+        receiver("http", "logs", on_request=delay_first_response) as (endpoint, received),
+        export_payload("logs") as payload,
+    ):
+        exporter = exporter_type("logs", "http")(endpoint=endpoint, timeout=float("inf"))
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_http_session_uses_exporter_tls_settings(tmp_path, trusted):
+    import ssl
+
+    import trustme
+
+    from ddtrace.vendor.otel_exporters.http._transport import HTTPTransport
+
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(context)
+    ca.configure_trust(context)
+    context.verify_mode = ssl.CERT_REQUIRED
+    (ca if trusted else trustme.CA()).cert_pem.write_to_path(tmp_path / "ca.pem")
+    client = ca.issue_cert("exporter-test")
+    client.cert_chain_pems[0].write_to_path(tmp_path / "client.pem")
+    client.private_key_pem.write_to_path(tmp_path / "client.key")
+    with receiver("http", "logs", tls=context) as (endpoint, received), export_payload("logs") as payload:
+        exporter = exporter_type("logs", "http")(
+            endpoint=endpoint.replace("http:", "https:"),
+            certificate_file=str(tmp_path / "ca.pem"),
+            client_certificate_file=str(tmp_path / "client.pem"),
+            client_key_file=str(tmp_path / "client.key"),
+            session=HTTPTransport(verify=False),
+            timeout=2 if trusted else 0.1,
+        )
+        try:
+            assert exporter.export(payload).name == ("SUCCESS" if trusted else "FAILURE")
+        finally:
+            exporter.shutdown()
+    assert len(received) == int(trusted)
+    if received:
+        assert_exported(received[0], "logs")
 
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
