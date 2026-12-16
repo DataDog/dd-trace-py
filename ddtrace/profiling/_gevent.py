@@ -26,8 +26,9 @@ TraceCallback = t.Callable[[str, t.Any], object]
 
 # Global package state
 # IDs of greenlets this module has already handled: the ones it tracks, and ones the tracer saw switching even if
-# tracking them failed (such as the Hub), so they are not retried. The tracer checks this set on every switch, which
-# is cheaper than calling into the native module, where the greenlet state itself lives.
+# tracking them failed (such as a thread's main greenlet, which has no name), so they are not retried. The tracer
+# checks this set on every switch, which is cheaper than calling into the native module, where the greenlet state
+# itself lives.
 _tracked_greenlets: set[int] = set()
 _original_greenlet_tracers: dict[int, t.Optional[TraceCallback]] = {}
 # When another tracer is installed on top of ours, unpatch cannot remove ours from
