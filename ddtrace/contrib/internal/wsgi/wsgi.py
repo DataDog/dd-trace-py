@@ -143,7 +143,11 @@ class _WSGIResponseIterable:
     def _complete(self, exc_info: ExcInfoType = (None, None, None)) -> None:
         if not self._completed:
             object.__setattr__(self, "_completed", True)
-            self._on_complete(exc_info)
+            # Drop the callback before running it: outer middleware may keep this wrapper alive,
+            # and the callback holds the request contexts and WSGI environ.
+            on_complete = self._on_complete
+            object.__setattr__(self, "_on_complete", None)
+            on_complete(exc_info)
 
     @property  # type: ignore[misc]
     def __class__(self) -> type[Any]:
@@ -348,7 +352,8 @@ class _DDWSGIMiddlewareBase:
                 modifier = getattr(self, "_response_call_modifier", None) or self._response_span_modifier
                 # The response span keeps the request span as its parent, has no type or kind,
                 # and is not measured. Passing the request span's service keeps the service and
-                # service source the response span would inherit from it.
+                # service source the response span would inherit from it. Completion does not
+                # resolve it again, so changes made while the response streams survive.
                 request_span = find_span_on_context(ctx)
                 response_ctx = core.context_with_event(
                     TracingEvent.create(
@@ -361,6 +366,7 @@ class _DDWSGIMiddlewareBase:
                         distributed_context=request_span,
                         service=request_span.service if request_span is not None else None,
                         measured=False,
+                        resolve_service_on_end=False,
                     ),
                     dispatch_end_event=False,
                 )

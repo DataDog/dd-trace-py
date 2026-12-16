@@ -623,7 +623,8 @@ def test_service_override_survives_deferred_completion(tracer: Any, test_spans: 
         assert roots[0].service == "custom-request-service"
         assert next(response) == b"first"
         # Mapping changes must not reinterpret an explicit live span override at finish.
-        with override_global_config(dict(service_mapping={"custom-request-service": "late-mapped-service"})):
+        # override_global_config does not support service_mapping, so patch it directly.
+        with mock.patch.object(config, "service_mapping", {"custom-request-service": "late-mapped-service"}):
             assert list(response) == [b"second"]
         response.close()
 
@@ -849,6 +850,31 @@ def test_wsgi_response_iterable_closes_hook_added_while_streaming() -> None:
 
     assert closed == [None]
     assert completions == [(None, None, None)]
+
+
+@pytest.mark.parametrize("termination", ["exhaustion", "close"])
+def test_wsgi_response_iterable_releases_completion_state(termination: str) -> None:
+    class RequestState:
+        pass
+
+    state = RequestState()
+    state_ref = weakref.ref(state)
+    completions: list[ExcInfoType] = []
+
+    def on_complete(exc_info: ExcInfoType, state: RequestState = state) -> None:
+        completions.append(exc_info)
+
+    # Outer middleware may keep the wrapper after the response completes.
+    iterable = _WSGIResponseIterable([b"body"], on_complete)
+    del state, on_complete
+    if termination == "exhaustion":
+        assert list(iterable) == [b"body"]
+    else:
+        iterable.close()
+    gc.collect()
+
+    assert completions == [(None, None, None)]
+    assert state_ref() is None
 
 
 def test_wsgi_response_iterable_closes_generator_source_once() -> None:
