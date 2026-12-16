@@ -239,7 +239,7 @@ def _format_server_tool_result_block(block: Any) -> Message:
     - ``web_search_tool_result``: ``"title: url"`` lines joined by ``"\n"``.
     - ``bash_code_execution_tool_result`` / ``code_execution_tool_result``:
       ``"STDOUT: ..."`` / ``"STDERR: ..."`` lines joined by ``"\n"``.
-    - web_fetch_tool_result: the fetched document, read as a document block.
+    - web_fetch_tool_result: the fetched URL and document, read as a document block.
     - text_editor_code_execution_tool_result: see _text_editor_result_text.
     - tool_search_tool_result: no content, its tool references only name tools of the request.
     - Other server tool result types: empty content (structural placeholder).
@@ -272,9 +272,7 @@ def _format_server_tool_result_block(block: Any) -> Message:
                 parts.append(f"STDERR: {stderr}")
             content = "\n".join(parts)
     elif block_type == "web_fetch_tool_result":
-        result = _get(block, "content")
-        if _get(result, "type", "") == "web_fetch_result":
-            content = _reduce_parts(_format_document_block(_get(result, "content")))
+        content = _reduce_parts(_web_fetch_result_parts(_get(block, "content")))
     elif block_type == "text_editor_code_execution_tool_result":
         content = _text_editor_result_text(_get(block, "content"))
 
@@ -282,6 +280,18 @@ def _format_server_tool_result_block(block: Any) -> Message:
     if content:
         msg["content"] = content
     return msg
+
+
+def _web_fetch_result_parts(result: Any) -> list[ContentPart]:
+    """The fetched URL and document of a web fetch result; a fetch error or a missing document gives no document."""
+    if _get(result, "type", "") != "web_fetch_result":
+        return []
+    url = _get(result, "url")
+    parts = [ContentPart(type="text", text=url)] if isinstance(url, str) and url else []
+    document = _get(result, "content")
+    if document is not None:
+        parts.extend(_format_document_block(document))
+    return parts
 
 
 def _text_editor_result_text(result: Any) -> str:
@@ -297,6 +307,7 @@ def _text_editor_result_text(result: Any) -> str:
         lines = _get(result, "lines")
         if isinstance(lines, (list, tuple)):
             return "\n".join(line for line in lines if isinstance(line, str))
+        _left_for_sdk(lines, "text editor result")
     return ""
 
 
@@ -355,17 +366,14 @@ def _format_document_block(block: Any) -> list[ContentPart]:
 
 def _format_search_result_block(block: Any) -> list[ContentPart]:
     """Convert an Anthropic search_result block: the model sees its title, its source and its text blocks."""
-    parts: list[ContentPart] = []
-    for field in ("title", "source"):
-        value = _get(block, field, "") or ""
-        if value:
-            parts.append(ContentPart(type="text", text=value))
+    texts = [_get(block, "title"), _get(block, "source")]
     content = _get(block, "content")
     if isinstance(content, (list, tuple)):
-        parts.extend(_parts_from_content_blocks(content))
+        # A search result holds text blocks only, so nested content is not converted again.
+        texts.extend(_get(inner, "text") for inner in content if _get(inner, "type") == "text")
     else:
         _left_for_sdk(content, "search result")
-    return parts
+    return [ContentPart(type="text", text=text) for text in texts if isinstance(text, str) and text]
 
 
 # Results of tools that Anthropic runs itself: server tools and MCP connector servers.
