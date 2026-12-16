@@ -44,7 +44,7 @@ def _token_user(token: Any) -> dict[str, Any]:
     claims = claims if isinstance(claims, dict) else {}
     scopes = _get_attr(token, "scopes", None)
     return {
-        # mcp<1.28 tokens have no subject, FastMCP tokens always carry the JWT claims, and some servers' own token
+        # mcp<1.27.2 tokens have no subject, FastMCP tokens always carry the JWT claims, and some servers' own token
         # classes name it sub
         "id": _get_attr(token, "subject", None) or _get_attr(token, "sub", None) or claims.get("sub"),
         "scope": " ".join(s for s in scopes if isinstance(s, str)) if isinstance(scopes, (list, tuple)) else None,

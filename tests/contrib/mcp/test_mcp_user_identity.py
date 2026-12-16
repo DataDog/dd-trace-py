@@ -286,7 +286,7 @@ def test_sdk_auth_user_over_http(mcp_llmobs, test_spans, stateless):
     import uvicorn
 
     if "subject" not in AccessToken.model_fields:
-        pytest.skip("mcp<1.28 tokens have no subject")
+        pytest.skip("mcp<1.27.2 tokens have no subject")
     users = {"tok-alice": "alice-sub", "tok-bob": "bob-sub"}
     port = _free_port()
 
