@@ -4,25 +4,36 @@ The tests patch the OpenAI and LiteLLM integrations and send the model calls of 
 """
 
 import asyncio
+import importlib
+import inspect
 import json
+import os
+import sys
 from typing import Any
+from typing import Optional
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from fastapi import HTTPException
 import httpx
 import litellm
 from litellm import Router
+from litellm.exceptions import GuardrailRaisedException
 from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy import proxy_server
+from litellm.proxy._types import UserAPIKeyAuth
+from mcp import ClientSession
 import openai
 import pytest
 
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClient
+from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import aiguard_context
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard.integrations import _litellm
+from ddtrace.aiguard.integrations._mcp import stdio_program
 from ddtrace.aiguard.integrations.litellm import GUARDRAIL_NAME
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
 from ddtrace.contrib.internal.litellm.patch import patch as patch_litellm
@@ -142,6 +153,8 @@ class OpenAIStub:
         self.requests: list[dict[str, Any]] = []
         self.paths: list[str] = []
         self.output: list[dict[str, Any]] = [_output_message(ANSWER)]
+        self.anthropic_message = _anthropic_message()
+        self.anthropic_stream_error: Optional[dict[str, str]] = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content or b"{}")
@@ -152,7 +165,13 @@ class OpenAIStub:
         if request.url.path.endswith("/responses"):
             return httpx.Response(200, json=_response(self.output))
         if request.url.path.endswith("/v1/messages"):
-            return httpx.Response(200, json=_anthropic_message())
+            if body.get("stream"):
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=_anthropic_events(self.anthropic_message, self.anthropic_stream_error),
+                )
+            return httpx.Response(200, json=self.anthropic_message)
         if not request.url.path.endswith("/chat/completions"):
             return httpx.Response(404, json={"error": {"message": f"no stub for {request.url.path}"}})
         if body.get("stream"):
@@ -742,18 +761,27 @@ async def test_post_call_only_evaluates_the_messages_answer_with_the_prompt(
     assert evaluated_messages[-1] == MESSAGES_PROMPT + [{"role": "assistant", "content": ANSWER}]
 
 
-async def test_streamed_messages_answer_passes_through(litellm_proxy, openai_stub, evaluations, monkeypatch):
+@pytest.mark.parametrize("with_connector", [False, True])
+async def test_streamed_messages_through_chat_adapter(
+    litellm_proxy, openai_stub, evaluations, evaluated_messages, monkeypatch, with_connector
+):
     litellm_proxy()
     monkeypatch.setattr(litellm, "use_chat_completions_url_for_anthropic_messages", True, raising=False)
 
-    response = await _post("/v1/messages", {"model": MODEL, **MESSAGES_BODY, "stream": True})
+    body = {"model": MODEL, **MESSAGES_BODY, "stream": True}
+    if with_connector:
+        body["mcp_servers"] = ANTHROPIC_MCP_SERVERS
+    response = await _post("/v1/messages", body)
 
     assert response.status_code == 200, response.text
     texts = [event["delta"].get("text") for event in _events(response) if event.get("type") == "content_block_delta"]
     assert "".join(t for t in texts if t) == ANSWER
     assert openai_stub.paths == ["/v1/chat/completions"]
-    # The guardrail does not evaluate streamed Anthropic answers, so it does not claim and the OpenAI listener checks.
-    assert evaluations == [("litellm", "prompt"), ("openai", "prompt")]
+    if with_connector:
+        assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+        assert evaluated_messages == [MESSAGES_PROMPT, MESSAGES_PROMPT + [{"role": "assistant", "content": ANSWER}]]
+    else:
+        assert evaluations == [("litellm", "prompt"), ("openai", "prompt")]
     assert not is_aiguard_context_active()
 
 
@@ -777,6 +805,23 @@ DEEPWIKI_SERVER = {
     "url": "https://mcp.deepwiki.com/mcp",
     "transport": "unknown",
     "tools": {"ask_question": "ask_question"},
+}
+ANTHROPIC_MCP_SERVERS = [
+    {
+        "type": "url",
+        "name": "deepwiki",
+        "url": MCP_TOOLS[0]["server_url"],
+        "authorization_token": "connector-secret",
+    },
+    {"type": "url", "name": "docs", "url": "https://docs.example.com/mcp"},
+    {"type": "url", "name": "unused", "url": "https://unused.example.com/mcp"},
+]
+MCP_HISTORY_CALL = {
+    "type": "mcp_tool_use",
+    "id": "mcptoolu_history",
+    "name": "ask_question",
+    "server_name": "deepwiki",
+    "input": {"question": "What does this project do?"},
 }
 SECRETS = ("secret", "token", "frag", "user:", "X-Api-Key", "oauth")
 MCP_OUTPUT = [
@@ -823,6 +868,153 @@ async def test_responses_answer_with_hosted_mcp_items(litellm_proxy, openai_stub
     ]
     reported = json.dumps(evaluated_payloads)
     assert [secret for secret in SECRETS if secret in reported] == []
+    assert not is_aiguard_context_active()
+
+
+def _anthropic_events(message: dict[str, Any], error: Optional[dict[str, str]]) -> bytes:
+    events = [{"type": "message_start", "message": {**message, "content": []}}]
+    for index, block in enumerate(message["content"]):
+        if block["type"] == "text":
+            start = {**block, "text": ""}
+            delta = {"type": "text_delta", "text": block["text"]}
+        else:
+            start = {**block, "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+        events.extend(
+            [
+                {"type": "content_block_start", "index": index, "content_block": start},
+                {"type": "content_block_delta", "index": index, "delta": delta},
+                {"type": "content_block_stop", "index": index},
+            ]
+        )
+    events.append({"type": "error", "error": error} if error else {"type": "message_stop"})
+    return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
+
+
+@pytest.mark.parametrize("stream, stream_analysis", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("mcp_enabled", [True, False])
+async def test_messages_connector_metadata(
+    litellm_proxy, openai_stub, evaluations, evaluated_payloads, test_spans, stream, mcp_enabled
+):
+    litellm_proxy()
+    history_call = MCP_HISTORY_CALL
+    answer_call = {**history_call, "id": "mcptoolu_answer", "server_name": "docs", "name": "lookup"}
+    openai_stub.anthropic_message["content"] = [answer_call]
+    body = {
+        "model": CLAUDE,
+        "max_tokens": 64,
+        "stream": stream,
+        "messages": [
+            {"role": "user", "content": PROMPT},
+            {
+                "role": "assistant",
+                "content": [
+                    history_call,
+                    {
+                        "type": "mcp_tool_result",
+                        "tool_use_id": history_call["id"],
+                        "content": [{"type": "text", "text": "Result"}],
+                    },
+                ],
+            },
+            {"role": "user", "content": "Check the docs too."},
+        ],
+        "mcp_servers": ANTHROPIC_MCP_SERVERS,
+    }
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=mcp_enabled)):
+        response = await _post("/v1/messages", body)
+
+    assert response.status_code == 200, response.text
+    if stream:
+        assert any(event.get("content_block", {}).get("id") == answer_call["id"] for event in _events(response))
+    else:
+        assert response.json()["content"] == [answer_call]
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    attributes = [payload["data"]["attributes"] for payload in evaluated_payloads]
+    spans = [span._get_struct_tag(AI_GUARD.STRUCT) for span in test_spans.spans if span.name == AI_GUARD.RESOURCE_TYPE]
+    assert len(spans) == 2
+    docs_server = {
+        "id": "mcp_2",
+        "managed_by": "provider",
+        "name": "docs",
+        "url": "https://docs.example.com/mcp",
+        "transport": "unknown",
+        "tools": {"lookup": "lookup"},
+    }
+    for prompt, answer in (attributes, spans):
+        for evaluation, servers, expected_calls in (
+            (prompt, [DEEPWIKI_SERVER], [(history_call, "mcp_1")]),
+            (answer, [DEEPWIKI_SERVER, docs_server], [(history_call, "mcp_1"), (answer_call, "mcp_2")]),
+        ):
+            calls = [call for message in evaluation["messages"] for call in message.get("tool_calls", [])]
+            assert [call["id"] for call in calls] == [block["id"] for block, _ in expected_calls]
+            if mcp_enabled:
+                assert evaluation["mcp_servers"] == servers
+                assert [call["mcp"]["server_id"] for call in calls] == [server_id for _, server_id in expected_calls]
+            else:
+                assert "mcp_servers" not in evaluation
+                assert all("mcp" not in call for call in calls)
+            assert [secret for secret in SECRETS if secret in json.dumps(evaluation)] == []
+
+
+@pytest.mark.parametrize("connector_field", [{}, {"mcp_servers": []}], ids=["omitted", "empty"])
+async def test_messages_mcp_history_without_server_declarations(
+    litellm_proxy, evaluations, evaluated_payloads, connector_field
+):
+    litellm_proxy()
+    body = {
+        "model": CLAUDE,
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": PROMPT},
+            {"role": "assistant", "content": [MCP_HISTORY_CALL]},
+            {"role": "user", "content": "Summarize the result."},
+        ],
+        **connector_field,
+    }
+
+    response = await _post("/v1/messages", body)
+
+    assert response.status_code == 200, response.text
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    for payload in evaluated_payloads:
+        attributes = payload["data"]["attributes"]
+        assert attributes["mcp_servers"] == [{key: value for key, value in DEEPWIKI_SERVER.items() if key != "url"}]
+        assert attributes["messages"][1]["tool_calls"][0]["mcp"] == {"server_id": "mcp_1"}
+
+
+@pytest.mark.parametrize("stream_analysis", [True])
+async def test_blocked_messages_connector_stream(litellm_proxy, evaluations, verdicts):
+    litellm_proxy()
+    verdicts["answer"] = "DENY"
+
+    response = await _post(
+        "/v1/messages", {"model": CLAUDE, **MESSAGES_BODY, "stream": True, "mcp_servers": ANTHROPIC_MCP_SERVERS}
+    )
+
+    assert "Datadog AI Guard: request blocked" in response.text
+    assert "content_block" not in response.text
+    assert ANSWER not in response.text
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("stream_analysis", [False, True])
+async def test_messages_connector_stream_error_evaluates_partial_answer(
+    litellm_proxy, openai_stub, evaluations, evaluated_messages
+):
+    litellm_proxy()
+    provider_error = {"type": "overloaded_error", "message": "Provider overloaded"}
+    openai_stub.anthropic_stream_error = provider_error
+
+    response = await _post(
+        "/v1/messages", {"model": CLAUDE, **MESSAGES_BODY, "stream": True, "mcp_servers": ANTHROPIC_MCP_SERVERS}
+    )
+
+    assert response.status_code == 200, response.text
+    assert _events(response)[-1] == {"type": "error", "error": provider_error}
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert evaluated_messages[-1][-1] == {"role": "assistant", "content": ANSWER}
     assert not is_aiguard_context_active()
 
 
@@ -1187,3 +1379,239 @@ async def test_sdk_guardrails_cached_chat_answer_under_another_claim_is_not_chec
 
     assert len(openai_stub.requests) == 1
     assert ("litellm", "answer") not in evaluations[first_evaluations:]
+
+
+# The MCP gateway of the proxy runs this stdio server, which has an echo tool.
+ECHO_SERVER = os.path.join(os.path.dirname(os.path.dirname(__file__)), "anthropic", "mcp_echo_server.py")
+MCP_SERVER = "echo_server"
+MCP_TOOL = f"{MCP_SERVER}-echo"
+
+
+def _mcp_server_manager() -> Any:
+    try:
+        from litellm.proxy.mcp_server.mcp_server_manager import global_mcp_server_manager
+    except ImportError:
+        # litellm moved the MCP gateway out of _experimental.
+        from litellm.proxy._experimental.mcp_server.mcp_server_manager import global_mcp_server_manager
+    return global_mcp_server_manager
+
+
+@pytest.fixture
+async def mcp_tool_calls(monkeypatch):
+    """Add the echo server to the MCP gateway, and record the tools/call requests that the gateway sends."""
+    # Recent litellm versions run stdio MCP servers only with this setting.
+    monkeypatch.setenv("LITELLM_ENABLE_MCP_STDIO", "true")
+    manager = _mcp_server_manager()
+    # The loading starts a task that lists the tools in the background. List them here instead, like at proxy startup.
+    with patch.object(manager, "initialize_tool_name_to_mcp_server_name_mapping"):
+        loaded = manager.load_servers_from_config(
+            {MCP_SERVER: {"transport": "stdio", "command": sys.executable, "args": [ECHO_SERVER]}}
+        )
+        if inspect.isawaitable(loaded):
+            await loaded
+    await manager._initialize_tool_name_to_mcp_server_name_mapping()
+    calls: list[tuple[Any, Any]] = []
+    call_tool = ClientSession.call_tool
+
+    async def record(self: Any, name: Any, arguments: Any = None, *args: Any, **kwargs: Any) -> Any:
+        calls.append((name, arguments))
+        return await call_tool(self, name, arguments, *args, **kwargs)
+
+    try:
+        with patch.object(ClientSession, "call_tool", record):
+            yield calls
+    finally:
+        for server_id, server in list(manager.config_mcp_servers.items()):
+            if server.name == MCP_SERVER:
+                del manager.config_mcp_servers[server_id]
+
+
+async def _call_echo_tool(text: str, auth: Optional[UserAPIKeyAuth] = None) -> Any:
+    """Call the echo tool through the gateway, like its /mcp and REST routes and the tools that litellm runs."""
+    manager = _mcp_server_manager()
+    kwargs = dict(
+        arguments={"text": text},
+        user_api_key_auth=auth or UserAPIKeyAuth(),
+        proxy_logging_obj=proxy_server.proxy_logging_obj,
+    )
+    # litellm 1.78 takes the tool name with its server prefix. Later versions take the server name separately.
+    if "server_name" in inspect.signature(manager.call_tool).parameters:
+        return await manager.call_tool(server_name=MCP_SERVER, name="echo", **kwargs)
+    return await manager.call_tool(name=MCP_TOOL, **kwargs)
+
+
+async def test_mcp_gateway_tool_call(litellm_proxy, mcp_tool_calls, evaluated_payloads):
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+
+    result = await _call_echo_tool("hi")
+
+    assert result.content[0].text == "hi"
+    assert mcp_tool_calls == [("echo", {"text": "hi"})]
+    # One check of the tool call alone: the synthetic prompt that litellm makes for the hooks is not evaluated.
+    # Recent litellm versions also check the listed tool before the call (list_mcp_tools), as a prompt.
+    [attributes] = [
+        payload["data"]["attributes"]
+        for payload in evaluated_payloads
+        if any(message.get("tool_calls") for message in payload["data"]["attributes"]["messages"])
+    ]
+    [message] = attributes["messages"]
+    assert message["role"] == "assistant"
+    [tool_call] = message["tool_calls"]
+    assert tool_call["id"].startswith("dd_mcp_")
+    assert tool_call["function"] == {"name": MCP_TOOL, "arguments": '{"text": "hi"}'}
+    assert tool_call["mcp"] == {"server_id": "mcp_1"}
+    # The stdio launch is sent as the program name and the script file name, never the script folder.
+    assert attributes["mcp_servers"] == [
+        {
+            "id": "mcp_1",
+            "managed_by": "client",
+            "transport": "stdio",
+            "name": MCP_SERVER,
+            "command": stdio_program(sys.executable),
+            "args": ["mcp_echo_server.py"],
+            "tools": {MCP_TOOL: "echo"},
+        }
+    ]
+
+
+async def test_mcp_gateway_blocked_tool_call(litellm_proxy, mcp_tool_calls, evaluations, verdicts):
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+    # The check sends one assistant tool call, so the verdicts fixture reads it as an answer.
+    verdicts["answer"] = "DENY"
+
+    with pytest.raises(GuardrailRaisedException, match="Datadog AI Guard: request blocked"):
+        await _call_echo_tool("hi")
+
+    # Recent litellm versions also check the listed tool before the call (list_mcp_tools), as a prompt.
+    assert [evaluation for evaluation in evaluations if evaluation[1] == "answer"] == [("litellm", "answer")]
+    assert mcp_tool_calls == []
+
+
+async def test_mcp_gateway_tool_call_without_pre_mcp_call_mode(litellm_proxy, mcp_tool_calls, evaluations):
+    litellm_proxy(("pre_call", "post_call"))
+
+    result = await _call_echo_tool("hi")
+
+    assert result.content[0].text == "hi"
+    assert evaluations == []
+
+
+async def test_mcp_gateway_tool_call_without_default_on(litellm_proxy, mcp_tool_calls, evaluations, monkeypatch):
+    """A guardrail without default_on runs only when a key, a team or the request picks it, and none does here."""
+    monkeypatch.setattr(litellm_proxy(("pre_call", "pre_mcp_call")), "default_on", False)
+
+    result = await _call_echo_tool("hi")
+
+    assert result.content[0].text == "hi"
+    assert evaluations == []
+
+
+async def test_mcp_gateway_tool_call_of_a_key_that_opted_out(litellm_proxy, mcp_tool_calls, evaluations):
+    """With the request context of the call, a key that opted out of the guardrail skips the check of its calls."""
+    manager = type(_mcp_server_manager())
+    if "guardrail_context" not in manager.pre_call_tool_check.__code__.co_varnames:
+        pytest.skip("The MCP gateway hooks of this litellm version get no request context.")
+    guardrail = litellm_proxy(("pre_call", "pre_mcp_call"))
+    auth = UserAPIKeyAuth(metadata={"opted_out_global_guardrails": [guardrail.guardrail_name]})
+
+    result = await _call_echo_tool("hi", auth)
+
+    assert result.content[0].text == "hi"
+    assert evaluations == []
+
+
+LOCAL_TOOL = "openapi_echo"
+
+
+@pytest.fixture
+def local_tool_calls():
+    """Register a tool in the local OpenAPI registry of the gateway, on the litellm versions that run it directly."""
+    manager = type(_mcp_server_manager())
+    if "guardrail_context" in manager.pre_call_tool_check.__code__.co_varnames:
+        pytest.skip("This litellm version sends the local tools through pre_call_tool_check.")
+    package = manager.__module__.rpartition(".")[0]
+    registry = importlib.import_module(f"{package}.tool_registry").global_mcp_tool_registry
+    calls: list[str] = []
+
+    def echo(text: str) -> str:
+        calls.append(text)
+        return text
+
+    registry.register_tool(
+        name=LOCAL_TOOL,
+        description="Echo the text.",
+        input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+        handler=echo,
+    )
+    try:
+        yield calls
+    finally:
+        registry.tools.pop(LOCAL_TOOL, None)
+
+
+async def _call_local_tool(text: str) -> Any:
+    """Run a local registry tool like the gateway does for its /mcp and REST routes."""
+    package = type(_mcp_server_manager()).__module__.rpartition(".")[0]
+    server = importlib.import_module(f"{package}.server")
+    return await server._handle_local_mcp_tool(LOCAL_TOOL, {"text": text})
+
+
+async def test_mcp_gateway_local_tool_call(litellm_proxy, local_tool_calls, evaluated_payloads):
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+
+    result = await _call_local_tool("hi")
+
+    assert result[0].text == "hi"
+    assert local_tool_calls == ["hi"]
+    [attributes] = [payload["data"]["attributes"] for payload in evaluated_payloads]
+    [message] = attributes["messages"]
+    assert message["tool_calls"][0]["function"] == {"name": LOCAL_TOOL, "arguments": '{"text": "hi"}'}
+    # The gateway makes these tools from an OpenAPI spec: there is no MCP server to report.
+    assert "mcp_servers" not in attributes
+
+
+async def test_mcp_gateway_blocked_local_tool_call(litellm_proxy, local_tool_calls, evaluations, verdicts):
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+    verdicts["answer"] = "DENY"
+
+    with pytest.raises(GuardrailRaisedException, match="Datadog AI Guard: request blocked"):
+        await _call_local_tool("hi")
+
+    assert evaluations == [("litellm", "answer")]
+    assert local_tool_calls == []
+
+
+async def test_mcp_gateway_local_tool_call_without_pre_mcp_call_mode(litellm_proxy, local_tool_calls, evaluations):
+    litellm_proxy(("pre_call", "post_call"))
+
+    result = await _call_local_tool("hi")
+
+    assert result[0].text == "hi"
+    assert evaluations == []
+
+
+async def test_mcp_gateway_unknown_local_tool(litellm_proxy, local_tool_calls, evaluations, verdicts):
+    """A tool that is not in the registry does not run: litellm reports it and AI Guard gets nothing."""
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+    verdicts["answer"] = "DENY"
+    package = type(_mcp_server_manager()).__module__.rpartition(".")[0]
+    server = importlib.import_module(f"{package}.server")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await server._handle_local_mcp_tool("missing_tool", {"text": "hi"})
+
+    assert exc_info.value.status_code == 404
+    assert evaluations == []
+
+
+async def test_mcp_gateway_tool_call_with_mcp_disabled(litellm_proxy, mcp_tool_calls, evaluated_payloads):
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
+        result = await _call_echo_tool("hi")
+
+    assert result.content[0].text == "hi"
+    # Some litellm versions evaluate their synthetic prompt in the hooks, but the tool call is never evaluated.
+    for payload in evaluated_payloads:
+        assert "mcp_servers" not in payload["data"]["attributes"]
+        assert not any(message.get("tool_calls") for message in payload["data"]["attributes"]["messages"])

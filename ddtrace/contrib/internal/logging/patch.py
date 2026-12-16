@@ -51,7 +51,12 @@ def _w_makeRecord(func, instance, args, kwargs):
     # Get the LogRecord instance for this log
     record = func(*args, **kwargs)
     if config._logs_injection:
-        record.__dict__.update(ddtrace.tracer.get_log_correlation_context())
+        correlation = ddtrace.tracer.get_log_correlation_context()
+        # Values the caller passed through ``extra`` win, like a caller-provided ``dd`` in dd-trace-js/rb.
+        extra = get_argument_value(args, kwargs, 8, "extra", optional=True)
+        if extra:
+            correlation = {key: value for key, value in correlation.items() if key not in extra}
+        record.__dict__.update(correlation)
     return record
 
 
