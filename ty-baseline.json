@@ -4557,50 +4557,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/wsgi/wsgi.py": [
-      {
-        "rule": "invalid-implicit-return",
-        "startColumn": 86,
-        "endColumn": 99,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 55,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 38,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 24,
-        "endColumn": 35,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 50,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 50,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 54,
-        "endColumn": 66,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/debugging/_debugger.py": [
       {
         "rule": "invalid-assignment",

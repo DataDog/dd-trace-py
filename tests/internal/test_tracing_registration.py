@@ -30,17 +30,17 @@ def test_deferred_global_initialization_keeps_registration_imports_lazy() -> Non
         "AWS_LAMBDA_MICROVM_IMAGE_ARN": None,
     }
 )
-def test_web_response_contract_does_not_import_contrib() -> None:
+def test_wsgi_request_contract_does_not_import_contrib() -> None:
     import sys
 
-    from ddtrace._trace.wsgi import WSGIResponseEvent
+    from ddtrace._trace.wsgi import WSGIRequestEvent
     from ddtrace.internal import core
 
-    assert WSGIResponseEvent.event_name == "web.response.wsgi"
+    assert WSGIRequestEvent.event_name == "web.request.wsgi"
     assert not any(name == "ddtrace.contrib" or name.startswith("ddtrace.contrib.") for name in tuple(sys.modules))
     assert "ddtrace._trace.subscribers" not in sys.modules
     assert "ddtrace.trace" not in sys.modules
-    assert not core.has_listeners("context.started.web.response.wsgi")
+    assert not core.has_listeners("context.started.web.request.wsgi")
     assert not core.has_listeners("web.response.started")
     assert not core.has_listeners("context.started.web.request")
 
@@ -63,7 +63,6 @@ def test_tracing_subscriber_definitions_do_not_register_listeners() -> None:
         "molten",
         "aws_durable",
         "web_framework",
-        "wsgi",
     }
     modules = {bundle.module: import_module(bundle.module) for bundle in subscriber_bundles}
     for bundle in subscriber_bundles:
@@ -181,7 +180,7 @@ def test_deferred_global_initialization_preserves_manual_tracing() -> None:
     # Error recording and the web request bundle are available with manual tracing.
     assert core.has_listeners("context.started.web.request")
     assert core.has_listeners("context.ended.web.request")
-    assert core.has_listeners("context.started.web.response.wsgi")
+    assert core.has_listeners("context.started.web.request.wsgi")
     assert core.has_listeners("web.response.started")
     assert core.has_listeners("context.exception")
     assert tracer is not None

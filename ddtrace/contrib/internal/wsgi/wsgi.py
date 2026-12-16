@@ -7,18 +7,20 @@ from typing import Any
 from typing import Callable
 from typing import Iterable
 from typing import Optional
+from typing import cast
 
+from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
-from ddtrace.contrib._events.wsgi import WSGIResponseEvent
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
+from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
 
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
     from ddtrace.trace import Span
     from ddtrace.trace import Tracer
 
@@ -179,7 +181,7 @@ class _DDWSGIMiddlewareBase:
         self,
         application: Callable[..., Iterable[Any]],
         tracer: Optional[Tracer],
-        int_config: Config,
+        int_config: IntegrationConfig,
         app_is_iterator: bool = False,
     ) -> None:
         if tracer is not None:
@@ -225,9 +227,7 @@ class _DDWSGIMiddlewareBase:
         event = WSGIRequestEvent(
             component=self._config.integration_name,
             integration_config=self._config,
-            http_operation=(
-                self._request_call_name if hasattr(self, "_request_call_name") else self._request_span_name
-            ),
+            http_operation=getattr(self, "_request_call_name", None) or self._request_span_name,
             request_headers=headers,
             distributed_request_headers=environ,
             headers_case_sensitive=True,
@@ -256,7 +256,9 @@ class _DDWSGIMiddlewareBase:
             try:
                 event.response_status_code = int(status.split(" ", 1)[0])
                 if event.tag_response_on_start:
-                    event.response_headers = response_headers
+                    # Header pairs are tagged as given; converting them here would let malformed headers
+                    # skip the status tagging below.
+                    event.response_headers = cast(Mapping[str, str], response_headers)
                     core.dispatch_event(WebFrameworkResponseStartedEvent(context=ctx))
             except Exception:
                 log.debug("Failed to collect WSGI response metadata", exc_info=True)
@@ -266,7 +268,7 @@ class _DDWSGIMiddlewareBase:
         closing_iterable = ()
         not_blocked = True
         application_exc_info: ExcInfoType = (None, None, None)
-        response_ctx: Optional[core.ExecutionContext[WSGIResponseEvent]] = None
+        response_ctx: Optional[core.ExecutionContext[TracingEvent]] = None
 
         def complete(exc_info: ExcInfoType) -> None:
             try:
@@ -343,19 +345,22 @@ class _DDWSGIMiddlewareBase:
                             closing_iterable = [content]
                         core.dispatch("wsgi.app.success", (ctx, closing_iterable))
 
-                modifier = (
-                    self._response_call_modifier
-                    if hasattr(self, "_response_call_modifier")
-                    else self._response_span_modifier
-                )
+                modifier = getattr(self, "_response_call_modifier", None) or self._response_span_modifier
+                # The response span keeps the request span as its parent, has no type or kind,
+                # and is not measured. Passing the request span's service keeps the service and
+                # service source the response span would inherit from it.
+                request_span = find_span_on_context(ctx)
                 response_ctx = core.context_with_event(
-                    WSGIResponseEvent(
+                    TracingEvent.create(
                         component=self._config.integration_name,
-                        operation_name=(
-                            self._response_call_name
-                            if hasattr(self, "_response_call_name")
-                            else self._response_span_name
-                        ),
+                        integration_config=self._config,
+                        operation_name=getattr(self, "_response_call_name", None) or self._response_span_name,
+                        span_type="",
+                        span_kind="",
+                        use_active_context=False,
+                        distributed_context=request_span,
+                        service=request_span.service if request_span is not None else None,
+                        measured=False,
                     ),
                     dispatch_end_event=False,
                 )
@@ -369,7 +374,10 @@ class _DDWSGIMiddlewareBase:
                 application_exc_info = sys.exc_info()
                 try:
                     if response_ctx is not None:
-                        response_ctx.dispatch_ended_event(*application_exc_info)
+                        # A server closing the response early raises GeneratorExit; that is not an error.
+                        response_ctx.dispatch_ended_event(
+                            *((None, None, None) if application_exc_info[0] is GeneratorExit else application_exc_info)
+                        )
                 finally:
                     ctx.dispatch_ended_event(*application_exc_info)
                 # The server never receives an iterable to close, so close the application's response here.
@@ -394,6 +402,8 @@ class _DDWSGIMiddlewareBase:
                     core.dispatch("wsgi.application.returned", (ctx, application_exc_info))
                 finally:
                     application_exc_info = (None, None, None)
+        # The request context suppresses no exceptions, so every path above returns or raises.
+        raise RuntimeError("WSGI request context suppressed an exception")
 
     def _traced_start_response(
         self,
@@ -425,7 +435,7 @@ class _DDWSGIMiddlewareBase:
     def _application_span_modifier(self, app_span: Span, environ: dict, result: Iterable) -> None:
         """Implement to modify span attributes on the application_span"""
 
-    def _response_span_modifier(self, resp_span: Span, response: dict) -> None:
+    def _response_span_modifier(self, resp_span: Span, response: Iterable[Any]) -> None:
         """Implement to modify span attributes on the request_span"""
 
 
@@ -540,11 +550,11 @@ def _raw_uri_already_includes_script_name(raw: str, script_name: str, path_info:
     return rest == "" or rest[0] == "/"
 
 
-def get_request_headers(environ: Mapping[str, str]) -> Mapping[str, str]:
+def get_request_headers(environ: Mapping[str, str]) -> dict[str, str]:
     """
     Manually grab the request headers from the environ dictionary.
     """
-    request_headers: Mapping[str, str] = {}
+    request_headers: dict[str, str] = {}
     for key in environ.keys():
         if key.startswith("HTTP_"):
             name = from_wsgi_header(key)
@@ -577,7 +587,7 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
         self,
         application: Callable[..., Iterable[Any]],
         tracer: Optional[Tracer] = None,
-        span_modifier: Callable[[Span, dict[str, str]], None] = default_wsgi_span_modifier,
+        span_modifier: Optional[Callable[[Span, dict[str, str]], None]] = default_wsgi_span_modifier,
         app_is_iterator: bool = False,
     ) -> None:
         super().__init__(application, tracer, config.wsgi, app_is_iterator=app_is_iterator)

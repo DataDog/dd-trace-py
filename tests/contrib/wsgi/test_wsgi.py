@@ -971,6 +971,8 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
         contexts.append(ctx)
 
     def response_started(ctx: core.ExecutionContext[Any]) -> None:
+        if ctx.event.operation_name != "wsgi.response":
+            return
         assert ctx.parent is contexts[0]
         response_contexts.append(ctx)
 
@@ -1007,7 +1009,7 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
     listeners = (
         ("context.started.web.request.wsgi", request_started),
         ("context.ended.web.request.wsgi", request_ended),
-        ("context.started.web.response.wsgi", response_started),
+        ("context.started.span.lifecycle", response_started),
         ("wsgi.application.returned", application_returned),
     )
     for event_name, callback in listeners:

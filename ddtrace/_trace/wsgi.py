@@ -4,13 +4,11 @@ from enum import Enum
 from typing import Optional
 
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
-from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 
 
 class WSGIEvents(str, Enum):
     REQUEST = "web.request.wsgi"
-    RESPONSE = "web.response.wsgi"
 
 
 @dataclass
@@ -29,13 +27,3 @@ class WSGIRequestEvent(WebFrameworkRequestEvent):
     # legacy baggage keys keep their names (HTTP_OT_BAGGAGE_USER_ID extracts as user_id, while
     # the normalized ot-baggage-user-id would extract as user-id).
     distributed_request_headers: Optional[Mapping[str, str]] = event_field(default=None)
-
-
-@dataclass
-class WSGIResponseEvent(Event):
-    """A WSGI response iterable returned by the application, nested in its request context."""
-
-    event_name = WSGIEvents.RESPONSE.value
-
-    component: str = event_field()
-    operation_name: str = event_field()

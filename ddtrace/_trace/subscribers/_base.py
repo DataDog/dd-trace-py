@@ -97,7 +97,8 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
 
     span = tracer.start_span(event.operation_name, **span_kwargs)
     span._set_attribute(COMPONENT, event.component)
-    span._set_attribute(SPAN_KIND, event.span_kind)
+    if event.span_kind:
+        span._set_attribute(SPAN_KIND, event.span_kind)
     for _k, _v in event.tags.items():
         span._set_attribute(_k, _v)
 

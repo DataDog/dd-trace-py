@@ -39,13 +39,13 @@ class FlaskLifecycleTestCase(BaseFlaskTestCase):
                 self.phases.append("ended")
 
         def response_started(ctx):
-            if ctx.event.component == "flask":
+            if ctx.event.operation_name == "flask.response":
                 self.response_scopes.append(ctx)
 
         for name, handler in (
             ("context.started.web.request.wsgi", started),
             ("context.ended.web.request.wsgi", ended),
-            ("context.started.web.response.wsgi", response_started),
+            ("context.started.span.lifecycle", response_started),
         ):
             core.on(name, handler)
             self.addCleanup(core.reset_listeners, name, handler)
@@ -240,11 +240,11 @@ def test_preserved_client_streaming(
             contexts.append(ctx)
 
     def response_started(ctx: core.ExecutionContext[Any]) -> None:
-        if ctx.event.component == "flask":
+        if ctx.event.operation_name == "flask.response":
             response_contexts.append(ctx)
 
     core.on("context.started.web.request.wsgi", started)
-    core.on("context.started.web.response.wsgi", response_started)
+    core.on("context.started.span.lifecycle", response_started)
 
     @app.route("/stream")
     def stream() -> flask.Response:
@@ -307,7 +307,7 @@ def test_preserved_client_streaming(
             assert tracer.current_span() is caller
     finally:
         core.reset_listeners("context.started.web.request.wsgi", started)
-        core.reset_listeners("context.started.web.response.wsgi", response_started)
+        core.reset_listeners("context.started.span.lifecycle", response_started)
 
 
 @pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})

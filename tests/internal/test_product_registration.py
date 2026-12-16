@@ -54,7 +54,7 @@ def test_tracing_initialization_supports_manual_instrumentation() -> None:
     assert "ddtrace._trace.http_meta" not in sys.modules
     assert not core.has_listeners("context.started.web.request")
     assert not core.has_listeners("context.ended.web.request")
-    assert not core.has_listeners("context.started.web.response.wsgi")
+    assert not core.has_listeners("context.started.web.request.wsgi")
     assert not core.has_listeners("web.response.started")
     assert not core.has_listeners("context.exception")
 
@@ -62,7 +62,7 @@ def test_tracing_initialization_supports_manual_instrumentation() -> None:
 
     assert core.has_listeners("context.started.web.request")
     assert core.has_listeners("context.ended.web.request")
-    assert core.has_listeners("context.started.web.response.wsgi")
+    assert core.has_listeners("context.started.web.request.wsgi")
     assert core.has_listeners("web.response.started")
     assert core.has_listeners("context.exception")
 
@@ -95,7 +95,7 @@ def test_tracing_product_start_registers_unloaded_subscribers() -> None:
     product.start()
     assert core.has_listeners("context.started.web.request")
     assert core.has_listeners("context.ended.web.request")
-    assert core.has_listeners("context.started.web.response.wsgi")
+    assert core.has_listeners("context.started.web.request.wsgi")
     assert core.has_listeners("web.response.started")
     assert core.has_listeners("context.exception")
 
@@ -129,6 +129,6 @@ def test_subscriber_package_import_activates_manual_request_bundles() -> None:
 
     assert core.has_listeners("context.started.web.request")
     assert core.has_listeners("context.ended.web.request")
-    assert core.has_listeners("context.started.web.response.wsgi")
+    assert core.has_listeners("context.started.web.request.wsgi")
     assert core.has_listeners("web.response.started")
     assert core.has_listeners("context.exception")
