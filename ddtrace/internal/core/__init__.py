@@ -122,7 +122,9 @@ after the ``with`` block exits. For example::
         return future
 """
 
+from collections.abc import Iterator
 from collections.abc import Mapping
+import contextlib
 import contextvars
 import logging
 import types
@@ -402,6 +404,16 @@ def context_with_event(
     return _CONTEXT_CLASS(
         identifier, parent=(parent or _CURRENT_CONTEXT.get()), event=event, dispatch_end_event=dispatch_end_event
     )
+
+
+@contextlib.contextmanager
+def activate_context(ctx: ExecutionContext[Event]) -> Iterator[None]:
+    """Make an already-started context current, without dispatching its started or ended events."""
+    token = _CURRENT_CONTEXT.set(ctx)
+    try:
+        yield
+    finally:
+        _CURRENT_CONTEXT.reset(token)
 
 
 def add_suppress_exception(exc_type: type[BaseException]) -> None:
