@@ -1,10 +1,12 @@
 import json
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 import aws_durable_execution_sdk_python as ades
 from aws_durable_execution_sdk_python.config import Duration
 from aws_durable_execution_sdk_python.config import StepConfig
+from aws_durable_execution_sdk_python.lambda_service import OperationSubType
 from aws_durable_execution_sdk_python.retries import RetryStrategyConfig
 from aws_durable_execution_sdk_python.retries import create_retry_strategy
 from aws_durable_execution_sdk_python.waits import WaitForConditionConfig
@@ -14,6 +16,7 @@ import pytest
 
 from ddtrace.contrib.internal.aws_durable_execution_sdk_python import patch as patch_module
 from ddtrace.contrib.internal.aws_durable_execution_sdk_python.patch import _is_dynamic_parent
+from ddtrace.contrib.internal.aws_durable_execution_sdk_python.patch import _traced_process
 from ddtrace.contrib.internal.aws_durable_execution_sdk_python.patch import _traced_retry_handler
 from ddtrace.contrib.internal.aws_durable_execution_sdk_python.patch import patch
 from ddtrace.contrib.internal.aws_durable_execution_sdk_python.patch import unpatch
@@ -619,6 +622,9 @@ def test_event_readers_tolerate_missing_event():
     """The helpers that read the active core event treat "no event" as "no parent"."""
     with core.context_with_data("test.no_event"):
         assert _is_dynamic_parent() is False
+
+        executor = SimpleNamespace(sub_type=OperationSubType.STEP)
+        assert _traced_process(lambda: "processed", executor, (), {}) == "processed"
 
         try:
             raise RuntimeError("boom")
