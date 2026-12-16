@@ -19,6 +19,7 @@ from ddtrace.llmobs._integrations import AnthropicIntegration
 from ddtrace.llmobs._utils import get_llmobs_output_messages
 from ddtrace.trace import tracer
 from tests.aiguard.anthropic.conftest import MessagesTransport
+from tests.aiguard.anthropic.conftest import httpx
 from tests.aiguard.anthropic.conftest import payloads
 from tests.aiguard.anthropic.conftest import sync_client
 from tests.aiguard.utils import mock_evaluate_response
@@ -1630,11 +1631,9 @@ def test_cassette_responses_convert_without_error():
 # ---------------------------------------------------------------------------
 
 
-# Cassettes whose request body uses only kwargs/tool types supported by every
-# Anthropic SDK version in the CI matrix (down to the pinned ``anthropic==0.28.0``
-# venv). The base replay test runs these unconditionally; a TypeError or
-# other failure here is a real regression in the converter, dispatch glue, or
-# contrib patch.
+# Cassettes whose request shapes every Anthropic SDK in the CI matrix accepts, so the base replay test runs them
+# unconditionally; from anthropic 1.0, which removed temperature, the replay sends it in extra_body. A TypeError here
+# is a regression in the converter, dispatch glue or contrib patch, or an SDK release that dropped a recorded kwarg.
 _E2E_REPLAY_CASSETTES = [
     "anthropic_completion.yaml",
     "anthropic_create_image.yaml",
@@ -1693,6 +1692,9 @@ def _load_cassette_replay(cassette_name):
         request = json.loads(interaction["request"]["body"])
     except (KeyError, TypeError, ValueError) as exc:
         pytest.fail(f"curated cassette {cassette_name!r} has no JSON request body: {exc!r}")
+    # anthropic 1.0 removed the temperature parameter: extra_body sends it, as in the recorded request.
+    if ANTHROPIC_VERSION >= (1, 0) and "temperature" in request:
+        request["extra_body"] = {"temperature": request.pop("temperature")}
     raw = ((interaction.get("response") or {}).get("body") or {}).get("string")
     parsed = _decode_cassette_response_body(raw)
     if parsed is None:
@@ -1713,7 +1715,6 @@ def anthropic_client_replay(anthropic_sdk):
     response for every request, which is sufficient for single-call cassette
     replays.
     """
-    import httpx
 
     def _factory(response_bytes):
         class _ReplayTransport(httpx.BaseTransport):

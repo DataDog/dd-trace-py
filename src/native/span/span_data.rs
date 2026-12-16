@@ -66,6 +66,9 @@ pub struct SpanData {
     /// values. The agent spec types the field `map<string, bytes>`, so this never holds a Python
     /// object: it cannot form a reference cycle and needs no GC traversal.
     pub(crate) meta_struct: Vec<(PyBackedString, Bytes)>,
+    /// Ephemeral per-span ctx-item store: dict[str, Any].
+    /// In-memory only (never serialized); allocated lazily on first write and dies with the span.
+    pub(crate) ctx_store: Option<Py<PyDict>>,
     /// The parent `Span` (a `SpanData` subclass), or `None` for a root span.
     /// Set from Python during span creation; read natively by the context
     /// provider when walking the ancestor chain in `_update_active`.
@@ -98,6 +101,29 @@ impl SpanData {
     pub fn set_trace_id_native(&mut self, id: u128) {
         self.trace_id = id;
         self._trace_id_py = None;
+    }
+
+    fn get_or_init_ctx_store(slf: &Bound<'_, Self>) -> PyResult<Py<PyDict>> {
+        let py = slf.py();
+        if let Some(dict) = slf.try_borrow()?.ctx_store.as_ref() {
+            return Ok(dict.clone_ref(py));
+        }
+        // Allocate outside any SpanData borrow: PyDict_New can trigger cyclic GC
+        // (gc.callbacks / __del__ / weakref callbacks) that re-enter this span.
+        let new_dict = PyDict::new(py).unbind();
+        let (dict, unused) = {
+            let mut span = slf.try_borrow_mut()?;
+            match &span.ctx_store {
+                Some(existing) => (existing.clone_ref(py), Some(new_dict)),
+                None => {
+                    let cloned = new_dict.clone_ref(py);
+                    span.ctx_store = Some(new_dict);
+                    (cloned, None)
+                }
+            }
+        };
+        drop(unused);
+        Ok(dict)
     }
 }
 
@@ -1145,6 +1171,35 @@ impl SpanData {
         }
         Ok(out)
     }
+
+    // --- Ephemeral per-span ctx-item store (in-memory only, never serialized) ---
+
+    fn _set_ctx_item(
+        slf: &Bound<'_, Self>,
+        key: &Bound<'_, PyAny>,
+        val: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        // Release the SpanData borrow before mutating the dict: replacing an existing value can
+        // run `__del__` (or a custom key's `__hash__`/`__eq__`) and re-enter this span.
+        let dict = Self::get_or_init_ctx_store(slf)?;
+        dict.bind(py).set_item(key, val)
+    }
+
+    fn _get_ctx_item<'py>(
+        slf: &Bound<'py, Self>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let py = slf.py();
+        let dict = {
+            let span = slf.try_borrow()?;
+            span.ctx_store.as_ref().map(|d| d.clone_ref(py))
+        };
+        match dict {
+            None => Ok(None),
+            Some(dict) => dict.bind(py).get_item(key),
+        }
+    }
     // --- Span links ---
 
     /// Add a span link to native storage from raw fields (avoids constructing a PyO3 SpanLink).
@@ -1271,6 +1326,9 @@ impl SpanData {
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         if let Some(o) = &self._trace_id_py {
             visit.call(o)?;
+        }
+        if let Some(d) = &self.ctx_store {
+            visit.call(d)?;
         }
         // Span relationships close span -> ancestor cycles; `_parent_context`
         // can reach back to the span through the Context. All must be visited
