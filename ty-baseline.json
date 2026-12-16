@@ -138,18 +138,6 @@
     "ddtrace/_trace/trace_handlers.py": [
       {
         "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
         "startColumn": 26,
         "endColumn": 34,
         "lineCount": 1
@@ -1577,26 +1565,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/anthropic/_streaming.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 7,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 44,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/anthropic/patch.py": [
       {
         "rule": "missing-attribute",
@@ -1770,14 +1738,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 8,
         "endColumn": 81,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/aws_lambda/patch.py": [
-      {
-        "rule": "not-callable",
-        "startColumn": 16,
-        "endColumn": 54,
         "lineCount": 1
       }
     ],
@@ -3659,12 +3619,6 @@
         "lineCount": 1
       },
       {
-        "rule": "invalid-type-form",
-        "startColumn": 63,
-        "endColumn": 71,
-        "lineCount": 1
-      },
-      {
         "rule": "missing-attribute",
         "startColumn": 19,
         "endColumn": 47,
@@ -4632,12 +4586,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 50,
         "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-callable",
-        "startColumn": 39,
-        "endColumn": 99,
         "lineCount": 1
       },
       {
@@ -6816,14 +6764,6 @@
         "rule": "lost-keyword-for-regular-parameter",
         "startColumn": 8,
         "endColumn": 71,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/utils/signals.py": [
-      {
-        "rule": "not-callable",
-        "startColumn": 12,
-        "endColumn": 39,
         "lineCount": 1
       }
     ],

@@ -71,7 +71,7 @@ class _DDWSGIMiddlewareBase:
 
     def __init__(
         self,
-        application: Iterable[Any],
+        application: Callable[..., Iterable[Any]],
         tracer: Optional[Tracer],
         int_config: Config,
         app_is_iterator: bool = False,
@@ -186,16 +186,22 @@ class _DDWSGIMiddlewareBase:
                         closing_iterable = [content]
                     core.dispatch("wsgi.app.success", (ctx, closing_iterable))
 
+            if stop_iteration_exception:
+                # The server closed the connection: finish the request, response and application
+                # spans without running the response modifier or marking errors.
+                core.dispatch("wsgi.request.disconnected", (ctx,))
+                core.dispatch("wsgi.app.success", (ctx, closing_iterable))
+                raise stop_iteration_exception
+
             result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
                 "wsgi.request.complete", (ctx, closing_iterable, self.app_is_iterator)
             ).traced_iterable
+            setup_exception = ctx.get_item("wsgi.response_setup_exception")
+            if setup_exception is not None:
+                # The listener reported this failure on both spans; the server must see it.
+                ctx.discard_local_item("wsgi.response_setup_exception")
+                raise setup_exception
 
-            if stop_iteration_exception:
-                if result.value:
-                    # Close the request and app spans
-                    result.value._finish_spans()
-                    core.dispatch("wsgi.app.success", (ctx, closing_iterable))
-                raise stop_iteration_exception
             return result.value if result else []
 
     def _traced_start_response(
@@ -378,7 +384,7 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
 
     def __init__(
         self,
-        application: Iterable[Any],
+        application: Callable[..., Iterable[Any]],
         tracer: Optional[Tracer] = None,
         span_modifier: Callable[[Span, dict[str, str]], None] = default_wsgi_span_modifier,
         app_is_iterator: bool = False,
