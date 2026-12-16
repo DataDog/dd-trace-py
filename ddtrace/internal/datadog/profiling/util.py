@@ -1,5 +1,6 @@
 from sys import version_info
 from typing import Any
+from typing import cast
 
 from ddtrace.internal.logger import get_logger
 
@@ -14,7 +15,7 @@ def _sanitize_string_check(value: Any) -> str:
     elif value is None:
         return ""
     try:
-        return value.decode("utf-8", "ignore")
+        return cast(str, value.decode("utf-8", "ignore"))
     except Exception:
         LOG.warning("Got object of type '%s' instead of str during profile serialization", type(value).__name__)
         return "[invalid string]%s" % type(value).__name__
