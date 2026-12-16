@@ -10,9 +10,11 @@ WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
     subscribers=(
         "WebFrameworkRequestSubscriber",
         "WebFrameworkResponseStartedSubscriber",
-        "WSGIRequestSubscriber",
-        "WSGIResponseSubscriber",
     ),
+)
+WSGI_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace._trace.subscribers.wsgi",
+    subscribers=("WSGIResponseSubscriber",),
 )
 
 SPAN_SUBSCRIBERS = SubscriberBundle(
@@ -79,6 +81,7 @@ MANUAL_SUBSCRIBER_BUNDLES = (
     LLM_SUBSCRIBERS,
     MOLTEN_SUBSCRIBERS,
     AWS_DURABLE_SUBSCRIBERS,
+    WSGI_SUBSCRIBERS,
 )
 
 

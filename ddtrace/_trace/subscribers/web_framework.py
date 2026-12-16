@@ -14,19 +14,14 @@ from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
-from ddtrace._trace.web_framework import WSGIRequestEvent
-from ddtrace._trace.web_framework import WSGIResponseEvent
+from ddtrace._trace.wsgi import WSGIRequestEvent
 from ddtrace.ext import http
 from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
-from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
-from ddtrace.internal.span_bus import store_span_on_context
-from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -35,7 +30,7 @@ log = get_logger(__name__)
 class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent]):
     """Shared tracing logic for web framework integrations."""
 
-    event_names = (WebFrameworkRequestEvent.event_name,)
+    event_names = (WebFrameworkRequestEvent.event_name, WSGIRequestEvent.event_name)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
@@ -177,41 +172,3 @@ class WebFrameworkResponseStartedSubscriber(Subscriber):
             event.response_tagged_on_start = True
         except Exception:
             log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
-
-
-class WSGIRequestSubscriber(WebFrameworkRequestSubscriber):
-    """Trace a WSGI request whose context ends when its response iterable completes."""
-
-    event_names = (WSGIRequestEvent.event_name,)
-
-
-class WSGIResponseSubscriber(ContextSubscriber[WSGIResponseEvent]):
-    """Trace a WSGI response iterable as a child of its request span."""
-
-    event_names = (WSGIResponseEvent.event_name,)
-
-    @classmethod
-    def on_started(cls, ctx: core.ExecutionContext[WSGIResponseEvent]) -> None:
-        event = ctx.event
-        request_ctx = ctx.parent
-        parent = find_span_on_context(request_ctx) if request_ctx is not None else None
-        span = tracer.start_span(event.operation_name, child_of=parent, activate=True)
-        span._set_attribute(COMPONENT, event.component)
-        store_span_on_context(ctx, span)
-
-    @classmethod
-    def on_ended(
-        cls,
-        ctx: core.ExecutionContext[WSGIResponseEvent],
-        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    ) -> None:
-        span = find_span_on_context(ctx)
-        if span is None:
-            return
-        try:
-            _, exc_value, traceback = exc_info
-            # A server closing the response early raises GeneratorExit; that is not an error.
-            if exc_value is not None and not isinstance(exc_value, GeneratorExit):
-                span.set_exc_info(type(exc_value), exc_value, traceback)
-        finally:
-            span.finish()

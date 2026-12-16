@@ -10,8 +10,8 @@ from typing import Optional
 
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
-from ddtrace.contrib._events.web_framework import WSGIRequestEvent
-from ddtrace.contrib._events.web_framework import WSGIResponseEvent
+from ddtrace.contrib._events.wsgi import WSGIRequestEvent
+from ddtrace.contrib._events.wsgi import WSGIResponseEvent
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.span_bus import span_from_context

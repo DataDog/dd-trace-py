@@ -218,6 +218,8 @@ restores listeners after a reset without caching registration state.
 
 Flask and WSGI open a `WSGIRequestEvent` context that stays open until the response
 iterable completes, with a nested `WSGIResponseEvent` context for the response span.
+Both events are defined in `ddtrace._trace.wsgi`; the shared web framework subscriber
+traces the request, and `ddtrace._trace.subscribers.wsgi` traces the response.
 - AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
   the response is iterated.
 - Completion does not tag HTTP metadata. Request attributes, the response status and

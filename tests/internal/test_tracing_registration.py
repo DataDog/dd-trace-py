@@ -33,7 +33,7 @@ def test_deferred_global_initialization_keeps_registration_imports_lazy() -> Non
 def test_web_response_contract_does_not_import_contrib() -> None:
     import sys
 
-    from ddtrace._trace.web_framework import WSGIResponseEvent
+    from ddtrace._trace.wsgi import WSGIResponseEvent
     from ddtrace.internal import core
 
     assert WSGIResponseEvent.event_name == "web.response.wsgi"
@@ -63,6 +63,7 @@ def test_tracing_subscriber_definitions_do_not_register_listeners() -> None:
         "molten",
         "aws_durable",
         "web_framework",
+        "wsgi",
     }
     modules = {bundle.module: import_module(bundle.module) for bundle in subscriber_bundles}
     for bundle in subscriber_bundles:
