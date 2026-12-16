@@ -85,9 +85,8 @@ class TestTracedCursor(TracerTestCase):
     def test_dbm_propagation_not_supported(self):
         cursor = self.cursor
         cfg = IntegrationConfig(Config(), "dbapi", service="dbapi_service")
-        # By default _dbm_propagator attribute should not be set or have a value of None.
-        # DBM context propagation should be opt in.
-        assert getattr(cfg, "_dbm_propagator", None) is None
+        # Without a query adapter, the integration does not support DBM context propagation.
+        assert cfg.get("_query_adapter") is None
         traced_cursor = TracedCursor(cursor, cfg=cfg)
         # Ensure dbm comment is not appended to sql statement
         traced_cursor.execute("SELECT * FROM db;")
@@ -103,7 +102,7 @@ class TestTracedCursor(TracerTestCase):
     )
     def test_cursor_execute_with_dbm_injection(self):
         cursor = self.cursor
-        cfg = IntegrationConfig(Config(), "dbapi", service="orders-db", _dbm_propagator=_DBM_Propagator(0, "query"))
+        cfg = IntegrationConfig(Config(), "dbapi", service="orders-db", _query_adapter=DatabaseQueryAdapter(0, "query"))
         traced_cursor = TracedCursor(cursor, cfg=cfg)
 
         # The following operations should generate DBM comments
@@ -423,7 +422,9 @@ class TestFetchTracedCursor(TracerTestCase):
     def test_cursor_execute_fetch_with_dbm_injection(self):
         cursor = self.cursor
         dbm_propagator = _DBM_Propagator(0, "query")
-        cfg = IntegrationConfig(Config(), "dbapi", service="dbapi_service", _dbm_propagator=dbm_propagator)
+        cfg = IntegrationConfig(
+            Config(), "dbapi", service="dbapi_service", _query_adapter=DatabaseQueryAdapter(0, "query")
+        )
         traced_cursor = FetchTracedCursor(cursor, cfg=cfg)
 
         # The following operations should not generate DBM comments
@@ -795,9 +796,8 @@ def test_operation_event_constructor_matches_single_base_definition():
     ]
 
 
-def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
-    propagator = mock.Mock()
-    cfg = IntegrationConfig(Config(), "db-test", _dbm_propagator=propagator)
+def test_missing_operation_span_does_not_borrow_parent(dbm_state, tracer, test_spans):
+    cfg = IntegrationConfig(Config(), "db-test", _query_adapter=DatabaseQueryAdapter(0, "query"))
     operation = DatabaseOperationEvent(component="db-test", integration_config=cfg, operation_name="sql.query")
 
     with tracer.trace("parent") as parent:
@@ -813,13 +813,15 @@ def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
         assert parent.get_metric("db.row_count") is None
         assert parent.get_tag("wrong.target") is None
 
-    propagator.inject.assert_not_called()
+    assert dbm._propagators == {}
     assert len(test_spans.spans) == 1
 
 
 def test_query_preparation_can_be_skipped_per_call(tracer):
     cursor = mock.Mock(rowcount=1)
-    traced = TracedCursor(cursor, cfg=IntegrationConfig(Config(), "db-test", _dbm_propagator=object()))
+    traced = TracedCursor(
+        cursor, cfg=IntegrationConfig(Config(), "db-test", _query_adapter=DatabaseQueryAdapter(0, "query"))
+    )
     prepare = mock.Mock()
     core.on(DatabaseQueryPrepareEvent.event_name, prepare)
     try:
@@ -911,23 +913,6 @@ def test_registered_listeners_follow_mode_changes(dbm_state, tracer, test_spans)
     dbm_state.dbm_config.propagation_mode = "full"
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-
-
-def test_adapter_propagator_is_not_stored_on_config(dbm_state, tracer, test_spans):
-    cursor, raw = configured_cursor("pymysql")
-    dbm_state.DatabaseMonitoringSubscriber.register()
-    cursor.execute("SELECT 1")
-    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-    # Adapter-built propagators belong to DBM, not to the integration config.
-    assert "_dbm_propagator" not in cursor._self_config
-
-
-def test_explicit_none_config_propagator_disables_adapter(dbm_state, tracer, test_spans):
-    cursor, raw = configured_cursor("pymysql")
-    cursor._self_config._dbm_propagator = None
-    dbm_state.DatabaseMonitoringSubscriber.register()
-    cursor.execute("SELECT 1")
-    raw.execute.assert_called_once_with("SELECT 1")
 
 
 @pytest.mark.parametrize(
