@@ -101,6 +101,7 @@ suites:
           python: ['3.10', '3.11', '3.12', '3.13']
           dependencies: ['pytest-asyncio==0.23.7', openai-agents]
   ai_guard_anthropic:
+    venvs_per_job: 9
     paths:
       - '@bootstrap'
       - '@ai_guard'
