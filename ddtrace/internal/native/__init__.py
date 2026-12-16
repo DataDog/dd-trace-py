@@ -1,3 +1,4 @@
+from ._native import REMOTE_CONFIG_AGENTLESS_SUPPORTED as REMOTE_CONFIG_AGENTLESS_SUPPORTED
 from ._native import AgentError as AgentError
 from ._native import AgentResponse as AgentResponse
 from ._native import BuilderError as BuilderError

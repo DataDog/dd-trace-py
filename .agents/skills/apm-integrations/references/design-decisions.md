@@ -31,7 +31,7 @@ and `ddtrace/contrib/internal/aiohttp/patch.py`. Read the relevant internal refe
 before changing event ownership or lifecycle behavior:
 
 - Contract locations and imports: [shared event contracts](../../../../ddtrace/internal/README.md#shared-tracing-event-contracts).
-- Query adapters, security ordering, and optional DBM hooks:
+- Query adapters, security ordering, and how DBM is activated:
   [database event contracts](../../../../ddtrace/internal/README.md#database-event-contracts).
 - Registration, shutdown, and manual instrumentation:
   [subscriber bundles](../../../../ddtrace/internal/README.md#subscriber-bundles) and

@@ -238,34 +238,36 @@ By default, `WebFrameworkRequestSubscriber` tags request metadata only when the 
 Products that read it while the handler runs, such as AI Guard's client IP and anomaly-detection
 tags, then see nothing. An integration opts into request-start tagging by setting
 `tag_request_on_start=True` and passing the connection's `peer_ip` (aiohttp uses
-`request.remote`). The subscriber then calls `set_http_meta` with the request headers and
-the peer IP when the span starts, and leaves both out of the end-of-request call. With AppSec
+`request.remote`). The subscriber then calls `set_http_meta` with the request method, URL, query,
+headers and peer IP when the span starts, and leaves them out of the end-of-request call, so changes
+made while the handler runs survive completion. With AppSec
 enabled, its own request-start call runs afterwards and replaces the request headers it records
 with its cookie-free copy before the WAF runs.
+
+Integrations whose response outlives the handler (a streamed body) can also set
+`tag_response_on_start=True` and dispatch `WebFrameworkResponseStartedEvent` when the status and
+headers are known, so completion does not overwrite later changes. Event subclasses can set
+`tag_http_meta_on_end = False` to skip completion tagging entirely, and
+`resolve_service_on_end = False` to keep a service changed during the request.
 
 ### Product activation
 
 Products own subscriber activation. Integrations emit events without importing product bundle
 declarations or registering subscribers themselves. Unpatching one integration must retain
 shared listeners needed by other integrations and active requests.
-Web request subscribers activate through tracing product startup or, with normal global tracer
-initialization, when the subscriber package loads. With global tracer initialization disabled,
-importing the subscriber package alone does not activate the web request bundle.
+Web request subscribers activate through tracing product startup or when the subscriber package
+loads, including when global tracer initialization is deferred.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
 Its `register_subscribers()` helper activates every declared bundle, and also the Database
 Monitoring bundle when DBM's config enables propagation, whichever bundles it is passed. Product startup
-calls this helper directly. Normal `ddtrace` initialization activates the remaining
+calls this helper directly. `ddtrace` initialization, normal or deferred, activates the
 bundles at the end of the subscriber package itself, which loads together with contrib.
 Registering there avoids registering against partially initialized subscriber bases
 and preserves lightweight bare tracer imports, without installing an import hook.
-The subscriber package also explicitly activates `MANUAL_SUBSCRIBER_BUNDLES` for
-manual instrumentation, including when global tracer creation is deferred; the
-remaining bundles then await product startup. Span exception recording is part of this
-bundle, so adapters can report failures without depending on product startup or an
-integration-specific import hook. Repeated manual activation restores both request
-lifecycle and exception listeners after a reset. Web request activation retains its
-existing product-startup timing. Listeners remain
+Manual instrumentation therefore does not depend on product startup: span exception
+recording and web request spans are available as soon as contrib loads. Repeated
+activation restores request lifecycle and exception listeners after a reset. Listeners remain
 available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
 without enabling tracing. Repeated activation restores reset listeners without duplicating spans.
 All subscribers require explicit registration. Integrations emit events without
