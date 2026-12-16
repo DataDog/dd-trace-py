@@ -94,11 +94,6 @@ A web framework integration should:
     - Provide insight to middlewares and views, if applicable
     - Use the `SpanTypes.WEB` span type
 
-For events-based integrations, ``tag_response_on_start=True`` enables response tagging when
-``WebFrameworkResponseStartedEvent`` is dispatched. Set ``tag_http_meta_on_end = False`` on the
-request event subclass to preserve changes made while a response streams. Otherwise completion
-records the final response metadata, even if response-start tagging already ran.
-
 Some example web framework integrations::
     - `flask <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/flask>`_
     - `django <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/django>`__
