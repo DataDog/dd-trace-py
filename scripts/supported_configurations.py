@@ -42,6 +42,9 @@ CONFIG_REGISTRY_URL = "https://feature-parity.us1.prod.dog/#/configurations?view
 IGNORED_ENVIRONMENT_VARIABLES = [
     "_DD_CONTEXTVAR",
     "_DD_DIRECT_SUBMISSION_ENABLED",
+    # The prefix of the OTLP exporter settings that ddtrace copies from the stable configuration files to the
+    # environment, not a variable
+    "OTEL_EXPORTER_OTLP_",
 ]
 # Top-level packages that hold code (and therefore env var reads) moved out of ddtrace/. They are
 # scanned from wherever they are installed so that the registry stays complete after a move.
