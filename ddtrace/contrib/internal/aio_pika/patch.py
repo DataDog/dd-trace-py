@@ -1,7 +1,8 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Generator
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,7 +11,6 @@ from functools import wraps
 import inspect
 from time import time_ns
 from typing import Any
-from typing import Iterator
 from typing import Optional
 from typing import cast
 
@@ -54,7 +54,7 @@ if _HAS_ENSURE_AWAITABLE:
 config._add(  # type: ignore[no-untyped-call]
     "aio_pika",
     {
-        "distributed_tracing_enabled": asbool(env.get("DD_AIO_PIKA_DISTRIBUTED_TRACING", default=False)),
+        "distributed_tracing_enabled": asbool(env.get("DD_AIO_PIKA_DISTRIBUTED_TRACING", False)),
         "propagation_as_span_links": "aio_pika" in config._propagation_as_span_links,
     },
 )
@@ -161,7 +161,7 @@ async def _traced_publish(
 
 
 @contextmanager
-def _mark_processing(message: Any) -> Iterator[None]:
+def _mark_processing(message: Any) -> Generator[None, None, None]:
     token = _PROCESSING_MESSAGE.set((message, asyncio.current_task()))
     try:
         yield
@@ -337,7 +337,7 @@ async def _traced_anext(
 
 
 @asynccontextmanager
-async def _traced_process_context(original: Any, message: Any) -> AsyncIterator[Any]:
+async def _traced_process_context(original: Any, message: Any) -> AsyncGenerator[Any, None]:
     covering = _PROCESSING_MESSAGE.get()
     if covering is not None and covering[0] is message and covering[1] is asyncio.current_task():
         async with original as incoming:
