@@ -467,7 +467,7 @@ def add_context_log(logger: logging.Logger, msg: str, offset: int = 0) -> str:
 
 
 @contextlib.contextmanager
-def unpatching_popen() -> typing.Iterator[None]:
+def unpatching_popen() -> typing.Generator[None, None, None]:
     """
     Context manager to temporarily unpatch `subprocess.Popen` for testing purposes.
     This is useful to ensure that the original `Popen` behavior is restored after the context.

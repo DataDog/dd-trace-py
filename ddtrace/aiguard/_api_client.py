@@ -76,6 +76,7 @@ _RESERVED_EXTRA_TAGS = frozenset(
         AI_GUARD.ACTION_TAG,
         AI_GUARD.REASON_TAG,
         AI_GUARD.TARGET_TAG,
+        AI_GUARD.REQUESTS_TYPE,
         AI_GUARD.DIRECTION_TAG,
         AI_GUARD.SOURCE_TAG,
         AI_GUARD.INTEGRATION_TAG,
@@ -196,40 +197,6 @@ def _classify_transport_error(exc: BaseException) -> str:
 def _status_tag(status: Optional[int]) -> str:
     """Clamp a response status to the declared allowlist, keeping the tag bounded."""
     return str(status) if status in AI_GUARD.STATUSES else AI_GUARD.STATUS_OTHER
-
-
-def _target_result(body: Any) -> Optional[dict[str, Any]]:
-    """The result for the first target of a policy evaluation, or None unless exactly one result matches it.
-
-    A result matches if its target_index is the int 0, or if it has no target_index and is the only result.
-    """
-    try:
-        results = body["data"]["attributes"]["results"]
-    except Exception:
-        return None
-    if not isinstance(results, list):
-        return None
-    if len(results) == 1 and isinstance(results[0], dict) and "target_index" not in results[0]:
-        return results[0]
-    # With several results, any result without target_index makes the answer ambiguous, in any order.
-    if any(isinstance(result, dict) and "target_index" not in result for result in results):
-        return None
-    # bool is a subclass of int, so the exact type check also rejects False.
-    matches = [
-        result
-        for result in results
-        if isinstance(result, dict) and type(result["target_index"]) is int and result["target_index"] == 0
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _policy_field(policy: Any, key: str) -> Optional[str]:
-    """A field of the result policy as a string. The service can send it as a string or as an integer."""
-    value = policy.get(key) if isinstance(policy, dict) else None
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    # An empty string identifies nothing, so it gives no tag, as an empty reason does.
-    return str(value) if value != "" else None
 
 
 # What replaces an endpoint anywhere it would otherwise be reported.
@@ -549,6 +516,7 @@ class AIGuardClient:
                     request_attributes["mcp_servers"] = mcp_servers
                 payload = {"data": {"attributes": request_attributes}}
                 span.set_tag(AI_GUARD.TARGET_TAG, target.value)
+                span.set_tag(AI_GUARD.REQUESTS_TYPE, AI_GUARD.REQUEST_TYPE_EVALUATE)
                 if target is EvaluationTarget.TOOL:
                     # The tool name is best effort: a tool result whose call is not in the
                     # conversation is still a tool target, it just has no name to report.
@@ -754,12 +722,13 @@ class AIGuardClient:
         with tracer.trace(AI_GUARD.RESOURCE_TYPE) as span:
             try:
                 span.set_tag(AI_GUARD.TARGET_TAG, target["type"])
+                span.set_tag(AI_GUARD.REQUESTS_TYPE, AI_GUARD.REQUEST_TYPE_POLICY)
                 span.set_tag(AI_GUARD.SOURCE_TAG, clamped_source)
                 span.set_tag(AI_GUARD.INTEGRATION_TAG, clamped_integration)
                 attributes = {
-                    "profile": AI_GUARD.POLICY_PROFILE_CUSTOM_AGENTS,
                     "targets": [target],
-                    "meta": self._meta,
+                    # The profile selects the policy set, so it goes in meta with the other scope fields.
+                    "meta": {**self._meta, "profile": AI_GUARD.POLICY_PROFILE_CUSTOM_AGENTS},
                 }
 
                 transport_error = None
@@ -797,22 +766,25 @@ class AIGuardClient:
                         errors=body.get("errors") if isinstance(body, dict) else None,
                     )
 
-                result = _target_result(body)
-                if result is None:
+                try:
+                    response_attributes = body["data"]["attributes"]
+                    # The backend combines the results into the global action, so its rules can change without
+                    # a tracer release.
+                    action = response_attributes["action"]
+                    # The setting covers the whole response, as in evaluate: the results do not carry it.
+                    blocking_enabled = response_attributes.get("is_blocking_enabled", False)
+                except Exception as e:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
-                    value = json.dumps(body, indent=2)[:500]
+                    # No response body in the message: the policy reasons must not reach span errors and logs.
                     raise AIGuardClientError(
-                        message=f"AI Guard service returned no single result for the target: {value}",
-                        status=response.status,
-                    )
-                action = result.get("action")
+                        message="AI Guard service returned no policy verdict", status=response.status
+                    ) from e
                 if action not in ACTIONS:
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
                     raise AIGuardClientError(
                         f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
                         status=response.status,
                     )
-                blocking_enabled = result.get("is_blocking_enabled", False)
                 if not isinstance(blocking_enabled, bool):
                     # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
@@ -821,24 +793,19 @@ class AIGuardClient:
                     )
 
                 span.set_tag(AI_GUARD.ACTION_TAG, action)
-                reason = result.get("reason")
-                if not isinstance(reason, str):
-                    reason = ""
+                # The global action decides: the results only describe the policies that applied.
+                results = response_attributes.get("results")
+                policies = [Policy(r) for r in results if isinstance(r, dict)] if isinstance(results, list) else []
+                evaluation = PolicyEvaluation(action, policies)
+                reason = evaluation._get_policies_reason_str()
                 if reason:
                     span.set_tag(AI_GUARD.REASON_TAG, reason)
-                evaluation = PolicyEvaluation(action=action, reason=reason)
-                policy = Policy()
-                result_policy = result.get("policy")
-                policy_id = _policy_field(result_policy, "id")
-                policy_version = _policy_field(result_policy, "version")
-                if policy_id is not None:
-                    span.set_tag(AI_GUARD.POLICY_ID_TAG, policy_id)
-                    policy["id"] = policy_id
-                if policy_version is not None:
-                    span.set_tag(AI_GUARD.POLICY_VERSION_TAG, policy_version)
-                    policy["version"] = policy_version
-                if policy:
-                    evaluation["policy"] = policy
+                policy_ids = ",".join(policy.id for policy in policies if policy.id is not None)
+                if policy_ids:
+                    span.set_tag(AI_GUARD.POLICY_ID_TAG, policy_ids)
+                policy_versions = ",".join(policy.version for policy in policies if policy.version is not None)
+                if policy_versions:
+                    span.set_tag(AI_GUARD.POLICY_VERSION_TAG, policy_versions)
                 # A copy, so that a later change to the target cannot change what the span reports.
                 span._set_struct_tag(AI_GUARD.STRUCT, {"targets": [deepcopy(target)]})
 
