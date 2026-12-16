@@ -22,6 +22,7 @@ suites:
         - name: ai_guard_api
           dependencies: [requests]
   ai_guard_langchain:
+    venvs_per_job: 6
     paths:
       - '@bootstrap'
       - '@ai_guard'
@@ -65,6 +66,7 @@ suites:
           dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1.4,<2', 'fastmcp>=4,<5', 'langchain-classic>=1,<2', langchain-core, langchain-openai, openai]
           command: pytest {cmdargs} tests/aiguard/langchain/test_langchain_fastmcp.py
   ai_guard_openai:
+    venvs_per_job: 6
     paths:
       - '@bootstrap'
       - '@ai_guard'
@@ -107,7 +109,7 @@ suites:
           python: ['3.10', '3.11', '3.12', '3.13']
           dependencies: ['pytest-asyncio==0.23.7', openai-agents]
   ai_guard_anthropic:
-    venvs_per_job: 9
+    venvs_per_job: 6
     paths:
       - '@bootstrap'
       - '@ai_guard'
@@ -117,8 +119,6 @@ suites:
       - tests/aiguard/suitespec.yml
     services:
       - testagent
-    # 26 venvs in one job came close to the 20 minute job timeout.
-    venvs_per_job: 9
     matrix:
       command: pytest {cmdargs} tests/aiguard/anthropic/
       env:
