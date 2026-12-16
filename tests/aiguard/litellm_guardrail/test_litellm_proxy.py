@@ -577,6 +577,28 @@ async def test_fallback_with_the_checked_prompt_stays_claimed(litellm_proxy, ope
     assert not is_aiguard_context_active()
 
 
+@pytest.mark.parametrize("action", ["DENY", "ABORT"])
+@pytest.mark.parametrize("event_hook", [("pre_call",), ("post_call",), ("during_call",)])
+async def test_blocked_replacement_prompt_of_a_fallback_never_reaches_the_provider(
+    litellm_proxy, openai_stub, evaluations, verdicts, event_hook, action
+):
+    # The OpenAI listener checks the fallback prompt before the fallback request is sent.
+    litellm_proxy(event_hook=event_hook)
+    openai_stub.failing_text = PROMPT
+    verdicts["prompt"] = lambda messages: action if FALLBACK_PROMPT in json.dumps(messages) else "ALLOW"
+    fallback = {"model": MODEL, "messages": [{"role": "user", "content": FALLBACK_PROMPT}]}
+
+    response = await _post(
+        "/chat/completions",
+        {"model": MODEL, "messages": [{"role": "user", "content": PROMPT}], "fallbacks": [fallback]},
+    )
+
+    assert response.status_code >= 400, response.text
+    assert not [request for request in openai_stub.requests if FALLBACK_PROMPT in json.dumps(request.get("messages"))]
+    assert ("openai", "prompt") in evaluations
+    assert not is_aiguard_context_active()
+
+
 @pytest.mark.parametrize("guardrail", [False, True])
 async def test_requests_that_no_guardrail_checks_are_not_claimed(litellm_proxy, evaluations, guardrail):
     # The guardrail is not on by default and the request does not ask for it, so the OpenAI listener checks the call.

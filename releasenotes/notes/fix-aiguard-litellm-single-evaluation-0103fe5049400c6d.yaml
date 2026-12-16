@@ -5,4 +5,7 @@ fixes:
     AI Guard guardrail of the LiteLLM proxy, or the ``guardrails`` argument of a LiteLLM SDK call, already
     checked it, for calls that LiteLLM sends through the OpenAI SDK (for example Azure OpenAI chat, and OpenAI
     chat before LiteLLM 1.108.1). With only the ``pre_call`` or ``during_call`` mode of the proxy guardrail,
-    the answer is no longer evaluated.
+    the answer is no longer evaluated. With only the ``post_call`` mode, the prompt is no longer checked before
+    it reaches the provider. When the guardrail cannot complete an evaluation, for example because AI Guard is
+    unreachable, the OpenAI integration does not evaluate the call either. Use the ``pre_call`` mode to block
+    a prompt before it reaches the provider.
