@@ -264,6 +264,57 @@ class TestLLMIOProcessing:
         # Kept: payload is intact for export.
         assert get_llmobs_input_messages(keep_span) == [{"content": "keep me", "role": ""}]
 
+    def _noop_processor(span: LLMObsSpan) -> LLMObsSpan:
+        return span
+
+    def _redact_intent_processor(span: LLMObsSpan) -> LLMObsSpan:
+        span.intent = "[redacted]"
+        return span
+
+    def _omit_intent_processor(span: LLMObsSpan) -> LLMObsSpan:
+        span.intent = None
+        return span
+
+    def _intent_of(self, llmobs):
+        with llmobs.tool(name="search") as span:
+            _annotate_llmobs_span_data(span, intent="Find the order the user asked about")
+        return _get_llmobs_data_metastruct(span)["meta"].get("intent")
+
+    def test_intent_sent_without_processor(self, llmobs):
+        assert self._intent_of(llmobs) == "Find the order the user asked about"
+
+    @pytest.mark.parametrize(
+        "llmobs_enable_opts,expected",
+        [
+            (dict(span_processor=_noop_processor), "Find the order the user asked about"),
+            (dict(span_processor=_redact_intent_processor), "[redacted]"),
+            (dict(span_processor=_omit_intent_processor), None),
+        ],
+    )
+    def test_processor_intent(self, llmobs, llmobs_enable_opts, expected):
+        assert self._intent_of(llmobs) == expected
+
+    def test_redaction_kept_when_processor_deregisters(self, llmobs):
+        def redact_once(span):
+            span.intent = "[redacted]"
+            llmobs.register_processor(None)
+            return span
+
+        llmobs.register_processor(redact_once)
+        assert self._intent_of(llmobs) == "[redacted]"
+
+    @pytest.mark.parametrize("llmobs_enable_opts", [dict(span_processor=_noop_processor)])
+    def test_processor_sees_intent(self, llmobs, llmobs_enable_opts):
+        seen = []
+
+        def record(span):
+            seen.append(span.intent)
+            return span
+
+        llmobs.register_processor(record)
+        self._intent_of(llmobs)
+        assert seen == ["Find the order the user asked about"]
+
     def test_ddtrace_run_register_processor(self, ddtrace_run_python_code_in_subprocess, llmobs_backend):
         """Users using ddtrace-run can register a processor to be called on each LLMObs span."""
         env = os.environ.copy()
