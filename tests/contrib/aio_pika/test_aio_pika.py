@@ -7,11 +7,14 @@ import aio_pika
 import aiormq
 import pytest
 
+from ddtrace.contrib.internal.aio_pika.patch import unpatch
+from ddtrace.internal import core
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
 from ddtrace.internal.settings._config import config
 from ddtrace.trace import tracer
 from tests.contrib.aio_pika.conftest import AMQP_URL
 from tests.utils import override_config
+from tests.utils import override_global_config
 
 
 async def _run_pull_flow(queue_name):
@@ -656,3 +659,38 @@ async def test_get_error_emits_error_span(rabbitmq_connection, test_spans):
     receive = next(span for span in test_spans.spans if span.name == "rabbitmq.get")
     assert receive.error == 1
     assert receive.get_tag("rabbitmq.queue") == queue.name
+
+
+@pytest.mark.asyncio
+async def test_registered_callback_stops_tracing_after_unpatch(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    processed = asyncio.Event()
+    received_bodies = []
+    dsm_events = []
+
+    def record_receive(queue_name, message, ctx):
+        dsm_events.append(queue_name)
+
+    async def callback(message):
+        async with message.process():
+            received_bodies.append(message.body)
+        processed.set()
+
+    core.on("aio_pika.receive.post", record_receive)
+    try:
+        consumer_tag = await queue.consume(callback)
+        unpatch()
+        with override_global_config({"_data_streams_enabled": True}):
+            await channel.default_exchange.publish(aio_pika.Message(b"after-unpatch"), routing_key=queue.name)
+            await asyncio.wait_for(processed.wait(), timeout=2)
+        await queue.cancel(consumer_tag)
+        await asyncio.sleep(0)
+    finally:
+        core.reset_listeners("aio_pika.receive.post", record_receive)
+
+    assert received_bodies == [b"after-unpatch"]
+    assert dsm_events == []
+    assert not [span for span in test_spans.spans if span.name.startswith("rabbitmq.")]

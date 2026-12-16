@@ -256,6 +256,8 @@ def _dispatch_receive(queue: str, message: Any, ctx: Any) -> None:
 def _traced_callback(callback: Callable[[Any], Any], queue: str) -> Callable[[Any], Awaitable[Any]]:
     @wraps(callback)
     async def traced(message: Any) -> Any:
+        if not getattr(aio_pika, "_datadog_patch", False):
+            return await _call_callback(callback, message)
         with _mark_processing(message), core.context_with_event(_process_event(message, queue)) as ctx:
             _dispatch_receive(queue, message, ctx)
             return await _call_callback(callback, message)
