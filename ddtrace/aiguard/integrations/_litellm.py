@@ -33,7 +33,9 @@ logger = ddlogger.get_logger(__name__)
 _CLAIM = "ai_guard_claim"
 _BLOCK = "ai_guard_block"
 _ANSWER_CHECKED = "ai_guard_answer_checked_by_guardrail"
-_DELEGATED = "ai_guard_delegated_to_guardrail"
+_PROXY = "ai_guard_proxy_request"
+# The prompt of a proxy call with fallbacks, which the guardrail checks; its fallback attempts compare with it.
+_CHECKED_PROMPT = "ai_guard_checked_prompt"
 _ASYNC_OPERATIONS = frozenset(("acompletion", "atext_completion"))
 _GUARDRAIL_MODULE = "ddtrace.aiguard.integrations.litellm"
 
@@ -74,6 +76,38 @@ def _answer_reaches(guardrail: Any) -> bool:
     return False
 
 
+def _proxy_guardrail_runs(kwargs: dict[str, Any], operation: str) -> bool:
+    """Return True if a Datadog AI Guard guardrail checks this proxy request with any of its hooks."""
+    module = sys.modules.get(_GUARDRAIL_MODULE)
+    litellm = sys.modules.get("litellm")
+    if module is None or litellm is None:
+        return False
+    hooks: tuple[str, ...] = ("pre_call", "during_call", "post_call")
+    if not module._answer_is_evaluated(kwargs, module._call_type_from_route(kwargs) or operation):
+        # The post-call hooks do not evaluate this answer, for example most streamed Responses and Messages answers.
+        hooks = ("pre_call", "during_call")
+    return any(
+        isinstance(callback, module.DatadogAIGuardGuardrail)
+        and any(_guardrail_runs(callback, kwargs, hook) for hook in hooks)
+        for callback in getattr(litellm, "callbacks", None) or ()
+    )
+
+
+def _replaces_the_checked_prompt(ctx: ExecutionContext[LlmCallEvent], kwargs: dict[str, Any]) -> bool:
+    """Return True for a fallback attempt of a proxy request whose dict fallback replaced the checked prompt.
+    The Router marks its attempts with fallback_depth; the litellm fallback loop runs them inside the outer call.
+    """
+    checked = ctx.find_item(_CHECKED_PROMPT)
+    if checked is None:
+        if not kwargs.get("fallback_depth"):
+            return False
+        body = _get(kwargs.get("proxy_server_request"), "body")
+        if not isinstance(body, dict):
+            return True
+        checked = (body.get("messages"), body.get("prompt"))
+    return bool((kwargs.get("messages"), kwargs.get("prompt")) != checked)
+
+
 def _guardrail_runs(guardrail: Any, kwargs: dict[str, Any], hook: str) -> bool:
     try:
         event_type = sys.modules[_GUARDRAIL_MODULE].GuardrailEventHooks[hook]
@@ -100,10 +134,10 @@ def _guardrail_block(guardrail: Any, kwargs: dict[str, Any]) -> Optional[bool]:
 
 
 def _can_claim(kwargs: dict[str, Any]) -> bool:
-    """Proxy requests (left to the guardrail), calls with fallbacks (each attempt, whose request a fallback can
-    change, is a call) and calls under an active claim (of an outer call or another integration) get no claim.
+    """Calls with fallbacks (each attempt, whose request a fallback can change, is a call) and calls under an active
+    claim (of an outer call or another integration) get no claim.
     """
-    return not (is_aiguard_context_active() or kwargs.get("proxy_server_request") or kwargs.get("fallbacks"))
+    return not (is_aiguard_context_active() or kwargs.get("fallbacks"))
 
 
 def _claim_call(ctx: ExecutionContext[LlmCallEvent]) -> None:
@@ -195,6 +229,22 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         if cls.client is None or convert is None:
             return
         kwargs = event.request_kwargs
+        if kwargs.get("proxy_server_request"):
+            if kwargs.get("fallbacks"):
+                # litellm runs each attempt as a call inside this one, so the attempts claim, not this call.
+                ctx.set_item(_CHECKED_PROMPT, (kwargs.get("messages"), kwargs.get("prompt")))
+                return
+            # The guardrail pre-call hook claims only when a post-call hook releases the claim; otherwise claim the
+            # model call here, when the guardrail checks the request, so that the provider listeners skip it.
+            # The guardrail did not check the replacement prompt of a fallback, so the provider listeners check it.
+            if (
+                not is_aiguard_context_active()
+                and not _replaces_the_checked_prompt(ctx, kwargs)
+                and _proxy_guardrail_runs(kwargs, event.operation)
+            ):
+                ctx.set_item(_PROXY, True)
+                _claim_call(ctx)
+            return
         if not _can_claim(kwargs):
             return
         pre, post = _requested_guardrails(event.operation, kwargs)
@@ -206,12 +256,10 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         answer_guardrail = post or pre
         ctx.set_item(_BLOCK, None if answer_guardrail is None else _guardrail_block(answer_guardrail, kwargs))
         ctx.set_item(_ANSWER_CHECKED, answer_checked)
-        if prompt_checked and (answer_checked or event.stream):
-            # The guardrail post-call hook does not run on a cached chat answer, so on_ended still checks that one.
-            ctx.set_item(_DELEGATED, True)
-            return
+        # One check for each call: even when the guardrails check it, the provider listeners skip it.
         _claim_call(ctx)
         if prompt_checked:
+            # The guardrail post-call hook does not run on a cached chat answer, so on_ended still checks that one.
             return
         prompt_guardrail = pre or post
         block = None if prompt_guardrail is None else _guardrail_block(prompt_guardrail, kwargs)
@@ -240,7 +288,8 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
             if (
                 cls.client
                 and convert
-                and (ctx.get_item(_CLAIM) or ctx.get_item(_DELEGATED))
+                and ctx.get_item(_CLAIM)
+                and not ctx.get_item(_PROXY)
                 and not answer_checked
                 and exc_info[1] is None
                 and not event.stream
