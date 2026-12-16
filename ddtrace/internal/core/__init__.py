@@ -347,10 +347,6 @@ class ExecutionContext(Generic[ContextEventType_co]):
             raise AttributeError("ExecutionContext has no event. Use context_with_event(...)")
         return self._event
 
-    def get_event(self) -> Optional[ContextEventType_co]:
-        """Return the event attached to this context, or None if it has none."""
-        return self._event
-
 
 def _get_context_attribute(name: str) -> ExecutionContext[Event]:
     if name == "root":
@@ -412,9 +408,9 @@ def add_suppress_exception(exc_type: type[BaseException]) -> None:
     _CURRENT_CONTEXT.get().add_suppress_exception(exc_type)
 
 
-def get_event() -> Optional[Event]:
+def get_current_event() -> Optional[Event]:
     """Return the event attached to the current context, or None if it has none."""
-    return _CURRENT_CONTEXT.get().get_event()
+    return _CURRENT_CONTEXT.get()._event
 
 
 def find_item(data_key: str, default: Optional[Any] = None) -> Any:
