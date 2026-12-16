@@ -175,9 +175,12 @@ class _UserClient:
         pass
 
 
+_UserClientError = _UserClient.Error
+
+
 def test_nested_exception_f(value):
     try:
         raise _UserClient.Error("request failed")
-    except _UserClient.Error:
+    except _UserClientError:
         value = 10
     return value
