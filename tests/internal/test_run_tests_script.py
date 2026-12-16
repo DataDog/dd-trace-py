@@ -142,7 +142,7 @@ class TestConfigureCIITREnvironment:
         assert env["DD_CIVISIBILITY_ITR_ENABLED"] == "true"
         assert env["_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"] == "1"
 
-    @pytest.mark.parametrize("branch", ["main", "mq-working-branch-1234"])
+    @pytest.mark.parametrize("branch", ["main", "mq-working-branch-1234", "gh-readonly-queue/main/0123456789abcdef"])
     def test_protected_branch_forces_full_suite_despite_job_opt_in(self, run_tests_mod, branch):
         # main and the merge queue always run the full test suite: the per-job
         # opt-in must not defeat the protected-branch guard.
