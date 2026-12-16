@@ -6,8 +6,10 @@ from contextvars import copy_context
 from functools import partial
 import time
 from typing import Any
+from typing import AsyncGenerator
 from typing import AsyncIterator
 from typing import Callable
+from typing import Generator
 from typing import Iterator
 from typing import Optional
 from typing import Protocol
@@ -155,7 +157,7 @@ class _Stream:
         event.response = self.response
 
     @contextmanager
-    def activate(self) -> Iterator[None]:
+    def activate(self) -> Generator[None, None, None]:
         tracer = core.root.get_item("tracer")
         span = find_span_on_context(self.ctx)
         if tracer is None or span is None:
@@ -241,7 +243,7 @@ class _Response(wrapt.ObjectProxy):  # type: ignore[misc]
 @contextmanager
 def _stream(
     operation: str, wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Iterator[Any]:
+) -> Generator[Any, None, None]:
     stream = _Stream(_event(operation, instance, args, kwargs))
     try:
         with ExitStack() as stack:
@@ -260,7 +262,7 @@ def _stream(
 @asynccontextmanager
 async def _async_stream(
     operation: str, wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> AsyncIterator[Any]:
+) -> AsyncGenerator[Any, None]:
     stream = _Stream(_event(operation, instance, args, kwargs))
     try:
         async with AsyncExitStack() as stack:

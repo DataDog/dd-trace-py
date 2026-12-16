@@ -240,6 +240,6 @@ def speech_span_data(params: dict[str, Any], operation: str, response: Any) -> d
             if outputs:
                 attributes["output_messages"] = outputs
                 metadata["transcript_channel_indices"] = channels
-        elif isinstance(getattr(result, "text", None), str):
-            attributes["output_messages"] = [Message(role="assistant", content=bounded_text(result.text))]
+        elif isinstance(text := getattr(result, "text", None), str):
+            attributes["output_messages"] = [Message(role="assistant", content=bounded_text(text))]
     return attributes

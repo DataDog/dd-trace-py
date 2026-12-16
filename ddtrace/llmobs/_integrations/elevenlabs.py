@@ -1,6 +1,6 @@
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
-from typing import Iterator
 from typing import Optional
 from typing import cast
 
@@ -44,7 +44,7 @@ class ElevenLabsIntegration(BaseLLMIntegration):
     @contextmanager
     def activate_tool(
         self, span: Any, context_provider: Any, routing_context: Optional[RoutingContextType] = None
-    ) -> Iterator[None]:
+    ) -> Generator[None, None, None]:
         previous = context_provider.active()
         token = _DD_LLMOBS_CONTEXTVAR.set(span)
         routing_token = _ROUTING_CONTEXTVAR.set(routing_context)
