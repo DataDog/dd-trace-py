@@ -34,7 +34,6 @@ from .internal.trace_utils import iswrapped
 
 
 log = get_logger(__name__)
-_UNSET = object()
 
 
 config._add(
@@ -86,37 +85,10 @@ class TracedCursor(wrapt.ObjectProxy):
         self._self_datadog_name = span_name
         self._self_last_execute_operation = None
         self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
-        # Retain the legacy cursor extension interface; propagation remains listener-owned.
-        self._self_dbm_propagator_override = _UNSET
         self._self_db_tags = _normalize_db_tags(db_tags)
         self._self_db_system = sql._normalize_db_system(
             _db_system if _db_system is not None else self._self_db_tags.get(db.SYSTEM)
         )
-
-    @property
-    def _self_dbm_propagator(self) -> Any:
-        # Legacy interface: a cursor override, else an explicit propagator on the config, else None. Propagators
-        # built from a query adapter belong to their subscriber and are not exposed here.
-        if self._self_dbm_propagator_override is not _UNSET:
-            return self._self_dbm_propagator_override
-        # dict.get, not getattr: a missing key makes AttrDict.__getattr__ raise, which costs ~0.9 µs per query.
-        return self._self_config.get("_dbm_propagator")
-
-    @_self_dbm_propagator.setter
-    def _self_dbm_propagator(self, value: Any) -> None:
-        self._self_dbm_propagator_override = value
-
-    def _self_prepares_queries(self) -> bool:
-        """Return whether execute calls publish the query prepare event.
-
-        A cursor override or an explicit config propagator (None disables) wins over the declared query adapter.
-        """
-        if self._self_dbm_propagator_override is not _UNSET:
-            return bool(self._self_dbm_propagator_override)
-        cfg = self._self_config
-        if "_dbm_propagator" in cfg:
-            return bool(cfg["_dbm_propagator"])
-        return cfg.get("_query_adapter") is not None
 
     def __iter__(self):
         return self.__wrapped__.__iter__()
@@ -130,13 +102,13 @@ class TracedCursor(wrapt.ObjectProxy):
         name: str,
         resource: Any,
         extra_tags: dict[str, Any],
-        dbm_propagator: Any,
+        prepare_query: bool,
         *args: Any,
         **kwargs: Any,
     ) -> Any:
         if not is_tracing_enabled():
             return method(*args, **kwargs)
-        with self._trace_method_context(method, name, resource, extra_tags, dbm_propagator, args, kwargs) as (
+        with self._trace_method_context(method, name, resource, extra_tags, prepare_query, args, kwargs) as (
             args,
             kwargs,
         ):
@@ -149,7 +121,7 @@ class TracedCursor(wrapt.ObjectProxy):
         name: str,
         resource: Any,
         extra_tags: dict[str, Any],
-        dbm_propagator: Any,
+        prepare_query: bool,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> Generator[tuple[tuple[Any, ...], dict[str, Any]], None, None]:
@@ -168,7 +140,7 @@ class TracedCursor(wrapt.ObjectProxy):
             # Security and IAST validations run against the original query.
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
-            if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
+            if prepare_query and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
                 prepare = DatabaseQueryPrepareEvent(
                     context=ctx, args=args, kwargs=kwargs, integration_config=self._self_config
                 )
@@ -208,7 +180,7 @@ class TracedCursor(wrapt.ObjectProxy):
             self._self_datadog_name,
             query,
             {"sql.executemany": "true"},
-            self._self_prepares_queries(),
+            True,
             query,
             *args,
             **kwargs,
@@ -234,7 +206,7 @@ class TracedCursor(wrapt.ObjectProxy):
             self._self_datadog_name,
             query,
             {},
-            self._self_prepares_queries(),
+            True,
             query,
             *args,
             **kwargs,
@@ -243,7 +215,7 @@ class TracedCursor(wrapt.ObjectProxy):
     def callproc(self, proc, *args):
         """Wraps the cursor.callproc method"""
         self._self_last_execute_operation = proc
-        return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, None, proc, *args)
+        return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, False, proc, *args)
 
     def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
         return DatabaseResultEvent(context=context, row_count=getattr(self.__wrapped__, "rowcount", None))
@@ -269,14 +241,14 @@ class FetchTracedCursor(TracedCursor):
         """Wraps the cursor.fetchone method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchone")
         return self._trace_method(
-            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, {}, False, *args, **kwargs
         )
 
     def fetchall(self, *args, **kwargs):
         """Wraps the cursor.fetchall method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchall")
         return self._trace_method(
-            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, {}, False, *args, **kwargs
         )
 
     def fetchmany(self, *args, **kwargs):
@@ -293,7 +265,7 @@ class FetchTracedCursor(TracedCursor):
             extra_tags = {size_tag_key: default_array_size} if default_array_size else {}
 
         return self._trace_method(
-            self.__wrapped__.fetchmany, span_name, self._self_last_execute_operation, extra_tags, None, *args, **kwargs
+            self.__wrapped__.fetchmany, span_name, self._self_last_execute_operation, extra_tags, False, *args, **kwargs
         )
 
 

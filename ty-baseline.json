@@ -7577,14 +7577,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/propagation/_database_monitoring.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 63,
-        "endColumn": 85,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/propagation/http.py": [
       {
         "rule": "invalid-argument-type",

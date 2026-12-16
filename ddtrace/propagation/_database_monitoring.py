@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import Literal
 from typing import Optional
 from typing import Union
@@ -69,13 +71,11 @@ class _DBM_Propagator:
         self,
         sql_pos,
         sql_kw,
-        comment_injector=default_sql_injector,
+        comment_injector: Callable[[str, Any], Any] = default_sql_injector,
         comment_generator=_generate_sql_comment,
         peer_hostname_tag="out.host",
         peer_db_name_tag="db.name",
         peer_service_tag="peer.service",
-        *,
-        _adapter: Optional[DatabaseQueryAdapter] = None,
     ):
         self.sql_pos = sql_pos
         self.sql_kw = sql_kw
@@ -84,7 +84,6 @@ class _DBM_Propagator:
         self.peer_hostname_tag = peer_hostname_tag
         self.peer_db_name_tag = peer_db_name_tag
         self.peer_service_tag = peer_service_tag
-        self._adapter = _adapter
 
     def inject(self, dbspan, args, kwargs):
         # run sampling before injection to propagate correct sampling priority
@@ -100,21 +99,16 @@ class _DBM_Propagator:
         if _should_inject_sql_basehash() and (base_hash := process_tags.base_hash):
             dbspan._set_attribute(PROPAGATED_HASH, str(base_hash))
 
-        if self._adapter is not None:
-            try:
-                adapter = self._adapter
-                query = adapter.inject(dbm_comment, get_argument_value(args, kwargs, adapter.position, adapter.keyword))
-                return set_argument_value(args, kwargs, adapter.position, adapter.keyword, query)
-            except (TypeError, ValueError):
-                log.warning("Unable to apply Database Monitoring query comment")
-                return args, kwargs
-
-        original_sql_statement = get_argument_value(args, kwargs, self.sql_pos, self.sql_kw)
-        # add dbm comment to original_sql_statement
-        sql_with_dbm_tags = self.comment_injector(dbm_comment, original_sql_statement)
-        # replace the original query or procedure with sql_with_dbm_tags
-        args, kwargs = set_argument_value(args, kwargs, self.sql_pos, self.sql_kw, sql_with_dbm_tags)
-        return args, kwargs
+        try:
+            original_sql_statement = get_argument_value(args, kwargs, self.sql_pos, self.sql_kw)
+            # add dbm comment to original_sql_statement
+            sql_with_dbm_tags = self.comment_injector(dbm_comment, original_sql_statement)
+            # replace the original query or procedure with sql_with_dbm_tags
+            return set_argument_value(args, kwargs, self.sql_pos, self.sql_kw, sql_with_dbm_tags)
+        except (TypeError, ValueError):
+            # Driver injectors may reject a query type; leave the query unchanged.
+            log.warning("Unable to apply Database Monitoring query comment")
+            return args, kwargs
 
     def _get_dbm_comment(self, db_span: Span) -> Optional[str]:
         """Generate DBM trace injection comment and updates span tags
@@ -173,16 +167,9 @@ def handle_dbm_injection(int_config, span, args, kwargs):
     # Checked per query, before injection samples the trace, so the listeners can stay registered across mode changes.
     if dbm_config.propagation_mode not in DBM_INJECTION_MODES:
         return span, args, kwargs
-    # An explicit _dbm_propagator on the config is the legacy interface and wins over the declared adapter,
-    # including None, which disables propagation for that integration.
-    if "_dbm_propagator" in int_config:
-        dbm_propagator = int_config["_dbm_propagator"]
-    elif (adapter := int_config.get("_query_adapter")) is not None:
-        dbm_propagator = _propagator_for(adapter)
-    else:
-        dbm_propagator = None
-    if dbm_propagator:
-        args, kwargs = dbm_propagator.inject(span, args, kwargs)
+    adapter = int_config.get("_query_adapter")
+    if adapter is not None:
+        args, kwargs = _propagator_for(adapter).inject(span, args, kwargs)
 
     return span, args, kwargs
 
@@ -211,7 +198,6 @@ def _propagator_for(adapter: DatabaseQueryAdapter) -> _DBM_Propagator:
             adapter.keyword,
             adapter.inject,
             generator,
-            _adapter=adapter,
         )
     return propagator
 
