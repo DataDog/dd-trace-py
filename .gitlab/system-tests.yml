@@ -2,7 +2,7 @@
 # See: https://github.com/DataDog/system-tests
 
 .system-tests-base:
-  image: registry.ddbuild.io/images/docker:27.3.1
+  image: $SYSTEM_TESTS_CI_IMAGE
   tags: ["docker-in-docker:amd64"]
   stage: system-tests
   id_tokens:
@@ -30,49 +30,11 @@
             IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
   before_script:
     - |
-      echo -e "\e[0Ksection_start:`date +%s`:system_deps\r\e[0KInstalling system dependencies"
-      (
-        set -o pipefail
-        apt_options=(-o Acquire::ForceIPv4=true -o Acquire::Retries=3)
-        apt_update=(apt-get "${apt_options[@]}" -o Acquire::http::No-Cache=true --error-on=any update)
-        apt_install=(apt-get "${apt_options[@]}" install -y --no-install-recommends patchelf build-essential)
-
-        "${apt_update[@]}" || exit $?
-        apt_install_log=$(mktemp) || exit $?
-        trap 'rm -f -- "$apt_install_log"' EXIT
-
-        install_status=0
-        LC_ALL=C "${apt_install[@]}" 2>&1 | tee "$apt_install_log" || install_status=$?
-        if [ "$install_status" -eq 0 ]; then
-          exit 0
-        fi
-
-        if ! grep -Eq '^E: Failed to fetch [^[:space:]]+\.deb[[:space:]]+404([[:space:]]|$)' "$apt_install_log"; then
-          exit "$install_status"
-        fi
-
-        echo "APT package download returned HTTP 404. Refreshing indexes and retrying once."
-        "${apt_update[@]}" || exit $?
-        "${apt_install[@]}"
-      ) || exit $?
-      # Install up to date node.js
-      curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/node.tar.xz "https://nodejs.org/dist/v24.14.1/node-v24.14.1-linux-x64.tar.xz"
-      tar -xJf /tmp/node.tar.xz --strip-components 1 -C /usr/local/
-      npm install -g @datadog/datadog-ci
-      echo -e "\e[0Ksection_end:`date +%s`:system_deps\r\e[0K"
-
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:install_uv_python\r\e[0KInstalling uv and Python 3.12"
-      curl -LsSf --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/uv-install.sh https://astral.sh/uv/install.sh
-      sh /tmp/uv-install.sh
-      export PATH="$HOME/.local/bin:$PATH"
-      uv python install 3.12
-      echo -e "\e[0Ksection_end:`date +%s`:install_uv_python\r\e[0K"
-
-    - |
       echo -e "\e[0Ksection_start:`date +%s`:checkout_system_tests\r\e[0KChecking out system-tests @ ${SYSTEM_TESTS_REF}"
-      git clone https://github.com/DataDog/system-tests.git ${CI_PROJECT_DIR}/system-tests
-      cd ${CI_PROJECT_DIR}/system-tests && git checkout ${SYSTEM_TESTS_REF}
+      git clone https://github.com/DataDog/system-tests.git "${CI_PROJECT_DIR}/system-tests"
+      cd "${CI_PROJECT_DIR}/system-tests"
+      git checkout "${SYSTEM_TESTS_REF}"
+      ln -s /system-tests/venv venv
       echo -e "\e[0Ksection_end:`date +%s`:checkout_system_tests\r\e[0K"
 
     - |
@@ -81,15 +43,6 @@
       cp ${CI_PROJECT_DIR}/pywheels/*.whl ${CI_PROJECT_DIR}/system-tests/binaries/ || true
       ls -la ${CI_PROJECT_DIR}/system-tests/binaries/
       echo -e "\e[0Ksection_end:`date +%s`:setup_binaries\r\e[0K"
-
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:build_runner\r\e[0KBuilding system-tests runner venv"
-      uv venv ${CI_PROJECT_DIR}/system-tests/venv --python 3.12
-      source ${CI_PROJECT_DIR}/system-tests/venv/bin/activate
-      uv pip install --upgrade pip "setuptools==75.8.0"
-      uv pip install -e ${CI_PROJECT_DIR}/system-tests
-      cp ${CI_PROJECT_DIR}/system-tests/requirements.txt ${CI_PROJECT_DIR}/system-tests/venv/requirements.txt
-      echo -e "\e[0Ksection_end:`date +%s`:build_runner\r\e[0K"
   after_script:
     - |
       echo -e "\e[0Ksection_start:`date +%s`:dd_sts\r\e[0KFetch dd-sts token"
@@ -107,6 +60,7 @@ system-tests parametric:
     - echo -e "\e[0Ksection_start:`date +%s`:run_parametric\r\e[0KRunning PARAMETRIC scenario"
     - cd ${CI_PROJECT_DIR}/system-tests
     - source venv/bin/activate
+    - export PYTHONPATH=.
     - ./run.sh PARAMETRIC
     - echo -e "\e[0Ksection_end:`date +%s`:run_parametric\r\e[0K"
   variables:
