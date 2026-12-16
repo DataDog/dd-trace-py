@@ -62,6 +62,7 @@ Datadog::Profile::reset()
     }
     cur_profiler_stats.reset_state();
 
+    // Discard what was recorded so far (ddup.reset()): the previous profile is dropped, not exported.
     auto res = cur_profile.value()->reset_and_return_previous();
     if (!res->ok()) {
         static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
