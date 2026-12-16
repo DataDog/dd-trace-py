@@ -50,6 +50,11 @@ class EchionSampler
     std::mutex task_link_map_lock_;
 
     // Greenlet maps
+    // Native thread ID -> the leaves among the greenlets tracked on that thread (see GreenletLeaves). An entry is
+    // added when the thread tracks its first greenlet and is never removed (the tracked greenlets of the thread point
+    // to it), so there is one per thread that ever tracked a greenlet. Declared before greenlet_info_map_ so that it
+    // outlives the GreenletInfo objects, which remove themselves from it when they are destroyed.
+    std::unordered_map<uintptr_t, GreenletLeaves> greenlet_thread_leaves_;
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr> greenlet_info_map_;
     // The children linked to each greenlet in greenlet_parent_map_. A greenlet has an entry only while it has
     // children, so a switch can tell whether its target is a parent, and a parent that finishes can unlink its
@@ -57,7 +62,6 @@ class EchionSampler
     // greenlet_info_map_lock.
     std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>> greenlet_children_map_;
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID> greenlet_parent_map_;
-    std::unordered_map<uintptr_t, GreenletInfo::ID> greenlet_thread_map_;
     std::mutex greenlet_info_map_lock_;
 
     // Asyncio state. init_asyncio runs on Python threads, usually after the sampling thread has started.
@@ -101,7 +105,7 @@ class EchionSampler
     // 0 means unlimited.
     unsigned int max_tasks_per_sample_ = g_default_max_tasks_per_sample;
 
-    // RNG used for task / greenlet reservoir sampling.
+    // RNG used to sample tasks and greenlets.
     std::minstd_rand rng_{ std::random_device{}() };
 
     // Caches
@@ -210,13 +214,13 @@ class EchionSampler
         prune_links(weak_task_link_map_, missing_weak_link_children_, live_task_origins);
     }
 
+    std::unordered_map<uintptr_t, GreenletLeaves>& greenlet_thread_leaves() { return greenlet_thread_leaves_; }
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>& greenlet_info_map() { return greenlet_info_map_; }
     std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>>& greenlet_children_map()
     {
         return greenlet_children_map_;
     }
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>& greenlet_parent_map() { return greenlet_parent_map_; }
-    std::unordered_map<uintptr_t, GreenletInfo::ID>& greenlet_thread_map() { return greenlet_thread_map_; }
     std::mutex& greenlet_info_map_lock() { return greenlet_info_map_lock_; }
 
     PyObject* asyncio_scheduled_tasks() const { return asyncio_scheduled_tasks_.load(std::memory_order_relaxed); }
@@ -371,10 +375,10 @@ class EchionSampler
         new (&thread_info_map_) std::unordered_map<uintptr_t, ThreadInfo::Ptr>();
         new (&task_link_map_) std::unordered_map<PyObject*, PyObject*>();
         new (&weak_task_link_map_) std::unordered_map<PyObject*, PyObject*>();
+        new (&greenlet_thread_leaves_) std::unordered_map<uintptr_t, GreenletLeaves>();
         new (&greenlet_info_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>();
         new (&greenlet_children_map_) std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>>();
         new (&greenlet_parent_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>();
-        new (&greenlet_thread_map_) std::unordered_map<uintptr_t, GreenletInfo::ID>();
         new (&missing_link_children_) std::unordered_set<PyObject*>();
         new (&missing_weak_link_children_) std::unordered_set<PyObject*>();
 
