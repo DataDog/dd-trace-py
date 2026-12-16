@@ -71,8 +71,8 @@ def test_request_is_tagged_at_completion_by_default(test_spans: Any) -> None:
     assert test_spans.pop() == [span]
 
 
-def test_response_tagged_on_start_is_not_overwritten_at_completion(test_spans: Any) -> None:
-    event = _event(tag_response_on_start=True)
+def test_response_overrides_survive_when_completion_tagging_is_disabled(test_spans: Any) -> None:
+    event = _event(_NoCompletionTaggingEvent, tag_request_on_start=True, tag_response_on_start=True)
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
         event.response_status_code = 201
@@ -83,17 +83,23 @@ def test_response_tagged_on_start_is_not_overwritten_at_completion(test_spans: A
         span._set_attribute(http.STATUS_CODE, "299")
         event.response_status_code = 500
     assert span.get_tag(http.STATUS_CODE) == "299"
+    assert span.error == 0
     assert span.get_tag(http.URL) == "http://localhost/path?q=1"
     assert test_spans.pop() == [span]
 
 
-def test_response_tagged_at_completion_when_response_start_was_skipped(test_spans: Any, monkeypatch: Any) -> None:
+@pytest.mark.parametrize("response_started", [False, True])
+def test_response_tagged_at_completion_when_enabled(test_spans: Any, monkeypatch: Any, response_started: bool) -> None:
     # Pin the global server error statuses; other tests change them without restoring.
     monkeypatch.setattr(config._http_server, "error_statuses", "500-599")
-    # Error and fallback paths can finish without dispatching the response-start event.
     event = _event(tag_response_on_start=True)
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
+        if response_started:
+            event.response_status_code = 201
+            core.dispatch_event(WebFrameworkResponseStartedEvent(context=ctx))
+            assert span.get_tag(http.STATUS_CODE) == "201"
+        # Completion uses the final response values whether or not a response-start event ran.
         event.response_status_code = 503
     assert span.get_tag(http.STATUS_CODE) == "503"
     assert span.error == 1
@@ -116,7 +122,6 @@ def test_response_started_is_tagged_in_owning_context(test_spans: Any) -> None:
                 # The other request's context is current again afterwards.
                 assert core.current is other
         assert seen and seen[0] is ctx
-        assert event.response_tagged_on_start
     finally:
         core.reset_listeners("set_http_meta_for_asm", listener)
     test_spans.pop()
@@ -129,7 +134,6 @@ def test_response_started_is_ignored_without_opt_in(test_spans: Any) -> None:
         event.response_status_code = 201
         core.dispatch_event(WebFrameworkResponseStartedEvent(context=ctx))
         assert span.get_tag(http.STATUS_CODE) is None
-        assert not event.response_tagged_on_start
         event.response_status_code = 500
     # Completion tags the final status.
     assert span.get_tag(http.STATUS_CODE) == "500"

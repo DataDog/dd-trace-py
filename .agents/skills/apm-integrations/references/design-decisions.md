@@ -101,9 +101,9 @@ with its cookie-free copy before the WAF runs.
 
 Integrations whose response outlives the handler (a streamed body) can also set
 `tag_response_on_start=True` and dispatch `WebFrameworkResponseStartedEvent` when the status and
-headers are known, so completion does not overwrite later changes. Event subclasses can set
-`tag_http_meta_on_end = False` to skip completion tagging entirely, and
-`resolve_service_on_end = False` to keep a service changed during the request.
+headers are known. Event subclasses set `tag_http_meta_on_end = False` to skip completion tagging
+and preserve changes made while the response streams; otherwise completion tags the final values.
+They can also set `resolve_service_on_end = False` to keep a service changed during the request.
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`

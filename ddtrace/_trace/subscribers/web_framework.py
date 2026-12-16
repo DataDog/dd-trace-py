@@ -91,10 +91,7 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             set_instrumentation_resource(span, f"{method} {status_code}")
 
         if event.tag_http_meta_on_end:
-            # Response metadata tagged when the response started is not tagged again either. Paths that
-            # skip the response-start event (errors, fallbacks) are tagged here from the final values.
-            response_tagged = event.response_tagged_on_start
-            res_headers = None if response_tagged else event.response_headers
+            res_headers = event.response_headers
             try:
                 response_headers = dict(res_headers) if res_headers is not None else None
             except Exception:
@@ -113,7 +110,7 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
                     url=None if request_tagged else event.request_url,
                     query=None if request_tagged else event.query,
                     trace_query_string=event.trace_query_string,
-                    status_code=None if response_tagged else status_code,
+                    status_code=status_code,
                     request_headers=None if request_tagged else event.request_headers,
                     response_headers=response_headers,
                     headers_are_case_sensitive=event.headers_case_sensitive,
@@ -168,6 +165,5 @@ class WebFrameworkResponseStartedSubscriber(Subscriber):
                     status_code=event.response_status_code,
                     response_headers=event.response_headers,
                 )
-            event.response_tagged_on_start = True
         except Exception:
             log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
