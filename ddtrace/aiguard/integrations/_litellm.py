@@ -34,6 +34,8 @@ _CLAIM = "ai_guard_claim"
 _BLOCK = "ai_guard_block"
 _ANSWER_CHECKED = "ai_guard_answer_checked_by_guardrail"
 _PROXY = "ai_guard_proxy_request"
+# The prompt of a proxy call with fallbacks, which the guardrail checks; its fallback attempts compare with it.
+_CHECKED_PROMPT = "ai_guard_checked_prompt"
 _ASYNC_OPERATIONS = frozenset(("acompletion", "atext_completion"))
 _GUARDRAIL_MODULE = "ddtrace.aiguard.integrations.litellm"
 
@@ -91,14 +93,19 @@ def _proxy_guardrail_runs(kwargs: dict[str, Any], operation: str) -> bool:
     )
 
 
-def _replaces_the_checked_prompt(kwargs: dict[str, Any]) -> bool:
-    """Return True for a fallback attempt of a proxy request whose dict fallback replaced the checked prompt."""
-    if not kwargs.get("fallback_depth"):
-        return False
-    body = _get(kwargs.get("proxy_server_request"), "body")
-    if not isinstance(body, dict):
-        return True
-    return kwargs.get("messages") != body.get("messages") or kwargs.get("prompt") != body.get("prompt")
+def _replaces_the_checked_prompt(ctx: ExecutionContext[LlmCallEvent], kwargs: dict[str, Any]) -> bool:
+    """Return True for a fallback attempt of a proxy request whose dict fallback replaced the checked prompt.
+    The Router marks its attempts with fallback_depth; the litellm fallback loop runs them inside the outer call.
+    """
+    checked = ctx.find_item(_CHECKED_PROMPT)
+    if checked is None:
+        if not kwargs.get("fallback_depth"):
+            return False
+        body = _get(kwargs.get("proxy_server_request"), "body")
+        if not isinstance(body, dict):
+            return True
+        checked = (body.get("messages"), body.get("prompt"))
+    return bool((kwargs.get("messages"), kwargs.get("prompt")) != checked)
 
 
 def _guardrail_runs(guardrail: Any, kwargs: dict[str, Any], hook: str) -> bool:
@@ -223,12 +230,16 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
             return
         kwargs = event.request_kwargs
         if kwargs.get("proxy_server_request"):
+            if kwargs.get("fallbacks"):
+                # litellm runs each attempt as a call inside this one, so the attempts claim, not this call.
+                ctx.set_item(_CHECKED_PROMPT, (kwargs.get("messages"), kwargs.get("prompt")))
+                return
             # The guardrail pre-call hook claims only when a post-call hook releases the claim; otherwise claim the
             # model call here, when the guardrail checks the request, so that the provider listeners skip it.
             # The guardrail did not check the replacement prompt of a fallback, so the provider listeners check it.
             if (
                 not is_aiguard_context_active()
-                and not _replaces_the_checked_prompt(kwargs)
+                and not _replaces_the_checked_prompt(ctx, kwargs)
                 and _proxy_guardrail_runs(kwargs, event.operation)
             ):
                 ctx.set_item(_PROXY, True)

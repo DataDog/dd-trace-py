@@ -531,21 +531,30 @@ async def test_pre_call_only_mode_claims(litellm_proxy, evaluations):
 
 
 FALLBACK_PROMPT = "Greet me from the fallback"
+# Without a Router, the proxy sends a request with its model credentials to litellm, which runs the fallbacks.
+DIRECT_MODEL = {"model": f"openai/{MODEL}", "api_key": "sk-test", "api_base": "http://openai.test/v1"}
 
 
+def _fallback_request(router: bool, fallback: dict[str, Any]) -> dict[str, Any]:
+    """Return a chat request with one fallback, for the Router of the proxy or for the litellm fallback loop."""
+    if router:
+        return {"model": MODEL, "messages": [{"role": "user", "content": PROMPT}], "fallbacks": [fallback]}
+    proxy_server.llm_router = None
+    fallback = {**fallback, "model": DIRECT_MODEL["model"]}
+    return {**DIRECT_MODEL, "messages": [{"role": "user", "content": PROMPT}], "fallbacks": [fallback]}
+
+
+@pytest.mark.parametrize("router", [True, False])
 @pytest.mark.parametrize("event_hook", [("pre_call",), ("post_call",), ("during_call",)])
 async def test_replacement_prompt_of_a_fallback_is_left_to_the_openai_integration(
-    litellm_proxy, openai_stub, evaluations, evaluated_messages, event_hook
+    litellm_proxy, openai_stub, evaluations, evaluated_messages, event_hook, router
 ):
     # The guardrail checks only the prompt of the request, so the OpenAI listener checks the fallback prompt.
     litellm_proxy(event_hook=event_hook)
     openai_stub.failing_text = PROMPT
     fallback = {"model": MODEL, "messages": [{"role": "user", "content": FALLBACK_PROMPT}]}
 
-    response = await _post(
-        "/chat/completions",
-        {"model": MODEL, "messages": [{"role": "user", "content": PROMPT}], "fallbacks": [fallback]},
-    )
+    response = await _post("/chat/completions", _fallback_request(router, fallback))
 
     assert response.status_code == 200, response.text
     assert FALLBACK_PROMPT in json.dumps(openai_stub.requests[-1]["messages"])
@@ -558,18 +567,18 @@ async def test_replacement_prompt_of_a_fallback_is_left_to_the_openai_integratio
     assert not is_aiguard_context_active()
 
 
+@pytest.mark.parametrize("router", [True, False])
 @pytest.mark.parametrize("event_hook", [("pre_call",), ("post_call",), ("during_call",)])
-async def test_fallback_with_the_checked_prompt_stays_claimed(litellm_proxy, openai_stub, evaluations, event_hook):
+async def test_fallback_with_the_checked_prompt_stays_claimed(
+    litellm_proxy, openai_stub, evaluations, event_hook, router
+):
     # A fallback that keeps the messages of the request sends the prompt that the guardrail checks.
     litellm_proxy(event_hook=event_hook)
     openai_stub.failing_text = PROMPT
     # litellm tries the model 3 times before the fallback.
     openai_stub.failing_attempts = 3
 
-    response = await _post(
-        "/chat/completions",
-        {"model": MODEL, "messages": [{"role": "user", "content": PROMPT}], "fallbacks": [{"model": MODEL}]},
-    )
+    response = await _post("/chat/completions", _fallback_request(router, {"model": MODEL}))
 
     assert response.status_code == 200, response.text
     assert len(openai_stub.requests) == 4
@@ -596,6 +605,27 @@ async def test_blocked_replacement_prompt_of_a_fallback_never_reaches_the_provid
     assert response.status_code >= 400, response.text
     assert not [request for request in openai_stub.requests if FALLBACK_PROMPT in json.dumps(request.get("messages"))]
     assert ("openai", "prompt") in evaluations
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("event_hook", [("pre_call",), ("post_call",), ("during_call",), ("pre_call", "post_call")])
+async def test_guardrail_requested_by_the_request(litellm_proxy, evaluations, event_hook):
+    # The guardrail is not on by default; the request asks for it, so it checks the request once.
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        guardrail = DatadogAIGuardGuardrail(block=True, event_hook=list(event_hook), default_on=False)
+    litellm.callbacks.append(guardrail)
+    body = {"model": MODEL, "messages": [{"role": "user", "content": PROMPT}], "guardrails": [guardrail.guardrail_name]}
+
+    response = await _post("/chat/completions", body)
+
+    assert response.status_code == 200, response.text
+    expected = {
+        ("pre_call",): [("litellm", "prompt")],
+        ("post_call",): [("litellm", "answer")],
+        ("during_call",): [("litellm", "prompt")],
+        ("pre_call", "post_call"): [("litellm", "prompt"), ("litellm", "answer")],
+    }
+    assert evaluations == expected[event_hook]
     assert not is_aiguard_context_active()
 
 
@@ -860,6 +890,34 @@ async def test_post_call_only_streamed_messages_request_is_left_to_the_openai_in
     assert response.status_code == 200, response.text
     assert openai_stub.paths == ["/v1/chat/completions"]
     assert evaluations == [("openai", "prompt")]
+    assert not is_aiguard_context_active()
+
+
+async def test_post_call_only_streamed_messages_request_with_a_connector_is_claimed(
+    litellm_proxy, openai_stub, evaluations, monkeypatch
+):
+    # The post-call hooks evaluate this streamed answer, so the OpenAI listener skips the call.
+    litellm_proxy(event_hook=("post_call",))
+    monkeypatch.setattr(litellm, "use_chat_completions_url_for_anthropic_messages", True, raising=False)
+    body = {"model": MODEL, **MESSAGES_BODY, "stream": True, "mcp_servers": ANTHROPIC_MCP_SERVERS}
+
+    response = await _post("/v1/messages", body)
+
+    assert response.status_code == 200, response.text
+    assert openai_stub.paths == ["/v1/chat/completions"]
+    assert evaluations == [("litellm", "answer")]
+    assert not is_aiguard_context_active()
+
+
+async def test_sdk_call_with_an_unreadable_proxy_request(litellm_proxy, openai_stub):
+    # The LiteLLM integration reads proxy_server_request only when it is a mapping.
+    litellm_proxy(event_hook=("pre_call",))
+
+    response = await litellm.acompletion(
+        messages=[{"role": "user", "content": PROMPT}], proxy_server_request="unreadable", **DIRECT_MODEL
+    )
+
+    assert response.choices[0].message.content
     assert not is_aiguard_context_active()
 
 

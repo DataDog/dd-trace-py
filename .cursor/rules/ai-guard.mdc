@@ -423,8 +423,11 @@ attempt is its own call, and a dict fallback can replace its messages. For a pro
 `proxy_server_request`) it never evaluates, and it claims the model call only when a Datadog guardrail
 runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). When the
 post-call hooks skip the answer (`_answer_is_evaluated`, for example a streamed Responses request), only
-the `pre_call` and `during_call` hooks count. A fallback attempt (`fallback_depth`) whose messages or prompt differ from the
-request body is not claimed: a dict fallback replaced the prompt that the guardrail checked. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
+the `pre_call` and `during_call` hooks count. A fallback attempt whose messages or prompt differ from the
+checked prompt is not claimed: a dict fallback replaced the prompt that the guardrail checked. A Router
+attempt (`fallback_depth`) compares with the request body; the attempts of the litellm fallback loop (a
+proxy without a Router) run inside the outer call with `fallbacks`, which does not claim and keeps its
+prompt in the call context (`_CHECKED_PROMPT`) for them. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
 has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
 the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the
 guardrail what it checks with its own settings (the `acompletion` prompt in `pre_call`, the answer in
@@ -438,9 +441,10 @@ included, follow `DD_AI_GUARD_BLOCK`. It raises only the bare `AIGuardAbortError
 catch, retry or wrap every `Exception`.
 
 The LiteLLM guardrail keeps the handle in a ContextVar of the request task. Its pre-call hook claims
-every request whose data has `proxy_server_request` when the `post_call` mode also applies, because
-only a post-call hook (or the failure hook) releases it. It claims before the evaluation, so a request
-stays claimed after an AI Guard error, without messages, after the chat conversion fallback of a
+each model call type (`_MODEL_CALL_TYPES`, not MCP gateway tool calls or embeddings) whose data has
+`proxy_server_request` when the `post_call` mode also applies, because only a post-call hook (or the
+failure hook) releases it. It releases its own claim when the check raises, since no model call runs.
+It claims before the evaluation, so a request stays claimed after an AI Guard error, without messages, after the chat conversion fallback of a
 Messages body, and when the post-call hooks skip its answer (streamed Responses requests, streamed
 Messages requests without MCP connector servers, `/cursor/chat/completions`). The proxy awaits the pre-call hook in the request task, and copies that
 context into the model call. litellm skips the pre-call hook of a guardrail without the `pre_call`

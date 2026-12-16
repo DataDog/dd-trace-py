@@ -23,6 +23,8 @@ from ddtrace.aiguard._api_client import Message
 from ddtrace.aiguard._api_client import ToolCall
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard._context import reset_aiguard_context_active
+from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard.integrations.litellm import _READING_STREAM
 from ddtrace.aiguard.integrations.litellm import _REQUEST_CLAIM
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
@@ -1616,18 +1618,38 @@ class TestProxyRequestClaim:
         mock_req.assert_called_once()
         assert not is_aiguard_context_active()
 
-    async def test_failure_hook_releases_the_claim_when_pre_call_blocks(self, mock_req, guardrail):
+    async def test_blocked_pre_call_releases_the_claim(self, mock_req, guardrail):
         mock_req.return_value = mock_evaluate_response("DENY", block=True)
         data = _proxy_request_data()
 
         with pytest.raises(DatadogAIGuardGuardrailException):
             await _pre_call(guardrail, data)
 
-        # The proxy calls the failure hook for the blocked request.
-        assert is_aiguard_context_active()
+        # No model call runs for the blocked request, and the failure hook that the proxy calls next is a no-op.
+        assert not is_aiguard_context_active()
         await guardrail.async_post_call_failure_hook(
             request_data=data, original_exception=Exception(), user_api_key_dict=Mock()
         )
+        assert not is_aiguard_context_active()
+
+    async def test_pre_call_keeps_a_claim_that_it_did_not_take(self, mock_req, guardrail):
+        mock_req.return_value = mock_evaluate_response("DENY", block=True)
+        outer = set_aiguard_context_active()
+        try:
+            with pytest.raises(DatadogAIGuardGuardrailException):
+                await _pre_call(guardrail, _proxy_request_data())
+
+            assert is_aiguard_context_active()
+        finally:
+            reset_aiguard_context_active(outer)
+
+    @pytest.mark.parametrize("call_type", ["embeddings", "aembedding", "call_mcp_tool", "mcp_call"])
+    async def test_no_claim_for_calls_without_a_post_call_hook(self, mock_req, guardrail_monitor, call_type):
+        # No post-call hook releases a claim for these calls, and the provider listeners do not evaluate them.
+        mock_req.return_value = mock_evaluate_response("ALLOW", block=False)
+
+        await _pre_call(guardrail_monitor, _proxy_request_data(), call_type=call_type)
+
         assert not is_aiguard_context_active()
 
     async def test_pre_call_does_not_claim_twice(self, mock_req, guardrail_monitor):

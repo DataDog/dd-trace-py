@@ -83,6 +83,8 @@ _CHAT_CALL_TYPES = frozenset({"completion", "acompletion", "text_completion", "a
 _ROUTE_CALL_TYPES = frozenset({"responses", "aresponses", "anthropic_messages"})
 # The hooks get these call types for a tool call of the MCP gateway. litellm 1.78 sends mcp_call.
 _MCP_TOOL_CALL_TYPES = frozenset({"mcp_call", "call_mcp_tool"})
+# The pre-call hook claims only the model calls that a post-call hook releases.
+_MODEL_CALL_TYPES = _CHAT_CALL_TYPES | _ROUTE_CALL_TYPES
 # The packages of the MCP gateway: the current one, then the one of older litellm versions.
 _MCP_GATEWAY_PACKAGES = ("litellm.proxy.mcp_server", "litellm.proxy._experimental.mcp_server")
 # From this litellm version, the hooks get the MCP server and the request context of a gateway tool call.
@@ -116,7 +118,7 @@ def _release_request() -> None:
 
 def _call_type_from_route(data: dict[str, Any]) -> Optional[CallTypesLiteral]:
     """Get the call type from the proxy route of the request."""
-    path = urlparse(str((data.get("proxy_server_request") or {}).get("url") or "")).path.rstrip("/")
+    path = urlparse(str(_get(data.get("proxy_server_request"), "url") or "")).path.rstrip("/")
     if path.endswith("/v1/messages"):
         return "anthropic_messages"
     # Only the create route ends with /responses. Retrieve, cancel, input_items and compact add a suffix.
@@ -677,12 +679,21 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             return data
         # The provider listeners skip a checked proxy request. Claim it only when a post-call hook releases it;
         # otherwise the LiteLLM integration claims the model call.
-        if (
-            "proxy_server_request" in data
+        claimed = (
+            bool(data.get("proxy_server_request"))
+            and call_type in _MODEL_CALL_TYPES
+            and not is_aiguard_context_active()
             and self.should_run_guardrail(data=data, event_type=GuardrailEventHooks.post_call) is True
-        ):
+        )
+        if claimed:
             _claim_request()
-        return await self._on_request(data, call_type)
+        try:
+            return await self._on_request(data, call_type)
+        except BaseException:
+            # No model call runs after a blocked or failed check.
+            if claimed:
+                _release_request()
+            raise
 
     async def async_moderation_hook(
         self, data: dict[str, Any], user_api_key_dict: UserAPIKeyAuth, call_type: CallTypesLiteral
