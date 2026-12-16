@@ -18,7 +18,7 @@ MCP_AUTH_TAG = "mcp_auth"
 MCP_USER_SOURCE_TAG = "mcp_user_source"
 MCP_USER_TAG_PREFIX = "mcp_user_"
 # The OAuth client the token was issued to: a client app, or with some verifiers the user. Never used as the user ID.
-# Unless DD_MCP_HASH_USER_ID is false, both IDs are recorded as hashes.
+# Unless config.mcp["hash_user_id"] is False, both IDs are recorded as hashes.
 MCP_CLIENT_ID_TAG = "mcp_auth_client_id"
 # Like AppSec's anonymized users, emails and names are not recorded.
 PLAIN_FIELDS = ("role", "scope")

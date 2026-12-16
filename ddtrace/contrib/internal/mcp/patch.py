@@ -57,7 +57,8 @@ def _mcp_config() -> dict[str, bool]:
         # DD_MCP_CAPTURE_INTENT predates DD_MCP_ENRICHMENT_ENABLED and can only turn intent capture off
         "capture_intent": enrichment_enabled and asbool(env.get("DD_MCP_CAPTURE_INTENT", default=True)),
         "capture_user": asbool(env.get("DD_MCP_CAPTURE_USER", default=True)),
-        "hash_user_id": asbool(env.get("DD_MCP_HASH_USER_ID", default=True)),
+        # Set in code only: ddtrace.config.mcp["hash_user_id"] = False
+        "hash_user_id": True,
     }
 
 

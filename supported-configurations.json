@@ -2683,13 +2683,6 @@
         "default": "true"
       }
     ],
-    "DD_MCP_HASH_USER_ID": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "true"
-      }
-    ],
     "DD_MCP_SERVICE": [
       {
         "implementation": "A",
