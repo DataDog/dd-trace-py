@@ -138,18 +138,6 @@
     "ddtrace/_trace/trace_handlers.py": [
       {
         "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
         "startColumn": 26,
         "endColumn": 34,
         "lineCount": 1
@@ -331,14 +319,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/aiguard/_context.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/aiguard/_listener.py": [
       {
         "rule": "invalid-explicit-return",
@@ -430,12 +410,6 @@
       }
     ],
     "ddtrace/appsec/_asm_request_context.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 30,
-        "lineCount": 1
-      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 24,
@@ -574,20 +548,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 12,
         "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/appsec/_iast/__init__.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 18,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 18,
-        "endColumn": 57,
         "lineCount": 1
       }
     ],
@@ -916,14 +876,6 @@
         "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 64,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/appsec/_iast/_taint_tracking/_taint_objects.py": [
-      {
-        "rule": "too-many-positional-arguments",
-        "startColumn": 25,
-        "endColumn": 35,
         "lineCount": 1
       }
     ],
@@ -1465,12 +1417,6 @@
         "startColumn": 15,
         "endColumn": 74,
         "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
       }
     ],
     "ddtrace/appsec/sca/_cve_loader.py": [
@@ -1514,14 +1460,6 @@
         "rule": "incompatible-attribute-override",
         "startColumn": 4,
         "endColumn": 13,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/dbapi.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
         "lineCount": 1
       }
     ],
@@ -1624,26 +1562,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 33,
         "endColumn": 84,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/anthropic/_streaming.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 7,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 44,
         "lineCount": 1
       }
     ],
@@ -1842,14 +1760,6 @@
         "rule": "missing-union-attribute",
         "startColumn": 7,
         "endColumn": 35,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/bedrock_inference_profiles.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 15,
         "lineCount": 1
       }
     ],
@@ -3909,14 +3819,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/sqlalchemy/engine.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 24,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/sqlite3/patch.py": [
       {
         "rule": "no-matching-overload",
@@ -4690,12 +4592,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 50,
         "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-callable",
-        "startColumn": 39,
-        "endColumn": 99,
         "lineCount": 1
       },
       {
@@ -5533,20 +5429,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/datadog/profiling/ddup/test/interface.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 19,
-        "endColumn": 23,
-        "lineCount": 1
-      },
-      {
-        "rule": "unused-type-ignore-comment",
-        "startColumn": 31,
-        "endColumn": 72,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/debug.py": [
       {
         "rule": "missing-attribute",
@@ -5679,18 +5561,6 @@
         "startColumn": 53,
         "endColumn": 67,
         "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
       }
     ],
     "ddtrace/internal/monitoring.py": [
@@ -5701,31 +5571,11 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/native/_msgpack.pyi": [
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 32,
-        "endColumn": 37,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 23,
-        "endColumn": 28,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/openfeature/_provider.py": [
       {
         "rule": "unsupported-operator",
         "startColumn": 37,
         "endColumn": 87,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 15,
         "lineCount": 1
       },
       {
@@ -5862,12 +5712,6 @@
         "rule": "import-not-found",
         "startColumn": 9,
         "endColumn": 24,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
         "lineCount": 1
       }
     ],
@@ -6020,14 +5864,6 @@
         "rule": "redundant-condition",
         "startColumn": 11,
         "endColumn": 21,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/security/_taint_sources.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
         "lineCount": 1
       }
     ],
@@ -7361,14 +7197,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/llmobs/_integrations/elevenlabs.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/llmobs/_integrations/google_genai.py": [
       {
         "rule": "not-callable",
@@ -7394,162 +7222,6 @@
     "ddtrace/llmobs/_integrations/langchain.py": [
       {
         "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 73,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
         "startColumn": 32,
         "endColumn": 48,
         "lineCount": 1
@@ -7564,12 +7236,6 @@
       }
     ],
     "ddtrace/llmobs/_llmobs.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 19,
-        "lineCount": 1
-      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 12,
@@ -7937,14 +7603,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/testing/internal/git.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 30,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/testing/internal/http.py": [
       {
         "rule": "incompatible-method-override",
@@ -7992,14 +7650,6 @@
         "rule": "invalid-assignment",
         "startColumn": 4,
         "endColumn": 42,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/testing/internal/session_manager.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 5,
-        "endColumn": 30,
         "lineCount": 1
       }
     ],

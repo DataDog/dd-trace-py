@@ -6,6 +6,7 @@ import sys
 # old path as an alias for existing imports and pickles, not a second module.
 _native = sys.modules[f"{__name__}._native"] = import_module("_ddtrace_native._native")
 
+from ._native import REMOTE_CONFIG_AGENTLESS_SUPPORTED as REMOTE_CONFIG_AGENTLESS_SUPPORTED  # noqa: E402
 from ._native import AgentError as AgentError  # noqa: E402
 from ._native import AgentResponse as AgentResponse  # noqa: E402
 from ._native import BuilderError as BuilderError  # noqa: E402

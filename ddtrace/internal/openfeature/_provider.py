@@ -1308,7 +1308,9 @@ class _LifecycleOperation:
 
 
 @contextmanager
-def _lifecycle_operation(provider: DataDogProvider, teardown: bool) -> typing.Iterator[_LifecycleOperation]:
+def _lifecycle_operation(
+    provider: DataDogProvider, teardown: bool
+) -> typing.Generator[_LifecycleOperation, None, None]:
     global _lifecycle_ended
     operation = _LifecycleOperation(teardown)
     with _lifecycle_lock:

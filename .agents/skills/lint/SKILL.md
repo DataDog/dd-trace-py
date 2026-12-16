@@ -48,9 +48,10 @@ their own selection logic; inspect the diff afterward rather than assuming every
 | ast-grep rules | `sg`, `sg-test` |
 | Git hooks | `hook-tests` |
 
-`ty` fails only on diagnostics not recorded in `ty-baseline.json`. When you fix a recorded
-diagnostic, shrink the baseline with `scripts/lint ty --update-baseline`; never use that command
-to accept a new diagnostic.
+`ty` fails on diagnostics not recorded in `ty-baseline.json`. Run without arguments, it also fails
+on recorded diagnostics that no longer occur. When you fix a recorded diagnostic, shrink the
+baseline with `scripts/lint ty --update-baseline`; never use that command to accept a new
+diagnostic.
 
 After changing annotations, run `typing` and `ty`, and check for new PEP 484 type comments. Use inline
 annotations for new types; existing type comments may stay, and `# type: ignore` is allowed.

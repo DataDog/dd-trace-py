@@ -48,7 +48,7 @@ _iast_propagation_enabled = False
 _fork_handler_registered = False
 
 
-def _disable_iast_after_fork():
+def _disable_iast_after_fork() -> None:
     """
     Handle IAST state after fork to prevent segmentation faults.
 
@@ -122,7 +122,7 @@ def _disable_iast_after_fork():
         log.debug("Error in IAST fork handler: %s", e, exc_info=True)
 
 
-def _register_fork_handler():
+def _register_fork_handler() -> None:
     """
     Register the fork handler if IAST is enabled and it hasn't been registered yet.
 
@@ -137,7 +137,7 @@ def _register_fork_handler():
         log.debug("IAST fork safety handler registered")
 
 
-def ddtrace_iast_flask_patch():
+def ddtrace_iast_flask_patch() -> None:
     """
     Patch the code inside the Flask main app source code file (typically "app.py") so
     Runtime Code Analysis (IAST) works also for the functions and methods defined inside it.
@@ -156,7 +156,14 @@ def ddtrace_iast_flask_patch():
 
     from ._ast.ast_patching import astpatch_module
 
-    module_name = inspect.currentframe().f_back.f_globals["__name__"]
+    frame = inspect.currentframe()
+    caller = frame.f_back if frame is not None else None
+    del frame
+    if caller is None:
+        return
+    module_name: object = caller.f_globals.get("__name__")
+    if not isinstance(module_name, str):
+        return
     module = sys.modules[module_name]
     try:
         module_path, patched_ast = astpatch_module(module)
@@ -177,7 +184,7 @@ def ddtrace_iast_flask_patch():
     exec(compiled_code, module.__dict__)  # nosec B102
 
 
-def enable_iast_propagation():
+def enable_iast_propagation() -> None:
     """Add IAST AST patching in the ModuleWatchdog"""
     # DEV: These imports are here to avoid _ast.ast_patching import in the top level
     # because they are slow and affect serverless startup time
@@ -199,7 +206,7 @@ def enable_iast_propagation():
         _register_fork_handler()
 
 
-def disable_iast_propagation():
+def disable_iast_propagation() -> None:
     """Remove IAST AST patching from the ModuleWatchdog. Only for testing proposes"""
     # DEV: These imports are here to avoid _ast.ast_patching import in the top level
     # because they are slow and affect serverless startup time

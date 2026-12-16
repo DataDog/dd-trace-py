@@ -94,8 +94,9 @@ Each sample is built in a `Datadog::Sample` (`dd_wrapper/include/sample.hpp`):
 memalloc does not use the pool: each sampled allocation keeps its own `Sample`.
 
 All samples go into one `ddog_prof_Profile`, held by `ProfilerState` (`dd_wrapper/src/profiler_state.cpp`).
-At upload, `UploaderBuilder::build()` holds the profile lock only while it swaps out the profiler stats and serializes the profile.
-Serializing also empties the profile for the next interval.
+At upload, `UploaderBuilder::build()` holds the profile lock only while it serializes the profile and takes the internal metadata JSON from the profiler stats.
+Serializing also empties the profile for the next interval, and taking the JSON resets the profiler stats.
+Process-wide values (the sampling interval, the fast-copy flags and the count of profiles that failed to serialize) live in `ProcessStats` on `ProfilerState`, which is lock-free and outlives each profile's stats.
 `Uploader` then sends the encoded profile to the Agent with a blocking libdatadog call on the scheduler thread.
 If `DD_PROFILING_OUTPUT_PPROF` is set, it writes the profile to a file instead.
 During the send, it holds the upload lock but not the profile lock, so sampling continues.

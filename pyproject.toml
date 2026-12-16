@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ddtrace"
-version = "4.18.0rc1"
+version = "4.19.0rc1"
 description = "Datadog APM client library"
 readme = "README.md"
 license = { text = "LICENSE.BSD3" }
@@ -198,7 +198,7 @@ exclude = [
 ]
 
 [tool.ty]
-# Existing diagnostics are recorded here; CI fails only on new ones.
+# Existing diagnostics are recorded here; CI fails on new ones and on entries that no longer occur.
 # Regenerate with `scripts/lint ty --update-baseline`.
 baseline = "ty-baseline.json"
 
