@@ -1,3 +1,4 @@
+from collections import ChainMap
 from enum import Enum
 from typing import Optional
 from typing import cast
@@ -7,6 +8,7 @@ from envier import Env
 FLEET_CONFIG: dict[str, str]
 LOCAL_CONFIG: dict[str, str]
 FLEET_CONFIG_IDS: dict[str, str]
+CONFIGURED_SOURCES: ChainMap[str, str]
 
 class ValueSource(str, Enum):
     FLEET_STABLE_CONFIG = cast(str, ...)

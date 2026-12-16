@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    opentelemetry: Fixes an issue where OpenTelemetry settings set in the stable configuration files, such as
+    ``OTEL_SERVICE_NAME``, ``OTEL_TRACES_EXPORTER``, ``OTEL_SDK_DISABLED`` or the OTLP exporter headers, were ignored.
+  - |
+    opentelemetry: Fixes an issue where an empty OpenTelemetry setting in the fleet stable configuration file hid the
+    value of the environment variable.
+  - |
+    opentelemetry: Fixes an issue where, in agentless mode, the Datadog API key was sent to an OTLP logs or metrics
+    endpoint set in a stable configuration file.

@@ -9,6 +9,7 @@ from ddtrace.internal.settings._agent import get_agent_hostname
 from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._config import config as tracer_config
 from ddtrace.internal.settings._core import DDConfig
+from ddtrace.internal.settings._otel_remapper import configured_otel_setting
 from ddtrace.internal.telemetry import get_config
 from ddtrace.internal.telemetry import report_configuration
 
@@ -23,9 +24,9 @@ def _agentless_endpoint(signal_path: str = "") -> str:
 def _targets_agentless_intake(signal_endpoint_env_var: str = "") -> bool:
     if not agentless_config.enabled:
         return False
-    if env.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+    if configured_otel_setting("OTEL_EXPORTER_OTLP_ENDPOINT"):
         return False
-    return not (signal_endpoint_env_var and env.get(signal_endpoint_env_var))
+    return not (signal_endpoint_env_var and configured_otel_setting(signal_endpoint_env_var))
 
 
 def _with_intake_auth(configured: str, signal_endpoint_env_var: str) -> str:
@@ -40,11 +41,11 @@ def _with_intake_auth(configured: str, signal_endpoint_env_var: str) -> str:
 def _default_endpoint(config: "ExporterConfig", protocol: str, signal_path: str = "") -> str:
     # Without a signal-specific endpoint, the OpenTelemetry SDK exporters derive it from the global
     # endpoint: HTTP appends the signal path to it, and gRPC uses it as-is.
-    if global_endpoint := env.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+    if global_endpoint := configured_otel_setting("OTEL_EXPORTER_OTLP_ENDPOINT"):
         if protocol.lower() in ("http/json", "http/protobuf"):
             return global_endpoint.rstrip("/") + signal_path
         return global_endpoint
-    if agentless_config.enabled and "OTEL_EXPORTER_OTLP_ENDPOINT" not in env:
+    if agentless_config.enabled:
         return _agentless_endpoint(signal_path)
     return ExporterConfig._get_default_endpoint(protocol, signal_path)
 
@@ -164,11 +165,11 @@ def _derive_traces_timeout(config: "ExporterConfig"):
 
 def _derive_traces_endpoint(config: "ExporterConfig"):
     # Signal-specific endpoint takes precedence (full URL, no path appended).
-    if traces_endpoint := env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
+    if traces_endpoint := configured_otel_setting("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
         return traces_endpoint
     protocol = config.TRACES_PROTOCOL
     # TCP HTTP endpoints are base URLs; gRPC and Unix socket addresses stay intact.
-    global_endpoint = env.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    global_endpoint = configured_otel_setting("OTEL_EXPORTER_OTLP_ENDPOINT")
     if global_endpoint:
         if protocol == "grpc" or global_endpoint.startswith("unix://"):
             return global_endpoint.rstrip("/")
@@ -183,10 +184,10 @@ def _derive_trace_metrics_endpoint(config: "ExporterConfig"):
     endpoint because libdatadog only supports HTTP/JSON for trace metrics.
     """
     # Signal-specific endpoint takes precedence (full URL, no path appended).
-    if metrics_endpoint := env.get("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"):
+    if metrics_endpoint := configured_otel_setting("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"):
         return metrics_endpoint
     # Unix socket addresses stay intact; libdatadog selects the signal route.
-    global_endpoint = env.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    global_endpoint = configured_otel_setting("OTEL_EXPORTER_OTLP_ENDPOINT")
     if global_endpoint:
         if global_endpoint.startswith("unix://"):
             return global_endpoint

@@ -18,8 +18,8 @@ from ddtrace.internal.settings._otel_remapper import NO_OVERRIDE
 from ddtrace.internal.settings._otel_remapper import OTEL_EXPORTER_ENV_VARS
 from ddtrace.internal.settings._otel_remapper import SUPPORTED_OTEL_ENV_VARS
 from ddtrace.internal.settings._otel_remapper import has_ignored_exporter
-from ddtrace.internal.settings._otel_remapper import is_unset_exporter_list
-from ddtrace.internal.settings._otel_remapper import parse_otel_env
+from ddtrace.internal.settings._otel_remapper import is_otel_set
+from ddtrace.internal.settings._otel_remapper import parse_otel_setting
 from ddtrace.internal.settings._otel_remapper import select_exporter
 from ddtrace.internal.settings.env import get_aliases
 from ddtrace.internal.settings.env import is_reportable
@@ -34,11 +34,13 @@ log = get_logger(__name__)
 __all__ = ["telemetry_writer"]
 
 
-def _is_otel_env_set(otel_env: str) -> bool:
-    """Whether an OpenTelemetry variable is set, an exporter list without entries counting as unset."""
-    if otel_env not in env:
-        return False
-    return not (otel_env in OTEL_EXPORTER_ENV_VARS and is_unset_exporter_list(env[otel_env]))
+def _sources() -> tuple[tuple[t.Mapping[str, str], str], ...]:
+    """The configuration sources, from the lowest precedence, with their telemetry origin."""
+    return (
+        (LOCAL_CONFIG, "local_stable_config"),
+        (env, "env_var"),
+        (FLEET_CONFIG, "fleet_stable_config"),
+    )
 
 
 def get_config(
@@ -49,15 +51,17 @@ def get_config(
     report_telemetry=True,
 ) -> t.Any:
     """Retrieve a configuration value in order of precedence:
-    1. Fleet stable config (highest)
-    2. Datadog env vars
-    3. OpenTelemetry env vars
-    4. Local stable config
-    5. Default value (lowest)
+    1. Datadog settings in the fleet stable configuration file (highest)
+    2. OpenTelemetry settings in the fleet stable configuration file
+    3. Datadog env vars
+    4. OpenTelemetry env vars
+    5. Datadog settings in the local stable configuration file
+    6. OpenTelemetry settings in the local stable configuration file
+    7. Default value (lowest)
 
-    When multiple OpenTelemetry variables are provided, later entries take precedence.
-    Reports telemetry for every detected configuration source. A value an OpenTelemetry variable decides is reported
-    as calculated: the OpenTelemetry variables are reported under their own names by report_otel_configurations.
+    When multiple OpenTelemetry settings are provided, later entries take precedence within a source.
+    Reports telemetry for every detected configuration source. A value an OpenTelemetry setting decides is reported
+    as calculated: the OpenTelemetry settings are reported under their own names by report_otel_configurations.
     """
     if isinstance(envs, str):
         envs = [envs]
@@ -80,72 +84,61 @@ def get_config(
     if report_telemetry:
         telemetry_writer.add_configuration(telemetry_name, default, "default")
 
-    for env_name in envs:
-        if env_name in LOCAL_CONFIG:
-            val = LOCAL_CONFIG[env_name]
+    sources = _sources()
+    otel_settings = {
+        otel_env_name: parse_otel_setting(
+            otel_env_name, [source for source, _ in reversed(sources)], _invalid_otel_config
+        )
+        for otel_env_name in otel_envs
+    }
+    # The sources whose OpenTelemetry settings are not hidden yet by a Datadog setting
+    unhidden_sources: list[t.Mapping[str, str]] = []
+    # Whether the effective value is decided by an OpenTelemetry setting, which is only known after every source
+    otel_decided = False
+    for source, origin in sources:
+        unhidden_sources.append(source)
+        for otel_env_name in otel_envs:
+            setting = otel_settings[otel_env_name]
+            if setting is None or setting.source is not source or setting.mapped_value == NO_OVERRIDE:
+                continue
+            val = setting.mapped_value
             if modifier:
                 val = modifier(val)
 
-            if report_telemetry:
-                telemetry_writer.add_configuration(telemetry_name, val, "local_stable_config")
+            if otel_env_name in OTEL_EXPORTER_ENV_VARS and has_ignored_exporter(setting.raw_value):
+                _ignored_otel_exporters(otel_env_name)
             effective_val = val
-            break
+            otel_decided = True
 
-    # Whether the effective value is decided by an OpenTelemetry variable, which is only known after every source
-    otel_decided = False
-    for otel_env_name in otel_envs:
-        if otel_env_name in env:
-            if not _is_otel_env_set(otel_env_name):
-                continue
-            raw_val, parsed_val = parse_otel_env(otel_env_name)
-            if parsed_val == NO_OVERRIDE:
-                continue
-            if parsed_val is not None:
-                val = parsed_val
+        for env_name in envs:
+            if env_name in source:
+                val = source[env_name]
                 if modifier:
                     val = modifier(val)
 
-                if otel_env_name in OTEL_EXPORTER_ENV_VARS and has_ignored_exporter(raw_val):
-                    _ignored_otel_exporters(otel_env_name)
+                if report_telemetry:
+                    telemetry_writer.add_configuration(telemetry_name, val, origin, _config_id(source, env_name))
+                    for otel_env_name in otel_envs:
+                        # A hidden setting is counted once, with its value of the highest precedence
+                        hidden_source = next(
+                            (hidden for hidden in reversed(unhidden_sources) if is_otel_set(hidden, otel_env_name)),
+                            None,
+                        )
+                        if hidden_source is not None:
+                            _hiding_otel_config(otel_env_name, env_name, hidden_source[otel_env_name])
+                unhidden_sources.clear()
                 effective_val = val
-                otel_decided = True
-            else:
-                _invalid_otel_config(otel_env_name)
-
-    for env_name in envs:
-        if env_name in env:
-            val = env[env_name]
-            if modifier:
-                val = modifier(val)
-
-            if report_telemetry:
-                telemetry_writer.add_configuration(telemetry_name, val, "env_var")
-                for otel_env_name in otel_envs:
-                    if _is_otel_env_set(otel_env_name):
-                        _hiding_otel_config(otel_env_name, env_name)
-            effective_val = val
-            otel_decided = False
-            break
-
-    for env_name in envs:
-        if env_name in FLEET_CONFIG:
-            val = FLEET_CONFIG[env_name]
-            config_id = FLEET_CONFIG_IDS.get(env_name)
-            if modifier:
-                val = modifier(val)
-
-            if report_telemetry:
-                telemetry_writer.add_configuration(telemetry_name, val, "fleet_stable_config", config_id)
-                for otel_env_name in otel_envs:
-                    if _is_otel_env_set(otel_env_name):
-                        _hiding_otel_config(otel_env_name, env_name)
-            effective_val = val
-            otel_decided = False
-            break
+                otel_decided = False
+                break
 
     if report_telemetry and otel_decided:
         telemetry_writer.add_configuration(telemetry_name, effective_val, "calculated")
     return effective_val
+
+
+def _config_id(source: t.Mapping[str, str], name: str) -> t.Optional[str]:
+    """The identifier of the fleet configuration that sets name, when the source is the fleet stable configuration."""
+    return FLEET_CONFIG_IDS.get(name) if source is FLEET_CONFIG else None
 
 
 telemetry_enabled = get_config("DD_INSTRUMENTATION_TELEMETRY_ENABLED", True, asbool, report_telemetry=False)
@@ -177,11 +170,11 @@ def report_configuration(config: DDConfig) -> None:
         telemetry_writer.add_configuration(env_name, env_val, config.value_source(env_name), config.config_id(env_name))
 
 
-def _invalid_otel_config(otel_env):
+def _invalid_otel_config(otel_env, otel_value):
     log.warning(
         "Setting %s to %s is not supported by ddtrace, this configuration will be ignored.",
         otel_env,
-        env.get(otel_env, ""),
+        otel_value,
     )
     telemetry_writer.add_count_metric(
         TELEMETRY_NAMESPACE.TRACERS,
@@ -212,8 +205,8 @@ def _ignored_otel_exporters(otel_env):
 
 
 def validate_otel_envs():
-    user_envs = {key.upper(): value for key, value in env.items()}
-    for otel_env, _ in user_envs.items():
+    user_envs = dict.fromkeys(key.upper() for source, _ in _sources() for key in source)
+    for otel_env in user_envs:
         if (
             otel_env not in ENV_VAR_MAPPINGS
             and otel_env.startswith("OTEL_")
@@ -226,37 +219,44 @@ def validate_otel_envs():
 
 
 def report_otel_configurations() -> None:
-    """Report the OpenTelemetry variables mapped onto Datadog settings under their own names, including the values
-    ddtrace doesn't support.
+    """Report the OpenTelemetry settings mapped onto Datadog settings, under their own names, with the origin of every
+    source that sets them, including the values ddtrace doesn't support.
+
+    The value ddtrace reads, from the source of the highest precedence that sets a supported value, is reported last so
+    that it is the one in effect.
     """
+    sources = _sources()
     for otel_env in ENV_VAR_MAPPINGS:
-        if is_reportable(otel_env) and _is_otel_env_set(otel_env):
-            telemetry_writer.add_configuration(otel_env, env[otel_env], "env_var")
+        if not is_reportable(otel_env):
+            continue
+        # The readers of the setting already log what they ignore in its value
+        setting = parse_otel_setting(otel_env, [source for source, _ in reversed(sources)], warn=False)
+        read_source = setting.source if setting is not None else None
+        # sorted is stable: the other sources keep their order of precedence
+        for source, origin in sorted(sources, key=lambda source_origin: source_origin[0] is read_source):
+            if is_otel_set(source, otel_env):
+                telemetry_writer.add_configuration(otel_env, source[otel_env], origin, _config_id(source, otel_env))
 
 
 def validate_and_report_otel_metrics_exporter_enabled():
-    metrics_exporter_enabled = True
-    user_envs = {key.upper(): value for key, value in env.items()}
-    if "OTEL_METRICS_EXPORTER" in user_envs:
-        otel_value = env.get("OTEL_METRICS_EXPORTER", "otlp").lower()
-        exporter = select_exporter("OTEL_METRICS_EXPORTER", otel_value, warn=True)
-        if has_ignored_exporter(otel_value):
-            _ignored_otel_exporters("OTEL_METRICS_EXPORTER")
-        if exporter == "none":
-            metrics_exporter_enabled = False
-        elif exporter is None and not is_unset_exporter_list(otel_value):
-            # Without a supported entry the value is ignored, like an unset one: metrics keep the otlp default.
-            _invalid_otel_config("OTEL_METRICS_EXPORTER")
-
-    return metrics_exporter_enabled
+    name = "OTEL_METRICS_EXPORTER"
+    setting = parse_otel_setting(name, [source for source, _ in reversed(_sources())], _invalid_otel_config)
+    if setting is None:
+        # Without a supported exporter, the setting is ignored like an unset one: metrics keep the otlp default.
+        return True
+    # Logs the entries of the list that are ignored
+    select_exporter(name, setting.raw_value, warn=True)
+    if has_ignored_exporter(setting.raw_value):
+        _ignored_otel_exporters(name)
+    return setting.mapped_value != "False"
 
 
-def _hiding_otel_config(otel_env, dd_env):
+def _hiding_otel_config(otel_env, dd_env, otel_value):
     log.debug(
         "Datadog configuration %s is already set. OpenTelemetry configuration will be ignored: %s=%s",
         dd_env,
         otel_env,
-        env[otel_env],
+        otel_value,
     )
     telemetry_writer.add_count_metric(
         TELEMETRY_NAMESPACE.TRACERS,

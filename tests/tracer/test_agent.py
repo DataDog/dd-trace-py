@@ -115,6 +115,35 @@ def test_trace_native_span_events_not_forced_when_stable_api_version_overrides_o
     assert config.trace_native_span_events is False
 
 
+@pytest.mark.parametrize(
+    "fleet, environ, local, expected",
+    [
+        ({}, {}, {"OTEL_TRACES_EXPORTER": "otlp"}, True),
+        ({}, {"OTEL_TRACES_EXPORTER": "none"}, {"OTEL_TRACES_EXPORTER": "otlp"}, False),
+        ({"OTEL_TRACES_EXPORTER": "otlp"}, {"OTEL_TRACES_EXPORTER": "none"}, {}, True),
+        # An exporter list without entries is unset, so it doesn't hide the value of a source of lower precedence
+        ({"OTEL_TRACES_EXPORTER": " , "}, {"OTEL_TRACES_EXPORTER": "otlp"}, {}, True),
+        # and neither does a list without a supported exporter
+        ({"OTEL_TRACES_EXPORTER": "zipkin"}, {"OTEL_TRACES_EXPORTER": "otlp"}, {}, True),
+    ],
+)
+def test_trace_otlp_export_enabled_from_every_source(fleet, environ, local, expected):
+    from ddtrace.internal.settings import _core as settings_core
+    from ddtrace.internal.settings._agent import AgentConfig
+
+    with (
+        mock.patch.dict(settings_core.FLEET_CONFIG, fleet),
+        mock.patch.dict(settings_core.LOCAL_CONFIG, local),
+        mock.patch.dict(os.environ, {"DD_TRACE_OTEL_SEMANTICS_ENABLED": "false", **environ}),
+    ):
+        for name in ("OTEL_TRACES_EXPORTER", "DD_TRACE_AGENT_PROTOCOL_VERSION", "DD_TRACE_API_VERSION"):
+            if name not in environ:
+                os.environ.pop(name, None)
+        config = AgentConfig()
+
+    assert config.trace_otlp_export_enabled is expected
+
+
 @pytest.mark.subprocess(
     env={
         "DD_TRACE_OTEL_SEMANTICS_ENABLED": "true",

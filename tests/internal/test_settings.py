@@ -868,6 +868,36 @@ apm_configuration_default:
             assert config.version == "a", f"Expected DD_VERSION to be 'a' but got {config.version}"
 
 
+@pytest.mark.subprocess(env={"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://collector:4318/v1/logs"})
+def test_get_configuration_from_disk_empty_otel_setting_is_unset():
+    """
+    Verify that an empty OpenTelemetry setting in a stable configuration file is unset, like an empty
+    OpenTelemetry environment variable, so it doesn't hide the value of the environment
+    """
+    import os
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".yaml", prefix="managed_config") as managed_config:
+        managed_config.write(
+            b"""
+apm_configuration_default:
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: ""
+  DD_VERSION: ""
+"""
+        )
+        managed_config.flush()
+        os.environ["_DD_SC_MANAGED_FILE_OVERRIDE"] = managed_config.name
+
+        from ddtrace.internal.settings._core import FLEET_CONFIG
+        from ddtrace.internal.telemetry import get_config
+
+        assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in FLEET_CONFIG, FLEET_CONFIG
+        # An empty Datadog setting keeps its value
+        assert FLEET_CONFIG["DD_VERSION"] == "", FLEET_CONFIG
+        endpoint = get_config("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", report_telemetry=False)
+        assert endpoint == "http://collector:4318/v1/logs", endpoint
+
+
 @pytest.mark.subprocess()
 def test_get_configuration_from_disk__host_selector():
     """
