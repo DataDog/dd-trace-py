@@ -990,10 +990,16 @@ AI Guard
        the rest with the guardrail's ``block`` settings: the prompt of a text completion, a cached chat
        answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
        guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
-       proxy are left to the Datadog AI Guard guardrail.
+       proxy are left to the Datadog AI Guard guardrail. The OpenAI integration does not evaluate a call
+       that LiteLLM checks, except a streamed answer when ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED``
+       is true. With only the ``during_call`` mode, the proxy guardrail evaluates the prompt in parallel
+       with the model call, so a blocked prompt has already reached the provider. Use the ``pre_call``
+       mode to block a prompt before the model call.
 
        Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
-       Guard guardrail of the LiteLLM proxy does not change. The OpenAI integration can still evaluate
+       Guard guardrail of the LiteLLM proxy still evaluates, but when only its ``post_call``,
+       ``pre_call`` or ``during_call`` mode applies, the OpenAI integration can also evaluate the model
+       call of a proxy request. The OpenAI integration can still evaluate
        prompts for chat requests that LiteLLM sends through the OpenAI SDK's ``create`` method. This
        includes OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except for
        o-series models starting with 1.108.1. With ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true``,
