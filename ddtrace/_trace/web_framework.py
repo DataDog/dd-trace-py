@@ -8,7 +8,7 @@ from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.constants import WEB_REQUEST_STARTING_EVENT
 from ddtrace.internal.core.events import event_field
-from ddtrace.internal.core.http import HttpRequestBaseEvent
+from ddtrace.internal.core.events.http import HttpRequestBaseEvent
 from ddtrace.internal.schema import SpanDirection
 from ddtrace.internal.schema import schematize_url_operation
 

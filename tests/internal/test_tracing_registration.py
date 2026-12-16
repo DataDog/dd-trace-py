@@ -177,7 +177,7 @@ def test_manual_tracing_restores_exception_recording_without_product_startup() -
     import ddtrace.contrib  # noqa: F401
     from ddtrace.internal import core
     from ddtrace.internal.core import event_hub
-    from ddtrace.internal.core.exception import ContextExceptionEvent
+    from ddtrace.internal.core.events.exception import ContextExceptionEvent
     from ddtrace.internal.settings.integration import IntegrationConfig
     from ddtrace.internal.span_bus import span_from_context
     from ddtrace.trace import tracer
