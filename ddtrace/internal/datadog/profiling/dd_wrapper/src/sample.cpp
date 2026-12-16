@@ -30,7 +30,7 @@ Datadog::intern_string(std::string_view s)
     }
 
     string_id id;
-    if (!dict->intern_string_lossy(strings::bytes(s), id.id)) {
+    if (!dict->intern_string_lossy(ddstrings::bytes(s), id.id)) {
         return std::nullopt;
     }
     return id;
@@ -291,7 +291,7 @@ Datadog::Sample::push_label(const ExportLabelKey key, std::string_view val)
       .key = *maybe_key_id,
       // Do not intern this because it could be a memory leak if values are high-cardinality.
       // For example, asyncio Task names are dynamic and only persist for the duration of the Task.
-      .str_bytes = strings::bytes(val_str),
+      .str_bytes = ddstrings::bytes(val_str),
       .num = 0,
       // Do not intern this because it could be a memory leak if values are high-cardinality.
       .num_unit = {},

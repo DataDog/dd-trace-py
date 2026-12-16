@@ -176,11 +176,11 @@ Datadog::UploaderBuilder::build()
                                      join(reasons, ", ") };
     }
 
-    auto exporter_result = ddprof::ProfileExporter::create_agent_exporter(strings::bytes("dd-trace-py"),
-                                                                          strings::bytes(state.profiler_version),
-                                                                          strings::bytes(family),
+    auto exporter_result = ddprof::ProfileExporter::create_agent_exporter(ddstrings::bytes("dd-trace-py"),
+                                                                          ddstrings::bytes(state.profiler_version),
+                                                                          ddstrings::bytes(family),
                                                                           std::move(tags),
-                                                                          strings::bytes(state.url),
+                                                                          ddstrings::bytes(state.url),
                                                                           state.max_timeout_ms,
                                                                           false);
     if (!exporter_result->ok()) {

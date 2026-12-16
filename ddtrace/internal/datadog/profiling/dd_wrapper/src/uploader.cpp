@@ -104,7 +104,7 @@ Datadog::Uploader::upload_unlocked()
     if (!code_provenance_json.empty()) {
         files_to_compress.reserve(1);
         files_to_compress.push_back(ddprof::AttachmentFile{
-          strings::bytes("code-provenance.json"),
+          ddstrings::bytes("code-provenance.json"),
           { reinterpret_cast<const std::uint8_t*>(code_provenance_json.data()), code_provenance_json.size() },
         });
     }
@@ -133,9 +133,9 @@ Datadog::Uploader::upload_unlocked()
                           ->send_encoded_profile_with_cancellation(std::move(encoded),
                                                                    std::move(files_to_compress),
                                                                    std::move(additional_tags),
-                                                                   strings::bytes(process_tags),
-                                                                   strings::bytes(internal_metadata_json),
-                                                                   strings::bytes(info_json),
+                                                                   ddstrings::bytes(process_tags),
+                                                                   ddstrings::bytes(internal_metadata_json),
+                                                                   ddstrings::bytes(info_json),
                                                                    *new_cancel_clone_for_request);
     if (!result.status.check_and_print()) {
         // http_code is 0 when no HTTP response arrived; any response on a failed upload is a rejection.

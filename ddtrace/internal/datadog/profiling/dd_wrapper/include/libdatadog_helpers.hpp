@@ -12,7 +12,7 @@
 namespace Datadog {
 namespace ddprof = datadog::profiling;
 
-namespace strings = ddprof::strings;
+namespace ddstrings = ddprof::strings;
 
 // Interned string id. It converts to void* like the C API's pointer ids did, so callers can key
 // caches on the handle.
@@ -121,7 +121,7 @@ add_tag(rust::Vec<ddprof::Tag>& tags, std::string_view key, std::string_view val
         return false;
     }
 
-    tags.push_back(ddprof::Tag{ strings::bytes(key), strings::bytes(val) });
+    tags.push_back(ddprof::Tag{ ddstrings::bytes(key), ddstrings::bytes(val) });
     return true;
 }
 
