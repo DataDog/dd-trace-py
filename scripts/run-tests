@@ -116,7 +116,9 @@ def _configure_ci_itr_environment(env: dict[str, str], python_hint: str, environ
 
         if _is_protected_ci_branch():
             env.setdefault("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
-            env.setdefault("_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING", "1")
+            # Protected branches (main, merge queue) always run the full test suite:
+            # override the per-job opt-in above so tests are never skipped.
+            env["_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"] = "1"
 
 
 class TestEnvironmentError(RuntimeError):
