@@ -4727,12 +4727,6 @@
         "startColumn": 95,
         "endColumn": 115,
         "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 17,
-        "endColumn": 46,
-        "lineCount": 1
       }
     ],
     "ddtrace/debugging/_origin/span.py": [
