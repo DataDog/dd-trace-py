@@ -50,6 +50,7 @@ backport
 backported
 backporting
 backports
+backticks
 Bazel
 bdd
 bikeshedding
@@ -177,12 +178,14 @@ InitContainer
 initializer
 integration
 integrations
+invariants
 ip
 IPv
 iPython
 iterable
 jinja
 JIRA
+Jira
 js
 JSON
 kafka
@@ -300,6 +303,7 @@ renderers
 repo
 resolvers
 respawn
+reStructuredText
 rlocation
 RLock
 rollout
@@ -374,6 +378,7 @@ unobfuscated
 unpatch
 unpatched
 unregister
+unrendered
 unschedulable
 unshallow
 unvendored
