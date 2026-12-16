@@ -856,7 +856,7 @@ TEST(SamplingCycleState, GreenletTrySwitchDoesNotWaitForTheLock)
     sampler.track_greenlet(target_id, TaskName::from_literal("target"), &target_frame);
 
     // The lock is free: the switch is recorded.
-    EXPECT_TRUE(sampler.try_record_greenlet_switch(origin_id, &origin_frame, target_id, &running_frame));
+    EXPECT_TRUE(sampler.record_greenlet_switch(origin_id, &origin_frame, target_id, &running_frame, false));
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         EXPECT_EQ(echion.greenlet_info_map().at(origin_id)->frame, &origin_frame);
@@ -872,7 +872,7 @@ TEST(SamplingCycleState, GreenletTrySwitchDoesNotWaitForTheLock)
         release.get_future().wait();
     });
     locked.get_future().wait();
-    EXPECT_FALSE(sampler.try_record_greenlet_switch(target_id, &target_frame, origin_id, &running_frame));
+    EXPECT_FALSE(sampler.record_greenlet_switch(target_id, &target_frame, origin_id, &running_frame, false));
     release.set_value();
     holder.join();
     {
@@ -882,7 +882,7 @@ TEST(SamplingCycleState, GreenletTrySwitchDoesNotWaitForTheLock)
     }
 
     // Once the lock is free again, the switch is recorded.
-    EXPECT_TRUE(sampler.try_record_greenlet_switch(target_id, &target_frame, origin_id, &running_frame));
+    EXPECT_TRUE(sampler.record_greenlet_switch(target_id, &target_frame, origin_id, &running_frame, false));
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         EXPECT_EQ(echion.greenlet_info_map().at(origin_id)->frame, &running_frame);

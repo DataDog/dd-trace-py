@@ -703,7 +703,7 @@ record_greenlet_switch(PyObject* Py_UNUSED(m), PyObject* args)
     // holds greenlet_info_map_lock waits for the GIL, so trying it with the GIL held cannot deadlock, and we only block
     // on it with the GIL released.
     auto& sampler = Sampler::get();
-    if (!sampler.try_record_greenlet_switch(origin_id, origin_frame, target_id, target_frame)) {
+    if (!sampler.record_greenlet_switch(origin_id, origin_frame, target_id, target_frame, /*wait_for_lock=*/false)) {
         Py_BEGIN_ALLOW_THREADS;
         sampler.record_greenlet_switch(origin_id, origin_frame, target_id, target_frame);
         Py_END_ALLOW_THREADS;

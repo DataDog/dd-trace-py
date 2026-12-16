@@ -1159,50 +1159,33 @@ Sampler::link_greenlets(uintptr_t child, uintptr_t parent)
     greenlet_children_map[parent].insert(child);
 }
 
-// The caller holds greenlet_info_map_lock.
-static void
-update_greenlet_frames(EchionSampler& echion,
-                       uintptr_t origin_id,
-                       PyObject* origin_frame,
-                       uintptr_t target_id,
-                       PyObject* target_frame)
+bool
+Sampler::record_greenlet_switch(uintptr_t origin_id,
+                                PyObject* origin_frame,
+                                uintptr_t target_id,
+                                PyObject* target_frame,
+                                bool wait_for_lock)
 {
-    auto& greenlet_info_map = echion.greenlet_info_map();
+    std::unique_lock<std::mutex> lock(echion->greenlet_info_map_lock(), std::defer_lock);
+    if (wait_for_lock) {
+        lock.lock();
+    } else if (!lock.try_lock()) {
+        return false;
+    }
+
+    auto& greenlet_info_map = echion->greenlet_info_map();
 
     if (auto origin = greenlet_info_map.find(origin_id); origin != greenlet_info_map.end()) {
         origin->second->frame = origin_frame;
     }
     // target_frame is None because the target is now running. A parent keeps its last frame instead: the sampler
     // unwinds it under the stacks of the greenlets linked to it.
-    if (echion.greenlet_children_map().contains(target_id)) {
-        return;
+    if (echion->greenlet_children_map().contains(target_id)) {
+        return true;
     }
     if (auto target = greenlet_info_map.find(target_id); target != greenlet_info_map.end()) {
         target->second->frame = target_frame;
     }
-}
-
-void
-Sampler::record_greenlet_switch(uintptr_t origin_id,
-                                PyObject* origin_frame,
-                                uintptr_t target_id,
-                                PyObject* target_frame)
-{
-    const std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
-    update_greenlet_frames(*echion, origin_id, origin_frame, target_id, target_frame);
-}
-
-bool
-Sampler::try_record_greenlet_switch(uintptr_t origin_id,
-                                    PyObject* origin_frame,
-                                    uintptr_t target_id,
-                                    PyObject* target_frame)
-{
-    const std::unique_lock<std::mutex> guard(echion->greenlet_info_map_lock(), std::try_to_lock);
-    if (!guard.owns_lock()) {
-        return false;
-    }
-    update_greenlet_frames(*echion, origin_id, origin_frame, target_id, target_frame);
     return true;
 }
 
