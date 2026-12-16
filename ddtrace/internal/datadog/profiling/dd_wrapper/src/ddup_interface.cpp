@@ -73,9 +73,9 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
     auto uploader_or_err = Datadog::UploaderBuilder::build();
 
-    // last_upload_stats_json was captured at the swap boundary inside build(),
-    // so it survives serialization failures and is available even when build
-    // returns an error after the swap. std::string move is noexcept.
+    // build() sets last_upload_stats_json when it takes the stats, or drops them on a
+    // serialization failure, so it is available even when build returns that error.
+    // std::string move is noexcept.
     auto& state = Datadog::ProfilerState::get();
     std::string stats_json = std::move(state.last_upload_stats_json);
     state.last_upload_stats_json.clear();

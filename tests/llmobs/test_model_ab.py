@@ -5,7 +5,7 @@ instrumented code and states what the provider should actually receive, because 
 properties that are easy to break and expensive to get wrong:
 
 - the application must keep working, whatever the flag says or fails to say;
-- the model on the wire and the variant the span is tagged with must agree, or the experiment is
+- the model on the wire and the model the span records must agree, or the experiment is
   measuring an arm the request never used.
 
 Flag configurations are delivered through the real Feature Flags ingestion path, so the real
@@ -15,6 +15,7 @@ cannot produce - an evaluation raising, a provider failing to register.
 
 import asyncio
 from contextlib import contextmanager
+from enum import Enum
 import os
 import threading
 from unittest import mock
@@ -22,13 +23,12 @@ from unittest import mock
 import pytest
 
 import ddtrace.internal.settings.openfeature as ffe_settings
-from ddtrace.llmobs._model_ab import MODEL_AB_TAGS
+from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._model_ab import flag_key_for_ml_app
 from ddtrace.llmobs._model_ab import resolve as resolve_module
 from ddtrace.llmobs._model_ab import resolve_subject
-from ddtrace.llmobs._model_ab.apply import TAG_BASE_MODEL
-from ddtrace.llmobs._model_ab.apply import TAG_ERROR
 from ddtrace.llmobs._model_ab.eligibility import check_eligibility
+from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import get_llmobs_tags
 from tests.llmobs._model_ab_utils import ML_APP
 from tests.llmobs._model_ab_utils import ORIGINAL
@@ -36,8 +36,8 @@ from tests.llmobs._model_ab_utils import REPLACEMENT
 from tests.llmobs._model_ab_utils import CapturedRequests
 from tests.llmobs._model_ab_utils import ModelABCase
 from tests.llmobs._model_ab_utils import ProviderError
-from tests.llmobs._model_ab_utils import assert_model_ab_tags
-from tests.llmobs._model_ab_utils import assert_wire_and_tags
+from tests.llmobs._model_ab_utils import assert_model_ab_fields
+from tests.llmobs._model_ab_utils import assert_wire_and_fields
 from tests.llmobs._model_ab_utils import create_model_ab_flag
 from tests.llmobs._model_ab_utils import create_subject_flag
 from tests.llmobs._model_ab_utils import openai_chat
@@ -56,8 +56,8 @@ OTHER_ML_APP = "test-model-ab-other"
 OTHER_FLAG_KEY = "__llmobs__.model.test-model-ab-other"
 VARIANT = "v-4o-mini"
 
-# What an eligible call records, assigned or not: which arm it ran in is not tagged.
-ELIGIBLE_TAGS = {TAG_BASE_MODEL: ORIGINAL}
+# The base model is recorded for every eligible call.
+ELIGIBLE_FIELDS = {LLMOBS_STRUCT.AB_BASE_MODEL: ORIGINAL}
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +212,7 @@ def test_model_ab_matrix(case, captured, model_ab_enabled, llmobs, test_spans):
     with flag_condition(case):
         openai_chat(captured, model=case.requested_model)
 
-    assert_wire_and_tags(captured, one_llm_span(test_spans), case)
+    assert_wire_and_fields(captured, one_llm_span(test_spans), case)
 
 
 def test_disabled_feature_does_not_evaluate_flags(captured, llmobs, test_spans):
@@ -228,7 +228,7 @@ def test_disabled_feature_does_not_evaluate_flags(captured, llmobs, test_spans):
 
     resolve.assert_not_called()
     assert captured.models == [ORIGINAL]
-    assert_model_ab_tags(one_llm_span(test_spans), {})
+    assert_model_ab_fields(one_llm_span(test_spans), {})
 
 
 def test_flag_key_matches_the_expected_format():
@@ -236,23 +236,27 @@ def test_flag_key_matches_the_expected_format():
     assert flag_key_for_ml_app(ML_APP) == FLAG_KEY
 
 
-def test_tag_constants_share_one_prefix():
-    """Guard against a rename quietly making every negative assertion vacuous.
-
-    The helper treats every `_dd.ab_` tag as a model A/B tag, so a tag renamed out of that prefix
-    would make "no model A/B tags" pass for a span that carries one.
-    """
-    assert MODEL_AB_TAGS == (TAG_BASE_MODEL, TAG_ERROR)
-    assert all(tag.startswith("_dd.ab_") for tag in MODEL_AB_TAGS)
+def test_model_ab_fields_share_one_prefix():
+    """Keep the field names discoverable by the model A/B assertion helper."""
+    assert all(key.startswith("ab_") for key in (LLMOBS_STRUCT.AB_BASE_MODEL, LLMOBS_STRUCT.AB_ERROR))
 
 
-def test_the_base_model_tag_name_matches_the_expected_format():
-    """The UI queries this tag by name to tell which ML apps can run a model experiment.
+def test_model_ab_field_names_match_the_intake_contract():
+    assert LLMOBS_STRUCT.AB_BASE_MODEL == "ab_base_model"
+    assert LLMOBS_STRUCT.AB_ERROR == "ab_error"
 
-    Renaming it here silently turns that query into one that matches nothing, which looks exactly
-    like "no eligible ML apps".
-    """
-    assert TAG_BASE_MODEL == "_dd.ab_base_model"
+
+def test_model_ab_base_model_normalizes_string_subclasses(captured, model_ab_enabled, llmobs, test_spans):
+    class ModelName(str, Enum):
+        REQUESTED = ORIGINAL
+
+    openai_chat(captured, model=ModelName.REQUESTED)
+
+    assert captured.models == [ORIGINAL]
+    span = one_llm_span(test_spans)
+    base_model = _get_llmobs_data_metastruct(span)["_dd"][LLMOBS_STRUCT.AB_BASE_MODEL]
+    assert base_model == ORIGINAL
+    assert type(base_model) is str  # The APM MessagePack encoder requires an exact str.
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +283,7 @@ class TestWireProof:
             list(result)
 
         assert captured.models == [REPLACEMENT]
-        assert_model_ab_tags(one_llm_span(test_spans), ELIGIBLE_TAGS)
+        assert_model_ab_fields(one_llm_span(test_spans), ELIGIBLE_FIELDS)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("stream", [False, True], ids=["unary", "streaming"])
@@ -296,7 +300,7 @@ class TestWireProof:
                 pass
 
         assert captured.models == [REPLACEMENT], "the assignment was applied after the request was built"
-        assert_model_ab_tags(one_llm_span(test_spans), ELIGIBLE_TAGS)
+        assert_model_ab_fields(one_llm_span(test_spans), ELIGIBLE_FIELDS)
 
     @pytest.mark.parametrize(
         "fail_models,expected",
@@ -316,13 +320,15 @@ class TestWireProof:
         assert captured.models[-1] == expected
         assert one_llm_span(test_spans).get_tag("openai.request.model") == expected
 
-    def test_streaming_tags_survive_onto_the_finished_span(self, captured, model_ab_enabled, llmobs, test_spans):
+    def test_streaming_model_ab_fields_survive_onto_the_finished_span(
+        self, captured, model_ab_enabled, llmobs, test_spans
+    ):
         """Streamed spans finish when the generator is exhausted, long after the swap is applied."""
         deliver(swap_flag())
         stream = openai_chat(captured, model=ORIGINAL, stream=True)
         list(stream)
 
-        assert_model_ab_tags(one_llm_span(test_spans), ELIGIBLE_TAGS)
+        assert_model_ab_fields(one_llm_span(test_spans), ELIGIBLE_FIELDS)
 
     def test_raw_response_streaming_leaves_the_active_span_alone(self, captured, model_ab_enabled, llmobs, test_spans):
         """Raw-response streaming takes a shortcut around the tracing path, so no swap is made there.
@@ -337,7 +343,7 @@ class TestWireProof:
 
         assert captured.models == [ORIGINAL]
         assert llm_spans(test_spans) == [], "raw-response streams must not add an LLM span"
-        assert_model_ab_tags(workflow, {})
+        assert_model_ab_fields(workflow, {})
 
     def test_raw_response_streaming_outside_llmobs_adds_nothing(self, captured, model_ab_enabled, llmobs, test_spans):
         """With no active LLMObs span there is nothing to mark, and main records no span for this path."""
@@ -495,7 +501,6 @@ class TestSubjectIdentity:
     ):
         """The backend turns subject_identifier into the eval's @usr.id, which must join to the exposure."""
         from ddtrace.contrib.internal.trace_utils_base import set_user
-        from ddtrace.llmobs._utils import get_llmobs_tags
 
         deliver(swap_flag(subject_type="@usr.id"))
         with mock.patch.object(
@@ -521,7 +526,7 @@ class TestSubjectIdentity:
 
         assert captured.models == [ORIGINAL]
         assert model_flag_targeting_keys(context) == []
-        assert_model_ab_tags(one_llm_span(test_spans), ELIGIBLE_TAGS)
+        assert_model_ab_fields(one_llm_span(test_spans), ELIGIBLE_FIELDS)
 
 
 class TestAssignmentStability:
@@ -757,7 +762,7 @@ class TestEligibility:
             openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [ORIGINAL]
-        assert_model_ab_tags(one_llm_span(test_spans), {})
+        assert_model_ab_fields(one_llm_span(test_spans), {})
 
     def test_offline_experiment_evaluators_are_never_touched(self, captured, model_ab_enabled, llmobs):
         """Evaluators, e.g. an LLM judge, run after the experiment span closes, in tasks and threads."""
@@ -787,7 +792,7 @@ class TestEligibility:
         openai_chat(captured, model=ORIGINAL, extra_body={"model": ORIGINAL})
 
         assert captured.models == [ORIGINAL]
-        assert_model_ab_tags(one_llm_span(test_spans), {})
+        assert_model_ab_fields(one_llm_span(test_spans), {})
 
     def test_missing_env_makes_a_call_ineligible(self, llmobs):
         """Feature Flags are scoped by environment; without DD_ENV there is nothing to resolve against."""
@@ -805,15 +810,17 @@ class TestEligibility:
 
         assert result.eligible is False
 
-    def test_eligible_calls_are_tagged_even_with_no_experiment(self, captured, model_ab_enabled, llmobs, test_spans):
-        """Nothing is delivered here: the tag is what tells the UI this app could be experimented on."""
+    def test_eligible_calls_record_the_base_model_without_an_experiment(
+        self, captured, model_ab_enabled, llmobs, test_spans
+    ):
         openai_chat(captured, model=ORIGINAL)
 
-        tags = get_llmobs_tags(one_llm_span(test_spans)) or {}
-        assert tags.get(TAG_BASE_MODEL) == ORIGINAL
+        assert_model_ab_fields(one_llm_span(test_spans), ELIGIBLE_FIELDS)
         assert captured.models == [ORIGINAL]
 
-    def test_ineligible_calls_are_not_tagged_and_never_overridden(self, captured, model_ab_enabled, llmobs, test_spans):
+    def test_ineligible_calls_record_no_model_ab_fields_and_are_never_overridden(
+        self, captured, model_ab_enabled, llmobs, test_spans
+    ):
         from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
 
         deliver(swap_flag())
@@ -822,7 +829,7 @@ class TestEligibility:
             openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [ORIGINAL]
-        assert_model_ab_tags(one_llm_span(test_spans), {})
+        assert_model_ab_fields(one_llm_span(test_spans), {})
 
 
 # ---------------------------------------------------------------------------
@@ -862,8 +869,10 @@ class TestRetry:
 
         assert captured.models == [REPLACEMENT, ORIGINAL], "expected one retry with the original model"
         assert result is not None, "the application's call must still succeed"
-        tags = get_llmobs_tags(one_llm_span(test_spans)) or {}
-        assert tags.get(TAG_ERROR), "a fallback must be recorded so the experiment can exclude the call"
+        span = one_llm_span(test_spans)
+        error_reason = _get_llmobs_data_metastruct(span)["_dd"].get(LLMOBS_STRUCT.AB_ERROR)
+        assert error_reason, "a fallback must be recorded so the experiment can exclude the call"
+        assert_model_ab_fields(span, {**ELIGIBLE_FIELDS, LLMOBS_STRUCT.AB_ERROR: error_reason})
 
     @pytest.mark.parametrize(
         "error",
@@ -889,7 +898,7 @@ class TestRetry:
             openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [REPLACEMENT]
-        assert TAG_ERROR not in (get_llmobs_tags(one_llm_span(test_spans)) or {})
+        assert_model_ab_fields(one_llm_span(test_spans), ELIGIBLE_FIELDS)
 
     def test_the_fallback_resends_arguments_passed_as_iterators(self, model_ab_enabled, llmobs):
         """A generator of tools would be empty on the second send."""
@@ -977,14 +986,19 @@ class TestRetry:
         assert captured.models == expected
 
     @pytest.mark.asyncio
-    async def test_the_async_path_also_falls_back(self, model_ab_enabled, llmobs, test_spans):
+    async def test_the_async_path_also_falls_back(self, model_ab_enabled, llmobs, test_spans, llmobs_events):
         captured = CapturedRequests(fail_models={REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)})
         deliver(swap_flag())
 
         await openai_chat_async(captured, model=ORIGINAL)
 
         assert captured.models == [REPLACEMENT, ORIGINAL]
-        assert (get_llmobs_tags(one_llm_span(test_spans)) or {}).get(TAG_ERROR)
+        span = one_llm_span(test_spans)
+        assert_model_ab_fields(span, {**ELIGIBLE_FIELDS, LLMOBS_STRUCT.AB_ERROR: "model_not_found"})
+        (event,) = llmobs_events
+        assert event["_dd"]["ab_base_model"] == ORIGINAL
+        assert event["_dd"]["ab_error"] == "model_not_found"
+        assert not any(tag.startswith("_dd.ab_") for tag in event["tags"])
 
 
 # ---------------------------------------------------------------------------
@@ -1115,7 +1129,7 @@ class TestSafety:
         openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [ORIGINAL]
-        assert_model_ab_tags(one_llm_span(test_spans), ELIGIBLE_TAGS)
+        assert_model_ab_fields(one_llm_span(test_spans), ELIGIBLE_FIELDS)
 
     def test_a_flag_evaluation_that_raises_does_not_reach_the_caller(self, captured, model_ab_enabled, llmobs):
         deliver(swap_flag())
@@ -1435,5 +1449,5 @@ class TestIsolationAndConcurrency:
         assert captured.models == [REPLACEMENT, "gpt-4o"]
         spans = llm_spans(test_spans)
         assert len(spans) == 2
-        assert_model_ab_tags(spans[0], ELIGIBLE_TAGS)
-        assert_model_ab_tags(spans[1], {TAG_BASE_MODEL: "gpt-4o"})
+        assert_model_ab_fields(spans[0], ELIGIBLE_FIELDS)
+        assert_model_ab_fields(spans[1], {LLMOBS_STRUCT.AB_BASE_MODEL: "gpt-4o"})

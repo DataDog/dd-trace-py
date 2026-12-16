@@ -46,6 +46,7 @@ the AST. Regex is for non-Python data. Comments can be matched in ast-grep with
 
 - `scripts/lint style` → ruff format check + `ruff check` (selected: `A D E F G I W UP PLW0244`)
 - `scripts/lint typing` → mypy (`mypy.ini`)
+- `scripts/lint ty` → ty (`[tool.ty]` in `pyproject.toml`; existing diagnostics in `ty-baseline.json`)
 - `scripts/lint spelling` → codespell (`docs/spelling_wordlist.txt`)
 - `scripts/lint security` → bandit
 - `scripts/lint sg` / `sg-test` → ast-grep (`sgconfig.yml`; rules in `.sg/rules`)

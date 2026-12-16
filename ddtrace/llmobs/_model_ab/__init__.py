@@ -4,11 +4,7 @@ Lets a user compare models by running an Online Experiment against their live ap
 changing its code: an experiment on the ML app's model flag swaps the model on eligible LLM calls.
 """
 
-from ddtrace.llmobs._model_ab.apply import MODEL_AB_TAGS
-from ddtrace.llmobs._model_ab.apply import TAG_BASE_MODEL
-from ddtrace.llmobs._model_ab.apply import TAG_ERROR
 from ddtrace.llmobs._model_ab.apply import apply_assignment
-from ddtrace.llmobs._model_ab.apply import tag_assignment_error
 from ddtrace.llmobs._model_ab.call import acall_with_assignment
 from ddtrace.llmobs._model_ab.call import call_with_assignment
 from ddtrace.llmobs._model_ab.call import is_model_attributable_error
@@ -28,10 +24,7 @@ __all__ = [
     "Eligibility",
     "FFE_DOMAIN",
     "FLAG_KEY_PREFIX",
-    "MODEL_AB_TAGS",
     "Subject",
-    "TAG_BASE_MODEL",
-    "TAG_ERROR",
     "acall_with_assignment",
     "apply_assignment",
     "call_with_assignment",
@@ -40,5 +33,4 @@ __all__ = [
     "is_model_attributable_error",
     "resolve_assignment",
     "resolve_subject",
-    "tag_assignment_error",
 ]

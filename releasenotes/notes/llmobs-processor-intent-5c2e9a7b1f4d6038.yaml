@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    LLM Observability: Span processors now get the MCP tool intent as ``LLMObsSpan.intent``, which is kept unless the
+    processor changes it. A processor can set it to a redacted value, or to ``None`` to omit it.
