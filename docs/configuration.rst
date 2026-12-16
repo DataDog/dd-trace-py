@@ -903,10 +903,11 @@ AI Guard
        received before the first one is delivered) and increases peak memory usage proportional
        to the response size.
 
-       The option also applies to the Datadog AI Guard guardrail of the LiteLLM proxy in the post_call
-       mode. When the option is True, the guardrail holds a streamed chat or text answer until AI Guard
-       evaluates it, and it can block the answer. When the option is False, the guardrail sends the
-       chunks as they arrive, and evaluates the full answer after the last chunk without blocking.
+       In the LiteLLM proxy's post_call mode, this option applies to streamed chat and text answers
+       and to streamed ``/v1/messages`` answers for requests with an Anthropic MCP connector. When
+       the option is True, the guardrail holds the answer until AI Guard evaluates it and can block it.
+       When the option is False, the guardrail sends chunks as they arrive and evaluates the full
+       answer after the last chunk in monitor mode.
        When the option is False, the end of the stream waits for the AI Guard evaluation.
 
    DD_AI_GUARD_BLOCK:
@@ -989,10 +990,16 @@ AI Guard
        the rest with the guardrail's ``block`` settings: the prompt of a text completion, a cached chat
        answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
        guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
-       proxy are left to the Datadog AI Guard guardrail.
+       proxy are left to the Datadog AI Guard guardrail. The OpenAI integration does not evaluate a call
+       that LiteLLM checks, except a streamed answer when ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED``
+       is true. With only the ``during_call`` mode, the proxy guardrail evaluates the prompt in parallel
+       with the model call, so a blocked prompt has already reached the provider. Use the ``pre_call``
+       mode to block a prompt before the model call.
 
        Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
-       Guard guardrail of the LiteLLM proxy does not change. The OpenAI integration can still evaluate
+       Guard guardrail of the LiteLLM proxy still evaluates, but when only its ``post_call``,
+       ``pre_call`` or ``during_call`` mode applies, the OpenAI integration can also evaluate the model
+       call of a proxy request. The OpenAI integration can still evaluate
        prompts for chat requests that LiteLLM sends through the OpenAI SDK's ``create`` method. This
        includes OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except for
        o-series models starting with 1.108.1. With ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true``,
@@ -1007,7 +1014,8 @@ AI Guard
      default: True
      description: |
        Enabled by default; set to False to stop sending MCP server details, evaluating MCP approval
-       requests and checking the calls of Anthropic SDK and LangChain MCP tools. When AI Guard is enabled,
+       requests and checking the calls of Anthropic SDK and LangChain MCP tools and of the LiteLLM proxy MCP
+       gateway. When AI Guard is enabled,
        evaluations of remote MCP tools run by the OpenAI Responses API (tools of type ``mcp``)
        identify the MCP server each call goes to: its configured name, its URL, and the tools called
        through it. Server URLs are sent with their scheme, host, port and path, normalized by the WHATWG
@@ -1015,10 +1023,11 @@ AI Guard
        and headers, and the user information, query string and fragment of the URL, are never sent. This
        setting does not change blocking, which still follows the evaluation verdict and DD_AI_GUARD_BLOCK.
 
-       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` of
-       ``client.beta.messages.create``) identify their MCP server the same way, from its name and URL;
-       its ``authorization_token`` is never sent. Anthropic has already run these calls when the response
-       arrives, so a blocking verdict withholds the response but cannot stop the call.
+       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` on
+       ``client.beta.messages.create`` or the LiteLLM proxy's ``/v1/messages`` route) identify the
+       referenced MCP servers by name and URL and omit ``authorization_token``. Anthropic runs
+       the tool calls before the response arrives, so a blocking verdict can withhold the response
+       only.
 
        Tools of MCP servers configured in the OpenAI Agents SDK (MCPServerStdio, MCPServerSse,
        MCPServerStreamableHttp) are evaluated before each call reaches the server, whether the
@@ -1029,6 +1038,11 @@ AI Guard
        those of a streamed response that AI Guard does not evaluate, are checked on their own. For
        stdio servers only the command and the package, module or script file name it launches are sent,
        never other arguments or the environment.
+
+       The Datadog AI Guard guardrail of the LiteLLM proxy evaluates each tool call of the LiteLLM MCP
+       gateway, including the tools the gateway makes from an OpenAPI spec, before it runs, when the
+       guardrail mode includes ``pre_mcp_call``. The evaluation identifies the call's MCP server the same
+       way; a blocking verdict returns a guardrail error and the tool does not run.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that

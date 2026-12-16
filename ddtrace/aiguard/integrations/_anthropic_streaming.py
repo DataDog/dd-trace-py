@@ -6,7 +6,7 @@ from ddtrace.contrib.internal.anthropic._streaming import _construct_message
 
 def reconstruct_anthropic(chunks: list[Any]) -> Any:
     """Rebuild a response-shaped dict from buffered ``RawMessageStreamEvent`` chunks."""
-    message = _construct_message(chunks)  # type: ignore[no-untyped-call]
+    message = _construct_message(chunks)
     # The contrib adds one block per content_block_start, but drops the server_name of mcp_tool_use
     # and renames mcp_tool_result to tool_result: restore both from those chunks.
     starts = (

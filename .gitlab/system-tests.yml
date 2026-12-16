@@ -2,7 +2,7 @@
 # See: https://github.com/DataDog/system-tests
 
 .system-tests-base:
-  image: registry.ddbuild.io/images/docker:27.3.1
+  image: $SYSTEM_TESTS_CI_IMAGE
   tags: ["docker-in-docker:amd64"]
   stage: system-tests
   id_tokens:
@@ -27,31 +27,14 @@
               - "cp312-cp312"
               - "cp313-cp313"
               - "cp314-cp314"
-            IMAGE_TAG: "v133965508-8f84bce-manylinux2014_x86_64"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
   before_script:
     - |
-      echo -e "\e[0Ksection_start:`date +%s`:system_deps\r\e[0KInstalling system dependencies"
-      # build-essential needed for C extensions like zstandard
-      apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update && sleep 5 && \
-        apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends patchelf build-essential
-      # Install up to date node.js
-      curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/node.tar.xz "https://nodejs.org/dist/v24.14.1/node-v24.14.1-linux-x64.tar.xz"
-      tar -xJf /tmp/node.tar.xz --strip-components 1 -C /usr/local/
-      npm install -g @datadog/datadog-ci
-      echo -e "\e[0Ksection_end:`date +%s`:system_deps\r\e[0K"
-
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:install_uv_python\r\e[0KInstalling uv and Python 3.12"
-      curl -LsSf --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/uv-install.sh https://astral.sh/uv/install.sh
-      sh /tmp/uv-install.sh
-      export PATH="$HOME/.local/bin:$PATH"
-      uv python install 3.12
-      echo -e "\e[0Ksection_end:`date +%s`:install_uv_python\r\e[0K"
-
-    - |
       echo -e "\e[0Ksection_start:`date +%s`:checkout_system_tests\r\e[0KChecking out system-tests @ ${SYSTEM_TESTS_REF}"
-      git clone https://github.com/DataDog/system-tests.git ${CI_PROJECT_DIR}/system-tests
-      cd ${CI_PROJECT_DIR}/system-tests && git checkout ${SYSTEM_TESTS_REF}
+      git clone https://github.com/DataDog/system-tests.git "${CI_PROJECT_DIR}/system-tests"
+      cd "${CI_PROJECT_DIR}/system-tests"
+      git checkout "${SYSTEM_TESTS_REF}"
+      ln -s /system-tests/venv venv
       echo -e "\e[0Ksection_end:`date +%s`:checkout_system_tests\r\e[0K"
 
     - |
@@ -60,15 +43,6 @@
       cp ${CI_PROJECT_DIR}/pywheels/*.whl ${CI_PROJECT_DIR}/system-tests/binaries/ || true
       ls -la ${CI_PROJECT_DIR}/system-tests/binaries/
       echo -e "\e[0Ksection_end:`date +%s`:setup_binaries\r\e[0K"
-
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:build_runner\r\e[0KBuilding system-tests runner venv"
-      uv venv ${CI_PROJECT_DIR}/system-tests/venv --python 3.12
-      source ${CI_PROJECT_DIR}/system-tests/venv/bin/activate
-      uv pip install --upgrade pip "setuptools==75.8.0"
-      uv pip install -e ${CI_PROJECT_DIR}/system-tests
-      cp ${CI_PROJECT_DIR}/system-tests/requirements.txt ${CI_PROJECT_DIR}/system-tests/venv/requirements.txt
-      echo -e "\e[0Ksection_end:`date +%s`:build_runner\r\e[0K"
   after_script:
     - |
       echo -e "\e[0Ksection_start:`date +%s`:dd_sts\r\e[0KFetch dd-sts token"
@@ -86,10 +60,20 @@ system-tests parametric:
     - echo -e "\e[0Ksection_start:`date +%s`:run_parametric\r\e[0KRunning PARAMETRIC scenario"
     - cd ${CI_PROJECT_DIR}/system-tests
     - source venv/bin/activate
+    - export PYTHONPATH=.
+    - |
+      # The pinned system-tests can create this builder from the mirror once it includes
+      # https://github.com/DataDog/system-tests/pull/8853.
+      if [ ! -f utils/scripts/ensure-mirror-builder.py ]; then
+        docker buildx create --name system-tests-mirror --driver docker-container \
+          --buildkitd-config utils/build/docker/buildkitd.toml \
+          --driver-opt image=registry.ddbuild.io/system-tests/mirror/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --bootstrap
+      fi
     - ./run.sh PARAMETRIC
     - echo -e "\e[0Ksection_end:`date +%s`:run_parametric\r\e[0K"
   variables:
     PYTEST_XDIST_AUTO_NUM_WORKERS: "8"
+    USE_IMAGE_MIRROR: "1"
   artifacts:
     when: always
     paths:
