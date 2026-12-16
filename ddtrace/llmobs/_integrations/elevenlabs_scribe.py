@@ -5,6 +5,7 @@ import time
 from typing import Any
 from typing import Optional
 
+from ddtrace import config
 from ddtrace.internal.native._native import Context
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
 from ddtrace.llmobs._integrations.elevenlabs_speech import RAW_AUDIO_LIMIT
@@ -83,12 +84,14 @@ class ScribeCapture:
         self.audio = bytearray()
         self.committed_audio: dict[int, AudioPart] = {}
         self.audio_budget = LLMOBS_AUDIO_INLINE_MAX_BYTES
+        # Reserve the same space for the span envelope as other voice integrations.
+        self.event_audio_budget = max(0, config._llmobs_event_size_limit - 8192)
         self.valid_audio_clock = True
         self.segment_start: Optional[int] = None
         self.segment_count = 0
-        self.manual_start = 0
+        self.manual_start: Optional[int] = 0
         self.manual_boundaries = True
-        self.manual_ends: deque[int] = deque()
+        self.manual_commit: Optional[tuple[int, Optional[int]]] = None
         self.pending: deque[_Segment] = deque()
         self.ordered_enrichment = True
         self.last_error: Optional[str] = None
@@ -123,13 +126,15 @@ class ScribeCapture:
                         del self.audio[:overflow]
                     self.audio.extend(chunk[-RAW_AUDIO_LIMIT:])
         if message.get("commit") is True and self.strategy == "manual" and self.manual_boundaries:
-            if self.manual_ends:
+            if self.manual_commit is not None:
                 # Multiple in-flight manual commits cannot be disambiguated
                 # without IDs. Word timestamps remain usable.
                 self.manual_boundaries = False
-                self.manual_ends.clear()
-            elif self.bytes_sent > self.manual_start:
-                self.manual_ends.append(self.bytes_sent)
+                self.segment_start = self.manual_commit[1] or self.segment_start
+                self.manual_commit = None
+            elif self.segment_start is not None or self.manual_start is None:
+                self.manual_commit = (self.bytes_sent, self.segment_start)
+                self.segment_start = None
 
     def receive(self, message: dict[str, Any]) -> None:
         if self.closed:
@@ -160,7 +165,9 @@ class ScribeCapture:
             self.last_error = kind
         elif kind in ("commit_throttled", "insufficient_audio_activity"):
             # A rejected manual commit no longer identifies a valid boundary.
-            self.manual_ends.clear()
+            if self.manual_commit is not None:
+                self.segment_start = self.manual_commit[1] or self.segment_start
+                self.manual_commit = None
             self.manual_boundaries = False
 
     def _commit(self, message: dict[str, Any]) -> None:
@@ -169,29 +176,31 @@ class ScribeCapture:
             return
         now = time.time_ns()
         offsets = None
-        if self.manual_ends:
-            end = self.manual_ends.popleft()
+        if self.manual_commit is not None:
+            end, start = self.manual_commit
+            self.manual_commit = None
             rate, width = _FORMATS.get(self.format, (0, 0))
-            if 0 < end - self.manual_start < 30 * rate * width:
+            if self.manual_start is not None and 0 < end - self.manual_start < 30 * rate * width:
                 offsets = (self.manual_start, end)
             self.manual_start = end
         else:
-            # Even manual mode may auto-commit on the server.
-            self.manual_boundaries = False
-        if not text:
+            # An unsolicited server commit leaves the starting byte unknown.
+            # The next single manual acknowledgement reestablishes it.
+            self.manual_start = None
+            start = self.segment_start
             self.segment_start = None
+        if not text:
             return
         self.segment_count += 1
         index = message.get("segment_index")
         segment = _Segment(
-            self.segment_start or now,
+            start or now,
             now,
             bounded_text(text),
             self.segment_count,
             index if type(index) is int else None,
             offsets,
         )
-        self.segment_start = None
         if self.enrich and (self.ordered_enrichment or segment.provider_index is not None):
             if self.pending and segment.provider_index is None:
                 # Without segment IDs a missing companion event shifts every
@@ -283,11 +292,16 @@ class ScribeCapture:
             part, source = self._clip(segment, enriched)
             # Media belongs on the connection model span. Keep a shared
             # encoded size budget across all committed clips in that span.
-            if part and len(part["content"]) <= self.audio_budget:
-                self.committed_audio[segment.index] = part
-                self.audio_budget -= len(part["content"])
-                metadata["audio_timing_source"] = source
-            elif self.capture_audio:
+            if part:
+                audio_size = len(part["content"])
+                # Account for the part fields, list separators, and segment index.
+                event_size = audio_size + len(part["mime_type"]) + len(str(segment.index)) + 40
+                if audio_size <= self.audio_budget and event_size <= self.event_audio_budget:
+                    self.committed_audio[segment.index] = part
+                    self.audio_budget -= audio_size
+                    self.event_audio_budget -= event_size
+                    metadata["audio_timing_source"] = source
+            if self.capture_audio and segment.index not in self.committed_audio:
                 metadata["audio_omitted"] = True
             _annotate_llmobs_span_data(
                 span,
@@ -308,7 +322,7 @@ class ScribeCapture:
             self._flush()
             metadata = self._metadata(_SESSION_OPERATION)
             metadata["committed_segments"] = self.segment_count
-            if self.segment_start is not None:
+            if self.segment_start is not None or self.manual_commit is not None:
                 metadata["uncommitted_audio"] = True
             if self.last_error or error is not None:
                 self.root.error = 1

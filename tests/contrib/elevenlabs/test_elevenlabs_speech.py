@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import json
+import time
 import wave
 
 from elevenlabs import AsyncElevenLabs
@@ -16,6 +17,7 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosedOK
 from websockets.frames import Close
 
+from ddtrace import config
 from ddtrace.contrib.internal.elevenlabs.patch import patch
 from ddtrace.contrib.internal.elevenlabs.patch import unpatch
 from ddtrace.llmobs import LLMObs
@@ -410,6 +412,79 @@ async def test_realtime_stt_sdk_commits_identical_segments(monkeypatch, test_spa
             assert metadata["audio_omitted"]
         if timed:
             assert row["meta"]["metadata"]["language_code"] == "eng"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit_one_clip", [False, True])
+async def test_realtime_stt_recovers_after_unsolicited_empty_commit(monkeypatch, test_spans, limit_one_clip):
+    if limit_one_clip:
+        monkeypatch.setattr(config, "_llmobs_event_size_limit", 8192 + len(base64.b64encode(_wav())) + 80)
+    release_second_commit = asyncio.Event()
+    transcripts = iter(("boundary", "second", "third"))
+
+    async def provider(socket):
+        await socket.send(json.dumps({"message_type": "session_started", "session_id": "scribe"}))
+        await socket.recv()
+        await socket.send(json.dumps({"message_type": "committed_transcript", "text": ""}))
+        async for raw in socket:
+            if not json.loads(raw)["commit"]:
+                continue
+            text = next(transcripts)
+            if text == "second":
+                await release_second_commit.wait()
+            await socket.send(json.dumps({"message_type": "committed_transcript", "text": text}))
+
+    async with serve(provider, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = ElevenLabs(api_key="test", base_url=f"http://127.0.0.1:{port}")
+        connection = await client.speech_to_text.realtime.connect(
+            {
+                "model_id": "scribe_v2_realtime",
+                "audio_format": AudioFormat.PCM_16000,
+                "sample_rate": 16000,
+                "commit_strategy": CommitStrategy.MANUAL,
+            }
+        )
+        delivered = asyncio.Queue()
+        connection.on("committed_transcript", delivered.put_nowait)
+
+        await connection.send({"audio_base_64": ENCODED})
+        assert (await asyncio.wait_for(delivered.get(), 2))["text"] == ""
+        await connection.send({"audio_base_64": ENCODED})
+        await connection.commit()
+        assert (await asyncio.wait_for(delivered.get(), 2))["text"] == "boundary"
+
+        await connection.send({"audio_base_64": ENCODED})
+        await connection.commit()
+        await connection.send({"audio_base_64": ENCODED})
+        third_sent_ns = time.time_ns()
+        release_second_commit.set()
+        assert (await asyncio.wait_for(delivered.get(), 2))["text"] == "second"
+        await connection.commit()
+        assert (await asyncio.wait_for(delivered.get(), 2))["text"] == "third"
+        await connection.close()
+
+    captured = rows(test_spans)
+    [session] = [row for _, row in captured if row["name"] == "elevenlabs realtime transcription"]
+    segments = {
+        row["meta"]["output"]["value"]: (span, row["meta"]["metadata"])
+        for span, row in captured
+        if row["name"] == "elevenlabs realtime speech to text"
+    }
+    assert set(segments) == {"boundary", "second", "third"}
+    assert segments["boundary"][1]["audio_omitted"]
+    assert segments["second"][1]["audio_timing_source"] == "manual_commit"
+    third, third_meta = segments["third"]
+    assert third.start_ns <= third_sent_ns
+    assert third.duration_ns > 0
+    expected_indices = [2] if limit_one_clip else [2, 3]
+    assert session["meta"]["metadata"]["audio_segment_indices"] == expected_indices
+    clips = session["meta"]["input"]["messages"][0]["audio_parts"]
+    assert len(clips) == len(expected_indices)
+    for clip in clips:
+        _assert_wav({"audio_parts": [clip]})
+    if limit_one_clip:
+        assert third_meta["audio_omitted"]
 
 
 def test_oversized_stt_audio_keeps_transcript(monkeypatch, test_spans):
