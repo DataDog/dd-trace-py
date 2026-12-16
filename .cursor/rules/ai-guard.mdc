@@ -410,8 +410,8 @@ returns `True`. The framework evaluates both the request and the response itself
 | LangChain `generate` / `agenerate` | `.before` to `.finally` |
 | LangChain `stream` / `astream` | iteration start to stream end (`.stream.started` / `.stream.finally`) |
 | Strands invocation | before-invocation to after-invocation |
-| LiteLLM SDK `completion` / `acompletion` / `text_completion` / `atext_completion` (not proxy requests, not the calls the Datadog guardrail checks fully) | `LlmCallEvent` (component `litellm`) `on_started` to `on_ended`; a stream until the stream object is returned |
-| LiteLLM proxy guardrail (chat, text completion, Responses API and Anthropic Messages requests, `pre_call` and `post_call` modes) | pre-call check to the end of the request (post-call hook, end of the model stream, or failure hook) |
+| LiteLLM SDK `completion` / `acompletion` / `text_completion` / `atext_completion` (also the model calls of proxy requests that a Datadog guardrail checks and that no pre-call claim covers) | `LlmCallEvent` (component `litellm`) `on_started` to `on_ended`; a stream until the stream object is returned |
+| LiteLLM proxy guardrail (every proxy request when the `pre_call` and `post_call` modes apply) | pre-call hook to the end of the request (post-call hook, end of the model stream, or failure hook) |
 
 A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.
@@ -420,35 +420,42 @@ its `_CallScope`, and a stream on the per-stream state the contrib passes to
 both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
 litellm call made inside another one never releases the outer claim. `on_ended` does not run when
 `on_started` raises, so a blocked prompt releases the claim in `on_started`.
-It does not claim a call when a claim is active, when the kwargs have a `proxy_server_request`, or when
-they have `fallbacks`: each fallback attempt is its own call, and a dict fallback can replace its
-messages. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
+It does not claim a call when a claim is active, or when the kwargs have `fallbacks`: each fallback
+attempt is its own call, and a dict fallback can replace its messages. For a proxy request (kwargs with
+`proxy_server_request`) it never evaluates, and it claims the model call only when a Datadog guardrail
+runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). When the
+post-call hooks skip the answer (`_answer_is_evaluated`, for example a streamed Responses request), only
+the `pre_call` and `during_call` hooks count. A fallback attempt whose messages or prompt differ from the
+checked prompt is not claimed: a dict fallback replaced the prompt that the guardrail checked. A Router
+attempt (`fallback_depth`) compares with the request body; the attempts of the litellm fallback loop (a
+proxy without a Router) run inside the outer call with `fallbacks`, which does not claim and keeps its
+prompt in the call context (`_CHECKED_PROMPT`) for them. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
 has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
 the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the
 guardrail what it checks with its own settings (the `acompletion` prompt in `pre_call`, the answer in
 `post_call`) and checks the rest: a cached chat answer (or text answer, in case litellm caches one),
 which skips the guardrail post-call hook, and an answer that another guardrail earlier in
-`litellm.callbacks` keeps from it. When the guardrail checks a call fully (the prompt, and the answer or
-a stream), the hook does not claim it, so the provider listeners also evaluate the prompt. For those
-calls it blocks as the guardrail of the same direction would (its `block` option, else
+`litellm.callbacks` keeps from it. It claims these calls too, so the provider listeners do not evaluate
+a call that LiteLLM checks (one AI Guard check for each framework call), except a streamed answer read
+after the claim ends. For those calls it blocks as the guardrail of the same direction would (its `block` option, else
 `DD_AI_GUARD_BLOCK`; a per-request `block` can only turn blocking on); other calls, synchronous ones
 included, follow `DD_AI_GUARD_BLOCK`. It raises only the bare `AIGuardAbortError`: litellm and its Router
 catch, retry or wrap every `Exception`.
 
-The LiteLLM guardrail keeps the handle in a ContextVar of the request task. It claims only when
-the data has `proxy_server_request`, the `post_call` mode applies, and the post-call hooks evaluate
-the answer: every chat or text completion, non-streamed Responses and Messages create requests
-(`/responses` or `/v1/messages`), and streamed Messages requests that declare MCP connector servers.
-Provider listeners keep their checks for streamed Responses, streamed Messages without connector
-servers, and `/cursor/chat/completions` (call type `aresponses` on LiteLLM 1.82.6). AI Guard must
-also complete the prompt evaluation: after an AI Guard error, the provider listeners evaluate the
-prompt again. For `anthropic_messages`, the Anthropic converter must also read the body: after the
-chat conversion fallback described below, the guardrail does not claim, so a provider listener that
-sees the model call also evaluates it, for example the OpenAI listener when LiteLLM sends the request
-as an OpenAI chat completion. The proxy awaits the pre-call hook in the request task, and copies that
-context into the model call. The SDK `guardrails` argument runs the hook in the caller task, and a
-`during_call` hook runs beside the model call: they do not claim. With only the `pre_call` mode, the
-guardrail does not claim either, and the provider listeners still evaluate the model calls.
+The LiteLLM guardrail keeps the handle in a ContextVar of the request task. Its pre-call hook claims
+each model call type (`_MODEL_CALL_TYPES`, not MCP gateway tool calls or embeddings) whose data has
+`proxy_server_request` when the `post_call` mode also applies, because only a post-call hook (or the
+failure hook) releases it. It releases its own claim when the check raises, since no model call runs.
+It claims before the evaluation, so a request stays claimed after an AI Guard error, without messages, after the chat conversion fallback of a
+Messages body, and when the post-call hooks skip its answer (streamed Responses requests, streamed
+Messages requests without MCP connector servers, `/cursor/chat/completions`). The proxy awaits the pre-call hook in the request task, and copies that
+context into the model call. litellm skips the pre-call hook of a guardrail without the `pre_call`
+mode, and runs a `during_call` hook beside the model call, so with only the `pre_call`, `post_call` or
+`during_call` mode the LiteLLM SDK hook claims the `acompletion` / `atext_completion` model call
+instead. That claim ends when the stream object is returned, so the OpenAI listener can still buffer
+and evaluate a streamed answer with `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` in those modes. With
+only the `pre_call` or `during_call` mode, no hook evaluates the answer. The SDK `guardrails` argument
+runs the guardrail hooks in the caller task, where the SDK hook claims the call.
 
 LiteLLM sends Responses API and Anthropic Messages calls with its own HTTP client, or a `/v1/messages`
 request to a chat model as a raw chat completion, so the provider listeners do not evaluate their
@@ -467,10 +474,8 @@ item of the `system`, message and `tool_result` content lists as a text block, i
 the converter skips such items and LiteLLM can send them to a chat model as text. When the Anthropic
 converter fails on a body, both evaluations use the chat conversion of `messages` instead. That
 conversion keeps the text of the messages but drops the system prompt and the `tool_use`,
-`tool_result`, `image`, `document` and `thinking` blocks, so the guardrail does not claim the
-request. Where no provider listener sees the model call, for example
-on the native Anthropic path or the LiteLLM 1.82.6 Responses API adapter, those parts of such a body
-are not evaluated.
+`tool_result`, `image`, `document` and `thinking` blocks, and those parts of such a body are not
+evaluated: the provider listeners skip the claimed request.
 
 Known limit: LiteLLM's chat completions adapter for `/v1/messages` can send an `image` block inside a
 `tool_result` to the model as tool text, and the guardrail does not evaluate that text as text: it
