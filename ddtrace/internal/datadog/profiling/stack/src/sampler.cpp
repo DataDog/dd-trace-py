@@ -450,8 +450,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
     }
 
     while (seq_num == thread_seq_num.load()) {
-        sampling_cycles_started_.fetch_add(1, std::memory_order_relaxed);
-
         // Check if a pause has been requested (e.g., for signal handler swapping).
         // Block until resumed or the thread is asked to stop.
         if (pause_requested_.load(std::memory_order_acquire)) {
