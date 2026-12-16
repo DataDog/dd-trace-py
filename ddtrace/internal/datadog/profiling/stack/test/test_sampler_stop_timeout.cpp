@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstddef>
 #include <thread>
 
 extern "C" PyObject*
@@ -31,15 +32,16 @@ wait_for_sampling_thread_exit(std::chrono::seconds timeout)
     return true;
 }
 
+// Waits until the sampling thread has started a sample since started_thread_sample_count was read.
 bool
-wait_for_sampling_cycle_start(uint64_t cycles_before, std::chrono::seconds timeout)
+wait_for_thread_sample_start(size_t started_thread_sample_count, std::chrono::seconds timeout)
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (Sampler::get().sampling_cycles_started_for_test() == cycles_before) {
+    while (Sampler::get().started_thread_sample_count_for_test() <= started_thread_sample_count) {
         if (std::chrono::steady_clock::now() >= deadline) {
             return false;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return true;
 }
@@ -94,13 +96,14 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
     ASSERT_EQ(registry.size(), 1);
 
     {
-        // Each sampling cycle takes the profile lock before it checks for a stop request, so holding the
-        // borrow keeps the thread from observing the stop request until the borrow is released. Wait until
-        // the thread has started a cycle, so that it cannot see the request at the top of the loop.
+        // The sampling thread checks for a stop request before each thread sample, and a thread sample takes
+        // the profile lock to add its result. Holding the borrow keeps a started sample from finishing, so the
+        // thread cannot observe the stop request until the borrow is released. Wait until a sample of a
+        // registered thread (here, the main thread) has started, so that the thread is past its stop check.
         auto borrow = Sample::profile_borrow();
-        const uint64_t cycles_before = sampler.sampling_cycles_started_for_test();
+        const size_t started_thread_sample_count = sampler.started_thread_sample_count_for_test();
         ASSERT_TRUE(sampler.start());
-        ASSERT_TRUE(wait_for_sampling_cycle_start(cycles_before, std::chrono::seconds(10)));
+        ASSERT_TRUE(wait_for_thread_sample_start(started_thread_sample_count, std::chrono::seconds(10)));
 
         call_stack_stop(stack_module);
         EXPECT_TRUE(sampler.is_running());
