@@ -4,7 +4,7 @@ Three pieces, matching the three things a model A/B test needs to say:
 
 - a flag configuration, delivered through the real Feature Flags ingestion path;
 - a piece of instrumented code making an LLM call, through a real provider SDK;
-- the request that SDK really put on the wire, plus the tags left on the span.
+- the request that SDK really put on the wire, plus the model A/B metadata on the span.
 
 Each adapter takes its httpx module from the SDK it drives. openai>=3.0 vendors httpx as httpx2 and
 both can be installed side by side, so picking one by import order hands the client a transport the
@@ -27,7 +27,8 @@ from urllib.parse import urlparse
 
 import pytest
 
-from ddtrace.llmobs._model_ab import MODEL_AB_TAGS
+from ddtrace.llmobs._constants import LLMOBS_STRUCT
+from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import get_llmobs_tags
 
 
@@ -347,28 +348,17 @@ INTEGRATIONS = [OPENAI]
 # ---------------------------------------------------------------------------
 
 
-def assert_model_ab_tags(span, expected: dict[str, Any]) -> None:
-    """Assert exactly which model A/B tags are on ``span``.
-
-    ``expected={}`` asserts that none are present. Every ``_dd.ab_`` tag counts, not only the ones the
-    product module declares, so a tag that was dropped from the contract cannot quietly come back.
-    """
-    unknown = set(expected) - set(MODEL_AB_TAGS)
-    assert not unknown, "not model A/B tags: %s" % sorted(unknown)
-    tags = get_llmobs_tags(span) or {}
-    actual = {key: value for key, value in tags.items() if key.startswith("_dd.ab_")}
-    assert actual == expected
+def assert_model_ab_fields(span, expected: dict[str, str]) -> None:
+    """Assert exactly which model A/B fields are on the span."""
+    dd = _get_llmobs_data_metastruct(span).get(LLMOBS_STRUCT.DD, {})
+    assert {key: value for key, value in dd.items() if key.startswith("ab_")} == expected
+    assert not any(key.startswith("_dd.ab_") for key in (get_llmobs_tags(span) or {}))
 
 
-def assert_wire_and_tags(captured: CapturedRequests, span, case: "ModelABCase") -> None:
-    """Assert the models sent and that the span records only the model the application asked for.
-
-    Which arm a call ran in is not tagged, so the wire is the only proof an assignment was applied.
-    """
-    from ddtrace.llmobs._model_ab.apply import TAG_BASE_MODEL
-
+def assert_wire_and_fields(captured: CapturedRequests, span, case: "ModelABCase") -> None:
+    """Assert the models sent and that the span records the requested model."""
     assert tuple(captured.models) == tuple(case.expect_models_sent)
-    assert_model_ab_tags(span, {TAG_BASE_MODEL: case.requested_model})
+    assert_model_ab_fields(span, {LLMOBS_STRUCT.AB_BASE_MODEL: case.requested_model})
 
 
 # ---------------------------------------------------------------------------
