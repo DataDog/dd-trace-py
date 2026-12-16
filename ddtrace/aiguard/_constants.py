@@ -11,6 +11,8 @@ class AI_GUARD(metaclass=Constant_Class):
     ACTION_TAG: str = TAG + ".action"
     REASON_TAG: str = TAG + ".reason"
     TARGET_TAG: str = TAG + ".target"
+    # The endpoint of the request: evaluate or policy, the values of REQUEST_TYPE_EVALUATE and REQUEST_TYPE_POLICY.
+    REQUESTS_TYPE: str = TAG + ".type"
     DIRECTION_TAG: str = TAG + ".direction"
     SOURCE_TAG: str = TAG + ".source"
     INTEGRATION_TAG: str = TAG + ".integration"
@@ -18,14 +20,24 @@ class AI_GUARD(metaclass=Constant_Class):
     REDACTED_TAG: str = TAG + ".redacted"
     TOOL_NAME_TAG: str = TAG + ".tool_name"
     EVENT_TAG: str = TAG + ".event"
-    # OpenAI runs hosted MCP tools itself and does not report whether it reached the server over
-    # streamable HTTP or SSE, so their servers carry the unknown transport.
+    # The policy that decided a policy evaluation, when the service identifies it.
+    POLICY_ID_TAG: str = TAG + ".policy.id"
+    POLICY_VERSION_TAG: str = TAG + ".policy.version"
+    # OpenAI hosted MCP and the Anthropic MCP connector run MCP tools themselves and do not report whether
+    # they reached the server over streamable HTTP or SSE, so their servers carry the unknown transport.
     MCP_TRANSPORT_UNKNOWN: Literal["unknown"] = "unknown"
     MCP_TRANSPORT_STREAMABLE_HTTP: Literal["streamable_http"] = "streamable_http"
     MCP_TRANSPORT_SSE: Literal["sse"] = "sse"
     MCP_TRANSPORT_STDIO: Literal["stdio"] = "stdio"
-    # managed_by of an MCP server whose client is run by the model provider (OpenAI hosted MCP).
+    # A server that runs in the application process, such as a fastmcp server reached through FastMCPTransport.
+    MCP_TRANSPORT_IN_PROCESS: Literal["in_process"] = "in_process"
+    # managed_by of an MCP server whose client is run by the model provider
+    # (OpenAI hosted MCP, Anthropic MCP connector).
     MCP_MANAGED_BY_PROVIDER: Literal["provider"] = "provider"
+    # Policy evaluations: the target type and MCP server operation of a connection check, and the policy profile.
+    TARGET_MCP_SERVER: Literal["mcp_server"] = "mcp_server"
+    MCP_OPERATION_CONNECT: Literal["connect"] = "connect"
+    POLICY_PROFILE_CUSTOM_AGENTS: Literal["custom_agents"] = "custom_agents"
 
     # Core-context key for the (client_ip, peer_ip) pair, applied to the service-entry
     # span only if an ai_guard span is created during the request.
@@ -52,6 +64,10 @@ class AI_GUARD(metaclass=Constant_Class):
     REQUESTS_METRIC: Literal["requests"] = "requests"
     TRUNCATED_METRIC: Literal["truncated"] = "truncated"
     ERROR_METRIC: Literal["error"] = "error"
+
+    # Values of the "type" tag on the requests metric: which endpoint the request went to.
+    REQUEST_TYPE_EVALUATE: Literal["evaluate"] = "evaluate"
+    REQUEST_TYPE_POLICY: Literal["policy"] = "policy"
 
     # Values of the "type" tag on the error metric.
     ERROR_CLIENT: Literal["client_error"] = "client_error"

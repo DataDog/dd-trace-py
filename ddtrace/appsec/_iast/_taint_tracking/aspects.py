@@ -62,7 +62,7 @@ _join_aspect = aspects.join_aspect
 add_aspect = aspects.add_aspect
 add_inplace_aspect = aspects.add_inplace_aspect
 index_aspect = aspects.index_aspect
-_modulo_aspect = aspects.modulo_aspect
+modulo_aspect = aspects.modulo_aspect
 rsplit_aspect = _aspect_rsplit
 slice_aspect = aspects.slice_aspect
 split_aspect = _aspect_split
@@ -1110,7 +1110,7 @@ def re_findall_aspect(
             string = args[0]
             ranges = get_tainted_ranges(string)
             if ranges:
-                result = copy_ranges_to_iterable_with_strings(result, ranges)
+                result = copy_ranges_to_iterable_with_strings(result, ranges, type(result))
     except Exception as e:
         iast_propagation_error_log("re_findall_aspect", e)
 
@@ -1332,7 +1332,7 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
         return result
 
     try:
-        return copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+        return copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
     except Exception as e:
         iast_propagation_error_log("re_groups_aspect", e)
         return result
@@ -1355,7 +1355,7 @@ def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
 
     try:
         if isinstance(result, tuple):
-            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
         else:
             result = copy_ranges_to_string(result, get_ranges(self))
     except Exception as e:
@@ -1610,14 +1610,3 @@ def _strip_lstrip_aspect(candidate_text, result) -> None:
                 )
                 ranges_new.append(new_range)
         taint_pyobject_with_ranges(result, tuple(ranges_new))
-
-
-def modulo_aspect(*args: Any, **kwargs: Any) -> Any:
-    result = args[0] % args[1]
-    if result is not None and isinstance(args[0], IAST.TEXT_TYPES):
-        try:
-            return _modulo_aspect(args[0], args[1], result)
-        except Exception as e:
-            iast_propagation_error_log("modulo_aspect", e)
-
-    return result

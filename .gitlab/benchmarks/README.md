@@ -59,7 +59,10 @@ repository by the manual `build-benchmark-ci-images` job (see
   branch it picks the merge base with the base branch.
 * `build-baseline.sh` — obtains the baseline wheel: from PyPI when the baseline is a released
   tag that is already published there, otherwise from the `dd-trace-py-builds` S3 bucket by
-  commit SHA, and only failing that builds it from source.
+  commit SHA, and only failing that builds it from source. A fresh merge-base's wheel may not
+  be in S3 yet, so the S3 download is retried for a while first: a from-scratch build is
+  biased (5-9% slower on short scenarios) and is only a last resort, and its wheel is never
+  cached.
 * `combine-results.sh` — merges the per-config `results.*.json` files a scenario produces
   into one `results.json`, keeping a single copy of the shared metadata.
 
@@ -126,8 +129,9 @@ For microbenchmarks, on every pipeline:
 5. **`check-slo-breaches`** compares the results against the filtered SLO file and fails on a
    breach — this is the PR gate. It runs only if the benchmark job succeeded, because a benchmark
    failure already blocks the pull request on its own.
-6. **`benchmarks-pr-comment`** uploads to the Benchmarking API and posts the results table as a
-   pull request comment. It is `allow_failure: true` and never blocks.
+6. **`benchmarks-upload`** uploads the results to the Benchmarking API, and
+   **`benchmarks-pr-comment`** posts the results table as a pull request comment. Both are
+   `allow_failure: true`. The comment job does not run on `main` or merge queue pipelines.
 
 For macrobenchmarks, the `macrobenchmarks` job triggers `macrobenchmarks.yml`, which builds a
 candidate wheel, runs each application configuration, gates on
@@ -146,7 +150,7 @@ hardware is large enough to swamp the regressions these gates exist to catch.
 | Suite | Image | Why |
 |-------|-------|-----|
 | Microbenchmarks | `MICROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-<pipeline id>` on `registry.ddbuild.io` | Built in this repo from `.gitlab/benchmarks/container/` by the manual `build-benchmark-ci-images` job; carries the `bp-runner` tooling plus the Python versions the scenarios need. See [microbenchmarks.md](microbenchmarks.md) for rebuilding and repinning. |
-| Microbenchmark wheel builds | `PACKAGE_IMAGE` — `pypa/manylinux2014_x86_64` | `baseline:build` and `candidate` only need a manylinux toolchain, so they use the same image as the release wheel builds instead of the heavier benchmarking image. |
+| Microbenchmark wheel builds | `PACKAGE_IMAGE` — `dd-trace-py` `manylinux2014_x86_64` | `baseline:build` and `candidate` only need a manylinux toolchain, so they use the same image as the release wheel builds instead of the heavier benchmarking image. |
 | Baseline detection | `GITHUB_CLI_IMAGE` — `dd-octo-sts-ci-base` | `baseline:detect` needs `dd-octo-sts` to mint a GitHub token, and nothing else. |
 | Macrobenchmarks | `MACROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-macrobenchmarks` | Separate image because it bundles the Flask and Django applications under test and their load-generation harness. |
 | SLO gates | `benchmarking-platform-tools-ubuntu`, pinned by tag | Supplied by the `benchmarking-platform-tools` template; both pipelines pin a tag as a temporary override. |

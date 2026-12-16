@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    App and API Protection: Adds SQL injection exploit prevention detection and blocking for
+    applications using the ``asyncpg`` database driver.

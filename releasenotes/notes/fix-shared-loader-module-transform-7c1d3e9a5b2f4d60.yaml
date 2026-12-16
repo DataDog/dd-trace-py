@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    internal: Fixes an issue where code transformations and bytecode instrumentation for modules imported through a shared loader (such as ``zipimporter`` in zip applications or bundled deployments) were applied using the wrong module.

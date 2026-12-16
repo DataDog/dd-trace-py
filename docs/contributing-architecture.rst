@@ -32,6 +32,16 @@ It serializes the ddtrace hooks under one lock from before-fork to after-fork, r
 known order relative to thread stop and restart, isolates exceptions, and also runs the child
 hooks for uWSGI workers forked at the C level, where ``os.register_at_fork`` hooks never run.
 
+The exception is self-contained native state: a native extension may reset state it owns
+entirely in native code (nothing Python code or other hooks touch) from a ``pthread_atfork``
+child handler registered directly from C/C++/Rust, following section 2 of
+``docs/native-code-review.md``. The handler must not call into Python, must be registered
+exactly once per process (``Once`` / ``std::call_once``) because subinterpreters re-initialize
+extension modules, and may rely on running before every Python after-fork hook, including on
+C-level forks that bypass ``os.register_at_fork``. Anything that needs Python code or ordered
+coordination with other ddtrace hooks still goes through ``forksafe``.
+``src/native/rand.rs`` (the RNG reseed) is the reference implementation.
+
 .. _FS-2:
 
 FS-2 Hooks are fast, and each registry has one job
@@ -146,8 +156,8 @@ FS-8 Start threads in the product lifecycle, not on first use (target)
 Threads start from the product's ``start()`` / ``enable()`` path, not lazily from an
 application thread on its first call (for example, on the first span written). A lazy start on
 an application thread can race with a fork in progress on another application thread; the fork
-barrier in ``ddtrace/internal/threads.py`` exists only to cover that case. Known exception:
-writers that start their worker on the first write. Do not add new ones.
+barrier in ``ddtrace/internal/threads.py`` exists only to cover that case. Writers, for example,
+start their worker when they are created for use, never on their first write.
 
 .. _FS-9:
 
@@ -167,7 +177,7 @@ FS-10 Application threads never wait on ddtrace threads
 Code that runs on application threads while the application is serving work
 (instrumentation, tracer API calls such as starting and finishing spans, probes) hands work over
 without blocking: ``awake()`` is non-blocking by contract (see ``PeriodicThread_awake`` in
-``ddtrace/internal/_threads.cpp``), queues are unbounded or drop on overflow, and nothing calls
+``ddtrace/internal/native/_threads.cpp``), queues are unbounded or drop on overflow, and nothing calls
 ``join()`` or waits on an event owned by a ddtrace thread. A blocked application thread can also
 be the thread that forks, which deadlocks the fork.
 
@@ -337,3 +347,17 @@ LA-8 Public contracts keep their owner
 Do not move public types such as ``Tracer`` or ``Span`` into shared code to satisfy the
 detector. Preserve the public import paths (``ddtrace/trace/__init__.py``) and give other
 products a narrower interface or an event instead.
+
+.. _LA-9:
+
+LA-9 Products use each other's public surface
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A product reaches another product only through that product's public package or the
+``Protocol`` interface it registers in shared code, for example ``ddtrace.internal.feature_flags``
+for Feature Flags. It does not import the other product's underscore modules or read its private
+data structures and attributes: the owning team changes them without notice. When the public surface lacks
+something, the owning team adds it in its own code and reviews the change; a consumer does not
+widen the owner's internals for its own use, or add a ``layers.json`` exception to reach them.
+Tests may use another product's internals only to set up or reset its state, such as delivering a
+flag configuration.

@@ -1,1 +1,1 @@
-from ddtrace import doesnotexist  # noqa
+from ddtrace import doesnotexist  # type: ignore[attr-defined]  # noqa

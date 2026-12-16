@@ -228,6 +228,7 @@ class SpanExceptionProbe(LogLineProbe):
             condition=None,
             condition_error_rate=0.0,
             rate=float("inf"),
+            budget_spec=None,
         )
 
 
