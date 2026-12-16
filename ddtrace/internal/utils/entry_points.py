@@ -41,6 +41,7 @@ FIRST_PARTY_DISTRIBUTIONS = (
     "ddtrace",
     "ddtrace-serverless",
     "ddtrace-internal",
+    "ddtrace-coverage",
 )
 
 # The module namespaces the family ships, paired with the distribution names by the split's naming scheme: each
@@ -51,6 +52,7 @@ FIRST_PARTY_MODULE_PREFIXES = frozenset(
     {
         "ddtrace.",
         "_ddtrace_internal.",
+        "_ddtrace_coverage.",
     }
 )
 

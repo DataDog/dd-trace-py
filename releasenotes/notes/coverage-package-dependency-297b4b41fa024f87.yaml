@@ -1,0 +1,6 @@
+---
+upgrade:
+  - |
+    CI visibility: ddtrace now requires ``ddtrace-coverage`` 0.1.0, which
+    provides the existing coverage collector. Environments that install ddtrace
+    from a private package mirror or vendored wheelhouse must include this dependency.

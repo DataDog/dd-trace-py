@@ -80,6 +80,8 @@ def test_entry_point_module_path_strips_the_object(value, expected):
         ("ddtrace", "ddtrace.internal.settings._supported_configurations:REGISTRY", True),
         ("DDTrace", "ddtrace._product", True),  # dist names are normalized
         ("ddtrace-internal", "_ddtrace_internal.settings._supported_configurations", True),
+        ("ddtrace-coverage", "_ddtrace_coverage.provider", True),
+        ("ddtrace-coverage", "_ddtrace_coveragefake.provider", False),
         ("ddtrace_internal", "_ddtrace_internal.provider", True),  # PEP 503 normalizes to ddtrace-internal
         ("ddtrace-serverless", "ddtrace._product", True),
         # untrusted: another distribution, or a family name pointing outside the namespaces
