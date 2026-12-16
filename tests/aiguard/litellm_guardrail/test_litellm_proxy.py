@@ -306,7 +306,11 @@ def litellm_proxy(openai_stub, evaluations, stream_analysis):
         return guardrail
 
     # The OpenAI listener reads this setting when each model stream is created, like the guardrail.
-    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)):
+    # The Router retries a failed model call without its back-off, which takes seconds for each retry.
+    with (
+        override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)),
+        patch.object(Router, "_time_to_sleep_before_retry", return_value=0),
+    ):
         try:
             yield add_guardrail
         finally:
