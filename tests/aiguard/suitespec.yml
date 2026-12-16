@@ -110,6 +110,8 @@ suites:
       - tests/aiguard/suitespec.yml
     services:
       - testagent
+    # 26 venvs in one job came close to the 20 minute job timeout.
+    venvs_per_job: 9
     matrix:
       command: pytest {cmdargs} tests/aiguard/anthropic/
       variants:
