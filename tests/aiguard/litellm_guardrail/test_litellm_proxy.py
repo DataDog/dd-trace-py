@@ -4,6 +4,7 @@ The tests patch the OpenAI and LiteLLM integrations and send the model calls of 
 """
 
 import asyncio
+import contextlib
 import importlib
 import inspect
 import json
@@ -307,10 +308,13 @@ def litellm_proxy(openai_stub, evaluations, stream_analysis):
 
     # The OpenAI listener reads this setting when each model stream is created, like the guardrail.
     # The Router retries a failed model call without its back-off, which takes seconds for each retry.
-    with (
-        override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)),
-        patch.object(Router, "_time_to_sleep_before_retry", return_value=0),
-    ):
+    # From litellm 1.113 the Router retries elsewhere; that suite runs only MCP gateway tests, which do not retry.
+    no_backoff = (
+        patch.object(Router, "_time_to_sleep_before_retry", return_value=0)
+        if hasattr(Router, "_time_to_sleep_before_retry")
+        else contextlib.nullcontext()
+    )
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)), no_backoff:
         try:
             yield add_guardrail
         finally:
