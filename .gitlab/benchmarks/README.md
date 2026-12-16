@@ -1,8 +1,8 @@
 # Benchmarks in CI
 
 This directory holds the GitLab CI configuration that runs `ddtrace` benchmarks on the
-[Benchmarking Platform](https://benchmarking.us1.prod.dog) and the performance quality gates
-that block a pull request or a release when results regress.
+[Benchmarking Platform](https://benchmarking.us1.prod.dog) and the performance quality gate
+that blocks a pull request when results regress.
 
 This document is about **what runs in CI and what to do when it fails**. For running a benchmark
 on your own machine — `scripts/run-benchmarks`, `scripts/perf-analyze`, and the scenario
@@ -21,11 +21,6 @@ results. Runs on every pipeline, but only for the scenarios whose paths your com
 a *template*: the `microbenchmarks` job's `parallel:matrix` is empty here and is appended by
 `scripts/gen_gitlab_config.py` (see [How it fits together](#how-it-fits-together)).
 
-**`macrobenchmarks.yml`** — Child pipeline for the macrobenchmark suite: runs Flask and Django
-applications under load with various product configurations (tracing, appsec, IAST, profiling) and
-measures request latency, throughput, CPU, and RSS. Runs automatically on `main`, on release
-branches and tags, and on nightly builds; on a regular pull request branch it is a manual job.
-
 **`serverless.yml`** — Included directly into the root `.gitlab-ci.yml` (not a child pipeline).
 Triggers the `benchmark-serverless` job in `DataDog/serverless-tools`, which benchmarks the Lambda
 layer built earlier in the pipeline. Runs whenever the `upload serverless` job has run.
@@ -42,11 +37,6 @@ the file you edit. It is **not** read by CI directly: `tests-gen` merges all the
 and filters them down to the scenarios actually running in this pipeline, then writes
 `bp-runner.microbenchmarks.fail-on-breach.yml`, which is what the gate reads. That generated file
 is a build artifact and is not committed.
-
-**`bp-runner.macrobenchmarks.fail-on-breach.yml`** — SLO thresholds for the macrobenchmark
-scenarios — latency percentiles, throughput, CPU, and RSS per application configuration. Read as-is
-by the macrobenchmark gate, with no generation step. `warning_range: 7` means a measurement landing
-within 7% of a threshold notifies Slack without failing the job.
 
 **`container/`** — Dockerfile and install script for the microbenchmark CI image. Built in this
 repository by the manual `build-benchmark-ci-images` job (see
@@ -80,8 +70,7 @@ how a benchmark is executed or reported is now a pull request here.
 Some of what runs is not visible from this directory.
 
 **Benchmarking Platform steps.** Now in `steps/` in this directory (see [Layout](#layout));
-the microbenchmark jobs put that directory on `PATH` and call the scripts by name. The
-macrobenchmark jobs still clone the platform's `python/macrobenchmarks` branch.
+the microbenchmark jobs put that directory on `PATH` and call the scripts by name.
 
 **Microbenchmark image base layer.** `container/Dockerfile` builds on an intermediate image
 that is built from this repository's own `benchmarks/Dockerfile` by the `dd-trace-py` branch
@@ -89,20 +78,11 @@ pipeline of [DataDog/benchmarking-platform](https://github.com/DataDog/benchmark
 and published as `ci/benchmarking-platform:cache-dd-trace-py`. The `FROM` is pinned by digest;
 see [microbenchmarks.md](microbenchmarks.md) for how to update it.
 
-**Gate job template.** `.check-slo-breaches` and `.notify-slo-breaches` come from
+**Gate job template.** `.check-slo-breaches` comes from
 [DataDog/benchmarking-platform-tools](https://github.com/DataDog/benchmarking-platform-tools)
-via `include:project:`. Both pipelines currently override the template's image with a pinned
-`benchmarking-platform-tools-ubuntu` tag; the override is temporary and marked as such in the
-YAML.
-
-**`apm-sdks-benchmarks` framework.** The root `.gitlab-ci.yml` triggers
-[DataDog/apm-reliability/apm-sdks-benchmarks](https://gitlab.ddbuild.io/DataDog/apm-reliability/apm-sdks-benchmarks)
-separately from anything in this directory. Its scenarios and thresholds are maintained there.
-
-The `apm-sdks-benchmarks` job runs automatically on release tags, release branches, `main`, and
-`performance/flaky-benchmarks-monitoring`. Everywhere else, nightly builds included, it stays
-manual: `apm-sdks-benchmarks` already runs its own nightly schedule in that project's own CI,
-independent of dd-trace-py's pipeline.
+via `include:project:`. The microbenchmark pipeline currently overrides the template's image with
+a pinned `benchmarking-platform-tools-ubuntu` tag; the override is temporary and marked as such in
+the YAML.
 
 **Generation.** `scripts/gen_gitlab_config.py` produces `microbenchmarks-gen.yml` and the
 filtered SLO file. Neither is committed; both are `tests-gen` artifacts.
@@ -111,15 +91,14 @@ filtered SLO file. Neither is committed; both are `tests-gen` artifacts.
 
 The root `.gitlab-ci.yml` includes the Speedlab Flask RealWorld macrobenchmark jobs from
 [DataDog/apm-reliability/speedlab](https://gitlab.ddbuild.io/DataDog/apm-reliability/speedlab)
-in the `benchmarks` stage, next to the `macrobenchmarks` and `apm-sdks-benchmarks` jobs. They
-measure this pipeline's build: each benchmark job runs the pipeline's `manylinux2014_x86_64` wheels
-(it starts after `upload manylinux2014_x86_64`) on its own EC2 host, and its convert job
-turns the results into Benchmarking Platform format.
+in the `benchmarks` stage. They measure this pipeline's build: each benchmark job runs the
+pipeline's `manylinux2014_x86_64` wheels (it starts after `upload manylinux2014_x86_64`) on its
+own EC2 host, and its convert job turns the results into Benchmarking Platform format.
 
 | Include | Benchmark jobs |
 |---------|----------------|
 | `ci-sdk-python-flask-realworld.yml` | `speedlab-python-flask-realworld`: Flask RealWorld with `ddtrace`, against a baseline without it |
-| `ci-sdk-python-flask-realworld-matrix.yml` | `speedlab-python-flask-realworld-matrix-{tracing,security,vulnerabilities,attacks}`: the `macrobenchmarks` suite's scenarios as four families, one host each |
+| `ci-sdk-python-flask-realworld-matrix.yml` | `speedlab-python-flask-realworld-matrix-{tracing,security,vulnerabilities,attacks}`: the 24 scenarios of the former `macrobenchmarks` suite as four families, one host each |
 
 The jobs are allowed to fail. Setting `SPEEDLAB_RUN=true` on a pipeline starts them;
 `SPEEDLAB_RUN_JOBS`, a job-name regex, limits that to matching jobs and leaves the others manual.
@@ -171,39 +150,35 @@ For microbenchmarks, on every pipeline:
    **`benchmarks-pr-comment`** posts the results table as a pull request comment. Both are
    `allow_failure: true`. The comment job does not run on `main` or merge queue pipelines.
 
-For macrobenchmarks, the `macrobenchmarks` job triggers `macrobenchmarks.yml`, which builds a
-candidate wheel, runs each application configuration, gates on
-`bp-runner.macrobenchmarks.fail-on-breach.yml` in `check-slo-breaches`, and notifies
-`#apm-python-release` from `notify-slo-breaches`. The gate here is `when: always`: it reports
-even when a benchmark job failed, since a missing measurement is itself worth blocking a release
-on.
+For macrobenchmarks, see [Macrobenchmarks: Speedlab](#macrobenchmarks-speedlab): the Speedlab
+jobs run in the root pipeline, measure its wheels, and their checks are allowed to fail.
 
 ### CI images
 
-Each suite pins its own image, and the benchmark jobs run on dedicated bare-metal runner tags
-(`runner:apm-k8s-tweaked-metal` for microbenchmarks, `runner:apm-k8s-same-cpu` for
-macrobenchmarks) rather than shared Kubernetes runners, because run-to-run variance on shared
-hardware is large enough to swamp the regressions these gates exist to catch.
+Each suite pins its own image, and the microbenchmark jobs run on a dedicated bare-metal runner
+tag (`runner:apm-k8s-tweaked-metal`) rather than shared Kubernetes runners, because run-to-run
+variance on shared hardware is large enough to swamp the regressions the gate exists to catch.
 
 | Suite | Image | Why |
 |-------|-------|-----|
 | Microbenchmarks | `MICROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-<pipeline id>` on `registry.ddbuild.io` | Built in this repo from `.gitlab/benchmarks/container/` by the manual `build-benchmark-ci-images` job; carries the `bp-runner` tooling plus the Python versions the scenarios need. See [microbenchmarks.md](microbenchmarks.md) for rebuilding and repinning. |
 | Microbenchmark wheel builds | `PACKAGE_IMAGE` — `pypa/manylinux2014_x86_64` | `baseline:build` and `candidate` only need a manylinux toolchain, so they use the same image as the release wheel builds instead of the heavier benchmarking image. |
 | Baseline detection | `GITHUB_CLI_IMAGE` — `dd-octo-sts-ci-base` | `baseline:detect` needs `dd-octo-sts` to mint a GitHub token, and nothing else. |
-| Macrobenchmarks | `MACROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-macrobenchmarks` | Separate image because it bundles the Flask and Django applications under test and their load-generation harness. |
-| SLO gates | `benchmarking-platform-tools-ubuntu`, pinned by tag | Supplied by the `benchmarking-platform-tools` template; both pipelines pin a tag as a temporary override. |
+| SLO gate | `benchmarking-platform-tools-ubuntu`, pinned by tag | Supplied by the `benchmarking-platform-tools` template; the microbenchmark pipeline pins a tag as a temporary override. |
 | Serverless | `SLS_CI_IMAGE` — `ci/serverless-tools` | The suite runs entirely in `DataDog/serverless-tools`; this repo only triggers it. |
 
 ## Performance quality gates
 
-Two gates block on performance, and they answer different questions.
+One gate blocks on performance: the PR gate.
 
-|  | PR gate | Pre-release gate |
-|--|---------|------------------|
-| Job | `check-slo-breaches` in the `microbenchmarks` child pipeline | `check-slo-breaches` in the `macrobenchmarks` child pipeline |
-| Thresholds | `.gitlab/benchmarks/slos/<team>.yml` | `bp-runner.macrobenchmarks.fail-on-breach.yml` |
-| Blocks | Merging the pull request | Pushing a release tag or branch |
-| Catches | A single change making an operation obviously slower | Regression accumulated across many changes, each too small to trip the PR gate |
+|  | PR gate |
+|--|---------|
+| Job | `check-slo-breaches` in the `microbenchmarks` child pipeline |
+| Thresholds | `.gitlab/benchmarks/slos/<team>.yml` |
+| Blocks | Merging the pull request |
+| Catches | A single change making an operation obviously slower |
+
+The Speedlab macrobenchmark checks (`speedlab-check-*`) are allowed to fail and block nothing.
 
 ### Reading the gate output
 
@@ -211,9 +186,8 @@ Two gates block on performance, and they answer different questions.
 
 * 🟩 pass — within SLO.
 * 🟥 breach — over SLO. Blocks.
-* 🟨 warning — within `warning_range` percent of the SLO but not over it. Does not block;
-  notifies Slack. Worth acting on, since it is the breach that blocks you next release. Only the
-  macrobenchmark thresholds set `warning_range` today, so warnings come from that gate.
+* 🟨 warning — within `warning_range` percent of the SLO but not over it. Does not block.
+  No microbenchmark threshold sets `warning_range` today.
 * `(unstable)` — variance too high to conclude anything. See
   [microbenchmarks.md](microbenchmarks.md) for what to do about a benchmark that is
   persistently unstable.
@@ -233,14 +207,6 @@ For a microbenchmark breach, in the `microbenchmarks` child pipeline:
 1. `microbenchmarks`
 2. then `check-slo-breaches`
 
-For a macrobenchmark breach, the same order in the `macrobenchmarks` child pipeline: the scenario
-job named in the gate output — the job names there are the configuration names, such as
-`tracing-rc-disabled-telemetry-disabled` or `appsec-enabled-iast-enabled-ep-disabled` — and then
-`check-slo-breaches`. Note that the gate reports scenarios as
-`<load profile>/<configuration>` (for example
-`normal_operation/tracing-rc-disabled-telemetry-disabled`), so strip the load-profile prefix to
-get the job name.
-
 Pushing a new commit runs both in the right order, so this only matters when retrying without a
 code change — for instance after a suspected infrastructure flake.
 
@@ -252,10 +218,8 @@ Two options. Pick deliberately; do not bypass because the gate is in the way.
 
 1. Read the gate log to find which scenario and metric moved, and by how much.
 2. Look at the scenario's history on the
-   [APM SDKs Perf SLOs (with microbenchmarks) dashboard](https://app.datadoghq.com/dashboard/9yr-fpq-4v7)
-   or, for macrobenchmarks, the
-   [APM SDKs Perf SLOs dashboard](https://app.datadoghq.com/dashboard/w6a-xc3-kyz). A step change
-   points at one commit; a slope points at accumulation. The
+   [APM SDKs Perf SLOs (with microbenchmarks) dashboard](https://app.datadoghq.com/dashboard/9yr-fpq-4v7).
+   A step change points at one commit; a slope points at accumulation. The
    [Benchmarking Platform trends](https://benchmarking.us1.prod.dog/trends) view gives the same
    data per commit.
 3. Reproduce locally and find the cause with `scripts/run-benchmarks` and
@@ -267,12 +231,9 @@ Two options. Pick deliberately; do not bypass because the gate is in the way.
 and deliberate: a correctness or security fix that cannot be made cheaper, or a threshold that was
 always too tight.
 
-* For a **PR gate** breach, raise the breached threshold in
-  `.gitlab/benchmarks/slos/<team>.yml`, in the same pull request.
-* For a **pre-release gate** breach, raise the breached threshold in
-  `bp-runner.macrobenchmarks.fail-on-breach.yml`.
+Raise the breached threshold in `.gitlab/benchmarks/slos/<team>.yml`, in the same pull request.
 
-Both gates here compare measurements against fixed SLO thresholds, so editing the threshold is the
+The gate compares measurements against fixed SLO thresholds, so editing the threshold is the
 only bypass. The `performance/ignore-performance-regression` label described in the cross-language
 user guide applies to repositories whose PR gate is a percentage-regression check
 (`fail-on-regression`); dd-trace-py does not use one, and the label has no effect on
@@ -289,6 +250,4 @@ rather than exactly at it, or the next run's noise breaches it again.
 
 * [Performance Quality Gates user guide](https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/5158175217/Performance+Quality+Gates)
   — the cross-language reference this section is adapted from.
-* [How to set up pre-release performance quality gates](https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/5070193198/How+to+set+up+pre-release+performance+quality+gates)
-  — including how to choose thresholds.
 * [benchmarks/README.rst](../../benchmarks/README.rst) — running benchmarks locally.
