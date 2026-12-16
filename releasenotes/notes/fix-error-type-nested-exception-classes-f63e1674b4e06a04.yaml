@@ -1,0 +1,12 @@
+---
+upgrade:
+  - |
+    tracing: ``error.type`` now includes the enclosing class or function for exception classes defined
+    inside one, such as Django's per-model ``DoesNotExist`` (``myapp.models.DoesNotExist`` becomes
+    ``myapp.models.Order.DoesNotExist``) and ``RelatedObjectDoesNotExist``. Error Tracking opens new issues
+    for these exceptions, and monitors or queries on the old ``error.type`` value need updating.
+fixes:
+  - |
+    tracing: Fixes an issue where different exception classes with the same name, such as
+    ``UserClient.Error`` and ``OrderClient.Error`` in one module, reported the same ``error.type``
+    and span event ``exception.type`` and were grouped into one Error Tracking issue.
