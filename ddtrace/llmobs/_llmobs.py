@@ -486,17 +486,23 @@ class LLMObsSpan:
                 span.input = []
             # Redact or drop sensitive top-level metadata
             span.metadata.pop("tool_config", None)
+            # Redact the MCP tool intent, or set it to None to omit it
+            span.intent = "[redacted]"
             return span
 
     ``metadata`` exposes the span's top-level metadata for redaction. Internal Datadog
     fields (such as cost and agent manifest data) are never included and cannot be
     modified through this object.
+
+    ``intent`` is the intent that the agent gave for an MCP server tool call. Set it to a redacted value to
+    redact it, or to ``None`` to omit it.
     """
 
     input: list[Message] = field(default_factory=list)
     output: list[Message] = field(default_factory=list)
     _tags: dict[str, str] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    intent: Optional[str] = None
 
     def get_tag(self, key: str) -> Optional[str]:
         """Get a tag from the span.
@@ -958,10 +964,16 @@ class LLMObs(Service):
         if not isinstance(original_metadata, dict):
             original_metadata = {}
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
+        intent = llmobs_meta.get(LLMOBS_STRUCT.INTENT)
+        llmobs_span.intent = str(intent) if intent else None
         user_processed_span = self._apply_user_span_processor(span, llmobs_span)
         if user_processed_span is None:
             log.debug("LLMObs span %s dropped by user processor", span)
             return False
+        llmobs_meta.pop(LLMOBS_STRUCT.INTENT, None)
+        processed_intent = user_processed_span.intent
+        if isinstance(processed_intent, str) and processed_intent:
+            llmobs_meta[LLMOBS_STRUCT.INTENT] = processed_intent
 
         _normalize_llmobs_meta(
             span,
