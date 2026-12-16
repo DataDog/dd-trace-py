@@ -146,7 +146,7 @@ services:
         # build:
         #  context: ./docker
         #  dockerfile: Dockerfile
-        image: ghcr.io/datadog/dd-trace-py/testrunner:5aa9a60c589e9e7eb76c7d588e6901203295da62
+        image: ghcr.io/datadog/dd-trace-py/testrunner:09d750548f0f484d33a6b18d52dc3e341d90c7ba
         command: bash
         # Resource limits: defaults to 0 (unlimited, uses all available system resources)
         # Set DD_TEST_CPUS (e.g., "4") and DD_TEST_MEMORY (e.g., "8g") to apply limits

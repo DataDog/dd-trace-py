@@ -83,6 +83,7 @@ staging.datadog.yml                 @DataDog/apm-python-guild
 .readthedocs.yml                    @DataDog/apm-python-guild  @DataDog/apm-core-python
 /README.md                          @DataDog/apm-python-guild  @DataDog/apm-core-python
 mypy.ini                            @DataDog/apm-python-guild  @DataDog/apm-core-python
+/ty-baseline.json                   @DataDog/apm-python-guild  @DataDog/apm-core-python
 /frozen-paths.txt                   @DataDog/apm-core-python
 pyproject.toml                      @DataDog/apm-python-guild
 setup.cfg                           @DataDog/apm-python-guild
@@ -248,6 +249,7 @@ src/native_heap_gotter/                           @DataDog/profiling-python
 scripts/check_profiling_native_coverage.py        @DataDog/profiling-python
 benchmarks/code_provenance/                       @DataDog/profiling-python
 benchmarks/exception_profiler_monitoring/         @DataDog/profiling-python
+benchmarks/gc_pause_callback/                     @DataDog/profiling-python
 tests/commands/ddtrace_run_profiling.py           @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/native.yml                                @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/scripts/upload-debug-symbols-to-backend.sh @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
@@ -407,6 +409,7 @@ tests/tracer/test_ci_utils.py                      @DataDog/ci-app-libraries
 ddtrace/contrib/internal/aws_lambda                       @DataDog/apm-serverless @DataDog/serverless-aws
 tests/contrib/aws_lambda                                  @DataDog/apm-serverless @DataDog/serverless-aws
 tests/snapshots/tests.contrib.aws_lambda.*                @DataDog/apm-serverless @DataDog/serverless-aws
+tests/snapstart.py                                        @DataDog/apm-serverless @DataDog/serverless-aws
 
 # AWS SDK
 ddtrace/ext/aws.py                                        @DataDog/apm-serverless @DataDog/serverless-aws @DataDog/apm-idm-python
