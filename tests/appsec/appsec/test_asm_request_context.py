@@ -368,3 +368,23 @@ def test_response_body_chunks_content_type_gate(may_collect_schema, content_type
         _asm_request_context._set_headers_and_response_chunk(b"<a>1</a>", None)
         env = _asm_request_context.get_active_asm_context()
         assert (env.response_body_chunks is not None) is kept
+
+
+@pytest.mark.parametrize("use_metastruct", [True, False])
+def test_flush_waf_triggers_writes_env_triggers_fire_and_forget(tracer, use_metastruct):
+    from tests.appsec.utils import get_triggers
+
+    with override_global_config(
+        {
+            "_asm_enabled": True,
+            "_use_metastruct_for_triggers": use_metastruct,
+        }
+    ):
+        with tracer.trace("web.request", span_type="web", service="svc") as span:
+            env = _asm_request_context.ASM_Environment(None, span=span)
+            env.waf_triggers.append({"rule": {"id": "rule-1"}})
+            env.waf_triggers.append({"rule": {"id": "rule-2"}})
+            _asm_request_context.finalize_asm_env(env)
+
+            assert env.waf_triggers == []
+            assert get_triggers(span) == [{"rule": {"id": "rule-1"}}, {"rule": {"id": "rule-2"}}]

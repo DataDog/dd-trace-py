@@ -5892,12 +5892,6 @@
     "ddtrace/internal/security/stack_traces.py": [
       {
         "rule": "unsupported-operator",
-        "startColumn": 43,
-        "endColumn": 90,
-        "lineCount": 1
-      },
-      {
-        "rule": "unsupported-operator",
         "startColumn": 7,
         "endColumn": 56,
         "lineCount": 1
