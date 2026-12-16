@@ -21,7 +21,7 @@ class Profile
   private:
     // Serialization for static state
     // - string table
-    // - ddog_profile
+    // - cur_profile
     std::once_flag init_once{};
     std::mutex profile_mtx{};
 
