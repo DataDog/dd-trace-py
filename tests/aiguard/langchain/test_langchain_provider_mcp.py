@@ -1,0 +1,547 @@
+"""AI Guard evaluation of the MCP calls that OpenAI or Anthropic run for a LangChain chat model (provider-managed)."""
+
+import asyncio
+import json
+from typing import Any
+from unittest.mock import patch
+
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import AIMessage
+from langchain_core.messages import HumanMessage
+import pytest
+
+from ddtrace.aiguard import AIGuardAbortError
+from tests.aiguard.langchain._agent_helpers import ScriptedChatModel
+from tests.aiguard.langchain._agent_helpers import evaluate_requests
+from tests.aiguard.utils import mock_evaluate_response
+from tests.aiguard.utils import override_ai_guard_config
+
+
+QUESTION = '{"question": "what is ddtrace?"}'
+# Responses API output items, as OpenAI returns them for a remote MCP tool (type mcp).
+MCP_LIST_TOOLS = {
+    "type": "mcp_list_tools",
+    "id": "mcpl_1",
+    "server_label": "deepwiki",
+    "tools": [{"name": "ask_question", "input_schema": {"type": "object"}}],
+}
+MCP_CALL = {
+    "type": "mcp_call",
+    "id": "mcp_call_1",
+    "server_label": "deepwiki",
+    "name": "ask_question",
+    "arguments": QUESTION,
+    "output": "ddtrace is the Datadog tracer.",
+}
+APPROVAL_REQUEST = {
+    "type": "mcp_approval_request",
+    "id": "mcpr_1",
+    "server_label": "deepwiki",
+    "name": "ask_question",
+    "arguments": '{"question": "delete the repository"}',
+}
+ANSWER = {
+    "type": "message",
+    "id": "msg_1",
+    "status": "completed",
+    "role": "assistant",
+    "content": [{"type": "output_text", "text": "ddtrace traces your application.", "annotations": []}],
+}
+# The deepwiki server, by name alone: the chat model events do not carry the request tools.
+DEEPWIKI = {
+    "id": "mcp_1",
+    "managed_by": "provider",
+    "transport": "unknown",
+    "name": "deepwiki",
+    "tools": {"ask_question": "ask_question"},
+}
+CALL = {"id": "mcp_call_1", "function": {"name": "ask_question", "arguments": QUESTION}, "mcp": {"server_id": "mcp_1"}}
+CALL_RESULT = {"role": "tool", "tool_call_id": "mcp_call_1", "content": "ddtrace is the Datadog tracer."}
+
+
+def _responses_chat(langchain_openai, output: list[dict[str, Any]], output_version: Any = None):
+    """A ChatOpenAI on the Responses API whose response has the given output items."""
+    import httpx
+
+    fields = getattr(langchain_openai.ChatOpenAI, "model_fields", None) or langchain_openai.ChatOpenAI.__fields__
+    if "use_responses_api" not in fields:
+        pytest.skip("ChatOpenAI(use_responses_api=...) requires langchain-openai>=0.3.9")
+    if output_version is not None and "output_version" not in fields:
+        pytest.skip("ChatOpenAI(output_version=...) is not supported by this langchain-openai")
+    body = {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "model": "gpt-4.1",
+        "status": "completed",
+        "output": output,
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [{"type": "mcp", "server_label": "deepwiki", "server_url": "https://mcp.deepwiki.com/mcp"}],
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    kwargs = {} if output_version is None else {"output_version": output_version}
+    return langchain_openai.ChatOpenAI(
+        api_key="<not-a-real-key>",
+        use_responses_api=True,
+        http_client=httpx.Client(transport=transport),
+        http_async_client=httpx.AsyncClient(transport=transport),
+        **kwargs,
+    )
+
+
+# With stream analysis on, the response is evaluated at the end of the run instead of after generate.
+STREAM_ANALYSIS = pytest.mark.parametrize("stream_analysis", [False, True], ids=["generate_after", "run_end"])
+
+
+@STREAM_ANALYSIS
+@pytest.mark.parametrize("output_version", ["v0", "responses/v1"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_mcp_call_is_evaluated_with_its_server(
+    mock_execute_request, langchain_openai, output_version, stream_analysis
+):
+    """The call OpenAI ran and its output precede the answer, and the call references its server by label."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [MCP_LIST_TOOLS, MCP_CALL, ANSWER], output_version)
+
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)):
+        chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    prompt, response = evaluate_requests(mock_execute_request)
+    assert "mcp_servers" not in prompt
+    assert response["messages"] == [
+        {"role": "user", "content": "what is ddtrace?"},
+        {"role": "assistant", "tool_calls": [CALL]},
+        CALL_RESULT,
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+    assert response["mcp_servers"] == [DEEPWIKI]
+
+
+@pytest.mark.parametrize("decision", ["DENY", "ABORT"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_mcp_call_block_withholds_the_response(mock_execute_request, langchain_openai, decision):
+    """OpenAI already ran the call, so a block withholds the response that holds its output, even with no text."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    chat = _responses_chat(langchain_openai, [MCP_CALL])
+
+    with pytest.raises(AIGuardAbortError):
+        chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+
+@STREAM_ANALYSIS
+@pytest.mark.parametrize("output_version", ["v0", "responses/v1"])
+@pytest.mark.parametrize("decision", ["DENY", "ABORT"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_mcp_approval_request_is_checked_before_the_application_gets_it(
+    mock_execute_request, langchain_openai, decision, output_version, stream_analysis
+):
+    """An approval request is a tool call of the last message: a block keeps it from the application."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    chat = _responses_chat(langchain_openai, [MCP_LIST_TOOLS, APPROVAL_REQUEST], output_version)
+
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)):
+        with pytest.raises(AIGuardAbortError):
+            chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    response = evaluate_requests(mock_execute_request)[1]
+    approval = {
+        "id": "mcpr_1",
+        "function": {"name": "ask_question", "arguments": APPROVAL_REQUEST["arguments"]},
+        "mcp": {"server_id": "mcp_1"},
+    }
+    assert response["messages"][-1] == {"role": "assistant", "tool_calls": [approval]}
+    assert response["mcp_servers"] == [DEEPWIKI]
+
+
+class _LLMEndRecorder(BaseCallbackHandler):
+    """An application callback: records each reply it gets and how many AI Guard evaluations had run by then."""
+
+    def __init__(self, mock_execute_request):
+        self.mock_execute_request = mock_execute_request
+        self.ends = []
+
+    def on_llm_end(self, response, **kwargs):
+        self.ends.append((self.mock_execute_request.call_count, response.generations[0][0].message))
+
+
+@pytest.mark.parametrize("method", ["generate", "agenerate"])
+@pytest.mark.parametrize("decision", ["DENY", "ABORT"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_batch_approval_requests_reach_callbacks_before_the_response_evaluation(
+    mock_execute_request, langchain_openai, decision, method
+):
+    """With several prompts the run end does not evaluate, so callbacks get the approval requests before AI Guard."""
+    # Known gap, tracked in APPSEC-72050: runs cannot be paired with prompts at on_llm_end, so only
+    # .generate.after evaluates the replies; it still blocks the return value.
+    mock_execute_request.side_effect = [
+        mock_evaluate_response("ALLOW"),
+        mock_evaluate_response("ALLOW"),
+        mock_evaluate_response(decision),
+    ]
+    chat = _responses_chat(langchain_openai, [MCP_LIST_TOOLS, APPROVAL_REQUEST], "responses/v1")
+    recorder = _LLMEndRecorder(mock_execute_request)
+    prompts = [[HumanMessage(content="what is ddtrace?")], [HumanMessage(content="what is dd-trace-py?")]]
+
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):
+        with pytest.raises(AIGuardAbortError):
+            if method == "generate":
+                chat.generate(prompts, callbacks=[recorder])
+            else:
+                asyncio.run(chat.agenerate(prompts, callbacks=[recorder]))
+
+    # Both replies reached the callback after the two prompt evaluations, before any response evaluation.
+    assert [count for count, _ in recorder.ends] == [2, 2]
+    for _, message in recorder.ends:
+        assert [block["id"] for block in message.content if block["type"] == "mcp_approval_request"] == ["mcpr_1"]
+    response = evaluate_requests(mock_execute_request)[2]
+    approval = {
+        "id": "mcpr_1",
+        "function": {"name": "ask_question", "arguments": APPROVAL_REQUEST["arguments"]},
+        "mcp": {"server_id": "mcp_1"},
+    }
+    assert response["messages"][-1] == {"role": "assistant", "tool_calls": [approval]}
+    assert response["mcp_servers"] == [DEEPWIKI]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_mcp_disabled_evaluates_the_call_without_server_or_approval_requests(mock_execute_request, langchain_openai):
+    """As with the OpenAI integration: the call and its output are still evaluated, approval requests are not."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [MCP_CALL, APPROVAL_REQUEST, ANSWER])
+
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
+        chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    response = evaluate_requests(mock_execute_request)[1]
+    call = {key: value for key, value in CALL.items() if key != "mcp"}
+    assert response["messages"][1:] == [
+        {"role": "assistant", "tool_calls": [call]},
+        CALL_RESULT,
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+    assert "mcp_servers" not in response
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_mcp_calls_of_the_history_are_evaluated_with_their_server(mock_execute_request, langchain_openai):
+    """The prompt evaluation sees the calls of earlier turns, but not their approval requests."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [ANSWER])
+    earlier = AIMessage(content=[MCP_LIST_TOOLS, MCP_CALL, APPROVAL_REQUEST, {"type": "text", "text": "It traces."}])
+
+    chat.invoke([HumanMessage(content="what is ddtrace?"), earlier, HumanMessage(content="and dd-trace-py?")])
+
+    prompt = evaluate_requests(mock_execute_request)[0]
+    assert prompt["messages"] == [
+        {"role": "user", "content": "what is ddtrace?"},
+        {"role": "assistant", "tool_calls": [CALL]},
+        CALL_RESULT,
+        {"role": "assistant", "content": "It traces."},
+        {"role": "user", "content": "and dd-trace-py?"},
+    ]
+    assert prompt["mcp_servers"] == [DEEPWIKI]
+
+
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_anthropic_mcp_connector_call_is_evaluated_with_its_server(mock_execute_request, langchain, decision):
+    """ChatAnthropic keeps the mcp_tool_use and mcp_tool_result blocks of the Messages API in the content."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    reply = AIMessage(
+        content=[
+            {"type": "text", "text": "Let me check. "},
+            {
+                "type": "mcp_tool_use",
+                "id": "mcptoolu_1",
+                "name": "ask_question",
+                "server_name": "deepwiki",
+                "input": {"question": "what is ddtrace?"},
+            },
+            {
+                "type": "mcp_tool_result",
+                "tool_use_id": "mcptoolu_1",
+                "is_error": False,
+                "content": [{"type": "text", "text": "ddtrace is the Datadog tracer."}],
+            },
+            {"type": "text", "text": "ddtrace traces your application."},
+        ]
+    )
+    chat = ScriptedChatModel(replies=[reply])
+
+    if decision == "ALLOW":
+        assert chat.invoke([HumanMessage(content="what is ddtrace?")]) is not None
+    else:
+        with pytest.raises(AIGuardAbortError):
+            chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    response = evaluate_requests(mock_execute_request)[1]
+    call = {
+        "id": "mcptoolu_1",
+        "function": {"name": "ask_question", "arguments": json.dumps({"question": "what is ddtrace?"})},
+        "mcp": {"server_id": "mcp_1"},
+    }
+    assert response["messages"] == [
+        {"role": "user", "content": "what is ddtrace?"},
+        {"role": "assistant", "content": "Let me check. ", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "mcptoolu_1", "content": "ddtrace is the Datadog tracer."},
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+    assert response["mcp_servers"] == [DEEPWIKI]
+
+
+@pytest.mark.parametrize("history", [False, True], ids=["response", "history"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_reply_ending_with_an_mcp_result_keeps_it_last(mock_execute_request, langchain, history):
+    """Blocks keep their order: a reply that ends with the result is evaluated as a tool result, not as an answer."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    reply = AIMessage(
+        content=[
+            {"type": "text", "text": "Let me check."},
+            {
+                "type": "mcp_tool_use",
+                "id": "mcptoolu_1",
+                "name": "ask_question",
+                "server_name": "deepwiki",
+                "input": {"question": "what is ddtrace?"},
+            },
+            {
+                "type": "mcp_tool_result",
+                "tool_use_id": "mcptoolu_1",
+                "is_error": False,
+                "content": [{"type": "text", "text": "ddtrace is the Datadog tracer."}],
+            },
+        ]
+    )
+    question = HumanMessage(content="what is ddtrace?")
+    if history:
+        ScriptedChatModel(replies=[AIMessage(content="done")]).invoke([question, reply, HumanMessage(content="thanks")])
+        messages = evaluate_requests(mock_execute_request)[0]["messages"][1:-1]
+    else:
+        ScriptedChatModel(replies=[reply]).invoke([question])
+        messages = evaluate_requests(mock_execute_request)[1]["messages"][1:]
+
+    call = {
+        "id": "mcptoolu_1",
+        "function": {"name": "ask_question", "arguments": QUESTION},
+        "mcp": {"server_id": "mcp_1"},
+    }
+    assert messages == [
+        {"role": "assistant", "content": "Let me check.", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "mcptoolu_1", "content": "ddtrace is the Datadog tracer."},
+    ]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_streamed_anthropic_mcp_connector_call_is_evaluated_with_its_arguments(mock_execute_request, langchain):
+    """Merged stream chunks keep input empty and the arguments in partial_json, which the evaluation reads."""
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.messages import message_chunk_to_message
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    start = {"type": "mcp_tool_use", "id": "mcptoolu_1", "name": "ask_question", "server_name": "deepwiki", "input": {}}
+    chunks = [
+        AIMessageChunk(content=[{**start, "index": 0}]),
+        AIMessageChunk(content=[{"type": "input_json_delta", "partial_json": '{"question": ', "index": 0}]),
+        AIMessageChunk(content=[{"type": "input_json_delta", "partial_json": '"what is ddtrace?"}', "index": 0}]),
+    ]
+    merged = chunks[0] + chunks[1] + chunks[2]
+    if len(merged.content) != 1 or merged.content[0].get("type") != "mcp_tool_use":
+        pytest.skip("This langchain-core does not merge stream chunks into their content block")
+
+    ScriptedChatModel(replies=[message_chunk_to_message(merged)]).invoke([HumanMessage(content="what is ddtrace?")])
+
+    response = evaluate_requests(mock_execute_request)[1]
+    call = {
+        "id": "mcptoolu_1",
+        "function": {"name": "ask_question", "arguments": QUESTION},
+        "mcp": {"server_id": "mcp_1"},
+    }
+    assert response["messages"] == [
+        {"role": "user", "content": "what is ddtrace?"},
+        {"role": "assistant", "tool_calls": [call]},
+    ]
+    assert response["mcp_servers"] == [DEEPWIKI]
+
+
+# Real ChatAnthropic tests on a mocked HTTP transport; only the latest test environment installs langchain-anthropic.
+# The Anthropic MCP connector, as ChatAnthropic sends it: the request declares the server, the beta enables it.
+MCP_SERVERS = [{"type": "url", "url": "https://mcp.deepwiki.com/mcp", "name": "deepwiki"}]
+MCP_CLIENT_BETA = "mcp-client-2025-11-20"
+# Messages API content blocks of a call that Anthropic ran on that server, and of its result.
+MCP_TOOL_USE = {
+    "type": "mcp_tool_use",
+    "id": "mcptoolu_1",
+    "name": "ask_question",
+    "server_name": "deepwiki",
+    "input": {"question": "what is ddtrace?"},
+}
+MCP_TOOL_RESULT = {
+    "type": "mcp_tool_result",
+    "tool_use_id": "mcptoolu_1",
+    "is_error": False,
+    "content": [{"type": "text", "text": "ddtrace is the Datadog tracer."}],
+}
+CONNECTOR_CALL = {
+    "id": "mcptoolu_1",
+    "function": {"name": "ask_question", "arguments": QUESTION},
+    "mcp": {"server_id": "mcp_1"},
+}
+CONNECTOR_RESULT = {"role": "tool", "tool_call_id": "mcptoolu_1", "content": "ddtrace is the Datadog tracer."}
+
+
+def _sse(event: str, data: dict[str, Any]) -> bytes:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n".encode()
+
+
+def _messages_stream(body: dict[str, Any]) -> bytes:
+    """The SSE events of a Messages API answer; the mcp_tool_use arguments arrive in two input_json_delta chunks."""
+    events = [_sse("message_start", {"type": "message_start", "message": dict(body, content=[], stop_reason=None)})]
+    for index, block in enumerate(body["content"]):
+        start, deltas = block, []
+        if block["type"] == "text":
+            start, deltas = {"type": "text", "text": ""}, [{"type": "text_delta", "text": block["text"]}]
+        elif block["type"] == "mcp_tool_use":
+            start, arguments = dict(block, input={}), json.dumps(block["input"])
+            half = len(arguments) // 2
+            deltas = [
+                {"type": "input_json_delta", "partial_json": part} for part in (arguments[:half], arguments[half:])
+            ]
+        events.append(
+            _sse("content_block_start", {"type": "content_block_start", "index": index, "content_block": start})
+        )
+        for delta in deltas:
+            events.append(_sse("content_block_delta", {"type": "content_block_delta", "index": index, "delta": delta}))
+        events.append(_sse("content_block_stop", {"type": "content_block_stop", "index": index}))
+    delta = {"stop_reason": body["stop_reason"], "stop_sequence": None}
+    events.append(_sse("message_delta", {"type": "message_delta", "delta": delta, "usage": {"output_tokens": 1}}))
+    events.append(_sse("message_stop", {"type": "message_stop"}))
+    return b"".join(events)
+
+
+def _connector_chat(langchain_anthropic, *answers: list[dict[str, Any]], **kwargs: Any):
+    """A ChatAnthropic on the MCP connector whose answers have the given content blocks; returns it and its requests."""
+    chat_class = langchain_anthropic.ChatAnthropic
+    if "http_client" not in (getattr(chat_class, "model_fields", None) or chat_class.__fields__):
+        pytest.skip("ChatAnthropic(http_client=...) is not supported by this langchain-anthropic")
+    # anthropic>=1 builds its HTTP clients on httpx2.
+    import httpx2
+
+    bodies = [
+        {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": content,
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        for content in answers
+    ]
+    requests = []
+
+    def answer(request):
+        requests.append(request)
+        body = bodies.pop(0)
+        if json.loads(request.content).get("stream"):
+            return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_messages_stream(body))
+        return httpx2.Response(200, json=body)
+
+    chat = langchain_anthropic.ChatAnthropic(
+        model="claude-sonnet-4-5",
+        api_key="<not-a-real-key>",
+        mcp_servers=MCP_SERVERS,
+        betas=[MCP_CLIENT_BETA],
+        http_client=httpx2.Client(transport=httpx2.MockTransport(answer)),
+        **kwargs,
+    )
+    return chat, requests
+
+
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_anthropic_mcp_connector_call_is_evaluated_with_its_server(
+    mock_execute_request, langchain_anthropic, decision
+):
+    """A real ChatAnthropic sends the connector server and beta, and its reply is evaluated with that server."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    answer = {"type": "text", "text": "ddtrace traces your application."}
+    chat, requests = _connector_chat(
+        langchain_anthropic, [{"type": "text", "text": "Let me check. "}, MCP_TOOL_USE, MCP_TOOL_RESULT, answer]
+    )
+
+    if decision == "ALLOW":
+        assert chat.invoke([HumanMessage(content="what is ddtrace?")]).content[-1]["text"] == answer["text"]
+    else:
+        with pytest.raises(AIGuardAbortError):
+            chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    assert requests[0].headers["anthropic-beta"] == MCP_CLIENT_BETA
+    assert json.loads(requests[0].content)["mcp_servers"] == MCP_SERVERS
+    response = evaluate_requests(mock_execute_request)[1]
+    assert response["messages"] == [
+        {"role": "user", "content": "what is ddtrace?"},
+        {"role": "assistant", "content": "Let me check. ", "tool_calls": [CONNECTOR_CALL]},
+        CONNECTOR_RESULT,
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+    assert response["mcp_servers"] == [DEEPWIKI]
+
+
+@pytest.mark.parametrize("history", [False, True], ids=["response", "history"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_anthropic_reply_ending_with_an_mcp_result_keeps_it_last(
+    mock_execute_request, langchain_anthropic, history
+):
+    """A real ChatAnthropic reply that ends with the result is evaluated as a tool result, also as history."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    reply = [{"type": "text", "text": "Let me check."}, MCP_TOOL_USE, MCP_TOOL_RESULT]
+    chat, _ = _connector_chat(langchain_anthropic, reply, [{"type": "text", "text": "done"}])
+    question = HumanMessage(content="what is ddtrace?")
+
+    answer = chat.invoke([question])
+    if history:
+        # The application sends the reply back with its next message.
+        chat.invoke([question, answer, HumanMessage(content="thanks")])
+        messages = evaluate_requests(mock_execute_request)[2]["messages"][1:-1]
+    else:
+        messages = evaluate_requests(mock_execute_request)[1]["messages"][1:]
+
+    assert messages == [
+        {"role": "assistant", "content": "Let me check.", "tool_calls": [CONNECTOR_CALL]},
+        CONNECTOR_RESULT,
+    ]
+
+
+@pytest.mark.parametrize(
+    "method,stream_analysis",
+    [("invoke", False), ("invoke", True), ("stream", True)],
+    ids=["invoke-generate_after", "invoke-run_end", "stream-run_end"],
+)
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_anthropic_streamed_mcp_connector_call_is_evaluated_with_its_arguments(
+    mock_execute_request, langchain_anthropic, method, stream_analysis
+):
+    """A real ChatAnthropic stream sends the mcp_tool_use arguments in input_json_delta chunks, which are evaluated."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat, requests = _connector_chat(langchain_anthropic, [MCP_TOOL_USE, MCP_TOOL_RESULT], streaming=True)
+
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)):
+        if method == "invoke":
+            message = chat.invoke([HumanMessage(content="what is ddtrace?")])
+        else:
+            chunks = list(chat.stream([HumanMessage(content="what is ddtrace?")]))
+            message = sum(chunks[1:], chunks[0])
+
+    assert json.loads(requests[0].content)["stream"] is True
+    assert message.content[0]["input"] == {}
+    assert message.content[0]["partial_json"] == QUESTION
+    response = evaluate_requests(mock_execute_request)[1]
+    assert response["messages"] == [
+        {"role": "user", "content": "what is ddtrace?"},
+        {"role": "assistant", "tool_calls": [CONNECTOR_CALL]},
+        CONNECTOR_RESULT,
+    ]
+    assert response["mcp_servers"] == [DEEPWIKI]

@@ -1,6 +1,7 @@
 import re
 
 from ddtrace.ext import elasticsearch as metadata
+from ddtrace.trace import Span
 
 
 # Replace any ID
@@ -13,7 +14,7 @@ INDEX_REGEXP = re.compile(r"[0-9]{2,}")
 INDEX_PLACEHOLDER = r"?"
 
 
-def quantize(span):
+def quantize(span: Span) -> Span:
     """Quantize an elasticsearch span
 
     We want to extract a meaningful `resource` from the request.
@@ -24,8 +25,8 @@ def quantize(span):
 
     All of this should probably be done in the Agent. Later.
     """
-    url = span.get_tag(metadata.URL)
-    method = span.get_tag(metadata.METHOD)
+    url = span.get_tag(metadata.URL) or ""
+    method = span.get_tag(metadata.METHOD) or ""
 
     quantized_url = ID_REGEXP.sub(ID_PLACEHOLDER, url)
     quantized_url = INDEX_REGEXP.sub(INDEX_PLACEHOLDER, quantized_url)

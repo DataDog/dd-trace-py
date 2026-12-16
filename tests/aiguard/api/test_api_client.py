@@ -108,6 +108,9 @@ def assert_telemetry(mocked, metric, tags, source=AI_GUARD.SOURCE_SDK, integrati
         # Every evaluation that was not skipped by a middleware reports skipped=false.
         tags = tuple(tags) + (("skipped", "false"),)
     expected_tags = tuple(tags) + (("source", source), ("integration", integration)) + tuple(extra)
+    if metric == "requests":
+        # The requests metric ends with the endpoint the request went to.
+        expected_tags += (("type", AI_GUARD.REQUEST_TYPE_EVALUATE),)
     assert ("ai_guard", metric, 1, expected_tags) in metrics
 
 

@@ -2,7 +2,7 @@
 Generic dbapi tracing code.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from collections.abc import Mapping
 from contextlib import contextmanager
 from typing import Any
@@ -126,7 +126,7 @@ class TracedCursor(wrapt.ObjectProxy):
         dbm_propagator: Any,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
-    ) -> Iterator[tuple[tuple[Any, ...], dict[str, Any]]]:
+    ) -> Generator[tuple[tuple[Any, ...], dict[str, Any]], None, None]:
         """Share query preparation and result publication around sync and async driver calls."""
         with core.context_with_event(
             DatabaseOperationEvent(
