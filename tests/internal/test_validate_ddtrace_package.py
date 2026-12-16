@@ -20,7 +20,7 @@ import pytest
 _VALIDATOR = Path(__file__).resolve().parents[2] / ".gitlab" / "validate-ddtrace-package.py"
 _STANDARD = ("ddtrace", "ddtrace-native")
 _SERVERLESS = ("ddtrace-serverless", "ddtrace-native-serverless")
-_NATIVE_VERSION = "0.1.0"
+_NATIVE_VERSION = "0.1.1"
 
 
 def _write_fixture_wheel(
@@ -62,15 +62,15 @@ def validator() -> ModuleType:
 @pytest.mark.parametrize(
     "flavor,requirement,duplicate,error",
     [
-        ("", "ddtrace-native==0.1.0", None, None),
-        ("_serverless", "ddtrace-native-serverless==0.1.0", None, None),
-        ("_serverless", "ddtrace-native==0.1.0", None, "unconditional dependency"),
-        ("", "ddtrace-native>=0.1.0", None, "exact pin"),
+        ("", "ddtrace-native==0.1.1", None, None),
+        ("_serverless", "ddtrace-native-serverless==0.1.1", None, None),
+        ("_serverless", "ddtrace-native==0.1.1", None, "unconditional dependency"),
+        ("", "ddtrace-native>=0.1.1", None, "exact pin"),
         ("", "ddtrace-native==0.1.*", None, "exact pin"),
-        ("", "ddtrace-native==0.1.0", "ddtrace/internal/native/_threads.cp313-win_amd64.pyd", "contains artifacts"),
+        ("", "ddtrace-native==0.1.1", "ddtrace/internal/native/_threads.cp313-win_amd64.pyd", "contains artifacts"),
         (
             "",
-            "ddtrace-native==0.1.0",
+            "ddtrace-native==0.1.1",
             "ddtrace/internal/datadog/profiling/libdd_wrapper.cpython-313.so",
             "contains artifacts",
         ),
