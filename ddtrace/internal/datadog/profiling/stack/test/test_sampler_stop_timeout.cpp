@@ -32,6 +32,19 @@ wait_for_sampling_thread_exit(std::chrono::seconds timeout)
 }
 
 bool
+wait_for_sampling_cycle_start(uint64_t cycles_before, std::chrono::seconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (Sampler::get().sampling_cycles_started_for_test() == cycles_before) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+
+bool
 call_stack_start(PyObject* stack_module)
 {
     PyObject* result = PyObject_CallMethod(stack_module, "start", nullptr);
@@ -81,10 +94,13 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
     ASSERT_EQ(registry.size(), 1);
 
     {
-        // The sampling thread borrows the profile when it starts, so holding the borrow keeps it from
-        // observing the stop request until the borrow is released.
+        // Each sampling cycle takes the profile lock before it checks for a stop request, so holding the
+        // borrow keeps the thread from observing the stop request until the borrow is released. Wait until
+        // the thread has started a cycle, so that it cannot see the request at the top of the loop.
         auto borrow = Sample::profile_borrow();
+        const uint64_t cycles_before = sampler.sampling_cycles_started_for_test();
         ASSERT_TRUE(sampler.start());
+        ASSERT_TRUE(wait_for_sampling_cycle_start(cycles_before, std::chrono::seconds(10)));
 
         call_stack_stop(stack_module);
         EXPECT_TRUE(sampler.is_running());
