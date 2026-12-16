@@ -6627,6 +6627,12 @@
       {
         "rule": "missing-attribute",
         "startColumn": 7,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 7,
         "endColumn": 23,
         "lineCount": 1
       }
