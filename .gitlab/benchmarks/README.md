@@ -150,7 +150,7 @@ hardware is large enough to swamp the regressions these gates exist to catch.
 | Suite | Image | Why |
 |-------|-------|-----|
 | Microbenchmarks | `MICROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-<pipeline id>` on `registry.ddbuild.io` | Built in this repo from `.gitlab/benchmarks/container/` by the manual `build-benchmark-ci-images` job; carries the `bp-runner` tooling plus the Python versions the scenarios need. See [microbenchmarks.md](microbenchmarks.md) for rebuilding and repinning. |
-| Microbenchmark wheel builds | `PACKAGE_IMAGE` — `pypa/manylinux2014_x86_64` | `baseline:build` and `candidate` only need a manylinux toolchain, so they use the same image as the release wheel builds instead of the heavier benchmarking image. |
+| Microbenchmark wheel builds | `PACKAGE_IMAGE` — `dd-trace-py` `manylinux2014_x86_64` | `baseline:build` and `candidate` only need a manylinux toolchain, so they use the same image as the release wheel builds instead of the heavier benchmarking image. |
 | Baseline detection | `GITHUB_CLI_IMAGE` — `dd-octo-sts-ci-base` | `baseline:detect` needs `dd-octo-sts` to mint a GitHub token, and nothing else. |
 | Macrobenchmarks | `MACROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-macrobenchmarks` | Separate image because it bundles the Flask and Django applications under test and their load-generation harness. |
 | SLO gates | `benchmarking-platform-tools-ubuntu`, pinned by tag | Supplied by the `benchmarking-platform-tools` template; both pipelines pin a tag as a temporary override. |

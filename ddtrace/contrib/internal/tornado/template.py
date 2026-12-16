@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 from ddtrace import config
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import set_service_and_source
@@ -6,7 +9,7 @@ from ddtrace.internal.constants import COMPONENT
 from ddtrace.trace import tracer
 
 
-def generate(func, renderer, args, kwargs):
+def generate(func: Callable[..., Any], renderer: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """
     Wrap the ``generate`` method used in templates rendering. Because the method
     may be called everywhere, the execution is traced in a tracer StackContext that
