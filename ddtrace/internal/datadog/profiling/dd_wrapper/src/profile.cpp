@@ -62,12 +62,12 @@ Datadog::Profile::reset()
     }
     cur_profiler_stats.reset_state();
 
-    // The CXX Profile has no reset(), so replace it with an empty one that starts now.
-    if (!make_profile(samplers, default_period, cur_profile)) {
+    auto res = cur_profile.value()->reset_and_return_previous();
+    if (!res->ok()) {
         static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
         if (!already_warned) {
             already_warned = true;
-            std::cerr << "Error resetting profile" << std::endl;
+            std::cerr << "Error resetting profile (" << std::string(res->message()) << ")" << std::endl;
         }
         return false;
     }

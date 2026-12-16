@@ -39,8 +39,8 @@ class Profile
     // Configuration for the pprof exporter
     std::vector<ddprof::SampleType> samplers{};
 
-    // Active libdatadog profile. Created during initialization and recreated after
-    // reset/fork; empty when initialization fails or after cleanup.
+    // Active libdatadog profile. Created during initialization, reset in place by
+    // reset() and recreated after fork; empty when initialization fails or after cleanup.
     std::optional<rust::Box<ddprof::Profile>> cur_profile;
     Datadog::ProfilerStats cur_profiler_stats{};
 
