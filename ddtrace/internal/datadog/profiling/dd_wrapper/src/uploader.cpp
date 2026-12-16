@@ -10,22 +10,6 @@
 
 using namespace Datadog;
 
-namespace {
-
-// The CXX exporter reports a non-2xx answer from the endpoint as a failed Status whose message starts
-// with this prefix (libdd-profiling src/cxx/profile_exporter.rs). It does not expose the HTTP status
-// code, so the message is the only way to tell a rejected upload from one that could not be sent.
-constexpr std::string_view http_status_rejection_prefix = "Failed to export profile: HTTP ";
-
-bool
-is_http_status_rejection(const ddprof::Status& status)
-{
-    const rust::String message = status.message();
-    return std::string_view(message.data(), message.size()).starts_with(http_status_rejection_prefix);
-}
-
-} // namespace
-
 Datadog::Uploader::Uploader(std::string_view _output_filename,
                             rust::Box<ddprof::ProfileExporter> _profile_exporter,
                             rust::Box<ddprof::EncodedProfile> _encoded_profile,
@@ -145,7 +129,7 @@ Datadog::Uploader::upload_unlocked()
     auto encoded = std::move(*encoded_profile);
     encoded_profile.reset();
 
-    const auto status = (*profile_exporter)
+    const auto result = (*profile_exporter)
                           ->send_encoded_profile_with_cancellation(std::move(encoded),
                                                                    std::move(files_to_compress),
                                                                    std::move(additional_tags),
@@ -153,8 +137,9 @@ Datadog::Uploader::upload_unlocked()
                                                                    strings::bytes(internal_metadata_json),
                                                                    strings::bytes(info_json),
                                                                    *new_cancel_clone_for_request);
-    if (!status.check_and_print()) {
-        return is_http_status_rejection(status) ? UploadResult::ExportRejected : UploadResult::ExportFailed;
+    if (!result.status.check_and_print()) {
+        // http_code is 0 when no HTTP response arrived; any response on a failed upload is a rejection.
+        return result.http_code != 0 ? UploadResult::ExportRejected : UploadResult::ExportFailed;
     }
     return UploadResult::Ok;
 }
