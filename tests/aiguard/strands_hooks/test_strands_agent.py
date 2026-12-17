@@ -10,6 +10,7 @@ from unittest.mock import patch
 from pydantic import BaseModel
 import pytest
 from strands import Agent
+from strands import tool
 from strands.models import Model
 
 from ddtrace.aiguard._context import is_aiguard_context_active
@@ -50,7 +51,9 @@ class _OpenAIBackedModel(Model):
         return {}
 
     def _request(self, messages):
-        openai_messages = [{"role": m["role"], "content": m["content"][0]["text"]} for m in messages]
+        openai_messages = [
+            {"role": m["role"], "content": " ".join(block.get("text", "") for block in m["content"])} for m in messages
+        ]
         core.dispatch(
             "openai.chat.completions.create.before",
             ({"model": "gpt-4o", "messages": openai_messages},),
@@ -73,12 +76,34 @@ class _OpenAIBackedModel(Model):
         yield {"messageStop": {"stopReason": "end_turn"}}
 
 
+class _ToolThenAnswerModel(_OpenAIBackedModel):
+    """Asks for the add tool on the first call and answers on the next one."""
+
+    def __init__(self, overlap):
+        super().__init__(overlap=overlap)
+        self.calls = 0
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+        self.calls += 1
+        if self.calls > 1:
+            async for event in super().stream(messages, tool_specs, system_prompt, **kwargs):
+                yield event
+            return
+        self._request(messages)
+        await self.overlap.wait()
+        yield {"messageStart": {"role": "assistant"}}
+        yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "add-1", "name": "add"}}}}
+        yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"a": 2, "b": 2}'}}}}
+        yield {"contentBlockStop": {}}
+        yield {"messageStop": {"stopReason": "tool_use"}}
+
+
 @pytest.fixture(params=["plugin", "hook_provider"])
 def make_agent(request):
-    def _make(model):
+    def _make(model, tools=None):
         if request.param == "plugin":
-            return Agent(model=model, callback_handler=None, plugins=[make_plugin()])
-        return Agent(model=model, callback_handler=None, hooks=[make_hook()])
+            return Agent(model=model, tools=tools, callback_handler=None, plugins=[make_plugin()])
+        return Agent(model=model, tools=tools, callback_handler=None, hooks=[make_hook()])
 
     return _make
 
@@ -164,3 +189,49 @@ def test_overlapping_invocations_sharing_invocation_state_claim_their_own_calls(
     # Strands evaluates each prompt and answer; the OpenAI listener skips both requests.
     assert mock_execute_request.call_count == 4
     assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_claim_survives_the_end_of_a_sibling_invocation(mock_execute_request, make_agent):
+    """A parallel node that ends first releases only its own claim, not the one of a node still running."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    claimed = []
+
+    async def _graph():
+        overlap = _Overlap(agents=2)
+        sibling_done = asyncio.Event()
+
+        @tool
+        async def add(a: int, b: int) -> int:
+            """Add two numbers."""
+            await sibling_done.wait()
+            claimed.append(is_aiguard_context_active())
+            return a + b
+
+        slow = make_agent(_ToolThenAnswerModel(overlap), tools=[add])
+        fast = make_agent(_OpenAIBackedModel(overlap=overlap))
+        invocation_state = {}
+
+        async def _fast():
+            await fast.invoke_async("What is 2 + 2?", invocation_state=invocation_state)
+            sibling_done.set()
+
+        with patch.object(_OpenAIBackedModel, "_request", autospec=True, side_effect=_record_claims(claimed)):
+            await asyncio.gather(slow.invoke_async("Add 2 and 2", invocation_state=invocation_state), _fast())
+        return invocation_state
+
+    invocation_state = asyncio.run(_graph())
+
+    # The two first model calls, the slow agent's tool after the fast agent ended, then its last model call.
+    assert claimed == [True, True, True, True]
+    assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
+
+
+def _record_claims(claimed):
+    request = _OpenAIBackedModel._request
+
+    def _wrapped(self, messages):
+        claimed.append(is_aiguard_context_active())
+        return request(self, messages)
+
+    return _wrapped
