@@ -185,8 +185,6 @@ if is_at_least_py(3, 12) or os.name == "nt":
 
 
 class AstVisitor(ast.NodeTransformer):
-    _current_function_name: Optional[str] = None
-
     def __init__(
         self,
         filename: str = "",
@@ -243,7 +241,6 @@ class AstVisitor(ast.NodeTransformer):
         # This will be enabled when we find a module and function where we avoid doing
         # replacements and enabled again on all the others
         self.replacements_disabled_for_functiondef = False
-        self._current_function_name = None
 
         self.codetype = CODE_TYPE_FIRST_PARTY
         if "ast/tests/fixtures" in self.filename:
@@ -287,9 +284,7 @@ class AstVisitor(ast.NodeTransformer):
         excluded_for_caller = self.excluded_functions.get(func_name_node, tuple()) + self.excluded_functions.get(
             "", tuple()
         )
-        return "" in excluded_for_caller or (
-            self._current_function_name is not None and self._current_function_name in excluded_for_caller
-        )
+        return "" in excluded_for_caller
 
     def _is_string_format_with_literals(self, call_node: ast.Call, func: ast.Attribute) -> bool:
         return (
@@ -490,7 +485,6 @@ class AstVisitor(ast.NodeTransformer):
                     _mark_avoid_convert_recursively(i.annotation)
 
         self.generic_visit(node)
-        self._current_function_name = None
 
         return node
 
