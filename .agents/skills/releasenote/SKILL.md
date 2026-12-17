@@ -62,6 +62,7 @@ abbreviations or parenthetical variants:
 - IAST / Runtime Code Analysis and SCA / Software Composition Analysis: `Code Security`
   (never `IAST`, `Code Security (IAST)`, `SCA`, or `Software Composition Analysis`).
 - AI Guard: `AI Guard` (never `aiguard` or `ai_guard`).
+- Profiler: `profiling` (never `profiler`).
 Use `internal` when the change genuinely isn't tied to one product (e.g. core
 threading/fork-safety affecting several products) — that's a legitimate scope, not a
 placeholder for when you didn't pick one.

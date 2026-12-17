@@ -186,7 +186,7 @@ that is impacted by the change.
 The convention in referring to components is as follows:
 
 * Tracer: ``tracing``
-* Profiler: ``profiling``
+* Profiler: ``profiling`` (do not use ``profiler``)
 * App and API Protection (In-App WAF, Exploit Prevention / RASP, API Security, User Tracking):
   ``App and API Protection`` (do not use ``AAP``, ``ASM``, ``appsec``, ``WAF``, or ``RASP``)
 * Code Security (Runtime Code Analysis / IAST and Software Composition Analysis / SCA):

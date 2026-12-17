@@ -87,6 +87,14 @@ validate_release_note_scopes() {
                         expected="AI Guard"
                     fi
                     ;;
+                "profiler")
+                    expected="profiling"
+                    ;;
+                "profiling")
+                    if [[ "${scope}" != "profiling" ]]; then
+                        expected="profiling"
+                    fi
+                    ;;
             esac
 
             if [[ -n "${expected}" ]]; then
@@ -129,28 +137,34 @@ validate_release_note_scopes() {
                 }
             }
             /^[[:space:]]*#/ { next }
-            /^[[:space:]]*prelude:[[:space:]]*[>|][-+]?[[:space:]]*$/ {
+            /^[[:space:]]*prelude:[[:space:]]*[>|][-+]?[[:space:]]*(#.*)?$/ {
                 in_block = 1
                 header_indent = leading_spaces($0)
                 block_indent = -1
                 next
             }
             /^[[:space:]]*prelude:[[:space:]]*[^[:space:]]/ {
+                header_indent = leading_spaces($0)
                 line = $0
                 sub(/^[[:space:]]*prelude:[[:space:]]*/, "", line)
                 emit_scope(line)
+                in_block = 1
+                block_indent = header_indent + 1
                 next
             }
-            /^[[:space:]]*-[[:space:]]*[>|][-+]?[[:space:]]*$/ {
+            /^[[:space:]]*-[[:space:]]*[>|][-+]?[[:space:]]*(#.*)?$/ {
                 in_block = 1
                 header_indent = leading_spaces($0)
                 block_indent = -1
                 next
             }
             /^[[:space:]]*-[[:space:]]+[^[:space:]]/ {
+                header_indent = leading_spaces($0)
                 line = $0
                 sub(/^[[:space:]]*-[[:space:]]+/, "", line)
                 emit_scope(line)
+                in_block = 1
+                block_indent = header_indent + 1
                 next
             }
         ' "${file}")
