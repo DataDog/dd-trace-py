@@ -1894,6 +1894,12 @@ if not IS_PYSTON:
             CMakeExtension(
                 "ddtrace.profiling.collector._memalloc",
                 source_dir=MEMALLOC_DIR,
+                # It compiles against these headers and links libdd_wrapper, so a change to them must
+                # invalidate the cached extension.
+                extra_source_dirs=[
+                    DDUP_DIR / ".." / "dd_wrapper" / "include",
+                    DDUP_DIR / ".." / "profiling_helpers",
+                ],
                 cmake_args=memalloc_cmake_args,
                 optional=False,
             )
