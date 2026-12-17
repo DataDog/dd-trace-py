@@ -88,8 +88,8 @@ gets extended to add support for additional features.
 
 ## Shared tracing event contracts
 
-Product-neutral HTTP event definitions live in `ddtrace.internal.core.http`, synchronous
-exception notifications in `ddtrace.internal.core.exception`, and span lifecycle listener
+Product-neutral HTTP event definitions live in `ddtrace.internal.core.events.http`, synchronous
+exception notifications in `ddtrace.internal.core.events.exception`, and span lifecycle listener
 contracts in `ddtrace.internal.core.span_lifecycle`. The web
 request event combines HTTP and tracing fields in `ddtrace._trace.web_framework`.
 The previous HTTP, exception, and web request paths in `ddtrace.contrib._events` remain
