@@ -43,10 +43,11 @@ class TestAdaptiveSamplingConfig:
         config = ProfilingConfig()
         assert config.stack.adaptive_sampling_target_overhead == 5.0
 
-    def test_adaptive_sampling_max_interval(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_MAX_INTERVAL_US", "50000")
-        config = ProfilingConfig()
-        assert config.stack.adaptive_sampling_max_interval == 50_000
+    @pytest.mark.parametrize("value", (100, 50_000, 100_000, 500_000, 1_000_000))
+    def test_adaptive_sampling_max_interval(self, monkeypatch: pytest.MonkeyPatch, value: int) -> None:
+        monkeypatch.setenv("_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_MAX_INTERVAL_US", str(value))
+        config: ProfilingConfig = ProfilingConfig()
+        assert config.stack.adaptive_sampling_max_interval == value
 
     def test_adaptive_sampling_target_overhead_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Target overhead must be at least 1%
@@ -59,14 +60,10 @@ class TestAdaptiveSamplingConfig:
         with pytest.raises(ValueError):
             ProfilingConfig()
 
-    def test_adaptive_sampling_max_interval_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # Max interval must be at least 100us
-        monkeypatch.setenv("_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_MAX_INTERVAL_US", "99")
-        with pytest.raises(ValueError):
-            ProfilingConfig()
-
-        # Max interval must be less than 1s
-        monkeypatch.setenv("_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_MAX_INTERVAL_US", "2000000")
+    @pytest.mark.parametrize("value", (99, 1_000_001, 2_000_000))
+    def test_adaptive_sampling_max_interval_validation(self, monkeypatch: pytest.MonkeyPatch, value: int) -> None:
+        # Max interval must be within [100us, 1s]
+        monkeypatch.setenv("_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_MAX_INTERVAL_US", str(value))
         with pytest.raises(ValueError):
             ProfilingConfig()
 
