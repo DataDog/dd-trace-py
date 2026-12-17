@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    uwsgi: Fixes two Rust panics, ``The Tokio context thread-local variable has been destroyed``,
+    that a uWSGI worker logged each time it exited normally, for example when it reached
+    ``max-requests``.
