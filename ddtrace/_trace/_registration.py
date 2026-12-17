@@ -4,10 +4,9 @@ import sys
 
 from ddtrace.internal import core
 from ddtrace.internal.core.subscriber import SubscriberBundle
-from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings._database_monitoring import DBM_INJECTION_MODES
 from ddtrace.internal.settings._database_monitoring import dbm_config
-from ddtrace.internal.settings._database_monitoring import refresh_dbm_config
+from ddtrace.internal.settings._database_monitoring import warn_if_mode_set_after_startup
 
 
 WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
@@ -65,9 +64,9 @@ RAY_SUBSCRIBERS = SubscriberBundle(
 )
 
 
-# Database Monitoring comments every database integration's queries, so tracing activates it from DBM's own config,
-# at startup and whenever an integration is patched, rather than each integration doing so. Like the other tracing
-# bundles, DBM stays activated for the life of the process; unpatching does not remove it.
+# Database Monitoring comments every database integration's queries, so tracing activates it once, from DBM's own
+# config, rather than each integration doing so. Like the other tracing bundles, DBM stays activated for the life of
+# the process; unpatching does not remove it.
 DATABASE_MONITORING_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace.propagation._database_monitoring",
     subscribers=("DatabaseMonitoringSubscriber",),
@@ -96,28 +95,8 @@ MANUAL_SUBSCRIBER_BUNDLES = (
 subscriber_bundles = (WEB_FRAMEWORK_SUBSCRIBERS, *MANUAL_SUBSCRIBER_BUNDLES)
 
 
-def _activate_dbm_if_enabled() -> None:
-    if dbm_config.propagation_mode in DBM_INJECTION_MODES:
-        DATABASE_MONITORING_SUBSCRIBERS.register()
-
-
-# Set once a database integration has been patched; DBM's settings are not re-read after that.
-_dbm_settings_final = False
-
-
 def _on_integration_patched(integration_name: str) -> None:
-    global _dbm_settings_final
-
-    if _dbm_settings_final:
-        return
-    # Database integrations declare a query adapter, so other patches leave DBM's settings alone.
-    integration_config = config._integration_configs.get(integration_name)
-    if integration_config is None or integration_config.get("_query_adapter") is None:
-        return
-    refresh_dbm_config()
-    _activate_dbm_if_enabled()
-    # Set last, so a concurrent database patch that returns early finds DBM already activated.
-    _dbm_settings_final = True
+    warn_if_mode_set_after_startup()
 
 
 def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bundles) -> None:
@@ -125,7 +104,9 @@ def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bund
     for bundle in bundles:
         bundle.register()
 
-    _activate_dbm_if_enabled()
+    if dbm_config.propagation_mode in DBM_INJECTION_MODES:
+        DATABASE_MONITORING_SUBSCRIBERS.register()
+    # DBM's settings are read once, at startup; a later patch only reports a mode set in code since then.
     core.on("integration.patched", _on_integration_patched)
 
     # Restore SDK-dependent listeners only after the patch module finishes loading.

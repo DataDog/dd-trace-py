@@ -925,35 +925,3 @@ def test_tracing_activates_dbm_from_its_config(dbm_state, mode, activated):
     with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
         register_subscribers(())
     assert register.called is activated
-
-
-def test_first_database_patch_rereads_dbm_settings_set_in_code(dbm_state, monkeypatch):
-    from ddtrace import config
-    from ddtrace._trace import _registration
-    from ddtrace.internal.settings import _database_monitoring as dbm_settings
-
-    monkeypatch.delenv("DD_DBM_PROPAGATION_MODE", raising=False)
-    monkeypatch.setattr(dbm_settings, "_last_env_values", dbm_settings._env_values())
-    monkeypatch.setattr(dbm_state.dbm_config, "inject_sql_basehash", False)
-    monkeypatch.setattr(_registration, "_dbm_settings_final", False)
-    database_config = IntegrationConfig(config, "db-test", _query_adapter=DatabaseQueryAdapter(0, "query"))
-    monkeypatch.setitem(config._integration_configs, "db-test", database_config)
-    monkeypatch.setitem(config._integration_configs, "cache-test", IntegrationConfig(config, "cache-test"))
-    dbm_state.dbm_config.propagation_mode = "disabled"
-    with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
-        _registration.register_subscribers(())
-        # The application enables DBM in code after tracing started.
-        monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "full")
-
-        core.dispatch("integration.patched", ("cache-test",))
-        assert dbm_state.dbm_config.propagation_mode == "disabled"
-        assert not register.called
-
-        core.dispatch("integration.patched", ("db-test",))
-        assert dbm_state.dbm_config.propagation_mode == "full"
-        assert register.called
-
-        # Only the first database patch reads them, so restoring the environment afterwards changes nothing.
-        monkeypatch.delenv("DD_DBM_PROPAGATION_MODE")
-        core.dispatch("integration.patched", ("db-test",))
-        assert dbm_state.dbm_config.propagation_mode == "full"

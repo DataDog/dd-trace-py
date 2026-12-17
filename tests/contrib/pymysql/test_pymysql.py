@@ -505,7 +505,7 @@ unpatch()
 
 
 @pytest.mark.subprocess()
-def test_dbm_mode_set_in_code_before_patch():
+def test_dbm_mode_set_in_code_after_startup_warns():
     import os
     from unittest.mock import Mock
 
@@ -513,7 +513,9 @@ def test_dbm_mode_set_in_code_before_patch():
 
     import ddtrace
     from ddtrace._trace._registration import register_subscribers
+    from ddtrace.internal.settings import _database_monitoring
 
+    _database_monitoring.log = Mock()
     # Tracing has started and read DBM's settings before the application enables DBM in code.
     register_subscribers()
     os.environ["DD_DBM_PROPAGATION_MODE"] = "full"
@@ -527,8 +529,10 @@ def test_dbm_mode_set_in_code_before_patch():
     pymysql.connect = Mock(return_value=raw)
     ddtrace.patch(pymysql=True)
     pymysql.connect().cursor().execute("SELECT 1")
-    query = raw.cursor.return_value.execute.call_args.args[0]
-    assert query.startswith("/*") and query.endswith("*/ SELECT 1"), query
+
+    # The mode is read at startup, so the query stays uncommented and the late setting is reported once.
+    assert raw.cursor.return_value.execute.call_args.args[0] == "SELECT 1"
+    _database_monitoring.log.warning.assert_called_once()
 
 
 @pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": "full"})

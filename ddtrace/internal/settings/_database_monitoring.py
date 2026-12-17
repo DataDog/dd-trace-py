@@ -1,7 +1,3 @@
-from typing import Optional
-
-from envier.env import EnvVariable
-
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._core import DDConfig
 from ddtrace.internal.settings.env import dd_environ
@@ -40,31 +36,28 @@ class DatabaseMonitoringConfig(DDConfig):
     )
 
 
-def _env_values() -> tuple[Optional[str], ...]:
-    return tuple(
-        dd_environ.get(item.full_name) for _, item in DatabaseMonitoringConfig.items() if isinstance(item, EnvVariable)
-    )
-
-
 dbm_config = DatabaseMonitoringConfig()
-_last_env_values = _env_values()
+# The environment's mode when dbm_config was read. Comparing against it, rather than dbm_config, keeps a mode chosen by
+# fleet stable config, which overrides the environment, from looking like a late change.
+_startup_env_mode = dd_environ.get("DD_DBM_PROPAGATION_MODE")
+_warned_mode_set_after_startup = False
 
 
-def refresh_dbm_config() -> None:
-    """Re-read the DBM settings if their environment variables changed since they were last read.
+def warn_if_mode_set_after_startup() -> None:
+    """Warn once if the environment enabled propagation after dbm_config was read with it disabled.
 
-    Applications may set these variables in code until a database integration is patched. The settings are updated in
-    place because other modules hold a reference to dbm_config, and values set directly on dbm_config are kept unless
-    the environment changes.
+    The settings are read once, when ddtrace starts, so a mode set in application code afterwards has no effect.
     """
-    global _last_env_values
+    global _warned_mode_set_after_startup
 
-    values = _env_values()
-    if values == _last_env_values:
+    if _warned_mode_set_after_startup or dbm_config.propagation_mode in DBM_INJECTION_MODES:
         return
-    fresh = DatabaseMonitoringConfig()
-    for name, _ in DatabaseMonitoringConfig.items():
-        setattr(dbm_config, name, getattr(fresh, name))
-    # Published last: a concurrent caller that sees the new snapshot must also see the new settings. Two callers
-    # refreshing at once is harmless.
-    _last_env_values = values
+    mode = dd_environ.get("DD_DBM_PROPAGATION_MODE")
+    if mode == _startup_env_mode or mode not in DBM_INJECTION_MODES:
+        return
+    _warned_mode_set_after_startup = True
+    log.warning(
+        "DD_DBM_PROPAGATION_MODE was set to %r after ddtrace started, so Database Monitoring propagation stays "
+        "disabled. Set it in the environment before the application starts.",
+        mode,
+    )

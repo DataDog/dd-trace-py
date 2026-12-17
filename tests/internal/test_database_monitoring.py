@@ -36,21 +36,34 @@ def test_propagation_mode_configuration():
     warning.assert_called_once()
 
 
-def test_refresh_rereads_every_setting_from_the_environment(monkeypatch):
-    config = _database_monitoring.dbm_config
-    monkeypatch.setattr(config, "propagation_mode", config.propagation_mode)
-    monkeypatch.setattr(config, "inject_sql_basehash", config.inject_sql_basehash)
-    monkeypatch.setattr(_database_monitoring, "_last_env_values", _database_monitoring._env_values())
+@pytest.fixture
+def late_mode_state(monkeypatch):
+    monkeypatch.setattr(_database_monitoring.dbm_config, "propagation_mode", "disabled")
+    monkeypatch.setattr(_database_monitoring, "_warned_mode_set_after_startup", False)
+    with mock.patch.object(_database_monitoring.log, "warning") as warning:
+        yield monkeypatch, warning
 
-    monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "service")
-    monkeypatch.setenv("DD_DBM_INJECT_SQL_BASEHASH", "true")
-    _database_monitoring.refresh_dbm_config()
 
-    fresh = _database_monitoring.DatabaseMonitoringConfig()
-    for name, _ in _database_monitoring.DatabaseMonitoringConfig.items():
-        assert getattr(config, name) == getattr(fresh, name), name
-    assert config.propagation_mode == "service"
-    assert config.inject_sql_basehash is True
+def test_warns_once_when_mode_is_set_after_startup(late_mode_state):
+    monkeypatch, warning = late_mode_state
+    monkeypatch.setattr(_database_monitoring, "_startup_env_mode", None)
+    monkeypatch.delenv("DD_DBM_PROPAGATION_MODE", raising=False)
+    _database_monitoring.warn_if_mode_set_after_startup()
+    warning.assert_not_called()
+
+    monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "full")
+    _database_monitoring.warn_if_mode_set_after_startup()
+    _database_monitoring.warn_if_mode_set_after_startup()
+    warning.assert_called_once()
+
+
+def test_no_warning_when_the_environment_is_unchanged_since_startup(late_mode_state):
+    # For example, fleet stable config disabled DBM over an environment that enables it.
+    monkeypatch, warning = late_mode_state
+    monkeypatch.setattr(_database_monitoring, "_startup_env_mode", "full")
+    monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "full")
+    _database_monitoring.warn_if_mode_set_after_startup()
+    warning.assert_not_called()
 
 
 @pytest.mark.subprocess(env=dict(DD_DBM_PROPAGATION_MODE="disabled"))
