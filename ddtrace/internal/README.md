@@ -214,6 +214,20 @@ product `stop()` also removes the operation listeners. These bundles do not own
 request cleanup, whose listeners remain registered separately. Repeated activation
 restores listeners after a reset without caching registration state.
 
+### WSGI request lifecycle
+
+Flask and WSGI open a `WSGIRequestEvent` context (defined in `ddtrace._trace.wsgi`) that
+stays open until the response iterable completes, with a nested `TracingEvent.create`
+context for the response span.
+- AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
+  the response is iterated.
+- Completion does not tag HTTP metadata. Request attributes, the response status and
+  headers, and the service are tagged at entry or by `start_response` hooks, so changes
+  made while the response streams survive.
+- Iteration failures and early closure mark only the response span. Only `Exception`
+  subclasses are errors; `GeneratorExit` and shutdown signals such as `GreenletExit` are
+  not. Failures before the iterable is returned mark both spans.
+
 ## Remote Configuration Callbacks
 
 Remote Configuration (RC) allows products to receive configuration updates from

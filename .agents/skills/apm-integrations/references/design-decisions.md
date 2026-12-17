@@ -81,6 +81,10 @@ request finishes: connection tasks can remain alive across keep-alive requests.
 Do not retain exception objects in deferred callbacks; record errors synchronously
 and allow cancellation to complete without requiring a response or tagging it as an error.
 
+Flask and WSGI defer their request context through response iteration; the invariants are in
+"WSGI request lifecycle" in `ddtrace/internal/README.md`. Put WSGI-only behavior in the WSGI
+event and subscriber subclasses, not behind context-item checks in the shared web subscriber.
+
 Bottle maps request and response metadata into WebFrameworkRequestEvent and leaves
 propagation, spans, and HTTP error policy to WebFrameworkRequestSubscriber. Raised
 HTTPResponse objects set response_from_exception so the subscriber applies status-based
@@ -108,7 +112,7 @@ headers are known, so completion does not overwrite later changes. Event subclas
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
 listeners consume to create spans. Used by botocore,
-flask and django. This pattern decouples patch code from span creation.
+Flask child operations and django. This pattern decouples patch code from span creation.
 
 **Direct spans** (existing integrations): Read integration configuration directly and use
 is_tracing_enabled() before creating spans with tracer.trace().
