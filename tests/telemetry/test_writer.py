@@ -945,34 +945,6 @@ def test_sdk_mode_stable_config_telemetry(
     assert (semantics["origin"], semantics["value"]) == ("default", "true")
 
 
-def test_sdk_mode_traces_exporter_telemetry_ignores_stable_config(
-    test_agent_session, run_python_code_in_subprocess, tmp_path
-):
-    """OTEL_TRACES_EXPORTER is reported from the environment, the only source the trace exporter is selected from."""
-    stable_config = tmp_path / "application_monitoring.yaml"
-    stable_config.write_text("apm_configuration_default:\n  DD_SDK_MODE: otel\n  OTEL_TRACES_EXPORTER: none\n")
-    env = _sdk_mode_env(_DD_SC_LOCAL_FILE_OVERRIDE=str(stable_config))
-
-    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=env)
-    assert status == 0, stderr
-
-    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
-    exporter = configurations["OTEL_TRACES_EXPORTER"]
-    assert (exporter["origin"], exporter["value"]) == ("default", "otlp")
-
-
-def test_sdk_mode_blank_traces_exporter_telemetry(test_agent_session, run_python_code_in_subprocess):
-    """A blank OTEL_TRACES_EXPORTER list is unset, so the default of the mode is reported."""
-    env = _sdk_mode_env(DD_SDK_MODE="otel", OTEL_TRACES_EXPORTER=" , ")
-
-    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=env)
-    assert status == 0, stderr
-
-    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
-    exporter = configurations["OTEL_TRACES_EXPORTER"]
-    assert (exporter["origin"], exporter["value"]) == ("default", "otlp")
-
-
 def test_otel_exporter_otlp_headers_telemetry_omitted(test_agent_session, run_python_code_in_subprocess):
     """The OTEL_EXPORTER_OTLP_*_HEADERS family is excluded from configuration telemetry, while
     non-sensitive OTLP exporter configurations are still reported.

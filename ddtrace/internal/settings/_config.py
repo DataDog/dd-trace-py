@@ -34,7 +34,6 @@ from ddtrace.internal.serverless import in_gcp_function
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._agentless import AgentlessConfig
-from ddtrace.internal.settings._otel_remapper import is_unset_exporter_list
 from ddtrace.internal.settings._otel_remapper import parse_otel_env
 from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.telemetry import telemetry_writer
@@ -828,16 +827,9 @@ class Config:
         self._otel_trace_enabled = _get_config(
             "DD_TRACE_OTEL_ENABLED", self._sdk_mode == "otel", asbool, "OTEL_SDK_DISABLED"
         )
-        # Report the trace exporter under its own name, as DD_SDK_MODE=otel makes otlp its default. The agent
-        # configuration only selects it from the environment, so it is reported from there too, and not from the
-        # stable configuration files.
-        traces_exporter = env.get("OTEL_TRACES_EXPORTER", "")
-        if is_unset_exporter_list(traces_exporter):
-            telemetry_writer.add_configuration(
-                "OTEL_TRACES_EXPORTER", "otlp" if self._sdk_mode == "otel" else None, "default"
-            )
-        else:
-            telemetry_writer.add_configuration("OTEL_TRACES_EXPORTER", traces_exporter, "env_var")
+        # The agent configuration selects the trace exporter. Report it under its own name, as DD_SDK_MODE=otel makes
+        # otlp its default.
+        _get_config("OTEL_TRACES_EXPORTER", "otlp" if self._sdk_mode == "otel" else None)
         if self._otel_trace_semantics_enabled:
             _peer_service_defaults_enabled = _get_config(
                 "DD_TRACE_PEER_SERVICE_DEFAULTS_ENABLED", False, asbool, report_telemetry=False
