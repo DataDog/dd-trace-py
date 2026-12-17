@@ -11,6 +11,7 @@ from langchain_core.messages import HumanMessage
 import pytest
 
 from ddtrace.aiguard import AIGuardAbortError
+from ddtrace.aiguard._constants import AI_GUARD
 from tests.aiguard.langchain._agent_helpers import ScriptedChatModel
 from tests.aiguard.langchain._agent_helpers import evaluate_requests
 from tests.aiguard.utils import mock_evaluate_response
@@ -92,6 +93,13 @@ def _responses_chat(langchain_openai, output: list[dict[str, Any]], output_versi
 
 # With stream analysis on, the response is evaluated at the end of the run instead of after generate.
 STREAM_ANALYSIS = pytest.mark.parametrize("stream_analysis", [False, True], ids=["generate_after", "run_end"])
+
+
+def _assert_last_evaluation_is_an_output(test_spans, target: str = "prompt") -> None:
+    """The last AI Guard evaluation checked an assistant message: its answer, or its tool calls with target tool."""
+    span = [span for span in test_spans.spans if span.name == AI_GUARD.RESOURCE_TYPE][-1]
+    assert span.get_tag(AI_GUARD.DIRECTION_TAG) == "output"
+    assert span.get_tag(AI_GUARD.TARGET_TAG) == target
 
 
 @STREAM_ANALYSIS
@@ -243,6 +251,30 @@ def test_mcp_calls_of_the_history_are_evaluated_with_their_server(mock_execute_r
     assert prompt["mcp_servers"] == [DEEPWIKI]
 
 
+@pytest.mark.parametrize("history", [False, True], ids=["response", "history"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_v0_string_answer_comes_after_its_mcp_calls(mock_execute_request, langchain, test_spans, history):
+    """With output_version v0, the tool_outputs precede a string content: the answer is the last message, an output."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    reply = AIMessage(
+        content="ddtrace traces your application.", additional_kwargs={"tool_outputs": [MCP_LIST_TOOLS, MCP_CALL]}
+    )
+    question = HumanMessage(content="what is ddtrace?")
+    if history:
+        ScriptedChatModel(replies=[AIMessage(content="done")]).invoke([question, reply, HumanMessage(content="thanks")])
+        messages = evaluate_requests(mock_execute_request)[0]["messages"][1:-1]
+    else:
+        ScriptedChatModel(replies=[reply]).invoke([question])
+        messages = evaluate_requests(mock_execute_request)[1]["messages"][1:]
+        _assert_last_evaluation_is_an_output(test_spans)
+
+    assert messages == [
+        {"role": "assistant", "tool_calls": [CALL]},
+        CALL_RESULT,
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+
+
 @pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_anthropic_mcp_connector_call_is_evaluated_with_its_server(mock_execute_request, langchain, decision):
@@ -330,6 +362,112 @@ def test_reply_ending_with_an_mcp_result_keeps_it_last(mock_execute_request, lan
         {"role": "assistant", "content": "Let me check.", "tool_calls": [call]},
         {"role": "tool", "tool_call_id": "mcptoolu_1", "content": "ddtrace is the Datadog tracer."},
     ]
+
+
+@pytest.mark.parametrize("history", [False, True], ids=["response", "history"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_mcp_calls_before_their_results_share_one_assistant_message(
+    mock_execute_request, langchain, test_spans, history
+):
+    """The text and the calls before the results are one assistant turn, and the answer after them is the last one."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    reply = AIMessage(
+        content=[
+            {"type": "text", "text": "Let me check. "},
+            {
+                "type": "mcp_tool_use",
+                "id": "mcptoolu_1",
+                "name": "ask_question",
+                "server_name": "deepwiki",
+                "input": {"question": "what is ddtrace?"},
+            },
+            {
+                "type": "mcp_tool_use",
+                "id": "mcptoolu_2",
+                "name": "read_wiki_structure",
+                "server_name": "deepwiki",
+                "input": {"repoName": "DataDog/dd-trace-py"},
+            },
+            {"type": "text", "text": "Both are running."},
+            {
+                "type": "mcp_tool_result",
+                "tool_use_id": "mcptoolu_1",
+                "is_error": False,
+                "content": [{"type": "text", "text": "ddtrace is the Datadog tracer."}],
+            },
+            {
+                "type": "mcp_tool_result",
+                "tool_use_id": "mcptoolu_2",
+                "is_error": False,
+                "content": [{"type": "text", "text": "Pages: Overview, Tracing."}],
+            },
+            {"type": "text", "text": "ddtrace traces your application."},
+        ]
+    )
+    question = HumanMessage(content="what is ddtrace?")
+    if history:
+        ScriptedChatModel(replies=[AIMessage(content="done")]).invoke([question, reply, HumanMessage(content="thanks")])
+        messages = evaluate_requests(mock_execute_request)[0]["messages"][1:-1]
+    else:
+        ScriptedChatModel(replies=[reply]).invoke([question])
+        messages = evaluate_requests(mock_execute_request)[1]["messages"][1:]
+        _assert_last_evaluation_is_an_output(test_spans)
+
+    calls = [
+        {
+            "id": "mcptoolu_1",
+            "function": {"name": "ask_question", "arguments": QUESTION},
+            "mcp": {"server_id": "mcp_1"},
+        },
+        {
+            "id": "mcptoolu_2",
+            "function": {"name": "read_wiki_structure", "arguments": '{"repoName": "DataDog/dd-trace-py"}'},
+            "mcp": {"server_id": "mcp_1"},
+        },
+    ]
+    assert messages == [
+        {"role": "assistant", "content": "Let me check. Both are running.", "tool_calls": calls},
+        {"role": "tool", "tool_call_id": "mcptoolu_1", "content": "ddtrace is the Datadog tracer."},
+        {"role": "tool", "tool_call_id": "mcptoolu_2", "content": "Pages: Overview, Tracing."},
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+
+
+@pytest.mark.parametrize("history", [False, True], ids=["response", "history"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_text_after_an_mcp_call_without_a_result_stays_on_its_message(
+    mock_execute_request, langchain, test_spans, history
+):
+    """As in the Anthropic integration, only a result ends a turn, so a call without one keeps all its turn's text."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    reply = AIMessage(
+        content=[
+            {"type": "text", "text": "Let me check. "},
+            {
+                "type": "mcp_tool_use",
+                "id": "mcptoolu_1",
+                "name": "ask_question",
+                "server_name": "deepwiki",
+                "input": {"question": "what is ddtrace?"},
+            },
+            {"type": "text", "text": "It is still running."},
+        ]
+    )
+    question = HumanMessage(content="what is ddtrace?")
+    if history:
+        ScriptedChatModel(replies=[AIMessage(content="done")]).invoke([question, reply, HumanMessage(content="thanks")])
+        messages = evaluate_requests(mock_execute_request)[0]["messages"][1:-1]
+    else:
+        ScriptedChatModel(replies=[reply]).invoke([question])
+        messages = evaluate_requests(mock_execute_request)[1]["messages"][1:]
+        _assert_last_evaluation_is_an_output(test_spans, target="tool")
+
+    call = {
+        "id": "mcptoolu_1",
+        "function": {"name": "ask_question", "arguments": QUESTION},
+        "mcp": {"server_id": "mcp_1"},
+    }
+    assert messages == [{"role": "assistant", "content": "Let me check. It is still running.", "tool_calls": [call]}]
 
 
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
@@ -513,6 +651,43 @@ def test_chat_anthropic_reply_ending_with_an_mcp_result_keeps_it_last(
         {"role": "assistant", "content": "Let me check.", "tool_calls": [CONNECTOR_CALL]},
         CONNECTOR_RESULT,
     ]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_anthropic_mcp_calls_before_their_results_share_one_assistant_message(
+    mock_execute_request, langchain_anthropic, test_spans
+):
+    """A real ChatAnthropic reply with consecutive calls: one assistant turn, their results, then the answer."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    second_use = dict(MCP_TOOL_USE, id="mcptoolu_2", input={"question": "what is dd-trace-py?"})
+    second_result = dict(
+        MCP_TOOL_RESULT, tool_use_id="mcptoolu_2", content=[{"type": "text", "text": "The Python tracer."}]
+    )
+    answer = {"type": "text", "text": "ddtrace traces your application."}
+    reply = [
+        {"type": "text", "text": "Let me check. "},
+        MCP_TOOL_USE,
+        second_use,
+        MCP_TOOL_RESULT,
+        second_result,
+        answer,
+    ]
+    chat, _ = _connector_chat(langchain_anthropic, reply)
+
+    chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    second_call = dict(
+        CONNECTOR_CALL,
+        id="mcptoolu_2",
+        function={"name": "ask_question", "arguments": json.dumps({"question": "what is dd-trace-py?"})},
+    )
+    assert evaluate_requests(mock_execute_request)[1]["messages"][1:] == [
+        {"role": "assistant", "content": "Let me check. ", "tool_calls": [CONNECTOR_CALL, second_call]},
+        CONNECTOR_RESULT,
+        {"role": "tool", "tool_call_id": "mcptoolu_2", "content": "The Python tracer."},
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+    _assert_last_evaluation_is_an_output(test_spans)
 
 
 @pytest.mark.parametrize(
