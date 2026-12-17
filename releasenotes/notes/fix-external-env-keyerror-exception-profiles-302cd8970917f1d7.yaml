@@ -1,6 +1,6 @@
 ---
 fixes:
   - |
-    profiling: Fixes an issue where exception profiles include ``KeyError`` exceptions raised and
-    handled internally by ddtrace on each request to the Datadog Agent when ``DD_EXTERNAL_ENV`` is
-    not set.
+    profiling: Fixes an issue where exception profiles could include ``KeyError`` exceptions raised
+    and handled internally by ddtrace on each request to the Datadog Agent when ``DD_EXTERNAL_ENV``
+    is not set.
