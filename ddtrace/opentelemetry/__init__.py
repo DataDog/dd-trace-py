@@ -142,6 +142,11 @@ You must install an OTLP exporter (minimum supported version: ``v1.15.0``)::
 
 For supported configurations, see `OpenTelemetry Logs Configuration <https://docs.datadoghq.com/tracing/trace_collection/library_config/>`_.
 
+Log injection (``DD_LOGS_INJECTION``) keeps working alongside OpenTelemetry logs, so the application's other handlers,
+such as stdout, still get the ``dd.trace_id``, ``dd.span_id``, ``dd.service``, ``dd.env`` and ``dd.version`` fields.
+These fields are left out of the exported OTLP log record, which already carries the trace context and the service,
+env and version.
+
 Usage example::
 
     import os
