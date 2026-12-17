@@ -21,7 +21,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Keep the system-tests source and runner image pins in sync with scripts/update-system-tests-version.py.
-  SYSTEM_TESTS_REF: "5e234515a69d8d7e1f42e8dbdbdcb4e3d1fa35a5"
+  SYSTEM_TESTS_REF: "f5ef5a8c5891329a13545d049b6aa4f92a9f2f87"
   SYSTEM_TESTS_CI_IMAGE: "registry.ddbuild.io/system-tests/ci-runner:ab333436f5c1"
 
   # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
