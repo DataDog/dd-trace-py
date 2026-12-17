@@ -175,6 +175,7 @@ suites:
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2
+    venvs_per_job: 6
     matrix:
       command: pytest {cmdargs} tests/aiguard/litellm_guardrail/
       # litellm downloads its model cost map when a test imports it. This setting makes litellm use its bundled map.
