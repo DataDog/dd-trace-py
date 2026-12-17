@@ -15,7 +15,9 @@ from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
+from ddtrace.internal.core.span_lifecycle import SpanContextSnapshot
+from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleEvents
 from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
@@ -196,3 +198,28 @@ class SpanExceptionSubscriber(Subscriber):
         exc_type, exc_value, traceback = event.exc_info
         if span is not None and exc_type is not None and exc_value is not None and traceback is not None:
             span.set_exc_info(exc_type, exc_value, traceback)
+
+
+class SpanContextTagExclusionSubscriber(Subscriber):
+    event_names = (SpanContextTagExclusion.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: SpanContextTagExclusion) -> None:
+        event_instance.span._exclude_context_tags(event_instance.prefixes)
+
+
+class SpanContextSnapshotSubscriber(Subscriber):
+    event_names = (SpanContextSnapshot.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: SpanContextSnapshot) -> None:
+        span = event_instance.span
+        context = span.context.copy(span.trace_id, span.span_id)
+        context._baggage = dict(context.get_all_baggage_items())
+        # Keep shared sampling state while detaching metadata and baggage.
+        context._meta = {
+            key: value
+            for key, value in context._meta.copy().items()
+            if not (isinstance(key, str) and key.startswith(event_instance.excluded_tag_prefixes))
+        }
+        event_instance.snapshot = context
