@@ -141,6 +141,26 @@ def test_shared_subscriber_uses_real_waf(phase: str) -> None:
     assert get_triggers(span)
 
 
+def test_outer_adapter_owns_response_inspection_with_real_waf() -> None:
+    # The inner adapter's response is replaced by the outer one; the WAF must see the response the client gets.
+    inner_response = Response(200, {}, b"inner")
+    outer_body = Mock()
+
+    def outer_callback(**kwargs: Any) -> Response:
+        assert run(request_event(), Mock(return_value=inner_response)) is inner_response
+        return Response(404, {}, outer_body)
+
+    settings = {"_asm_enabled": True, "_ep_enabled": False, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
+    with asm_context(config=settings) as span:
+        environment = asm.get_active_asm_context()
+        assert environment is not None
+        result = run(request_event(), outer_callback)
+        assert result.status == 403
+        assert outer_body.mock_calls == [call.close()]
+        assert environment.web_framework_adapter_depth == 0
+    assert is_blocked(span)
+
+
 @pytest.mark.parametrize("block_type", ["json", "html", "none"])
 def test_block_rendering_honors_configuration(block_type: str) -> None:
     with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}):

@@ -215,6 +215,9 @@ configured blocking templates and redirects for every consumer of this protocol.
 The adapter closes discarded responses and completes metadata for replacements.
 Inspection cleanup restores the previous SDK blocking callback on every exit path,
 so nested adapters cannot leave a callback installed beyond its catch window.
+Response addresses are sent to the WAF once per request, so when adapters nest within one
+ASM context only the outermost submits response status and headers; inner adapters still
+honor an existing block decision.
 Integrations supply request extraction and response construction callbacks; they do
 not import AppSec or register product listeners. The existing span processor owns
 the ASM context and its finalization; these inspection listeners create no context.

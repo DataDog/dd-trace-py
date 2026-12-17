@@ -74,11 +74,13 @@ class AppSecWebFrameworkSubscriber(Subscriber):
         addresses: tuple[tuple[str, Any], ...]
         if isinstance(notification, WebFrameworkRequestInspectEvent):
             previous_block = environment.block_callable
+            environment.web_framework_adapter_depth += 1
 
-            def restore_block_callable() -> None:
+            def restore_adapter_state() -> None:
                 environment.block_callable = previous_block
+                environment.web_framework_adapter_depth -= 1
 
-            notification.cleanup_callbacks.append(restore_block_callable)
+            notification.cleanup_callbacks.append(restore_adapter_state)
             asm.set_block_request_callable(_block_request)
             # An empty result means a configured client IP header was missing or invalid; like
             # AppSecSpanProcessor, keep that rejection instead of falling back to the peer address.
@@ -99,6 +101,11 @@ class AppSecWebFrameworkSubscriber(Subscriber):
                 (SPAN_DATA_NAMES.REQUEST_PATH_PARAMS, notification.path_params),
             )
         else:
+            if environment.web_framework_adapter_depth > 1:
+                # Response addresses are persistent and sent to the WAF only once per request, so an
+                # inner adapter must leave them to the outermost one, which may still replace the response.
+                _check_blocked()
+                return
             addresses = (
                 (
                     SPAN_DATA_NAMES.RESPONSE_STATUS,
