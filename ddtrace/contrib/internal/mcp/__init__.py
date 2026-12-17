@@ -72,11 +72,8 @@ Configuration
 
 .. py:data:: ddtrace.config.mcp["hash_user_id"]
    Whether to hash the user ID and the ``mcp_auth_client_id`` tag of MCP server tool calls before they are recorded.
-   Turn it off to record them as they are, for example to look up a specific user. The user ID can then be an email
-   address or a name, if the identity provider or the application uses one as the ID::
-
-       from ddtrace import config
-       config.mcp["hash_user_id"] = False
-
+   Turn it off with ``ddtrace.config.mcp["hash_user_id"] = False`` to record them as they are, for example to look up a
+   specific user. The user ID can then be an email address or a name, if the identity provider or the application uses
+   one as the ID.
    Default: ``True``
 """  # noqa: E501
