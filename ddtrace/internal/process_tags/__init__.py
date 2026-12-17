@@ -139,7 +139,7 @@ def generate_process_tags() -> tuple[Optional[str], Optional[list[str]]]:
 def _initialize_process_tags() -> None:
     global process_tags
     global process_tags_list
-    process_tags, process_tags_list = generate_process_tags()  # type: ignore
+    process_tags, process_tags_list = generate_process_tags()
 
 
 def _recompute_base_hash() -> None:
@@ -157,7 +157,7 @@ def _recompute_base_hash() -> None:
     base_hash_bytes = struct.pack("<Q", base_hash)
 
 
-def compute_base_hash(container_tags_hash):
+def compute_base_hash(container_tags_hash: str) -> None:
     if not process_tags_config.enabled:
         return
 
@@ -169,13 +169,18 @@ def compute_base_hash(container_tags_hash):
 base_hash, base_hash_bytes = None, b""
 _container_tags_hash = ""
 
+# Declared without a value: the module __getattr__ computes them on first access,
+# and _recompute_base_hash checks globals() to see whether they are bound yet.
+process_tags: Optional[str]
+process_tags_list: Optional[list[str]]
+
 
 def __getattr__(name: str) -> Any:
     if name in ("process_tags", "process_tags_list"):
         _initialize_process_tags()
         _recompute_base_hash()
         if name == "process_tags":
-            return process_tags  # type: ignore
-        return process_tags_list  # type: ignore
+            return process_tags
+        return process_tags_list
 
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

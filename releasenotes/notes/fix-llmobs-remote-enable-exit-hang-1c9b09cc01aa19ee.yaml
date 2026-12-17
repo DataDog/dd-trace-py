@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where the application could hang at exit on Python 3.12 and earlier when LLM
+    Observability is enabled through Remote Configuration and modules are unloaded after startup, which is the default
+    when gevent is installed or with ``DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE=true``.

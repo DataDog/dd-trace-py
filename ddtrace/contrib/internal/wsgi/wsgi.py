@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from collections.abc import Sized
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
@@ -67,17 +68,20 @@ def _supported_versions() -> dict[str, str]:
     return {"wsgi": "*"}
 
 
+_RESPONSE_ITERABLE_SLOTS = (
+    "__wrapped__",
+    "_iterator",
+    "_on_complete",
+    "_completed",
+    "_closed",
+    "_iterable",
+)
+
+
 class _WSGIResponseIterable:
     """Report response completion without owning tracing or security resources."""
 
-    __slots__ = (
-        "__wrapped__",
-        "_iterator",
-        "_on_complete",
-        "_completed",
-        "_closed",
-        "_iterable",
-    )
+    __slots__ = _RESPONSE_ITERABLE_SLOTS
 
     def __init__(
         self,
@@ -160,16 +164,45 @@ class _WSGIResponseIterable:
         return getattr(self.__wrapped__, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in self.__slots__:
+        # Subclasses declare no slots of their own, so check the base class slots.
+        if name in _RESPONSE_ITERABLE_SLOTS:
             object.__setattr__(self, name, value)
         else:
             setattr(self.__wrapped__, name, value)
 
     def __delattr__(self, name: str) -> None:
-        if name in self.__slots__:
+        if name in _RESPONSE_ITERABLE_SLOTS:
             object.__delattr__(self, name)
         else:
             delattr(self.__wrapped__, name)
+
+
+class _WSGISizedResponseIterable(_WSGIResponseIterable):
+    """Forward __len__ and __bool__ for sized wsgi.file_wrapper responses; other iterables keep hiding __len__."""
+
+    __slots__ = ()
+
+    def __len__(self) -> int:
+        return len(cast(Sized, self.__wrapped__))
+
+    def __bool__(self) -> bool:
+        return bool(self.__wrapped__)
+
+
+def _wrap_response(
+    environ: Mapping[str, Any],
+    response: Iterable[Any],
+    on_complete: Callable[[ExcInfoType], None],
+    app_is_iterator: bool,
+) -> _WSGIResponseIterable:
+    # Servers detect wsgi.file_wrapper responses with isinstance() and then use them directly
+    # (Waitress calls len(); Gunicorn uses sendfile and closes the wrapper), so the wrapper
+    # itself must stay the wrapped object rather than its iterator.
+    file_wrapper = environ.get("wsgi.file_wrapper")
+    is_file_wrapper = isinstance(file_wrapper, type) and isinstance(response, file_wrapper)
+    if is_file_wrapper and callable(getattr(type(response), "__len__", None)):
+        return _WSGISizedResponseIterable(response, on_complete, wrapped_is_iterator=True)
+    return _WSGIResponseIterable(response, on_complete, app_is_iterator or is_file_wrapper)
 
 
 class _DDWSGIMiddlewareBase:
@@ -374,7 +407,7 @@ class _DDWSGIMiddlewareBase:
                     # After a disconnect there is no response to modify; the spans finish below.
                     if stop_iteration_exception is None:
                         modifier(span_from_context(response_ctx), closing_iterable)
-                        response = _WSGIResponseIterable(closing_iterable, complete, self.app_is_iterator)
+                        response = _wrap_response(environ, closing_iterable, complete, self.app_is_iterator)
             except BaseException:
                 # Failures before the iterable is returned also belong to the request span.
                 application_exc_info = sys.exc_info()

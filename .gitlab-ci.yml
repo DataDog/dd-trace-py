@@ -21,7 +21,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Keep the system-tests source and runner image pins in sync with scripts/update-system-tests-version.py.
-  SYSTEM_TESTS_REF: "4aa598cd841f4f1527b96ef5c90acac910c23900"
+  SYSTEM_TESTS_REF: "f5ef5a8c5891329a13545d049b6aa4f92a9f2f87"
   SYSTEM_TESTS_CI_IMAGE: "registry.ddbuild.io/system-tests/ci-runner:ab333436f5c1"
 
   # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
@@ -675,34 +675,8 @@ check_type_comments:
   stage: tests
   needs: []
   extends: .ci_utils
-  variables:
-    # Needs full history to reliably compute a merge-base against the fetched
-    # base branch; a shallow clone can leave HEAD and FETCH_HEAD without a
-    # common ancestor.
-    GIT_DEPTH: "0"
-  rules:
-    - if: !reference [.is_main]
-      when: never
-    - if: !reference [.is_release]
-      when: never
-    - if: !reference [.is_release_branch]
-      when: never
-    - if: !reference [.is_gh_merge_queue]
-      when: never
-    - if: !reference [.is_devflow_merge_queue]
-      when: never
-    - when: on_success
-  id_tokens:
-    DDOCTOSTS_ID_TOKEN:
-      aud: dd-octo-sts
   script:
-    - |
-      if [ -z "${GH_TOKEN:-}" ]; then
-        export GH_TOKEN=$(dd-octo-sts token --scope DataDog/dd-trace-py --policy gitlab.github-access.read)
-      fi
-      BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
-      git fetch origin "${BASE_BRANCH}"
-    - python3 scripts/check_type_comments.py --base-ref FETCH_HEAD
+    - python3 scripts/check_type_comments.py
 
 # Unit tests for resolve-base-branch.sh. They only need bash+jq and stub git/curl
 # (no network).
