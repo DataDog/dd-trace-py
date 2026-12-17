@@ -9,11 +9,13 @@ import sys
 import time
 from typing import Any
 from typing import Callable
-from typing import Iterator
+from typing import Generator
 from typing import Optional
 
 from ddtrace import config
 from ddtrace.ext import user
+from ddtrace.internal import core
+from ddtrace.internal.core.span_lifecycle import SpanContextSnapshot
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import BaseContextProvider
@@ -45,10 +47,6 @@ MAX_TEXT = 65536
 MAX_BLOCKS = 256
 MAX_TOOLS = 16
 MAX_TOOL_TEXT = 4096
-
-
-def _is_llmobs_propagation_key(key: Any) -> bool:
-    return isinstance(key, str) and key.startswith(LLMOBS_PROPAGATION_TAG_PREFIXES)
 
 
 def pcm_rate(configuration: dict[str, Any]) -> int:
@@ -727,7 +725,7 @@ class SonicState:
         return self.history + [messages[0]] + turn.tool_results, [messages[1]]
 
     @contextmanager
-    def _span_context(self, parent: Any) -> Iterator[None]:
+    def _span_context(self, parent: Any) -> Generator[None, None, None]:
         previous_context = self.context_provider.active() if self.context_provider is not None else None
         # An unrouted invocation must not inherit the receiver's destination either.
         routing_token = _ROUTING_CONTEXTVAR.set(self.routing_context)
@@ -751,7 +749,7 @@ class SonicState:
             log.debug("Cannot emit Nova Sonic turn", exc_info=True)
 
     @contextmanager
-    def _tool_context(self, parent: ToolSpanParent, llmobs_parent: Any) -> Iterator[None]:
+    def _tool_context(self, parent: ToolSpanParent, llmobs_parent: Any) -> Generator[None, None, None]:
         with self._span_context(llmobs_parent):
             provider = self.apm_context_provider
             previous = provider.active() if provider is not None else None
@@ -817,13 +815,11 @@ class SonicState:
                         llmobs_context._meta.pop(key, None)
                     else:
                         llmobs_context._meta[key] = value
-            apm_context = root.context.copy(root.trace_id, root.span_id)
-            apm_context._baggage = dict(apm_context.get_all_baggage_items())
-            # APM metadata is trace-scoped. Detach it before retaining the
-            # context, and keep LLMObs propagation on its own snapshot.
-            apm_context._meta = {
-                key: value for key, value in apm_context._meta.copy().items() if not _is_llmobs_propagation_key(key)
-            }
+            event = SpanContextSnapshot(root, LLMOBS_PROPAGATION_TAG_PREFIXES)
+            core.dispatch_event(event)
+            apm_context = event.snapshot
+            if apm_context is None:
+                return None
             user_id = (root._local_root or root).get_tag(user.ID)
             return ToolSpanParent(llmobs_context, apm_context, session_id, user_id)
         except Exception:

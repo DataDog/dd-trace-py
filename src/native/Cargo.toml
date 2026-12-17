@@ -15,6 +15,9 @@ crashtracker = ["dep:libdd-crashtracker", "dep:pyo3-ffi", "dep:libc"]
 profiling = ["dep:libdd-profiling-ffi"]
 ffe = ["dep:libdd-ffe"]
 stats = ["dep:libdd-ddsketch"]
+# Agentless Remote Config (TUF verification of backend responses). Off in
+# serverless builds: the Lambda wrapper turns Remote Config off.
+rc-agentless = ["libdd-remote-config/agentless"]
 
 [dependencies]
 anyhow = { version = "1.0" }
@@ -37,9 +40,7 @@ uuid = { version = "1", default-features = false }
 libdd-ffe = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0", optional = true, features = ["pyo3"] }
 libdd-ipc = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0", features = ["one_way_shm_futex"] }
 libdd-live-debugger = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0" }
-libdd-remote-config = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0", features = [
-  "agentless",
-] }
+libdd-remote-config = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0" }
 libdd-telemetry = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0" }
 libdd-tracer-flare = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0" }
 libdd-crashtracker = { git = "https://github.com/DataDog/libdatadog", rev = "v52.0.0", optional = true }
@@ -72,6 +73,7 @@ native-proc-macro = { path = "native_proc_macro" }
 strum = { version = "0.26", default-features = false }
 percent-encoding = "2.3"
 pyo3 = { version = "0.30", features = ["extension-module", "anyhow"] }
+tempfile = "3"
 tracing = { version = "0.1", default-features = false }
 # used to read distributions from zip archives on sys.path. bzip2 has a pure
 # Rust backend (libbz2-rs-sys); LZMA would need liblzma, a C library.

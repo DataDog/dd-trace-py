@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 from typing import ClassVar
+from typing import Optional
 
 from ddtrace.internal import core
+from ddtrace.internal.native._native import Context
 
 from .events import Event
 
@@ -18,6 +20,17 @@ class SpanContextTagExclusion(Event):
 
     span: Any
     prefixes: tuple[str, ...]
+
+
+@dataclass
+class SpanContextSnapshot(Event):
+    """Request a detached in-process propagation context from tracing."""
+
+    event_name = "trace.capture_context_snapshot"
+
+    span: Any
+    excluded_tag_prefixes: tuple[str, ...]
+    snapshot: Optional[Context] = None
 
 
 class SpanLifecycleEvents(Enum):

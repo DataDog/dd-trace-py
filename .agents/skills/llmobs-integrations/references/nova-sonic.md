@@ -54,7 +54,8 @@ SDK send. The outbound contentStart supplies the ID, and inbound contentEnd
 closes the request block. A result completes observed request-to-result latency
 regardless of the payload's application meaning. Keep correlation bounded and
 owned by the requesting local turn. Snapshot the separate APM and LLMObs
-contexts before export. Register completed tools as live children and finish
+contexts before export. Use the tracing context snapshot event to detach APM
+metadata and baggage while retaining trace sampling state. Register completed tools as live children and finish
 them after the ordinary turn spans to preserve APM filtering and the turn's
 sampling decision. Pending calls retain only the snapshots. Tool annotations
 come from a snapshot of scopes active in the task that invoked the stream, so

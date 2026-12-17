@@ -42,6 +42,7 @@ from ddtrace.internal.utils.time import Time
 
 log = get_logger(__name__)
 _RUNTIME_IDENTITY_GENERATION_KEY = "_ddtrace_runtime_identity_generation"
+_EXCLUDED_CONTEXT_TAG_PREFIXES = "trace.excluded_context_tag_prefixes"
 _struct_tag_drop_logged = False
 
 
@@ -99,7 +100,6 @@ class Span(SpanData):
         "_struct_tags",
         "_ignored_exceptions",
         "_on_finish_callbacks",
-        "_excluded_context_tag_prefixes",
         "__weakref__",
     ]
 
@@ -148,10 +148,9 @@ class Span(SpanData):
         self._parent: Optional[Span] = None
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
         self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
-        self._excluded_context_tag_prefixes: tuple[str, ...] = ()
 
     def _exclude_context_tags(self, prefixes: tuple[str, ...]) -> None:
-        self._excluded_context_tag_prefixes = prefixes
+        self._set_ctx_item(_EXCLUDED_CONTEXT_TAG_PREFIXES, prefixes)
         for key in self.get_tags():
             if key.startswith(prefixes):
                 self.remove_tag(key)
@@ -162,7 +161,7 @@ class Span(SpanData):
             # traceparent and tracestate are propagation state, not DD-native
             # span metadata. Copy both context dictionaries while filtering them.
             meta = ctx._meta
-            prefixes = self._excluded_context_tag_prefixes
+            prefixes = self._get_ctx_item(_EXCLUDED_CONTEXT_TAG_PREFIXES)
             if prefixes:
                 meta = {k: v for k, v in meta.items() if not (isinstance(k, str) and k.startswith(prefixes))}
             self._set_default_context_attributes(meta, ctx._metrics)

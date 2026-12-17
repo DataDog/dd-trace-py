@@ -336,6 +336,7 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
             )
             if caller is not None:
                 caller.set_tag("usr.id", "requesting-user")
+                caller.context._meta["_dd.p.snapshot_test"] = "original"
                 # Seed an APM baggage ID that a later sibling scope can reuse.
                 with LLMObs.annotation_context(tags={"expired_context": "unrelated"}):
                     pass
@@ -362,6 +363,7 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         assert not serialized_tools(llmobs)
         if caller is not None:
             caller.context._meta[PROPAGATED_PARENT_AGENT_NAME_KEY] = "a-later-apm-agent"
+            caller.context._meta["_dd.p.snapshot_test"] = "updated"
 
         async def send_from_another_workflow():
             with ExitStack() as stack:
@@ -417,6 +419,8 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         assert span.get_tag(PROPAGATED_PARENT_AGENT_ID_KEY) is None
         assert span.get_tag(PROPAGATED_PARENT_AGENT_NAME_KEY) is None
         assert span.get_tag("usr.id") == "tracer-default"
+        if caller is not None:
+            assert span.get_tag("_dd.p.snapshot_test") == "original"
     tool_calls = [call for call in llmobs.enqueue.call_args_list if call.args[0]["meta"]["span"]["kind"] == "tool"]
     for call in [root_call] + tool_calls:
         assert list(call.args[1] if len(call.args) > 1 else []) == ([RoutingTarget("requesting-key")] if routed else [])

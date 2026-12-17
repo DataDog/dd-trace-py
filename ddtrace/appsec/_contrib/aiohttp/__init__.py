@@ -51,12 +51,10 @@ def _multidict_to_dict(multidict: Any) -> dict[str, Any]:
     return result
 
 
-def _headers_to_dict(headers: Any, excluded: str) -> dict[str, str]:
+def _headers_to_dict(headers: Any) -> dict[str, str]:
     result: dict[str, str] = {}
     for key, value in headers.items():
         key = key.lower()
-        if key == excluded:
-            continue
         result[key] = f"{result[key]}, {value}" if key in result else value
     return result
 
@@ -161,7 +159,7 @@ def _start_request(ctx: core.ExecutionContext[Any], request: Any, max_body_size:
             span,
             ctx.event.integration_config,
             method=request.method,
-            request_headers=_headers_to_dict(request.headers, "cookie"),
+            request_headers=_headers_to_dict(request.headers),
             raw_uri=f"{request.scheme}://{request.host}{request.raw_path}",
             parsed_query=_multidict_to_dict(request.query),
             peer_ip=request.remote,
@@ -217,7 +215,7 @@ async def _analyze_body(request: Any, media_type: MediaType) -> Optional[bytes]:
 
 
 def _set_response_addresses(status: int, headers: Mapping[str, str], body: Any) -> None:
-    response_headers = _headers_to_dict(headers, "set-cookie")
+    response_headers = _headers_to_dict(headers)
     if isinstance(body, (bytes, bytearray)):
         response_headers.setdefault("content-length", str(len(body)))
     set_waf_address(SPAN_DATA_NAMES.RESPONSE_STATUS, str(status))

@@ -3,10 +3,8 @@ import sys
 from typing import Any
 from typing import Optional
 
-import anthropic
-
 from ddtrace.internal import core
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import _get_attr
@@ -109,19 +107,19 @@ class AnthropicAsyncStreamHandler(BaseAnthropicStreamHandler, AsyncStreamHandler
         self.chunks.append(chunk)
 
 
-def _construct_message(streamed_chunks):
+def _construct_message(streamed_chunks: list[Any]) -> dict[str, Any]:
     """Iteratively build up a response message from streamed chunks.
 
     The resulting message dictionary is of form:
       {"content": [{"type": [TYPE], "text": "[TEXT]"}], "role": "...", "finish_reason": "...", "usage": ...}
     """
-    message = {"content": []}
+    message: dict[str, Any] = {"content": []}
     for chunk in streamed_chunks:
         message = _extract_from_chunk(chunk, message)
     return message
 
 
-def _extract_from_chunk(chunk, message) -> tuple[dict[str, str], bool]:
+def _extract_from_chunk(chunk: Any, message: dict[str, Any]) -> dict[str, Any]:
     """Constructs a chat message dictionary from streamed chunks given chunk type"""
     TRANSFORMATIONS_BY_BLOCK_TYPE = {
         "message_start": _on_message_start_chunk,
@@ -156,6 +154,10 @@ def _on_message_start_chunk(chunk, message):
                 message["usage"]["cache_creation_input_tokens"] = cache_write_tokens
             if cache_read_tokens is not None:
                 message["usage"]["cache_read_input_tokens"] = cache_read_tokens
+            # The per-TTL cache write breakdown is only sent in message_start, not in message_delta.
+            cache_creation = _get_attr(chunk_usage, "cache_creation", None)
+            if cache_creation is not None:
+                message["usage"]["cache_creation"] = cache_creation
 
     return message
 
@@ -260,42 +262,33 @@ def _on_message_delta_chunk(chunk, message):
     return message
 
 
-def _on_error_chunk(chunk, message):
-    if _get_attr(chunk, "error"):
-        message["error"] = {}
-        if _get_attr(chunk.error, "type"):
-            message["error"]["type"] = chunk.error.type
-        if _get_attr(chunk.error, "message"):
-            message["error"]["message"] = chunk.error.message
+def _on_error_chunk(chunk: Any, message: dict[str, Any]) -> dict[str, Any]:
+    error = _get_attr(chunk, "error", None)
+    if error:
+        message["error"] = {key: value for key in ("type", "message") if (value := _get_attr(error, key, None))}
     return message
 
 
+def _is_anthropic_type(resp: Any, *names: str) -> bool:
+    # Stream reconstruction also works with plain events and does not require the SDK.
+    anthropic = sys.modules.get("anthropic")
+    return any(isinstance(resp, getattr(anthropic, name, ())) for name in names)
+
+
 def _is_stream(resp: Any) -> bool:
-    for attr in ("Stream", "BetaMessageStream"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "Stream", "BetaMessageStream")
 
 
 def _is_async_stream(resp: Any) -> bool:
-    for attr in ("AsyncStream", "BetaAsyncMessageStream"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "AsyncStream", "BetaAsyncMessageStream")
 
 
 def _is_stream_manager(resp: Any) -> bool:
-    for attr in ("MessageStreamManager", "BetaMessageStreamManager"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "MessageStreamManager", "BetaMessageStreamManager")
 
 
 def _is_async_stream_manager(resp: Any) -> bool:
-    for attr in ("AsyncMessageStreamManager", "BetaAsyncMessageStreamManager"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "AsyncMessageStreamManager", "BetaAsyncMessageStreamManager")
 
 
 def is_streaming_operation(resp: Any) -> bool:
