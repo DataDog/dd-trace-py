@@ -11,6 +11,10 @@ from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClientError
 from ddtrace.aiguard import Options
 from ddtrace.aiguard import middleware
+from ddtrace.aiguard._api_client import AIGuardClient
+from ddtrace.aiguard._api_client import _agent_route
+from ddtrace.aiguard._api_client import _AgentTransport
+from ddtrace.aiguard._api_client import _TransportResponse
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard.middleware import AIGuardMiddleware
 from ddtrace.aiguard.middleware import register_middleware
@@ -23,6 +27,7 @@ from ddtrace.internal.native import HttpClientError
 from ddtrace.internal.native import HttpIoError
 from ddtrace.internal.native import InvalidConfigError
 from ddtrace.internal.native import TimedOutError
+from ddtrace.internal.settings._agent import config as agent_config
 from tests.aiguard.utils import find_ai_guard_span
 from tests.aiguard.utils import mock_evaluate_policies_response
 from tests.aiguard.utils import mock_evaluate_response
@@ -56,7 +61,7 @@ def _response(status=200, body=None, json_error=None):
         response.get_json.side_effect = json_error
     else:
         response.get_json.return_value = body
-    return response
+    return _TransportResponse(response)
 
 
 def _results(*results, **attributes):
@@ -524,3 +529,57 @@ def test_middlewares_do_not_run_for_policy_evaluations(mock_execute_request, ai_
 
     assert recorder.calls == []
     mock_execute_request.assert_called_once()
+
+
+def _agent_response(status, body, headers=None):
+    response = Mock(status=status, read=lambda: body)
+    response.getheader = lambda name: (headers or {}).get(name)
+    return response
+
+
+@pytest.fixture
+def agent_connection():
+    with patch("ddtrace.aiguard._api_client.HTTPConnection") as connection:
+        yield connection
+
+
+def test_agent_path_sends_policies_to_the_proxy_route(agent_connection, tracer):
+    agent_connection.return_value.getresponse.return_value = _agent_response(
+        200, b'{"data": {"attributes": {"action": "ALLOW", "results": [{"action": "ALLOW"}]}}}'
+    )
+    client = AIGuardClient(transport=_AgentTransport(base_url="http://agent:8126"))
+
+    assert client._evaluate_policies(TARGET).action == "ALLOW"
+
+    agent_connection.assert_called_once()
+    assert agent_connection.call_args.args[0] == "http://agent:8126"
+    method, path, _, headers = agent_connection.return_value.request.call_args.args
+    assert (method, path) == ("POST", "/ai_guard/proxy/api/v2/ai-guard/policies/evaluate")
+    assert "DD-API-KEY" not in headers
+    assert "DD-APPLICATION-KEY" not in headers
+
+
+def test_agent_path_without_a_route_sends_nothing(agent_connection, tracer):
+    client = AIGuardClient(transport=_AgentTransport())
+    with (
+        patch("ddtrace.internal.agent.info", return_value={"endpoints": []}),
+        patch.object(agent_config, "trace_agent_url", "http://agent:8126"),
+        pytest.raises(AIGuardClientError, match="does not advertise"),
+    ):
+        client._evaluate_policies(TARGET)
+
+    agent_connection.assert_not_called()
+    _agent_route.reset()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_agent_path_credential_errors_name_the_agent(agent_connection, tracer, status):
+    agent_connection.return_value.getresponse.return_value = _agent_response(
+        status, b'{"errors": ["forbidden"]}', {AI_GUARD.AGENT_VERSION_HEADER: "7.79.0"}
+    )
+    client = AIGuardClient(transport=_AgentTransport(base_url="http://agent:8126"))
+
+    with pytest.raises(AIGuardClientError, match="Agent's credentials") as raised:
+        client._evaluate_policies(TARGET)
+
+    assert raised.value.status == status

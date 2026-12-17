@@ -95,9 +95,11 @@ top-level SDK. Legacy imports under `ddtrace.appsec.ai_guard` and
 `ddtrace.appsec.ai_guard.integrations.strands` use compatibility shims.
 Preserve their lazy forwarding and deprecation behavior when changing public exports.
 
-`new_ai_guard_client()` reads both `DD_API_KEY` and `DD_APP_KEY` from configuration and rejects
-missing credentials. Direct `AIGuardClient` construction takes both credentials explicitly;
-see `_api_client.py` for the signatures.
+`new_ai_guard_client()` calls AI Guard directly when both `DD_API_KEY` and `DD_APP_KEY` are set.
+Otherwise, it uses the local Agent when `/info` advertises `/ai_guard/proxy/`; the Agent supplies
+the credentials. Client initialization succeeds before a route is available, and evaluations
+raise `AIGuardClientError` until discovery succeeds. Direct `AIGuardClient` construction accepts
+optional credentials; automatic transport selection belongs to the factory.
 
 MCP support lives in `ddtrace/aiguard/integrations/_mcp.py` (`mcp_servers` entries,
 the per-process MCP approval decision cache) and is wired into the OpenAI Responses listeners,
@@ -164,8 +166,9 @@ converted in `_anthropic.py`:
   from the SDK. The SDK merges `extra_body` over the params, so every read goes through `_sent_param`:
   a param that `extra_body` replaces is left unread, and the `extra_body` values are listed into a new
   `extra_body` dict (the caller's stays intact). Nested content (tool result, document source,
-  web search result) is read only when it is a list or tuple: any other iterable may be single-use, so it
-  is left unread (`_may_be_single_use`), the SDK still sends it, and AI Guard does not evaluate it.
+  web search result, search result, text editor diff lines) is read only when it is a list or tuple: any
+  other iterable may be single-use, so it is left unread (`_may_be_single_use`), the SDK still sends it,
+  and AI Guard does not evaluate it.
   Buffered streams evaluate with the request body the SDK sent (`stream.response.request`).
 - The contrib stream rebuild drops `server_name` and renames `mcp_tool_result` to `tool_result`;
   `reconstruct_anthropic` restores both from the `content_block_start` chunks and leaves the contrib
@@ -408,14 +411,25 @@ returns `True`. The framework evaluates both the request and the response itself
 |----------------|----------------------|
 | LangChain `generate` / `agenerate` | `.before` to `.finally` |
 | LangChain `stream` / `astream` | iteration start to stream end (`.stream.started` / `.stream.finally`) |
-| Strands invocation | before-invocation to after-invocation |
+| Strands invocation | first model call to after-invocation; `structured_output_async` fires no model-call events, so it claims nothing and the provider listeners evaluate it |
 | LiteLLM SDK `completion` / `acompletion` / `text_completion` / `atext_completion` (also the model calls of proxy requests that a Datadog guardrail checks and that no pre-call claim covers) | `LlmCallEvent` (component `litellm`) `on_started` to `on_ended`; a stream until the stream object is returned |
 | LiteLLM proxy guardrail (every proxy request when the `pre_call` and `post_call` modes apply) | pre-call hook to the end of the request (post-call hook, end of the model stream, or failure hook) |
 
+A LangChain chat-model `generate` claim names its integration (`set_aiguard_context_active("langchain")`).
+Provider integrations skip under the innermost claim (`current_claim()`) unless it names an integration
+and the call has provider-managed MCP servers (today the OpenAI Responses API, non-streamed). Then the
+provider checks the MCP approvals sent back, and evaluates the reply in the claim's name, raising the
+bare `AIGuardAbortError`. Only after that evaluation returns does it set `claim.evaluated_reply` to the
+reply messages it evaluated. LangChain marks the reply of a single-prompt call without evaluating it
+again only when every tool call in the reply has the name and arguments of a client call left pending in
+the last message of `evaluated_reply`; hosted MCP calls never clear a client call.
+A tool call that an earlier `on_llm_end` callback rewrote makes LangChain evaluate the reply. With
+several prompts LangChain evaluates every reply again. Strands, LiteLLM, BaseLLM and stream claims name no integration.
+
 A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.
-Strands keeps the handle on `invocation_state`; a LangChain generate keeps it on
-its `_CallScope`, and a stream on the per-stream state the contrib passes to
+Strands keeps the handle on `invocation_state`, keyed by agent because parallel Graph nodes share that dict;
+a LangChain generate keeps it on its `_CallScope`, and a stream on the per-stream state the contrib passes to
 both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
 litellm call made inside another one never releases the outer claim. `on_ended` does not run when
 `on_started` raises, so a blocked prompt releases the claim in `on_started`.
@@ -536,7 +550,9 @@ evaluates the full conversation. User-facing descriptions live in the AI Guard
 section of `docs/configuration.rst`; keep both in sync when adding a variable
 (see the `add-new-configuration` skill).
 
-`new_ai_guard_client()` additionally requires `DD_API_KEY` and `DD_APP_KEY`.
+Set both `DD_API_KEY` and `DD_APP_KEY` for direct evaluations, or use an Agent configured with
+an application key and advertising the AI Guard proxy. `DD_AI_GUARD_ENDPOINT` applies only
+to the direct transport.
 
 ## Public SDK usage
 
@@ -575,9 +591,12 @@ must be imported from `ddtrace.aiguard.integrations.strands`.
   Check the event hub's `Exception` versus `BaseException` behavior before changing dispatch flags.
 - **Respect framework claims.** Hold and release the claim for the full framework call/stream
   lifetime, including cross-task cleanup, and have provider listeners honor
-  `is_aiguard_context_active()`. See `_context.py` and the existing framework lifecycle.
+  `is_aiguard_context_active()`, or `current_claim()` for provider-managed MCP. See `_context.py` and
+  the existing framework lifecycle.
 - **Preserve invariant comments** for lazy import timing, stream counter
   lifecycle, and legacy message translation when editing nearby code. Do not add
   new `AIDEV-*` labels (deprecated — see AGENTS.md).
 - **Tests** live under `tests/aiguard/`. Use the `run-tests` skill;
   never run `pytest` directly.
+- **Release notes** must use the exact scope `AI Guard` (never `aiguard` or `ai_guard`).
+  See `docs/releasenotes.rst`.

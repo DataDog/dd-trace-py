@@ -186,12 +186,19 @@ that is impacted by the change.
 The convention in referring to components is as follows:
 
 * Tracer: ``tracing``
-* Profiler: ``profiling``
-* App and API Protection: ``App and API Protection``
+* Profiler: ``profiling`` (do not use ``profiler``)
+* App and API Protection (In-App WAF, Exploit Prevention / RASP, API Security, User Tracking):
+  ``App and API Protection`` (do not use ``AAP``, ``ASM``, ``appsec``, ``WAF``, or ``RASP``)
+* Code Security (Runtime Code Analysis / IAST and Software Composition Analysis / SCA):
+  ``Code Security`` (do not use ``IAST``, ``Code Security (IAST)``, ``SCA``, or ``Software Composition Analysis``)
+* AI Guard: ``AI Guard`` (do not use ``aiguard`` or ``ai_guard``)
 * Dynamic Instrumentation: ``dynamic instrumentation``
 * CI Visibility: ``CI visibility``
 * Integrations: ``integration_name``
 * Not tied to one product (e.g. core threading/fork-safety affecting several products): ``internal``
+
+Use the exact full product names above rather than abbreviations or parenthetical variants so
+entries for the same product stay consistent across releases.
 
 ``internal`` is a legitimate scope for genuinely cross-cutting changes — it is not a
 placeholder for when you didn't pick a scope. If a specific product/integration is affected,
