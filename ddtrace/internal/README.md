@@ -88,8 +88,8 @@ gets extended to add support for additional features.
 
 ## Shared tracing event contracts
 
-Product-neutral HTTP event definitions live in `ddtrace.internal.core.http`, synchronous
-exception notifications in `ddtrace.internal.core.exception`, and span lifecycle listener
+Product-neutral HTTP event definitions live in `ddtrace.internal.core.events.http`, synchronous
+exception notifications in `ddtrace.internal.core.events.exception`, and span lifecycle listener
 contracts in `ddtrace.internal.core.span_lifecycle`. The web
 request event combines HTTP and tracing fields in `ddtrace._trace.web_framework`.
 The previous HTTP, exception, and web request paths in `ddtrace.contrib._events` remain
@@ -181,14 +181,13 @@ completes at header preparation to release request state sooner.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
 Its `register_subscribers()` helper activates every declared bundle. Product startup
-calls this helper directly. Normal `ddtrace` initialization activates the remaining
+calls this helper directly. `ddtrace` initialization, normal or deferred, activates the
 bundles at the end of the subscriber package itself, which loads together with contrib.
 Registering there avoids registering against partially initialized subscriber bases
 and preserves lightweight bare tracer imports, without installing an import hook.
-The subscriber package also explicitly activates `MANUAL_SUBSCRIBER_BUNDLES` for
-manual instrumentation, including when global tracer creation is deferred; the
-remaining bundles then await product startup. Web request
-and span exception bundles retain their existing activation timing. Listeners remain
+Manual instrumentation therefore does not depend on product startup: span exception
+recording and web request spans are available as soon as contrib loads. Repeated
+activation restores request lifecycle and exception listeners after a reset. Listeners remain
 available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
 without enabling tracing. Repeated activation restores reset listeners without duplicating spans.
 All subscribers require explicit registration. Integrations emit events without
@@ -214,6 +213,20 @@ remote activation, and runtime switches share `load_appsec()` / `disable_appsec(
 product `stop()` also removes the operation listeners. These bundles do not own
 request cleanup, whose listeners remain registered separately. Repeated activation
 restores listeners after a reset without caching registration state.
+
+### WSGI request lifecycle
+
+Flask and WSGI open a `WSGIRequestEvent` context (defined in `ddtrace._trace.wsgi`) that
+stays open until the response iterable completes, with a nested `TracingEvent.create`
+context for the response span.
+- AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
+  the response is iterated.
+- Completion does not tag HTTP metadata. Request attributes, the response status and
+  headers, and the service are tagged at entry or by `start_response` hooks, so changes
+  made while the response streams survive.
+- Iteration failures and early closure mark only the response span. Only `Exception`
+  subclasses are errors; `GeneratorExit` and shutdown signals such as `GreenletExit` are
+  not. Failures before the iterable is returned mark both spans.
 
 ## Remote Configuration Callbacks
 

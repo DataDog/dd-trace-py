@@ -1,6 +1,5 @@
 import asyncio
 import importlib
-import sys
 
 import openai
 from openai import version
@@ -10,6 +9,7 @@ from ddtrace.contrib._events.llm import LlmRequestSendEvent
 from ddtrace.contrib.internal._sdk_streams import OPENAI_STREAM_CREATED
 from ddtrace.contrib.internal._sdk_streams import traced_stream_events
 from ddtrace.contrib.internal.openai import _endpoint_hooks
+from ddtrace.contrib.internal.openai import _live
 from ddtrace.contrib.internal.openai import _realtime
 from ddtrace.contrib.internal.openai._constants import COMPONENT
 from ddtrace.contrib.internal.openai.utils import set_default_client
@@ -18,6 +18,7 @@ from ddtrace.contrib.trace_utils import unwrap
 from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import deep_getattr
@@ -153,6 +154,7 @@ def patch():
                 wrap(openai, async_method, _patched_endpoint_async(endpoint_hook))
 
     _realtime.patch_realtime()
+    _live.patch_live()
 
     openai.__datadog_patch = True
 
@@ -208,6 +210,7 @@ def unpatch():
                 unwrap(async_resource, method_name)
 
     _realtime.unpatch_realtime()
+    _live.unpatch_live()
 
 
 def traced_client_init(func, instance, args, kwargs):
@@ -253,7 +256,7 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
 
         # Record any error information
         if err is not None:
-            span.set_exc_info(*sys.exc_info())
+            core.dispatch_event(ContextExceptionEvent(context=ctx, exc_info=(type(err), err, err.__traceback__)))
 
         # Pass the response and the error to the hook
         try:
@@ -266,6 +269,19 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
         # Streamed responses with error will need to be finished manually as well.
         if not kwargs.get("stream") or err is not None or resp is None:
             ctx.dispatch_ended_event()
+
+
+def _after_event_response(resp):
+    """The parsed object of a with_raw_response reply, whose body is already read; parse() caches it for the caller.
+    Any other response, or one that fails to parse, is returned unchanged.
+    """
+    if hasattr(resp, "read") or not (hasattr(resp, "parse") and hasattr(resp, "http_response")):
+        return resp
+    try:
+        return resp.parse()
+    except Exception:
+        log.debug("Failed to parse the openai raw response", exc_info=True)
+        return resp
 
 
 def _request_event_name(patch_hook):
@@ -357,7 +373,7 @@ def _patched_endpoint(patch_hook):
             else:
                 resp = func(*args, **kwargs)
             if event and not kwargs.get("stream") and resp is not None:
-                core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
+                core.dispatch(f"{event}.after", (kwargs, _after_event_response(resp)), allow_raise=True)
         except BaseException as e:
             err = e
             raise
@@ -534,7 +550,7 @@ def _patched_endpoint_async(patch_hook):
                 else:
                     resp = await result
                 if event and not kwargs.get("stream") and resp is not None:
-                    core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
+                    core.dispatch(f"{event}.after", (kwargs, _after_event_response(resp)), allow_raise=True)
             except BaseException as e:
                 err = e
                 raise

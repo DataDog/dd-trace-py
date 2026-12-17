@@ -435,8 +435,6 @@ class MCPIntegration(BaseLLMIntegration):
         elif isinstance(arguments, dict) and is_legacy_telemetry(arguments.get(LEGACY_TELEMETRY_KEY)):
             telemetry = arguments.pop(LEGACY_TELEMETRY_KEY)
 
-        if not config.mcp.enrichment_enabled:
-            return
         intent = _get_attr(telemetry, INTENT_KEY, None) if config.mcp.capture_intent else None
         if intent:
             _annotate_llmobs_span_data(span, intent=intent)
@@ -459,7 +457,8 @@ class MCPIntegration(BaseLLMIntegration):
                 span, session_id=str(transport_session_id), tags={MCP_SESSION_SOURCE_TAG: "transport"}
             )
             return
-        if row and row.sends_on_every_call:
+        # The steps below change tool results, so they run only with enrichment
+        if not config.mcp.enrichment_enabled or (row and row.sends_on_every_call):
             return
         conversation_id = _get_attr(telemetry, CONVERSATION_ID_KEY, None) if telemetry else None
         if isinstance(conversation_id, str) and CONVERSATION_ID_PATTERN.match(conversation_id):

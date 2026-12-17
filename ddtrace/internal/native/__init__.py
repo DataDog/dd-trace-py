@@ -1,3 +1,4 @@
+from ._native import REMOTE_CONFIG_AGENTLESS_SUPPORTED as REMOTE_CONFIG_AGENTLESS_SUPPORTED
 from ._native import AgentError as AgentError
 from ._native import AgentResponse as AgentResponse
 from ._native import BuilderError as BuilderError
@@ -43,6 +44,7 @@ from ._native import logger as logger
 from ._native import process_metrics as process_metrics
 from ._native import rand64bits as rand64bits
 from ._native import read_distribution as read_distribution
+from ._native import run_command as run_command
 from ._native import scan_distributions as scan_distributions
 from ._native import seed as seed
 from ._native import store_metadata as store_metadata

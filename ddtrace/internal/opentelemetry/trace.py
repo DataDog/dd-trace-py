@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from opentelemetry.trace.span import Span as OtelSpan  # noqa:F401
     from opentelemetry.util.types import AttributeValue as OtelAttributeValue  # noqa:F401
 
-    from ddtrace.context import Context as DDContext  # noqa:F401
+    from ddtrace.internal.native._native import Context as DDContext  # noqa:F401
 
 
 log = get_logger(__name__)
@@ -165,7 +165,7 @@ class Tracer(OtelTracer):
         record_exception: bool = True,
         set_status_on_exception: bool = True,
         end_on_exit: bool = True,
-    ) -> Iterator["OtelSpan"]:
+    ) -> Generator["OtelSpan", None, None]:
         """Context manager for creating and activating a new opentelemetry span."""
         # Create a new non-active OTel span wrapper
         span = self.start_span(

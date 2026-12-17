@@ -295,6 +295,8 @@ class LLMOBS_STRUCT:
     SCOPE: Final = "scope"
     SAMPLE_RATE: Final = "sample_rate"
     SAMPLING_DECISION: Final = "sampling_decision"
+    AB_BASE_MODEL: Final = "ab_base_model"
+    AB_ERROR: Final = "ab_error"
     SPAN_LINKS: Final = "span_links"
     META: Final = "meta"
     ERROR: Final = "error"

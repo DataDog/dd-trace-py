@@ -48,6 +48,8 @@ Configuration
    The ``mcp_session_source`` tag shows whether the agent sent the ID back (``echoed``) or the integration generated
    it (``generated``).
    Set ``DD_MCP_CAPTURE_INTENT`` to ``false`` to turn off intent capture and keep sessions.
+   With enrichment off, tool lists, arguments, and results are not changed, and tool calls still get the
+   ``client_metadata`` and ``transport`` sessions.
    Alternatively, set this option with the ``DD_MCP_ENRICHMENT_ENABLED`` environment variable.
    Default: ``True``
 
