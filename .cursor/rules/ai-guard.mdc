@@ -411,14 +411,14 @@ returns `True`. The framework evaluates both the request and the response itself
 |----------------|----------------------|
 | LangChain `generate` / `agenerate` | `.before` to `.finally` |
 | LangChain `stream` / `astream` | iteration start to stream end (`.stream.started` / `.stream.finally`) |
-| Strands invocation | before-invocation to after-invocation |
+| Strands invocation | first model call to after-invocation; `structured_output_async` fires no model-call events, so it claims nothing and the provider listeners evaluate it |
 | LiteLLM SDK `completion` / `acompletion` / `text_completion` / `atext_completion` (also the model calls of proxy requests that a Datadog guardrail checks and that no pre-call claim covers) | `LlmCallEvent` (component `litellm`) `on_started` to `on_ended`; a stream until the stream object is returned |
 | LiteLLM proxy guardrail (every proxy request when the `pre_call` and `post_call` modes apply) | pre-call hook to the end of the request (post-call hook, end of the model stream, or failure hook) |
 
 A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.
-Strands keeps the handle on `invocation_state`; a LangChain generate keeps it on
-its `_CallScope`, and a stream on the per-stream state the contrib passes to
+Strands keeps the handle on `invocation_state`, keyed by agent because parallel Graph nodes share that dict;
+a LangChain generate keeps it on its `_CallScope`, and a stream on the per-stream state the contrib passes to
 both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
 litellm call made inside another one never releases the outer claim. `on_ended` does not run when
 `on_started` raises, so a blocked prompt releases the claim in `on_started`.
