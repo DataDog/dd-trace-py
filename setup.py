@@ -1661,7 +1661,6 @@ with _wheel_metadata():
             "ddtrace.appsec._ddwaf": ["libddwaf/*/lib/libddwaf.*"],
             "ddtrace.appsec._iast._taint_tracking": ["_native/*.pyi"],
             "ddtrace.appsec.sca": ["_cve_data.json"],
-            "ddtrace.internal": ["third-party.tar.gz"],
             "ddtrace.internal.datadog.profiling": (
                 ["libdd_heap_gotter*.so", "libdd_heap_gotter*.dylib"] if BUILD_NATIVE_HEAP_GOTTER else []
             ),

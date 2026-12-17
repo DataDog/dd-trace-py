@@ -40,7 +40,7 @@ dependencies = [
     "bytecode>=0.15.1,<1; python_version~='3.12.0'",
     "bytecode>=0.14.0,<1; python_version~='3.11.0'",
     "bytecode>=0.13.0,<1; python_version<'3.11'",
-    "ddtrace-internal==0.4.1",
+    "ddtrace-internal==0.5.0",
     "ddtrace-native==0.1.0",
     "envier~=0.6.1",
     "opentelemetry-api>=1,<2",
@@ -141,9 +141,9 @@ lint = [
     "ty==1.4.0",
     "coverage==7.3.0",
     "envier==0.6.1",
-    "ddtrace-internal==0.4.1",
+    "ddtrace-internal==0.5.0",
     "ddtrace-native==0.1.0",
-    # ddtrace-internal 0.4.1 depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x
+    # ddtrace-internal depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x
     # ships type information that mypy flags across contrib code (fix tracked in #21989).
     "wrapt==1.17.3",
     "openfeature-sdk~=0.8.0",

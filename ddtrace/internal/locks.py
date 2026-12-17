@@ -1,22 +1,12 @@
-# We try to import the stdlib locks from the _thread module, where they are
-# implemented in C for CPython for most platforms. If that fails, we fall back
-# to the threading module, which provides a pure Python implementation that
-# should work on all platforms. We also make sure to grab a reference to the
-# original lock classes, in case they get patched by monkey-patching libraries
-# like gevent.
+"""Keep the legacy import path for :mod:`_ddtrace_internal.locks`."""
 
-try:
-    from _thread import allocate_lock as Lock
-except ImportError:
-    from threading import Lock
-
-try:
-    from _thread import RLock
-except ImportError:
-    from threading import RLock
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-__all__ = [
-    "Lock",
-    "RLock",
-]
+if TYPE_CHECKING:
+    from _ddtrace_internal.locks import Lock as Lock
+    from _ddtrace_internal.locks import RLock as RLock
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.locks")
