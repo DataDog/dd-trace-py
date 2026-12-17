@@ -269,6 +269,7 @@ def _initialize_logging(exporter_class, protocol, resource):
     try:
         if API_VERSION >= (1, 46, 0):
             from opentelemetry.instrumentation.logging.handler import LoggingHandler
+            from opentelemetry.logs import _internal as logs_api
             from opentelemetry.logs import get_logger_provider
             from opentelemetry.logs import set_logger_provider
             from opentelemetry.sdk.logs import LoggerProvider
@@ -276,6 +277,7 @@ def _initialize_logging(exporter_class, protocol, resource):
 
             handler_options = {"log_code_attributes": True}
         else:
+            from opentelemetry._logs import _internal as logs_api
             from opentelemetry._logs import get_logger_provider
             from opentelemetry._logs import set_logger_provider
             from opentelemetry.sdk._logs import LoggerProvider
@@ -288,6 +290,13 @@ def _initialize_logging(exporter_class, protocol, resource):
             "The installed OpenTelemetry SDK is missing required components: %s. "
             "Logging exporter not initialized. Install ddtrace[opentelemetry] to include logging instrumentation.",
             str(e),
+        )
+        return False
+
+    # Older APIs cache a no-op provider on get_logger_provider(), so inspect the unset sentinel first.
+    if logs_api._LOGGER_PROVIDER is not None:
+        log.warning(
+            "OpenTelemetry Logs provider was configured before ddtrace instrumentation was applied, skipping setup."
         )
         return False
 

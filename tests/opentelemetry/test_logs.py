@@ -1030,7 +1030,10 @@ def test_otel_logs_does_not_generate_client_http_spans():
 @pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
 @pytest.mark.subprocess(err=None)
 def test_otel_logs_preserves_application_provider():
+    from contextlib import redirect_stderr
+    import io
     import logging
+    from unittest.mock import patch
 
     from opentelemetry._logs import NoOpLoggerProvider
     from opentelemetry._logs import get_logger_provider
@@ -1043,7 +1046,12 @@ def test_otel_logs_preserves_application_provider():
     set_logger_provider(provider)
     handlers = list(logging.getLogger().handlers)
     injection = config._logs_injection
-    logs.set_otel_logs_provider()
+    stderr = io.StringIO()
+    provider_module = "opentelemetry.sdk.logs" if logs.API_VERSION >= (1, 46, 0) else "opentelemetry.sdk._logs"
+    with redirect_stderr(stderr), patch(provider_module + ".LoggerProvider") as constructor:
+        logs.set_otel_logs_provider()
+    constructor.assert_not_called()
+    assert "Overriding of current LoggerProvider is not allowed" not in stderr.getvalue()
     assert get_logger_provider() is provider
     assert logging.getLogger().handlers == handlers
     assert config._logs_injection == injection
