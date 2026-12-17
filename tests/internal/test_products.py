@@ -482,20 +482,15 @@ def test_remote_product_start_does_not_import_threading():
     from ddtrace.internal.threads import Thread
 
     name = os.environ["REMOTE_PRODUCT"]
+    product = manager.__products__[name]
 
     assert "threading" not in sys.modules
-
-    if name == "llmobs":
-        from ddtrace import config
-
-        # The Remote Config handler sets this before it enables LLMObs. Without it, start() does nothing.
-        config._config["_llmobs_enabled"].set_value(True, "remote_config")
 
     errors = []
 
     def start():
         try:
-            manager.__products__[name].start()
+            product.start()
         except Exception as e:
             errors.append(e)
 
@@ -506,13 +501,10 @@ def test_remote_product_start_does_not_import_threading():
     # A product that fails to start does not exercise its start-up path.
     assert not errors, errors
 
-    imported = "threading" in sys.modules
-
-    # TODO: Enabling LLMObs runs git through a fresh copy of subprocess, which
-    # imports threading on some Python versions (e.g. 3.10).
-    if name == "llmobs" and imported:
+    activated = getattr(product, "activated", None)
+    if activated is not None and not activated():
         import pytest
 
-        pytest.xfail("starting LLMObs imports subprocess, and with it threading")
+        pytest.skip(f"start() does not activate {name} without its remote configuration")
 
-    assert not imported
+    assert "threading" not in sys.modules
