@@ -13,6 +13,10 @@ tests/internal                      @DataDog/apm-core-python
 ddtrace/ext/                        @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/contrib/                    @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/contrib/_events/            @DataDog/apm-python-guild @DataDog/apm-idm-python
+# Event contracts (the 'contracts' zone in scripts/import-analysis/layers.json): new fields are API changes.
+ddtrace/internal/core/events/              @DataDog/apm-python-guild @DataDog/apm-idm-python
+# The Event primitives stay with core.
+ddtrace/internal/core/events/__init__.py   @DataDog/apm-core-python
 /templates/integration/             @DataDog/apm-idm-python
 ddtrace/internal/schema/            @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/_monkey.py                  @DataDog/apm-python-guild @DataDog/apm-idm-python
@@ -79,6 +83,7 @@ staging.datadog.yml                 @DataDog/apm-python-guild
 .readthedocs.yml                    @DataDog/apm-python-guild  @DataDog/apm-core-python
 /README.md                          @DataDog/apm-python-guild  @DataDog/apm-core-python
 mypy.ini                            @DataDog/apm-python-guild  @DataDog/apm-core-python
+/ty-baseline.json                   @DataDog/apm-python-guild  @DataDog/apm-core-python
 /frozen-paths.txt                   @DataDog/apm-core-python
 pyproject.toml                      @DataDog/apm-python-guild
 setup.cfg                           @DataDog/apm-python-guild
@@ -404,6 +409,7 @@ tests/tracer/test_ci_utils.py                      @DataDog/ci-app-libraries
 ddtrace/contrib/internal/aws_lambda                       @DataDog/apm-serverless @DataDog/serverless-aws
 tests/contrib/aws_lambda                                  @DataDog/apm-serverless @DataDog/serverless-aws
 tests/snapshots/tests.contrib.aws_lambda.*                @DataDog/apm-serverless @DataDog/serverless-aws
+tests/snapstart.py                                        @DataDog/apm-serverless @DataDog/serverless-aws
 
 # AWS SDK
 ddtrace/ext/aws.py                                        @DataDog/apm-serverless @DataDog/serverless-aws @DataDog/apm-idm-python

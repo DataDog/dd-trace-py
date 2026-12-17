@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from collections import abc
+from reprlib import recursive_repr
 from typing import Any
 from typing import Optional
 from typing import Union
@@ -232,7 +233,7 @@ class LazyTaintList:
     def __init__(self, original_list, origins=(0, 0), override_pyobject_tainted=False, source_name="[]"):
         self._obj: object = original_list._obj if _is_tainted_struct(original_list) else original_list
         self._origins = origins
-        self._origin_value = origins[1]
+        self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
         self._source_name = source_name
 
@@ -403,8 +404,15 @@ class LazyTaintList:
     def reverse(self, *args):
         return self._obj.reverse(*args)
 
-    def sort(self, *args):
-        return self._obj.sort(*args)
+    def sort(self, *args, **kwargs):
+        key = kwargs.get("key")
+        if callable(key):
+
+            def tainted_key(value):
+                return key(self._taint(value))
+
+            kwargs["key"] = tainted_key
+        return self._obj.sort(*args, **kwargs)
 
     # psycopg2 support
     def __conform__(self, proto):
@@ -418,11 +426,46 @@ class LazyTaintList:
         return value
 
 
+class _LazyTaintKeysView(abc.KeysView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.keys())!r})"
+
+    def __reversed__(self):
+        return reversed(self._mapping)
+
+
+class _LazyTaintItemsView(abc.ItemsView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.items())!r})"
+
+    def __contains__(self, item):
+        if not isinstance(item, tuple) or len(item) != 2:
+            return False
+        key, _ = item
+        return key in self._mapping and super().__contains__(item)
+
+    def __reversed__(self):
+        for k in reversed(self._mapping):
+            yield (k, self._mapping[k])
+
+
+class _LazyTaintValuesView(abc.ValuesView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.values())!r})"
+
+    def __reversed__(self):
+        for k in reversed(self._mapping):
+            yield self._mapping[k]
+
+
 class LazyTaintDict:
     def __init__(self, original_dict, origins=(0, 0), override_pyobject_tainted=False):
         from ddtrace.appsec._iast._taint_tracking import OriginType
 
-        self._obj: object = original_dict
+        self._obj: abc.Mapping[object, object] = original_dict
         self._origins = origins
         self._origin_key = origins[0] if origins[0] else OriginType.PARAMETER_NAME
         self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
@@ -493,7 +536,8 @@ class LazyTaintDict:
         return self
 
     def __iter__(self):
-        return iter(self.keys())
+        for k in self._obj.keys():
+            yield self._taint(k, k, self._origin_key)
 
     def __le__(self, other):
         if _is_tainted_struct(other):
@@ -526,8 +570,7 @@ class LazyTaintDict:
         return repr(self._obj)
 
     def __reversed__(self):
-        # keys() is a generator, which reversed() cannot consume.
-        return reversed(list(self.keys()))
+        return reversed(list(self))
 
     def __ror__(self, other):
         return LazyTaintDict(
@@ -565,12 +608,10 @@ class LazyTaintDict:
         return self._taint(res, key)
 
     def items(self):
-        for k in self.keys():
-            yield (k, self[k])
+        return _LazyTaintItemsView(self)
 
     def keys(self):
-        for k in self._obj.keys():
-            yield self._taint(k, k, self._origin_key)
+        return _LazyTaintKeysView(self)
 
     def pop(self, key, /, *args):
         if len(args) == 1:
@@ -596,8 +637,7 @@ class LazyTaintDict:
         self._obj.update(*args, **kargs)
 
     def values(self):
-        for _, v in self.items():
-            yield v
+        return _LazyTaintValuesView(self)
 
     # Django Query Dict support
     def getlist(self, key, default=None):

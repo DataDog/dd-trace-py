@@ -15,7 +15,7 @@ from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleEvents
 from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
@@ -44,7 +44,8 @@ def _finish_span(
     if not span:
         return
 
-    set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
+    if ctx.event.resolve_service_on_end:
+        set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
 
     exc_type, exc_value, exc_traceback = exc_info
     if exc_type and exc_value and exc_traceback:
@@ -71,7 +72,8 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         activate_distributed_headers(
             tracer,
             int_config=integration_config,
-            request_headers=getattr(event, "request_headers", None),
+            request_headers=getattr(event, "distributed_request_headers", None)
+            or getattr(event, "request_headers", None),
             override=getattr(event, "distributed_headers_config_override", None),
         )
 
@@ -95,7 +97,8 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
 
     span = tracer.start_span(event.operation_name, **span_kwargs)
     span._set_attribute(COMPONENT, event.component)
-    span._set_attribute(SPAN_KIND, event.span_kind)
+    if event.span_kind:
+        span._set_attribute(SPAN_KIND, event.span_kind)
     for _k, _v in event.tags.items():
         span._set_attribute(_k, _v)
 
