@@ -636,16 +636,6 @@ ddwaf_object_set_signed: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctype
     )
 )
 
-ddwaf_object_set_unsigned: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_uint64)(
-        ("ddwaf_object_set_unsigned", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
-    )
-)
-
 ddwaf_object_set_bool: Callable[["ctypes._Pointer[ddwaf_object]", bool], "ctypes._Pointer[ddwaf_object]"] = (
     ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_bool)(
         ("ddwaf_object_set_bool", ddwaf),
