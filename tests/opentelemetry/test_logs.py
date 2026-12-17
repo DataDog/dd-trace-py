@@ -689,7 +689,8 @@ def test_extra_correlation_kept_with_injection():
     assert exported == {"dd.trace_id": "1234", "dd.service": "sender-svc"}, exported
 
 
-def test_exclude_log_correlation_attributes():
+@pytest.mark.parametrize("event_name", [False, None, "application.event"])
+def test_exclude_log_correlation_attributes(event_name):
     """The OTLP handler's attributes lose the dd.* fields only when log injection set them for the active context;
     dd.* fields the application set itself are kept; a handler without the SDK hook is left as is.
     """
@@ -702,7 +703,8 @@ def test_exclude_log_correlation_attributes():
     class Handler(logging.Handler):
         @staticmethod
         def _get_attributes(record):
-            return dict(vars(record))
+            attributes = dict(vars(record))
+            return attributes if event_name is False else (attributes, event_name)
 
     class Resource:
         attributes = {"service.name": "svc-a", "deployment.environment.name": "env-a", "service.version": "1.0"}
@@ -721,7 +723,12 @@ def test_exclude_log_correlation_attributes():
             override_global_config(dict(_logs_injection=injection)),
             mock.patch.object(logging, "_datadog_patch", patched, create=True),
         ):
-            attributes = handler._get_attributes(record)
+            result = handler._get_attributes(record)
+        if event_name is False:
+            attributes = result
+        else:
+            attributes, promoted_event_name = result
+            assert promoted_event_name == event_name
         assert getattr(record, "dd.trace_id") == trace_id, "The shared LogRecord must keep the injected fields"
         return attributes
 

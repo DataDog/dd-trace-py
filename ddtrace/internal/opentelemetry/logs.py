@@ -227,12 +227,12 @@ def _exclude_log_correlation_attributes(handler: logging.Handler, resource: Any 
 
     resource_values = _resource_correlation_values(resource)
 
-    def _get_attributes(record: logging.LogRecord) -> dict[str, Any]:
-        # The SDK builds a new dict for every record, so it can be changed in place.
-        attributes: dict[str, Any] = get_attributes(record)
-        # Drop only the dd.* fields that duplicate what log injection set for this record.
+    def _get_attributes(record: logging.LogRecord) -> Any:
+        result = get_attributes(record)
+        # New handlers return the attributes together with the promoted event name.
+        attributes = result[0] if isinstance(result, tuple) else result
         _drop_injected_duplicates(attributes, resource_values)
-        return attributes
+        return result
 
     setattr(handler, "_get_attributes", _get_attributes)
 
