@@ -4,7 +4,8 @@
 //! when it could contribute something and parses METADATA headers only.
 //! Handles directory and zip `sys.path` entries, so it never runs Python code.
 
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use crate::boundary::{detach_unless_finalizing, panic_error};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -547,34 +548,6 @@ fn scan(entry: &Path, suffixes: &[String]) -> (Vec<DistRecord>, Vec<DistError>) 
     (dists, errors)
 }
 
-/// A panic caught at the boundary, as a RuntimeError.
-fn panic_error(payload: Box<dyn std::any::Any + Send>, what: &str) -> PyErr {
-    let reason = payload
-        .downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_default();
-    PyRuntimeError::new_err(format!("{what} failed: {reason}"))
-}
-
-/// Whether the interpreter is finalizing. Reads an atomic flag, so it is safe
-/// to call without the GIL.
-#[cfg(Py_3_13)]
-fn is_finalizing() -> bool {
-    // SAFETY: no arguments, no GIL needed.
-    unsafe { pyo3::ffi::Py_IsFinalizing() != 0 }
-}
-
-#[cfg(not(Py_3_13))]
-fn is_finalizing() -> bool {
-    extern "C" {
-        // Exported by CPython up to 3.12; Py_IsFinalizing replaced it in 3.13.
-        fn _Py_IsFinalizing() -> std::os::raw::c_int;
-    }
-    // SAFETY: no arguments, no GIL needed.
-    unsafe { _Py_IsFinalizing() != 0 }
-}
-
 /// Scan one sys.path entry, a directory or a zip archive.
 ///
 /// Returns `(dists, errors)`: dists are `(name, version, keys, top_level)`,
@@ -583,10 +556,8 @@ fn is_finalizing() -> bool {
 /// RuntimeError: a PanicException at startup would get past every handler.
 ///
 /// The GIL is only released with release_gil, which only threads that cannot
-/// outlive interpreter shutdown may ask for. A daemon thread re-acquiring it
-/// once finalization has started is killed with pthread_exit (CPython up to
-/// 3.13.7), and that cannot unwind through these frames: the finalization
-/// check below narrows the window but cannot close it.
+/// outlive interpreter shutdown may ask for: the finalization check in
+/// detach_unless_finalizing narrows the window but cannot close it.
 #[pyfunction]
 #[pyo3(signature = (entry, module_suffixes, release_gil=false))]
 fn scan_distributions(
@@ -595,20 +566,11 @@ fn scan_distributions(
     module_suffixes: Vec<String>,
     release_gil: bool,
 ) -> PyResult<(Vec<DistRecord>, Vec<DistError>)> {
+    let work = move || panic::catch_unwind(AssertUnwindSafe(|| scan(&entry, &module_suffixes)));
     let result = if release_gil {
-        py.detach(move || {
-            let result = panic::catch_unwind(AssertUnwindSafe(|| scan(&entry, &module_suffixes)));
-            if is_finalizing() {
-                // Re-acquiring the GIL now would kill (CPython <= 3.13.7) or
-                // hang the thread: stay off it.
-                loop {
-                    std::thread::park();
-                }
-            }
-            result
-        })
+        detach_unless_finalizing(py, work)
     } else {
-        panic::catch_unwind(AssertUnwindSafe(|| scan(&entry, &module_suffixes)))
+        work()
     };
     result.map_err(|payload| panic_error(payload, "distribution scan"))
 }

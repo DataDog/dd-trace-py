@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 import math
 from typing import Any
 
@@ -11,6 +12,40 @@ from tests.appsec.iast.iast_utils import _iast_patched_module
 
 
 mod = _iast_patched_module("benchmarks.bm.iast_fixtures.str_methods")
+
+
+class _CustomFormatMapping:
+    def __init__(self) -> None:
+        self.lookups: list[str] = []
+        self.iterations: int = 0
+
+    def __getitem__(self, key: str) -> str:
+        self.lookups.append(key)
+        if key != "key":
+            raise KeyError(key)
+        return "value"
+
+    def __iter__(self) -> Iterator[str]:
+        self.iterations += 1
+        return iter(("key",))
+
+
+@pytest.mark.parametrize(
+    ("field", "expected", "lookups"),
+    [("{key}", "value", ["key"]), ("{{key}}", "{key}", [])],
+)
+def test_format_map_does_not_replay_custom_mapping(field: str, expected: str, lookups: list[str]) -> None:
+    template = _to_tainted_string_with_origin(f":+-<input>template {field}<input>-+:")
+    assert isinstance(template, str)
+    mapping = _CustomFormatMapping()
+
+    result = mod.do_format_map(template, mapping)
+
+    assert result == f"template {expected}"
+    assert mapping.lookups == lookups
+    assert mapping.iterations == 0
+    if not lookups:
+        assert get_ranges(result)
 
 
 class TestOperatorFormatMapReplacement(BaseReplacement):

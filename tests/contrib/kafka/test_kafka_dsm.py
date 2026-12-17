@@ -1,7 +1,10 @@
 import time
 
+import confluent_kafka
+from confluent_kafka import KafkaError
 from confluent_kafka import KafkaException
 from confluent_kafka import TopicPartition
+from confluent_kafka import admin as kafka_admin
 import pytest
 
 from ddtrace.internal.datastreams import data_streams_processor
@@ -15,6 +18,8 @@ from tests.datastreams.utils import all_pathway_stat_keys
 from tests.datastreams.utils import max_commit_offset
 from tests.datastreams.utils import max_produce_offset
 from tests.utils import override_config
+
+from .conftest import BOOTSTRAP_SERVERS
 
 
 DSM_TEST_PATH_HEADER_SIZE = 28
@@ -122,6 +127,78 @@ def test_data_streams_kafka(dsm_processor, consumer, producer, kafka_topic, grou
     hash_pairs = {(key[1], key[2]) for key in all_pathway_stat_keys(dsm_processor)}
     assert (parent_hash, 0) in hash_pairs
     assert (child_hash, parent_hash) in hash_pairs
+
+
+def test_data_streams_kafka_consume_batch_multiple_topics(dsm_processor, kafka_tracer, producer, empty_kafka_topic):
+    topics = [empty_kafka_topic + "_a", empty_kafka_topic + "_b"]
+    admin = kafka_admin.AdminClient({"bootstrap.servers": BOOTSTRAP_SERVERS})
+    for future in admin.delete_topics(topics).values():
+        try:
+            future.result()
+        except KafkaException:
+            pass
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        failed = []
+        for topic, future in admin.create_topics([kafka_admin.NewTopic(t, 1, 1) for t in topics]).items():
+            try:
+                future.result()
+            except KafkaException as e:
+                if e.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
+                    failed.append(topic)
+        if not failed:
+            break
+        time.sleep(0.5)
+
+    for topic in topics:
+        producer.produce(topic, b"multi topic batch", key="key")
+        producer.produce(topic, b"multi topic batch", key="key")
+    producer.flush()
+
+    group = empty_kafka_topic
+    consumer = confluent_kafka.Consumer(
+        {
+            "bootstrap.servers": BOOTSTRAP_SERVERS,
+            "group.id": group,
+            "auto.offset.reset": "earliest",
+            "enable.auto.commit": False,
+        }
+    )
+    try:
+        consumer.assign([TopicPartition(t, 0, 0) for t in topics])
+        batches = []
+        received = 0
+        deadline = time.monotonic() + 30
+        while received < 4 and time.monotonic() < deadline:
+            batch = [m for m in consumer.consume(num_messages=4, timeout=10) if m.error() is None]
+            if batch:
+                batches.append(batch)
+                received += len(batch)
+    finally:
+        consumer.close()
+
+    assert received == 4
+    assert any(len({m.topic() for m in batch}) == 2 for batch in batches), [
+        [m.topic() for m in batch] for batch in batches
+    ]
+
+    cluster_id = "kafka_cluster_id:5L6g3nShT-eMCtK--X86sw"
+    ctx = DataStreamsCtx(dsm_processor, 0, 0, 0)
+
+    def out_hash(topic):
+        return ctx._compute_hash(sorted(["direction:out", cluster_id, "type:kafka", f"topic:{topic}"]), 0)
+
+    def in_hash(topic, parent_hash):
+        return ctx._compute_hash(
+            sorted(["direction:in", cluster_id, "type:kafka", f"group:{group}", f"topic:{topic}"]), parent_hash
+        )
+
+    hash_pairs = {(key[1], key[2]) for key in all_pathway_stat_keys(dsm_processor)}
+    topic_a, topic_b = topics
+    assert (in_hash(topic_a, out_hash(topic_a)), out_hash(topic_a)) in hash_pairs
+    assert (in_hash(topic_b, out_hash(topic_b)), out_hash(topic_b)) in hash_pairs
+    assert (in_hash(topic_a, out_hash(topic_b)), out_hash(topic_b)) not in hash_pairs
+    assert (in_hash(topic_b, out_hash(topic_a)), out_hash(topic_a)) not in hash_pairs
 
 
 def test_data_streams_kafka_offset_monitoring_messages(
