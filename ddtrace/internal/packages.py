@@ -489,17 +489,25 @@ def _scans_sys_path(finder: t.Any) -> bool:
     name = finder.__name__ if isinstance(finder, type) else type(finder).__name__
     if finder is PathFinder or name == "MetadataPathFinder":
         return True
-    # A finder can customize module imports while inheriting the standard distribution scan
-    standard_scan = getattr(PathFinder, "find_distributions", None)
-    return standard_scan is not None and getattr(finder, "find_distributions", None) is standard_scan
+    # A finder can customize module imports while inheriting the standard distribution scan.
+    # Compare the underlying functions: up to Python 3.9 find_distributions is a classmethod,
+    # and each attribute lookup returns a new bound method.
+    standard_scan = _unbound(getattr(PathFinder, "find_distributions", None))
+    return standard_scan is not None and _unbound(getattr(finder, "find_distributions", None)) is standard_scan
+
+
+def _unbound(method: t.Any) -> t.Any:
+    return getattr(method, "__func__", method)
 
 
 def _meta_path_layout() -> tuple[t.Any, ...]:
     layout: list[t.Any] = []
     for finder in sys.meta_path:
         if _scans_sys_path(finder):
-            # One native scan stands for all of them.
-            if None not in layout:
+            # Adjacent sys.path scans list the same records, so one stands for them all. A
+            # scan after a custom finder stays, so versions keep their precedence; it reuses
+            # the per-entry records of the first.
+            if not layout or layout[-1] is not None:
                 layout.append(None)
         elif getattr(finder, "find_distributions", None) is not None:
             layout.append(finder)

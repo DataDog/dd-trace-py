@@ -1036,24 +1036,36 @@ def _site_with_dist(root: Path, name: str, module: str) -> Path:
 def test_path_finder_subclasses_scan_each_distribution_once(
     tmp_path: Path, reset_packages_caches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A finder that inherits PathFinder's distribution scan is not scanned again in
+    Python, including on Python 3.9, where find_distributions is a classmethod. A
+    native scan after a custom finder keeps the version precedence of the meta path.
+    """
     import importlib.metadata as importlib_metadata
 
     from ddtrace.internal import packages as _p
 
     site = _site_with_dist(tmp_path / "site", "on-path", "on_path")
-    other = _write_dist_info(tmp_path / "custom", "from-finder", "1.0")
+    shadow = _write_dist_info(tmp_path / "custom", "on-path", "2.0")
 
     class ImportFinder(PathFinder):
         pass
 
     class DistributionFinder(PathFinder):
         def find_distributions(self, context):
-            return [importlib_metadata.PathDistribution(other)]
+            return [importlib_metadata.PathDistribution(shadow)]
 
     monkeypatch.setattr(sys, "path", [str(site)])
-    monkeypatch.setattr(sys, "meta_path", [ImportFinder(), DistributionFinder(), PathFinder])
 
-    assert sorted(r[0] for r in _p._installed_distributions()) == ["from-finder", "on-path"]
+    monkeypatch.setattr(sys, "meta_path", [ImportFinder(), PathFinder])
+    assert _p._meta_path_layout() == (None,)
+    assert [r[0] for r in _p._installed_distributions()] == ["on-path"]
+
+    distribution_finder = DistributionFinder()
+    monkeypatch.setattr(sys, "meta_path", [ImportFinder(), distribution_finder, PathFinder])
+    assert _p._meta_path_layout() == (None, distribution_finder, None)
+    # As when every finder was scanned: the map keeps the last version, a lookup the first.
+    assert _p.get_distributions()["on-path"] == "1.0"
+    assert _p.get_version_for_package("on-path") == "1.0"
 
 
 def test_finders_without_distribution_discovery_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
