@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes a distributed tracing issue when ``DD_TRACE_PROPAGATION_EXTRACT_FIRST=true``.
+    Incoming HTTP requests now continue the caller’s trace instead of starting a new one when valid trace
+    headers match a later configured format.

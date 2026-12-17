@@ -10,11 +10,8 @@ WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
     subscribers=(
         "WebFrameworkRequestSubscriber",
         "WebFrameworkResponseStartedSubscriber",
-        "WSGIRequestSubscriber",
-        "WSGIResponseSubscriber",
     ),
 )
-
 SPAN_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
     subscribers=("TracingSubscriber",),

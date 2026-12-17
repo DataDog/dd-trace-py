@@ -44,7 +44,7 @@ def _finish_span(
     if not span:
         return
 
-    if getattr(ctx.event, "resolve_service_on_end", True):
+    if ctx.event.resolve_service_on_end:
         set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
 
     exc_type, exc_value, exc_traceback = exc_info
@@ -97,7 +97,8 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
 
     span = tracer.start_span(event.operation_name, **span_kwargs)
     span._set_attribute(COMPONENT, event.component)
-    span._set_attribute(SPAN_KIND, event.span_kind)
+    if event.span_kind:
+        span._set_attribute(SPAN_KIND, event.span_kind)
     for _k, _v in event.tags.items():
         span._set_attribute(_k, _v)
 

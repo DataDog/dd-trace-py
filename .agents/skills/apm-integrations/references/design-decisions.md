@@ -64,9 +64,9 @@ loads through contrib; product startup activates immediately. Activation also oc
 `DD_TRACE_ENABLED=false` so existing integrations can finish their spans without enabling tracing. Manual instrumentation does not need to start
 the product manager.
 All subscriber classes require explicit registration; class definitions only collect handlers.
-The tracing subscriber package preserves activation of the migrated families for manual instrumentation,
-including explicitly deferred global tracer creation; span exception recording is one of those families.
-Deferred initialization also activates the web request bundle with the subscriber package.
+The tracing subscriber package activates every bundle for manual instrumentation, including
+explicitly deferred global tracer creation, so span exception recording and web request spans do not
+wait for product startup.
 The generic span bundle registers `TracingSubscriber` directly. Custom subclasses must
 call `register()` or be included in a bundle activated by their owning product.
 Ray's SDK-dependent bundle is activated by a tracing-owned import hook after its integration patch
@@ -97,10 +97,17 @@ By default, WebFrameworkRequestSubscriber tags request metadata only when the re
 Products that read it while the handler runs, such as AI Guard's client IP and anomaly-detection
 tags, then see nothing. An integration opts into request-start tagging by setting
 `tag_request_on_start=True` and passing the connection's `peer_ip` (aiohttp uses
-`request.remote`). The subscriber then calls `set_http_meta` with the request headers and the
-peer IP when the span starts, and leaves both out of the end-of-request call. With AppSec
+`request.remote`). The subscriber then calls `set_http_meta` with the request method, URL, query,
+headers and peer IP when the span starts, and leaves them out of the end-of-request call, so changes
+made while the handler runs survive completion. With AppSec
 enabled, its own request-start call runs afterwards and replaces the request headers it records
 with its cookie-free copy before the WAF runs.
+
+Integrations whose response outlives the handler (a streamed body) can also set
+`tag_response_on_start=True` and dispatch `WebFrameworkResponseStartedEvent` when the status and
+headers are known, so completion does not overwrite later changes. Event subclasses can set
+`tag_http_meta_on_end = False` to skip completion tagging entirely, and
+`resolve_service_on_end = False` to keep a service changed during the request.
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`

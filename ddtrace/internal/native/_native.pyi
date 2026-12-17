@@ -1304,6 +1304,8 @@ class SpanData:
     def _remove_meta_struct(self, key: str) -> Optional[bytes]: ...
     def _has_meta_structs(self) -> bool: ...
     def _get_meta_structs(self) -> dict[str, bytes]: ...
+    def _set_ctx_item(self, key: str, val: Any) -> None: ...
+    def _get_ctx_item(self, key: str) -> Optional[Any]: ...
     def _inherit_from_parent(self, parent: SpanData) -> None: ...
     def _set_link(
         self,
@@ -1447,6 +1449,30 @@ def read_distribution(entry: str, directory: str) -> Optional[tuple[Optional[str
         ``importlib.metadata``; or ``None`` if the distribution is gone.
     :raises ValueError: If the metadata cannot be read or decoded.
     :raises RuntimeError: If the read fails unexpectedly; never ``PanicException``.
+    """
+    ...
+
+def run_command(
+    args: list[str],
+    *,
+    timeout: float,
+    cwd: Optional[str] = None,
+    input: Optional[bytes] = None,  # noqa: A002
+    env: Optional[dict[str, str]] = None,
+) -> tuple[int, bytes, bytes]:
+    """Run a command to completion and capture its output.
+
+    :param args: The program followed by its arguments.
+    :param timeout: Seconds after which the command is terminated, then killed if it does not exit.
+    :param cwd: The working directory of the command.
+    :param input: Written to the command's stdin, which is then closed. Without it, stdin is empty.
+    :param env: Variables added to the inherited environment.
+    :return: ``(returncode, stdout, stderr)``. As with ``subprocess``, the return code is the
+        negated signal number when a signal killed the command.
+    :raises OSError: If the command cannot be started, e.g. ``FileNotFoundError``.
+    :raises TimeoutError: If the command does not finish within ``timeout``.
+    :raises ValueError: If ``timeout`` is negative or not finite.
+    :raises RuntimeError: If running the command fails unexpectedly; never ``PanicException``.
     """
     ...
 
@@ -1697,6 +1723,9 @@ class RemoteConfigReader:
     def reset(self) -> None:
         """Forget delivered state so the next ``read()`` returns the full snapshot."""
         ...
+
+REMOTE_CONFIG_AGENTLESS_SUPPORTED: bool
+"""Whether this build supports agentless Remote Config (False in serverless builds)."""
 
 class RemoteConfigClient:
     """Native single-target remote config client (origin process).

@@ -7,6 +7,7 @@ from typing import Optional
 from typing import Union
 
 from ddtrace.appsec._constants import DEFAULT
+from ddtrace.appsec._ddwaf.ddwaf_types import DDWAF_RET_CODE
 from ddtrace.appsec._ddwaf.ddwaf_types import DEFAULT_ALLOCATOR
 from ddtrace.appsec._ddwaf.ddwaf_types import DDWafInputType
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder
@@ -22,7 +23,6 @@ from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context_eval
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context_init
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_destroy
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_handle
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_init
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_known_addresses
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_object
 from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_object_free
@@ -43,12 +43,6 @@ from ddtrace.internal.remoteconfig import PayloadType
 LOGGER = get_logger(__name__)
 
 
-DDWAF_ERR_INTERNAL = -3
-DDWAF_ERR_INVALID_OBJECT = -2
-DDWAF_ERR_INVALID_ARGUMENT = -1
-DDWAF_OK = 0
-DDWAF_MATCH = 1
-
 ASM_DD_DEFAULT = "ASM_DD/default"
 OBFUSCATOR_CONFIG = "obfuscator/config"
 
@@ -66,10 +60,6 @@ class DDWafHandle:
 
     def __bool__(self) -> bool:
         return bool(self.handle)
-
-
-def py_ddwaf_init(ruleset_map: ddwaf_object, info: ddwaf_object) -> DDWafHandle:
-    return DDWafHandle(ddwaf_init(ruleset_map, info))
 
 
 def py_ddwaf_known_addresses(handle: DDWafHandle) -> list[str]:
@@ -348,10 +338,10 @@ class DDWaf:
         if error < 0:
             # Log the source dict, never wrapper.struct (the wrapper may already be freed).
             LOGGER.debug("run DDWAF error: %d\ninput %s\nerror %s", error, data, self.info.errors)
-            if error == DDWAF_ERR_INVALID_ARGUMENT:
+            if error == DDWAF_RET_CODE.DDWAF_ERR_INVALID_ARGUMENT:
                 ddwaf_object_free(wrapper)
         result = result_obj.struct
-        if error == DDWAF_ERR_INTERNAL or not isinstance(result, dict):
+        if error == DDWAF_RET_CODE.DDWAF_ERR_INTERNAL or not isinstance(result, dict):
             # result is not valid
             ddwaf_object_free(result_obj)
             return DDWaf_result(error, [], {}, 0, 0, False, self.empty_observator, {})

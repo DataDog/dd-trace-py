@@ -26,8 +26,6 @@ import pytest
                 "WebFrameworkEvents",
                 "WebFrameworkRequestEvent",
                 "WebFrameworkResponseStartedEvent",
-                "WSGIRequestEvent",
-                "WSGIResponseEvent",
             ),
         ),
     ],

@@ -10,8 +10,6 @@ from typing import Optional
 from ddtrace._trace.web_framework import WebFrameworkEvents as WebFrameworkEvents
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent as WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent as WebFrameworkResponseStartedEvent
-from ddtrace._trace.web_framework import WSGIRequestEvent as WSGIRequestEvent
-from ddtrace._trace.web_framework import WSGIResponseEvent as WSGIResponseEvent
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.utils import Block_config
 
