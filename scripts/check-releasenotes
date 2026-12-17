@@ -50,10 +50,123 @@ else
 fi
 echo "Base ref: ${BASE_REF}"
 
+validate_release_note_scopes() {
+    local files="$1"
+    local failed=0
+
+    while IFS= read -r file; do
+        [[ -z "${file}" || ! -f "${file}" ]] && continue
+
+        while IFS= read -r scope; do
+            [[ -z "${scope}" ]] && continue
+            local lower
+            lower="$(printf '%s' "${scope}" | tr '[:upper:]' '[:lower:]')"
+            local expected=""
+            case "${lower}" in
+                "aap"|"asm"|"appsec"|"waf"|"rasp")
+                    expected="App and API Protection"
+                    ;;
+                "app and api protection")
+                    if [[ "${scope}" != "App and API Protection" ]]; then
+                        expected="App and API Protection"
+                    fi
+                    ;;
+                "iast"|"code security (iast)"|"sca"|"code security (sca)"|"software composition analysis")
+                    expected="Code Security"
+                    ;;
+                "code security")
+                    if [[ "${scope}" != "Code Security" ]]; then
+                        expected="Code Security"
+                    fi
+                    ;;
+                "aiguard"|"ai_guard"|"ai-guard")
+                    expected="AI Guard"
+                    ;;
+                "ai guard")
+                    if [[ "${scope}" != "AI Guard" ]]; then
+                        expected="AI Guard"
+                    fi
+                    ;;
+            esac
+
+            if [[ -n "${expected}" ]]; then
+                echo "Invalid release note scope '${scope}' in ${file}: use '${expected}' instead (see docs/releasenotes.rst)."
+                failed=1
+            fi
+        done < <(awk '
+            function leading_spaces(s,    m) {
+                match(s, /^[ ]*/)
+                return RLENGTH
+            }
+            function emit_scope(text,    idx, s) {
+                sub(/^[[:space:]]+/, "", text)
+                if (text ~ /^["\047]/) {
+                    text = substr(text, 2)
+                }
+                idx = index(text, ":")
+                if (idx > 1) {
+                    s = substr(text, 1, idx - 1)
+                    sub(/[[:space:]]+$/, "", s)
+                    print s
+                }
+            }
+            /^[[:space:]]*$/ { next }
+            in_block {
+                ind = leading_spaces($0)
+                if (block_indent < 0) {
+                    if ($0 ~ /^[[:space:]]*#/) { next }
+                    if (ind > header_indent) {
+                        block_indent = ind
+                        emit_scope($0)
+                        next
+                    } else {
+                        in_block = 0
+                    }
+                } else if (ind >= block_indent) {
+                    next
+                } else {
+                    in_block = 0
+                }
+            }
+            /^[[:space:]]*#/ { next }
+            /^[[:space:]]*prelude:[[:space:]]*[>|][-+]?[[:space:]]*$/ {
+                in_block = 1
+                header_indent = leading_spaces($0)
+                block_indent = -1
+                next
+            }
+            /^[[:space:]]*prelude:[[:space:]]*[^[:space:]]/ {
+                line = $0
+                sub(/^[[:space:]]*prelude:[[:space:]]*/, "", line)
+                emit_scope(line)
+                next
+            }
+            /^[[:space:]]*-[[:space:]]*[>|][-+]?[[:space:]]*$/ {
+                in_block = 1
+                header_indent = leading_spaces($0)
+                block_indent = -1
+                next
+            }
+            /^[[:space:]]*-[[:space:]]+[^[:space:]]/ {
+                line = $0
+                sub(/^[[:space:]]*-[[:space:]]+/, "", line)
+                emit_scope(line)
+                next
+            }
+        ' "${file}")
+    done <<< "${files}"
+
+    return "${failed}"
+}
+
 # Check if they added a new file or renamed a file in releasenotes/notes
-if git diff --name-only --diff-filter=AR "${BASE_REF}" | grep "^releasenotes/notes";
+ADDED_NOTES="$(git diff --name-only --diff-filter=AR "${BASE_REF}" -- releasenotes/notes)"
+if [[ -n "${ADDED_NOTES}" ]];
 then
-    echo "New release note found, success"
+    echo "${ADDED_NOTES}"
+    echo "New release note found, validating scopes..."
+    validate_release_note_scopes "${ADDED_NOTES}"
+    echo "Release note validation succeeded"
     exit 0
 else
     echo "Release note not found."
