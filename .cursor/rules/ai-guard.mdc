@@ -586,3 +586,5 @@ must be imported from `ddtrace.aiguard.integrations.strands`.
   new `AIDEV-*` labels (deprecated — see AGENTS.md).
 - **Tests** live under `tests/aiguard/`. Use the `run-tests` skill;
   never run `pytest` directly.
+- **Release notes** must use the exact scope `AI Guard` (never `aiguard` or `ai_guard`).
+  See `docs/releasenotes.rst`.
