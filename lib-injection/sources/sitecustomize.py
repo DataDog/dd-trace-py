@@ -72,11 +72,6 @@ EXECUTABLE_DENY_LOCATION = os.path.abspath(os.path.join(SCRIPT_DIR, "denied_exec
 EXECUTABLE_MODULES_DENY_LOCATION = os.path.abspath(os.path.join(SCRIPT_DIR, "denied_executable_modules.txt"))
 SITE_PKGS_MARKER = "site-packages-ddtrace-py"
 BOOTSTRAP_MARKER = "bootstrap"
-CONTINUATION_ENV = "_DD_PY_SSI_CONTINUATION"
-CONTINUATION = os.environ.get(CONTINUATION_ENV)
-CONTINUATION_PATHS = set()
-INJECTION_FLAGS = (("DD_TRACE_SAFE_INSTRUMENTATION_ENABLED", "true"), ("_DD_PY_SSI_INJECT", "1"))
-_original_injection_flags = {}
 
 
 def get_oci_ddtrace_version():
@@ -331,31 +326,16 @@ def _inject():
     PYTHON_VERSION = platform.python_version()
     PYTHON_RUNTIME = platform.python_implementation().lower()
     DDTRACE_VERSION = get_oci_ddtrace_version()
-    inherited_bundle = None
-    if CONTINUATION is None:
-        INSTALLED_PACKAGES = build_installed_pkgs()
-        DDTRACE_REQUIREMENTS = build_requirements(PYTHON_VERSION)
-        EXECUTABLES_DENY_LIST = build_denied_executables()
-        EXECUTABLE_MODULES_DENY_LIST = build_denied_executable_modules()
-    else:
-        # Descendants historically entered the bundled tracer directly. They
-        # still do not scan installed dependencies: the bundle precedes the
-        # target interpreter's site-packages, just as under that bootstrap.
-        original_flags, inherited_bundle = json.loads(CONTINUATION)
-        CONTINUATION_PATHS.add(inherited_bundle)
-        # Discard the parent's SSI flags. Keep settings changed by the application.
-        for (key, injected_value), original in zip(INJECTION_FLAGS, original_flags):
-            if os.environ.get(key) == injected_value:
-                if original is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = original
+    INSTALLED_PACKAGES = build_installed_pkgs()
+    DDTRACE_REQUIREMENTS = build_requirements(PYTHON_VERSION)
+    EXECUTABLES_DENY_LIST = build_denied_executables()
+    EXECUTABLE_MODULES_DENY_LIST = build_denied_executable_modules()
     dependency_incomp = False
     runtime_incomp = False
     spec = None
     try:
-        if OVERRIDE_USER_DDTRACE or CONTINUATION is not None:
-            # Continuations check after selecting this interpreter's bundle.
+        if OVERRIDE_USER_DDTRACE:
+            # If the user wants to override any manually installed tracers, switch to injection.
             raise ModuleNotFoundError("ddtrace")
 
         # `find_spec` is only available in Python 3.4+
@@ -367,11 +347,18 @@ def _inject():
 
         spec = importlib.util.find_spec("ddtrace")
         if not spec:
+            # ddtrace-native is only installed alongside ddtrace. A copy without ddtrace would
+            # shadow the bundled native package, so treat it like a user-installed ddtrace.
+            spec = importlib.util.find_spec("_ddtrace_native")
+        if not spec:
             raise ModuleNotFoundError("ddtrace")
     except Exception:
+        # enable safe instrumentation for ddtrace which won't patch incompatible integrations
+        os.environ["DD_TRACE_SAFE_INSTRUMENTATION_ENABLED"] = "true"
+
         if OVERRIDE_USER_DDTRACE:
             _log("DD_INJECT_EXPERIMENTAL_OVERRIDE_USER_DDTRACE is set, preferring injection site-packages")
-        elif CONTINUATION is None:
+        else:
             _log("user-installed ddtrace not found, configuring application to use injection site-packages")
 
         current_platform = "manylinux2014" if _get_clib() == "gnu" else "musllinux_1_2"
@@ -387,11 +374,10 @@ def _inject():
 
         pkgs_path = os.path.join(SCRIPT_DIR, "ddtrace_pkgs")
         _log("ddtrace_pkgs path is %r" % pkgs_path, level="debug")
-        if DEBUG_MODE and os.path.isdir(pkgs_path):
-            _log("ddtrace_pkgs contents: %r" % os.listdir(pkgs_path), level="debug")
+        _log("ddtrace_pkgs contents: %r" % os.listdir(pkgs_path), level="debug")
 
         abort = False
-        incompatible_sysarg = get_first_incompatible_sysarg() if CONTINUATION is None else None
+        incompatible_sysarg = get_first_incompatible_sysarg()
         if incompatible_sysarg is not None:
             _log("Found incompatible executable: %s." % incompatible_sysarg, level="debug")
             if not FORCE_INJECT:
@@ -419,9 +405,6 @@ def _inject():
         # check installed packages against allow list
         incompatible_packages = {}
         for package_name, package_version in INSTALLED_PACKAGES.items():
-            # Only the bundled native package is usable, regardless of the installed distribution version.
-            if package_name == "ddtrace-native":
-                continue
             supported_version_spec = DDTRACE_REQUIREMENTS.get(package_name.lower(), Version((0,), ""))
             if not requirement_is_compatible(supported_version_spec, package_version):
                 incompatible_packages[package_name] = package_version
@@ -519,93 +502,38 @@ def _inject():
         else:
             site_pkgs_path = arch_site_pkgs_path  # Use new format for error reporting
         _log("site-packages path is %r" % site_pkgs_path, level="debug")
-        path_error = None
-        native_finder = None
         if not os.path.exists(site_pkgs_path):
-            path_error = (
-                "missing_" + site_pkgs_path,
-                "ddtrace site-packages not found in %r, aborting" % site_pkgs_path,
-                "error",
-                "incorrect_installation",
-            )
-        else:
-            # Load the helper only here so this entrypoint still parses on old runtimes.
-            from _ddtrace_injection_native import check_native_dependency
-
-            original_path = sys.path[:]
-            if inherited_bundle is not None:
-                CONTINUATION_PATHS.add(site_pkgs_path)
-            if OVERRIDE_USER_DDTRACE:
-                if inherited_bundle in sys.path:
-                    sys.path.remove(inherited_bundle)
-                sys.path.insert(0, site_pkgs_path)
-            elif inherited_bundle in sys.path:
-                # Keep the inherited slot before the target's site-packages, even
-                # when the new interpreter needs a different bundle tree.
-                sys.path[sys.path.index(inherited_bundle)] = site_pkgs_path
-            elif inherited_bundle is not None:
-                python_path_entries = {
-                    os.path.abspath(entry) for entry in os.getenv("PYTHONPATH", "").split(os.pathsep)
-                }
-                index = max([i + 1 for i, entry in enumerate(sys.path) if entry in python_path_entries] or [0])
-                sys.path.insert(index, site_pkgs_path)
-            else:
-                sys.path.append(site_pkgs_path)
-
-            try:
-                if inherited_bundle is not None and not OVERRIDE_USER_DDTRACE:
-                    import importlib.util
-
-                    spec = importlib.util.find_spec("ddtrace")
-                    if spec and spec.origin != os.path.join(site_pkgs_path, "ddtrace", "__init__.py"):
-                        path_error = (
-                            "ddtrace_already_present",
-                            "User-installed ddtrace found: %s, aborting site-packages injection" % spec.origin,
-                            "abort",
-                            "already_instrumented",
-                        )
-                if path_error is None:
-                    native_finder, native_error = check_native_dependency(SCRIPT_DIR, site_pkgs_path)
-                    if native_error is not None:
-                        reason, message = native_error
-                        if reason == "missing_native_dependency":
-                            path_error = (reason, message, "error", "incorrect_installation")
-                        else:
-                            path_error = (reason, message, "abort", "incompatible_runtime")
-            finally:
-                if native_finder is None:
-                    sys.path[:] = original_path
-
-        if path_error is not None:
-            reason, RESULT_REASON, RESULT, RESULT_CLASS = path_error
-            _log("%s", RESULT_REASON, level="error")
+            _log("ddtrace site-packages not found in %r, aborting" % site_pkgs_path, level="error")
             TELEMETRY_DATA.append(
                 create_count_metric(
                     "library_entrypoint.abort",
-                    ["reason:" + reason, "runtime_name:" + PYTHON_RUNTIME, "runtime_version:" + PYTHON_VERSION],
-                )
+                    [
+                        "reason:missing_" + site_pkgs_path,
+                        "runtime_name:" + PYTHON_RUNTIME,
+                        "runtime_version:" + PYTHON_VERSION,
+                    ],
+                ),
             )
+            RESULT = "error"
+            RESULT_REASON = "ddtrace site-packages not found in %r, aborting" % site_pkgs_path
+            RESULT_CLASS = "incorrect_installation"
             return
 
-        assert native_finder is not None
+        # Add the custom site-packages directory to the Python path to load the ddtrace package. Prepend if the user
+        # wishes to override any manual ddtrace install.
+        if OVERRIDE_USER_DDTRACE:
+            sys.path.insert(0, site_pkgs_path)
+        else:
+            sys.path.append(site_pkgs_path)
+
         _log("sys.path %s" % sys.path, level="debug")
-        # Enable safe instrumentation and identify the instrumentation source before importing ddtrace.
-        original_flags = [os.environ.get(key) for key, _ in INJECTION_FLAGS]
-        _original_injection_flags.update(zip((key for key, _ in INJECTION_FLAGS), original_flags))
-        for key, injected_value in INJECTION_FLAGS:
-            os.environ[key] = injected_value
+        # Used to track whether the ddtrace package was successfully injected. Must be set before importing ddtrace
+        os.environ["_DD_PY_SSI_INJECT"] = "1"
         try:
-            # Keep the validated loaders through the actual import, when the
-            # native parent package is present and finders could answer differently.
-            sys.meta_path.insert(0, native_finder)
-            try:
-                import ddtrace  # noqa: F401
-            finally:
-                sys.meta_path.remove(native_finder)
+            import ddtrace  # noqa: F401
 
         except BaseException as e:
-            if CONTINUATION is None:
-                os.environ["_DD_PY_SSI_INJECT"] = "0"
+            os.environ["_DD_PY_SSI_INJECT"] = "0"
             _log("failed to load ddtrace module: %s" % e, level="error")
             TELEMETRY_DATA.append(
                 create_count_metric(
@@ -626,46 +554,46 @@ def _inject():
                 bootstrap_dir = os.path.join(os.path.abspath(os.path.dirname(ddtrace.__file__)), BOOTSTRAP_MARKER)
                 if bootstrap_dir not in sys.path:
                     sys.path.insert(0, bootstrap_dir)
-                    if CONTINUATION is not None:
-                        CONTINUATION_PATHS.add(bootstrap_dir)
 
                 import ddtrace.bootstrap.sitecustomize
 
-                python_path = os.getenv("PYTHONPATH", "").split(os.pathsep)
-                if inherited_bundle is None:
-                    path_segments_indicating_removal = (
-                        SCRIPT_DIR,
-                        SITE_PKGS_MARKER,
-                        os.path.join("ddtrace", BOOTSTRAP_MARKER),
-                    )
-                    python_path = [
-                        entry
-                        for entry in python_path
-                        if not any(path in entry for path in path_segments_indicating_removal)
-                    ]
-                else:
-                    python_path = [
-                        entry for entry in python_path if entry != SCRIPT_DIR and entry not in CONTINUATION_PATHS
-                    ]
-                # SSI remains the first entrypoint so it can check the child
-                # after .pth processing. Preserve the bundle's old precedence.
+                path_segments_indicating_removal = [
+                    SCRIPT_DIR,
+                    SITE_PKGS_MARKER,
+                    os.path.join("ddtrace", BOOTSTRAP_MARKER),
+                ]
+
+                # Modify the PYTHONPATH for any subprocesses that might be spawned:
+                #   - Remove any preexisting entries related to ddtrace to ensure initial state is clean
+                #   - Remove the PYTHONPATH entry used to bootstrap this installation as it's no longer necessary
+                #     now that the package is installed.
+                #   - Add the custom site-packages directory to PYTHONPATH to ensure the ddtrace package can be loaded
+                #   - Add the ddtrace bootstrap dir to the PYTHONPATH to achieve the same effect as ddtrace-run.
+                python_path = [
+                    entry
+                    for entry in os.getenv("PYTHONPATH", "").split(os.pathsep)
+                    if not any(path in entry for path in path_segments_indicating_removal)
+                ]
                 if OVERRIDE_USER_DDTRACE:
+                    # Mirror the precedence applied to the current interpreter's sys.path: the injected
+                    # site-packages must come before any user-controlled PYTHONPATH entries so that child
+                    # processes also resolve `import ddtrace` to the injected (bundled) package.
                     python_path.insert(0, site_pkgs_path)
                 else:
                     python_path.append(site_pkgs_path)
-                os.environ["PYTHONPATH"] = os.pathsep.join([SCRIPT_DIR] + python_path)
-                os.environ[CONTINUATION_ENV] = json.dumps((original_flags, site_pkgs_path))
+                python_path.insert(0, bootstrap_dir)
+                python_path = os.pathsep.join(python_path)
+                os.environ["PYTHONPATH"] = python_path
 
                 _log("successfully configured ddtrace package, python path is %r" % os.environ["PYTHONPATH"])
-                if CONTINUATION is None:
-                    TELEMETRY_DATA.append(
-                        create_count_metric(
-                            "library_entrypoint.complete",
-                            [
-                                "injection_forced:" + str(runtime_incomp or dependency_incomp).lower(),
-                            ],
-                        ),
-                    )
+                TELEMETRY_DATA.append(
+                    create_count_metric(
+                        "library_entrypoint.complete",
+                        [
+                            "injection_forced:" + str(runtime_incomp or dependency_incomp).lower(),
+                        ],
+                    ),
+                )
                 RESULT = "success"
                 RESULT_REASON = "Successfully configured ddtrace package"
                 RESULT_CLASS = "success" if not (runtime_incomp or dependency_incomp) else "success_forced"
@@ -682,19 +610,22 @@ def _inject():
                 return
     else:
         module_origin = spec.origin if spec else None
-        _log("user-installed ddtrace found: %s, aborting site-packages injection" % module_origin, level="warning")
+        package = "ddtrace-native" if spec and spec.name == "_ddtrace_native" else "ddtrace"
+        _log(
+            "user-installed %s found: %s, aborting site-packages injection" % (package, module_origin), level="warning"
+        )
         TELEMETRY_DATA.append(
             create_count_metric(
                 "library_entrypoint.abort",
                 [
-                    "reason:ddtrace_already_present",
+                    "reason:%s_already_present" % package.replace("-", "_"),
                     "runtime_name:" + PYTHON_RUNTIME,
                     "runtime_version:" + PYTHON_VERSION,
                 ],
             )
         )
         RESULT = "abort"
-        RESULT_REASON = "User-installed ddtrace found: %s, aborting site-packages injection" % module_origin
+        RESULT_REASON = "User-installed %s found: %s, aborting site-packages injection" % (package, module_origin)
         RESULT_CLASS = "already_instrumented"
 
 
@@ -706,39 +637,8 @@ try:
             create_count_metric("library_entrypoint.error", ["error_type:main_" + type(e).__name__.lower()])
         )
     finally:
-        if CONTINUATION_PATHS and RESULT != "success":
-            for key, injected_value in INJECTION_FLAGS:
-                if key in _original_injection_flags and os.environ.get(key) == injected_value:
-                    original = _original_injection_flags[key]
-                    if original is None:
-                        os.environ.pop(key, None)
-                    else:
-                        os.environ[key] = original
-            sys.path[:] = [entry for entry in sys.path if entry not in CONTINUATION_PATHS]
-            if os.environ.get("PYTHONPATH"):
-                python_path = [
-                    entry
-                    for entry in os.environ["PYTHONPATH"].split(os.pathsep)
-                    if entry != SCRIPT_DIR and entry not in CONTINUATION_PATHS
-                ]
-                # CPython treats an empty PYTHONPATH as unset, not as the current directory.
-                os.environ["PYTHONPATH"] = os.curdir if python_path == [""] else os.pathsep.join(python_path)
-            os.environ.pop(CONTINUATION_ENV, None)
         if TELEMETRY_DATA:
             payload = gen_telemetry_payload(TELEMETRY_DATA, DDTRACE_VERSION)
             send_telemetry(payload)
 except Exception:
     pass  # absolutely never allow exceptions to propagate to the app
-
-
-# A descendant used to enter through ddtrace's bootstrap, which chains to the
-# user's sitecustomize. Preserve that handoff when SSI rejects its own bootstrap.
-if CONTINUATION is not None and RESULT != "success":
-    if SCRIPT_DIR in sys.path:
-        sys.path.remove(SCRIPT_DIR)
-    injection_sitecustomize = sys.modules.pop("sitecustomize", None)
-    try:
-        __import__("sitecustomize")
-    except ImportError:
-        if injection_sitecustomize is not None:
-            sys.modules["sitecustomize"] = injection_sitecustomize

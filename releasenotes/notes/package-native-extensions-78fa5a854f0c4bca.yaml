@@ -3,7 +3,6 @@ upgrade:
   - |
     internal: Installing ``ddtrace`` now installs ``ddtrace-native`` for the native tracing and profiling extensions. Applications do not need to change how they use tracing or profiling.
   - |
-    tracing: Automatic instrumentation requires the bundled native dependency and skips
-    instrumentation when an application shadows it or has already loaded a conflicting copy.
-    ``DD_INJECT_FORCE`` does not bypass this check; ``DD_INJECT_EXPERIMENTAL_OVERRIDE_USER_DDTRACE``
-    can prefer the bundle only before a conflicting copy is loaded.
+    tracing: Single-step instrumentation skips applications that have ``ddtrace-native``
+    installed, as it already does for applications that have ``ddtrace`` installed.
+    ``DD_INJECT_EXPERIMENTAL_OVERRIDE_USER_DDTRACE`` gives the bundled packages priority instead.
