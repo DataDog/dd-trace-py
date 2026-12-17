@@ -16,6 +16,8 @@ suites:
     retry: 2
     matrix:
       command: pytest {cmdargs} tests/aiguard/api/
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: ai_guard_api
           dependencies: [requests]
@@ -24,6 +26,7 @@ suites:
       - '@bootstrap'
       - '@ai_guard'
       - tests/aiguard/langchain/*
+      - tests/aiguard/anthropic/mcp_echo_server.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2
@@ -31,6 +34,8 @@ suites:
       - testagent
     matrix:
       command: pytest {cmdargs} tests/aiguard/langchain/
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: ai_guard_langchain
           python: ['3.9', '3.10', '3.11']
@@ -43,7 +48,22 @@ suites:
           dependencies: ['pytest-asyncio==0.23.7', 'langchain~=0.3', langchain-core, langchain-openai, openai]
         - name: ai_guard_langchain
           python: ['3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1,<2', 'langchain-classic>=1,<2', langchain-core, langchain-mcp-adapters, langchain-openai, openai]
+          dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1,<2', 'langchain-classic>=1,<2', langchain-core, langchain-mcp-adapters, langchain-anthropic, langchain-openai, openai]
+        # langchain-mcp-adapters 0.2.0, the oldest supported release, needs Python 3.10, langchain-core 1.x and mcp 1.x.
+        - name: ai_guard_langchain
+          python: ['3.10']
+          dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1,<2', 'langchain-classic>=1,<2', langchain-core, 'langchain-mcp-adapters==0.2.0', 'mcp<2', langchain-openai, openai]
+          command: pytest {cmdargs} tests/aiguard/langchain/test_langchain_mcp.py
+        # langchain.mcp (langchain 1.4.0 or later) runs on fastmcp 4.x, which needs mcp>=2: langchain-mcp-adapters
+        # needs mcp<2, so these environments leave it out and run only the langchain.mcp tests.
+        - name: ai_guard_langchain
+          python: ['3.10']
+          dependencies: ['pytest-asyncio==0.23.7', 'langchain==1.4.0', 'fastmcp==4.0.1', 'langchain-classic>=1,<2', langchain-core, langchain-openai, openai]
+          command: pytest {cmdargs} tests/aiguard/langchain/test_langchain_fastmcp.py
+        - name: ai_guard_langchain
+          python: ['3.14']
+          dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1.4,<2', 'fastmcp>=4,<5', 'langchain-classic>=1,<2', langchain-core, langchain-openai, openai]
+          command: pytest {cmdargs} tests/aiguard/langchain/test_langchain_fastmcp.py
   ai_guard_openai:
     paths:
       - '@bootstrap'
@@ -56,6 +76,8 @@ suites:
       - testagent
     matrix:
       command: pytest {cmdargs} tests/aiguard/openai/
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: ai_guard_openai
           python: ['3.9', '3.10', '3.11', '3.12']
@@ -85,6 +107,7 @@ suites:
           python: ['3.10', '3.11', '3.12', '3.13']
           dependencies: ['pytest-asyncio==0.23.7', openai-agents]
   ai_guard_anthropic:
+    venvs_per_job: 9
     paths:
       - '@bootstrap'
       - '@ai_guard'
@@ -96,6 +119,8 @@ suites:
       - testagent
     matrix:
       command: pytest {cmdargs} tests/aiguard/anthropic/
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: ai_guard_anthropic
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
@@ -110,6 +135,13 @@ suites:
         - name: ai_guard_anthropic
           python: ['3.10', '3.14']
           dependencies: ['pytest-asyncio==0.23.7', pyyaml, 'anthropic<1', 'mcp<3', 'httpx<0.28.0']
+        # anthropic 1.0 and later need Python 3.10 or later and use httpx2 instead of httpx.
+        - name: ai_guard_anthropic
+          python: ['3.10', '3.14']
+          dependencies: ['pytest-asyncio==0.23.7', pyyaml, 'anthropic>=1,<2', 'mcp<3']
+        - name: ai_guard_anthropic
+          python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+          dependencies: ['pytest-asyncio==0.23.7', pyyaml, anthropic, 'mcp<3']
   ai_guard_strands:
     paths:
       - '@bootstrap'
@@ -120,6 +152,8 @@ suites:
     retry: 2
     matrix:
       command: pytest {cmdargs} tests/aiguard/strands_hooks/
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
       variants:
         - name: ai_guard_strands
@@ -131,8 +165,11 @@ suites:
     paths:
       - '@bootstrap'
       - '@ai_guard'
+      - '@litellm'
       - '@openai'
       - tests/aiguard/litellm_guardrail/*
+      - tests/aiguard/litellm/*
+      - tests/aiguard/anthropic/mcp_echo_server.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2
@@ -141,6 +178,7 @@ suites:
       # litellm downloads its model cost map when a test imports it. This setting makes litellm use its bundled map.
       env:
         LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       # fastuuid 0.14.0 cannot build on Python 3.15.
       variants:
         - name: ai_guard_litellm_guardrail
@@ -149,3 +187,23 @@ suites:
         - name: ai_guard_litellm_guardrail
           python: ['3.10', '3.11', '3.12', '3.13', '3.14']
           dependencies: [pytest-asyncio, 'litellm[proxy]==1.82.6']
+        # A litellm version whose MCP gateway hooks get the MCP server and the request context of each tool call.
+        # Only the MCP gateway tests: the other tests do not support this litellm version yet.
+        - name: ai_guard_litellm_guardrail
+          python: ['3.10', '3.14']
+          dependencies: [pytest-asyncio, 'litellm[proxy]==1.113.1']
+          command: pytest {cmdargs} tests/aiguard/litellm_guardrail/ -k "mcp_gateway or MCPGateway"
+        # The LiteLLM SDK hook with plain litellm, without the proxy extras. One suite for both keeps the pipeline
+        # under its job limit. The pinned rows keep openai 2.x, like the guardrail locks.
+        - name: ai_guard_litellm
+          python: ['3.10', '3.14']
+          dependencies: [pytest-asyncio, 'litellm==1.78.5', 'openai<3']
+          command: pytest {cmdargs} tests/aiguard/litellm/
+        - name: ai_guard_litellm
+          python: ['3.10', '3.14']
+          dependencies: [pytest-asyncio, 'litellm==1.82.6', 'openai<3']
+          command: pytest {cmdargs} tests/aiguard/litellm/
+        - name: ai_guard_litellm
+          python: ['3.10', '3.14']
+          dependencies: [pytest-asyncio, litellm]
+          command: pytest {cmdargs} tests/aiguard/litellm/

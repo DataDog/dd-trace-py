@@ -1,5 +1,5 @@
 from collections.abc import Collection
-from collections.abc import Iterator
+from collections.abc import Generator
 from collections.abc import Mapping
 import contextlib
 import json
@@ -21,6 +21,7 @@ from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._metrics import UNKNOWN_VERSION
+from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import report_waf_run_error
 from ddtrace.appsec._metrics import report_waf_truncation
 from ddtrace.appsec._metrics import set_waf_request_metrics
@@ -116,7 +117,7 @@ class _TimeBudget:
         return (self._limit_ms - self._elapsed_ms) < 0.001
 
     @contextlib.contextmanager
-    def acquire(self, per_call_ms: float) -> Iterator[Optional[float]]:
+    def acquire(self, per_call_ms: float) -> Generator[Optional[float], None, None]:
         remaining_ms = self._limit_ms - self._elapsed_ms
         if remaining_ms < 0.001:
             yield None
@@ -183,6 +184,12 @@ class ASM_Environment:
             if waf_callable is not None and asm_config._ep_enabled and asm_config._rasp_timeout > 0
             else None
         )
+        # (statement, dialect) of the SQL injection checks that found nothing since the last request data, newest first.
+        # None while request data is evaluated.
+        self.sqli_no_match: Optional[list[tuple[str, str]]] = (
+            [] if waf_callable is not None and asm_config._ep_enabled else None
+        )
+        self.sqli_skips: int = 0
 
 
 def _get_asm_context() -> Optional[ASM_Environment]:
@@ -285,6 +292,34 @@ def open_rasp_subcontext_scope(layer: str, *, inherit_from: Collection[str]) -> 
     if inherit and core.find_item(_RASP_SUBCONTEXT) is not None:
         return
     core.set_item(_RASP_SUBCONTEXT, _RaspSubcontextHolder())
+
+
+def get_sqli_no_match() -> Optional[list[tuple[str, str]]]:
+    env = _get_asm_context()
+    return env.sqli_no_match if env is not None else None
+
+
+def suspend_sqli_no_match() -> None:
+    """Skip no SQL injection check while request data is evaluated: a check then waits for the new data."""
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_no_match = None
+
+
+def reset_sqli_no_match() -> None:
+    """Forget the SQL injection checks that found nothing, as new request data can change their result.
+
+    The list is replaced rather than cleared, so that a check that started before keeps its result in the old one.
+    """
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_no_match = [] if asm_config._ep_enabled else None
+
+
+def count_sqli_skip() -> None:
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_skips += 1
 
 
 def get_rasp_budget() -> Optional[_TimeBudget]:
@@ -492,6 +527,8 @@ def finalize_asm_env(env: ASM_Environment) -> None:
         env.response_body_chunks = None
     flush_waf_triggers(env)
     set_waf_request_metrics(env.telemetry)
+    if env.sqli_skips:
+        report_rasp_skipped(EXPLOIT_PREVENTION.TYPE.SQLI, reason="duplicate", count=env.sqli_skips)
     entry_span = env.entry_span
     if entry_span:
         if env.waf_info:
@@ -761,13 +798,19 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
             ),
         )
         headers_case_sensitive = core.get_item("headers_case_sensitive")
-        if headers_case_sensitive is None:
+        headers = core.get_item("headers")
+        if headers_case_sensitive is None or headers is None:
+            # Only read the event when needed: data-only contexts (ASGI, WSGI) raise on .event.
             event = getattr(getattr(core, "current"), "event", None)
-            headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers_case_sensitive is None:
+                headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers is None:
+                # Events-based web framework instrumentation stores request headers on the event.
+                headers = getattr(event, "request_headers", None)
 
         asm_request_context_set(
             core.get_item("remote_addr"),
-            core.get_item("headers"),
+            headers,
             headers_case_sensitive,
             core.get_item("block_request_callable"),
         )

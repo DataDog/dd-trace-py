@@ -66,7 +66,8 @@ ddtrace/aiguard/
 ├── _streaming.py           # buffer-then-evaluate stream proxies
 ├── messages.py             # message formatting helpers
 └── integrations/           # provider listeners/converters + framework plugins
-    ├── litellm.py
+    ├── litellm.py          # LiteLLM proxy guardrail (DatadogAIGuardGuardrail)
+    ├── _litellm.py         # LiteLLM SDK subscriber of the litellm contrib call event
     ├── strands.py          # AIGuardStrandsPlugin / AIGuardStrandsHookProvider
     ├── _openai.py          # OpenAI common helpers (_wrap_abort_error)
     ├── _openai_chat.py     # Chat Completions API converters + listeners
@@ -101,8 +102,11 @@ see `_api_client.py` for the signatures.
 MCP support lives in `ddtrace/aiguard/integrations/_mcp.py` (`mcp_servers` entries,
 the per-process MCP approval decision cache) and is wired into the OpenAI Responses listeners,
 the openai-agents MCP server listeners and the Anthropic listeners, gated by `DD_AI_GUARD_MCP_ENABLED`.
-The LiteLLM proxy guardrail uses the OpenAI Responses converters for the hosted MCP items of Responses
-answers, without the approval decision cache. Keep these invariants when changing it:
+The LiteLLM proxy guardrail uses the OpenAI Responses converters for hosted MCP items in Responses
+answers without the approval decision cache. It uses the Anthropic converters for MCP connector calls
+in Messages prompts and answers, including name-only server references for historical calls without a
+matching declaration.
+Keep these invariants when changing it:
 - Requests carry a request-level `mcp_servers` list; each MCP tool call carries only
   `mcp.server_id`, which must match an entry in the same request. Ordinary tools carry no `mcp`.
 - The server ID only joins the tool calls of one request to their entry: `mcp_1`, `mcp_2`... by
@@ -120,17 +124,27 @@ answers, without the approval decision cache. Keep these invariants when changin
   `tests/aiguard/api/test_mcp_url.py`.
 - Resolve tools per request through `server_id` and `function.name`; never keep a
   process-wide map indexed only by tool name.
-- stdio servers send only `command` plus `safe_stdio_args`: never other arguments or the environment.
+- stdio servers send only `command` plus `safe_stdio_args`, the target that the backend keys policies on:
+  the package of `npx`/`bunx`/`pnpx`/`uvx`, `-m` and the module of `python -m`, or the file name of a
+  `node`/`python` script, never its folder. Never other arguments or the environment. The vectors follow the MCP RFC v2.1 and
+  are in `tests/aiguard/anthropic/test_mcp.py::test_safe_stdio_args`; dd-trace-js is aligned separately.
 - New MCP code inside the listeners fails open (debug log) and only lets `AIGuardAbortError`
   propagate.
 
 `AIGuardClient._evaluate_policies()` evaluates one target against the AI Guard policies, for example an MCP
 server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.
-- It sends one target to `{endpoint}/policies/evaluate`, with the `custom_agents` profile and `meta`.
-- It uses the result whose `target_index` is the int 0, or a single result without `target_index`.
-  A missing or ambiguous result is a `bad_response` error and never an `ALLOW`.
-- It applies the blocking rule of `evaluate()`. Middlewares do not run for it. It shares only
-  `_copy_request_tags()` with `evaluate()`, for the client IP and the anomaly-detection tags.
+- It sends one target to `{endpoint}/policies/evaluate`, with the `meta` of `evaluate()` plus
+  `profile: custom_agents` inside it.
+- It decides with the top-level `action` and `is_blocking_enabled` alone: the backend combines the
+  policies into the global action. A missing or unknown action is a `bad_response` error and never an
+  `ALLOW`, and its message never quotes the response. It applies the blocking rule of `evaluate()`.
+- It returns a `PolicyEvaluation` with a `Policy` per result object (id, version, reason). Malformed or
+  missing results never fail it. `_get_policies_reason_str()` joins the reasons with commas for the abort
+  error and the reason tag; the policy id and version tags join the ids and the versions the same way.
+- `evaluate()` and `_evaluate_policies()` set `ai_guard.type` on the span and a `type` tag on
+  `ai_guard.requests`: `evaluate` or `policy`.
+- Middlewares do not run for it. It shares only `_copy_request_tags()` with `evaluate()`, for the client
+  IP and the anomaly-detection tags.
 - It sends the target as it gets it. The integration builds the target from its sanitized `mcp_servers` entry.
 
 Provider-managed MCP for Anthropic (the MCP connector: `mcp_servers` of `beta.messages.create`) is
@@ -160,10 +174,14 @@ converted in `_anthropic.py`:
 Client-managed MCP (Anthropic `anthropic.lib.tools.mcp`) is wired in `_anthropic_mcp.py`, installed on
 `anthropic.patch`:
 - `_mcp.py` wraps the MCP SDK transports (`stdio_client`, `sse_client`, `streamable_http_client`)
-  read-only and in place, so imports made before patching are covered. The wrapper only swaps the
-  generator `asynccontextmanager` drives for a proxy that records the server per read stream; a
-  `ClientSession` resolves it from its own read stream. Never read headers, `env` or `cwd`; stdio
-  `args` only keep the package or module of `npx`/`uvx`/`python -m`-style launchers (`safe_stdio_args`).
+  read-only and in place, so imports made before patching are covered. `capture_mcp_transports()` runs
+  once per process from `ai_guard_listen`, when `DD_AI_GUARD_MCP_ENABLED` and the Anthropic or
+  LangChain integration are enabled, so a repatch never registers its hooks again. It is never
+  undone: the wrapper only
+  sets the server as the `_dd_ai_guard_mcp_server` attribute of the read stream it yields (the inner
+  stream of mcp>=2 slotted wrappers). A `ClientSession` keeps that stream, so `client_session_server`
+  reads the server from `session._read_stream`. No map, lock or reference count. Never read headers, `env` or `cwd`; stdio
+  `args` only keep the package, module or script file name of the launch (`safe_stdio_args`).
 - `mcp_tool` / `async_mcp_tool` are wrapped in place. Every call of a converted tool is evaluated where it is
   sent, before `tools/call`: a lone assistant tool call with a local ID (the tool runner does not pass the
   `tool_use` ID), off the event loop for async tools. It carries the MCP metadata when the session comes from
@@ -201,31 +219,91 @@ openai-agents client-managed MCP (`MCPServerStdio`, `MCPServerSse`, `MCPServerSt
   calls of streamed runs get the lone check.
 
 LangChain client-managed MCP (`managed_by: client`) is captured in `_langchain.py` by wrapping
-`langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` with a plain `wrap()` on
-`langchain.patch` (skipped when the package is missing). Known gap: when an app imports
-`langchain_mcp_adapters.tools` before any other LangChain module, the patch fires while that module is
-half-imported and the converter stays unwrapped (no MCP checks). Supported: `langchain-mcp-adapters`
+`langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` with a plain `wrap()` from a module
+hook that `_langchain_listen` registers once, when AI Guard starts (`install_langchain_mcp`). The hook
+is registered before the app imports anything, so it runs on the complete module even when the app
+imports `langchain_mcp_adapters.tools` before LangChain (that import starts the LangChain patch while
+the module is half-imported, so a wrap from `langchain.patch` would miss the converter). The wrapper is
+never removed: it tags tools only while LangChain is patched (`langchain_core._datadog_patch`) and
+MCP is enabled. Supported: `langchain-mcp-adapters`
 >= 0.2.0 (first release with `connection`, `server_name` and `tool_name_prefix`; `load_mcp_tools` and
-`MultiServerMCPClient.get_tools` reach the converter through the module global). Not supported yet:
-`langchain.mcp.MCPAdapter` (FastMCP). Keep these rules:
+`MultiServerMCPClient.get_tools` reach the converter through the module global). Keep these rules:
 - The server and original tool name ride on the converted tool's own `coroutine` (wrapped with
   `functools.wraps` so runtime injection is unchanged); never on `metadata` or in a name-keyed map.
 - Server fields: url (sse, streamable HTTP, websocket), stdio `command` plus `safe_stdio_args` (the
-  package or module of `npx`/`uvx`/`python -m`-style launchers, never other `args`, `env`, `headers` or
-  `auth`), and `server_name`. A session-only tool with no server name stays ordinary. Use the same
+  package, module or script file name of the launch, never other `args`, `env`, `headers` or `auth`), and
+  `server_name`. A tool converted from a session without a connection
+  (`load_mcp_tools(session)`, `MultiServerMCPClient.session()`) takes the server of the MCP SDK
+  transport that opened the session (`client_session_server`, shared with Anthropic), named by
+  `server_name` when one is given; without a recorded transport it has its server name alone, and
+  with neither it stays ordinary. Use the same
   `_mcp.py` helpers as Anthropic so both report the same fields.
 - In a `create_agent` run the model-response evaluation runs as before, without MCP metadata (it
   cannot tell MCP tools apart). The `ToolNode._arun_one` check is the MCP-aware tool-permission
   check: it evaluates the call with the conversation and `mcp_servers` even when the response
-  evaluation already covered it, then sets `_TOOLNODE_MCP_TOOL` to that tool's guarded coroutine and
-  the evaluated arguments. The tool skips its own check only when both match (identity, never name),
+  evaluation already covered it. Only the checked call gets its `mcp` reference: earlier calls of the
+  conversation stay unreferenced, because the current tools may not be the ones that made them (unlike
+  openai-agents, which references every call to one of its MCP tools). It then sets
+  `_TOOLNODE_MCP_TOOL` to that tool's guarded coroutine and the evaluated arguments. The tool skips its own check only when both match (identity, never name),
   so arguments rewritten by `awrap_tool_call` middleware are checked again.
 - Outside ToolNode the converted tool evaluates a single assistant tool call, with no conversation
-  context and a generated id unless a runtime carries one, before the MCP session is used. Legacy
+  context and a `local_tool_call_id()` unless a runtime carries one, before the MCP session is used. Legacy
   `AgentExecutor` (langchain-classic) MCP tools therefore get the response check plus this in-tool
   check. MCP tools are async only.
 - Known gap: the adapter's own `tool_interceptors` run inside the converted tool, after the check, and
   can change the tool name or arguments sent to the MCP session; those rewrites are not re-evaluated.
+
+The beta `langchain.mcp` namespace (`MCPAdapter`, `as_langchain_tool`; langchain 1.4.0 or later with fastmcp
+4.x) is guarded in `_langchain.py` by the same `_guard_mcp_tool`, called with `runtime_arg` None (its tools
+take no langgraph runtime). Keep these rules:
+- `install_langchain_fastmcp`, called once from `_langchain_listen` at AI Guard start, returns at once when
+  `DD_AI_GUARD_MCP_ENABLED` is false. Otherwise it registers a `ModuleWatchdog` hook on
+  `langchain.mcp.tools` and imports nothing: importing `langchain.mcp` loads fastmcp and warns that the
+  namespace is beta. The hook is never unregistered: the LangChain unpatch leaves this converter wrapped,
+  and while langchain_core is not patched it passes conversions through. It keeps no global state: the
+  client is bound in one `partial`, built once, so `is_wrapped_with` finds it again and another ddtrace
+  wrapper never makes it skip the wrap. It wraps the coroutine function `as_langchain_tool` in place with
+  `ddtrace.internal.wrapping.wrap`, so the `langchain.mcp`, `langchain.mcp.tools` and
+  `langchain.mcp.adapter` bindings are covered even when the app imported `langchain.mcp` before AI Guard
+  started. The hook never raises.
+- The server comes from the fastmcp client transport: `StreamableHttpTransport` and `SSETransport` give
+  the URL, `StdioTransport` and its launcher subclasses the command and `safe_stdio_args`, `FastMCPTransport`
+  `in_process`, any other transport `unknown`. A one-server `MCPConfigTransport` connects through the
+  transport of that server (`.transport`; an in-process proxy for an entry with `tools` or tag filters),
+  reported under the config key. A multi-server one connects through an in-process router and stays ordinary.
+  A `ClientGroup` tool gets its route from `group.resolve_tool(tool.name)` (cached by the conversion): the
+  member key is the name, `upstream_name` the original name. `in_process` and `unknown` have no URL or
+  command, so without a member or config key the tool stays ordinary (a single in-process client).
+- Never send `Client.name` (a client label, generated unless the application sets one) or the handshake
+  `serverInfo` (chosen by the server), nor headers, auth, env or cwd.
+- Every transport serializes the MCP request when it sends it, after the evaluation, so `guarded_call_tool`
+  deep-copies the call keywords of every `langchain.mcp` tool first, and the same copy is serialized,
+  compared with the ToolNode check, evaluated and sent. `langchain-mcp-adapters` passes `copy_arguments`
+  False: its keywords hold the injected langgraph runtime.
+
+LangChain provider-managed MCP (`managed_by: provider`): the MCP calls that OpenAI (remote MCP tools of the
+Responses API) or Anthropic (MCP connector) run for a chat model arrive in its `AIMessage`, and the chat-model
+listeners convert them with the provider integrations' helpers (`_mcp_call_messages`,
+`_mcp_approval_request_message`, `_tool_call_from_block`, `_format_tool_result_block`). Keep these rules:
+- Sources: OpenAI `mcp_call` and `mcp_approval_request` content blocks (`output_version` `responses/v1`, the
+  langchain-openai 1.x default) or `additional_kwargs["tool_outputs"]` (`v0`), and the Anthropic `mcp_tool_use`
+  and `mcp_tool_result` content blocks. A streamed `mcp_tool_use` (merged chunks, also when `invoke()` streams
+  for a callback) keeps `input: {}` and its arguments in `partial_json`. The `v1` standard blocks
+  (`server_tool_call` named `remote_mcp`) are not read.
+- Blocks keep their order, as the provider integrations convert them: text before a call goes on its assistant
+  message, and a reply that ends with a result ends with that tool message. `v0` `tool_outputs` come before the
+  content. Approval requests are tool calls of the last assistant message of the response, only with `DD_AI_GUARD_MCP_ENABLED`; the request history skips them, as the OpenAI
+  before-hook does. With the flag off, calls and results are still evaluated, without `mcp`.
+- Servers are named by `server_label` / `server_name` alone (`transport: unknown`, no URL): the
+  `langchain.chatmodel.generate.*` events do not carry the bound tools. Do not add arguments to
+  `generate.after`: its IAST listener takes exactly (messages, completions).
+- The ToolNode check converts its history with provider servers too, so the provider calls of the history keep
+  their server, and adds the provider calls of the reply that issued the checked call before it. The checked
+  client call gets its server numbered after the provider ones.
+- Known gaps: an approval sent back through LangChain is not checked against the request AI Guard evaluated
+  (`_authorize_mcp_approvals`); the legacy agent check converts provider calls without `mcp`; without stream
+  analysis, LangChain streams and what LangChain reports to callbacks (tokens and `on_llm_end`) are not held,
+  so an approval request can reach the application through them before any evaluation.
 
 ## How AI Guard Works: High-Level Architecture
 
@@ -320,7 +398,7 @@ logged at debug and ignored.
 
 ### 5. Double-scan avoidance (`_context.py`)
 
-A framework integration (LangChain, Strands, the LiteLLM proxy guardrail) and a
+A framework integration (LangChain, Strands, the LiteLLM SDK hook, the LiteLLM proxy guardrail) and a
 provider integration (OpenAI, Anthropic) can both fire for the same call. To
 avoid scanning twice, the framework claims the AI Guard context for its whole
 model call, and provider listeners short-circuit when `is_aiguard_context_active()`
@@ -331,28 +409,52 @@ returns `True`. The framework evaluates both the request and the response itself
 | LangChain `generate` / `agenerate` | `.before` to `.finally` |
 | LangChain `stream` / `astream` | iteration start to stream end (`.stream.started` / `.stream.finally`) |
 | Strands invocation | before-invocation to after-invocation |
-| LiteLLM proxy guardrail (chat, text completion, Responses API and Anthropic Messages requests, `pre_call` and `post_call` modes) | pre-call check to the end of the request (post-call hook, end of the model stream, or failure hook) |
+| LiteLLM SDK `completion` / `acompletion` / `text_completion` / `atext_completion` (also the model calls of proxy requests that a Datadog guardrail checks and that no pre-call claim covers) | `LlmCallEvent` (component `litellm`) `on_started` to `on_ended`; a stream until the stream object is returned |
+| LiteLLM proxy guardrail (every proxy request when the `pre_call` and `post_call` modes apply) | pre-call hook to the end of the request (post-call hook, end of the model stream, or failure hook) |
 
 A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.
 Strands keeps the handle on `invocation_state`; a LangChain generate keeps it on
 its `_CallScope`, and a stream on the per-stream state the contrib passes to
-both stream events.
+both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
+litellm call made inside another one never releases the outer claim. `on_ended` does not run when
+`on_started` raises, so a blocked prompt releases the claim in `on_started`.
+It does not claim a call when a claim is active, or when the kwargs have `fallbacks`: each fallback
+attempt is its own call, and a dict fallback can replace its messages. For a proxy request (kwargs with
+`proxy_server_request`) it never evaluates, and it claims the model call only when a Datadog guardrail
+runs a `pre_call`, `during_call` or `post_call` hook on it (`_proxy_guardrail_runs`). When the
+post-call hooks skip the answer (`_answer_is_evaluated`, for example a streamed Responses request), only
+the `pre_call` and `during_call` hooks count. A fallback attempt whose messages or prompt differ from the
+checked prompt is not claimed: a dict fallback replaced the prompt that the guardrail checked. A Router
+attempt (`fallback_depth`) compares with the request body; the attempts of the litellm fallback loop (a
+proxy without a Router) run inside the outer call with `fallbacks`, which does not claim and keeps its
+prompt in the call context (`_CHECKED_PROMPT`) for them. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
+has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
+the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the
+guardrail what it checks with its own settings (the `acompletion` prompt in `pre_call`, the answer in
+`post_call`) and checks the rest: a cached chat answer (or text answer, in case litellm caches one),
+which skips the guardrail post-call hook, and an answer that another guardrail earlier in
+`litellm.callbacks` keeps from it. It claims these calls too, so the provider listeners do not evaluate
+a call that LiteLLM checks (one AI Guard check for each framework call), except a streamed answer read
+after the claim ends. For those calls it blocks as the guardrail of the same direction would (its `block` option, else
+`DD_AI_GUARD_BLOCK`; a per-request `block` can only turn blocking on); other calls, synchronous ones
+included, follow `DD_AI_GUARD_BLOCK`. It raises only the bare `AIGuardAbortError`: litellm and its Router
+catch, retry or wrap every `Exception`.
 
-The LiteLLM guardrail keeps the handle in a ContextVar of the request task. It claims only when
-the data has `proxy_server_request`, the `post_call` mode applies, and the post-call hooks evaluate
-the answer: every chat or text completion, and a `responses`, `aresponses` or `anthropic_messages`
-request that is not streamed and uses a create route (`/responses` or `/v1/messages`). Thus streamed
-Responses and Messages requests, and `/cursor/chat/completions` (call type `aresponses` on LiteLLM
-1.82.6), are not claimed, and the provider listeners keep their checks. AI Guard must
-also complete the prompt evaluation: after an AI Guard error, the provider listeners evaluate the
-prompt again. For `anthropic_messages`, the Anthropic converter must also read the body: after the
-chat conversion fallback described below, the guardrail does not claim, so a provider listener that
-sees the model call also evaluates it, for example the OpenAI listener when LiteLLM sends the request
-as an OpenAI chat completion. The proxy awaits the pre-call hook in the request task, and copies that
-context into the model call. The SDK `guardrails` argument runs the hook in the caller task, and a
-`during_call` hook runs beside the model call: they do not claim. With only the `pre_call` mode, the
-guardrail does not claim either, and the provider listeners still evaluate the model calls.
+The LiteLLM guardrail keeps the handle in a ContextVar of the request task. Its pre-call hook claims
+each model call type (`_MODEL_CALL_TYPES`, not MCP gateway tool calls or embeddings) whose data has
+`proxy_server_request` when the `post_call` mode also applies, because only a post-call hook (or the
+failure hook) releases it. It releases its own claim when the check raises, since no model call runs.
+It claims before the evaluation, so a request stays claimed after an AI Guard error, without messages, after the chat conversion fallback of a
+Messages body, and when the post-call hooks skip its answer (streamed Responses requests, streamed
+Messages requests without MCP connector servers, `/cursor/chat/completions`). The proxy awaits the pre-call hook in the request task, and copies that
+context into the model call. litellm skips the pre-call hook of a guardrail without the `pre_call`
+mode, and runs a `during_call` hook beside the model call, so with only the `pre_call`, `post_call` or
+`during_call` mode the LiteLLM SDK hook claims the `acompletion` / `atext_completion` model call
+instead. That claim ends when the stream object is returned, so the OpenAI listener can still buffer
+and evaluate a streamed answer with `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` in those modes. With
+only the `pre_call` or `during_call` mode, no hook evaluates the answer. The SDK `guardrails` argument
+runs the guardrail hooks in the caller task, where the SDK hook claims the call.
 
 LiteLLM sends Responses API and Anthropic Messages calls with its own HTTP client, or a `/v1/messages`
 request to a chat model as a raw chat completion, so the provider listeners do not evaluate their
@@ -371,10 +473,8 @@ item of the `system`, message and `tool_result` content lists as a text block, i
 the converter skips such items and LiteLLM can send them to a chat model as text. When the Anthropic
 converter fails on a body, both evaluations use the chat conversion of `messages` instead. That
 conversion keeps the text of the messages but drops the system prompt and the `tool_use`,
-`tool_result`, `image`, `document` and `thinking` blocks, so the guardrail does not claim the
-request. Where no provider listener sees the model call, for example
-on the native Anthropic path or the LiteLLM 1.82.6 Responses API adapter, those parts of such a body
-are not evaluated.
+`tool_result`, `image`, `document` and `thinking` blocks, and those parts of such a body are not
+evaluated: the provider listeners skip the claimed request.
 
 Known limit: LiteLLM's chat completions adapter for `/v1/messages` can send an `image` block inside a
 `tool_result` to the model as tool text, and the guardrail does not evaluate that text as text: it
@@ -387,11 +487,12 @@ these images) unless `use_chat_completions_url_for_anthropic_messages` is set. I
 adapter sends the `url`, or `data:<media_type>;base64,<data>` with `image/jpeg` as the default media
 type, as tool text only when the image is the only item of the list.
 
-In `post_call` mode, `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` controls a streamed chat or text
-answer. When it is on, the guardrail holds the answer, evaluates it, and can block it before the
-first chunk. When it is off, the chunks go out live, and the guardrail evaluates the full answer after
-the last chunk without blocking. Other streams, for example streamed Responses API and Anthropic
-Messages answers, pass through live without an answer evaluation, although the request is claimed.
+In `post_call` mode, `DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED` controls streamed chat and text
+answers and Anthropic Messages answers for requests with an MCP connector. When it is on, the
+guardrail holds the answer, evaluates it, and can block it before the first chunk. When it is off,
+the chunks go out live, and the guardrail evaluates the full answer after the last chunk in monitor
+mode. Streamed Responses answers and Anthropic Messages answers without connector servers pass
+through live.
 Some LiteLLM versions run the post-call success hook on the full stream, in a task that they start
 during a read of the model stream. The streaming hook sets a ContextVar around each read of the model
 stream, and the success hook skips while it is set. Do not use a key in the request metadata for this:
@@ -428,6 +529,7 @@ AI Guard product. Span tags, metric names, and other product constants live in
 | `DD_AI_GUARD_OPENAI_ENABLED` | `true` | Per-provider kill switch for the OpenAI integration. |
 | `DD_AI_GUARD_ANTHROPIC_ENABLED` | `true` | Per-provider kill switch for the Anthropic integration. |
 | `DD_AI_GUARD_LANGCHAIN_ENABLED` | `true` | Per-framework kill switch for the LangChain integration. |
+| `DD_AI_GUARD_LITELLM_ENABLED` | `true` | Kill switch for the LiteLLM SDK hook; the LiteLLM proxy guardrail does not read it. |
 
 Truncation only affects what is reported on the span; the service always
 evaluates the full conversation. User-facing descriptions live in the AI Guard

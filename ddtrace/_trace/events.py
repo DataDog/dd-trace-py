@@ -3,15 +3,14 @@ from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
 from typing import TYPE_CHECKING
-from typing import Any
 from typing import ClassVar
 from typing import Optional
 
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
-from ddtrace.internal import core
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
+from ddtrace.internal.core.events.database import DatabaseOperationBaseEvent
 from ddtrace.internal.settings.integration import IntegrationConfig
 
 
@@ -34,6 +33,9 @@ class TracingEvent(Event):
 
     span_type: ClassVar[str]
     span_kind: ClassVar[str]
+    # If False, finishing the span does not resolve its service again. Events whose spans
+    # outlive the code that set the service (for example, streamed responses) disable it.
+    resolve_service_on_end: ClassVar[bool] = True
 
     # These attributes are required but can be known only at instance-creation time.
     component: str = field()
@@ -100,20 +102,8 @@ class TracingEvent(Event):
 
 
 @dataclass
-class DatabaseResultEvent(Event):
-    """Cursor metadata collected before the operation ends."""
-
-    event_name = "database.result"
-
-    context: core.ExecutionContext["DatabaseOperationEvent"]
-    row_count: Any = None
-    row_number: Any = None
-    tags: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class DatabaseOperationEvent(TracingEvent):
-    """A SQL query, connection, or transaction operation."""
+class DatabaseOperationEvent(DatabaseOperationBaseEvent, TracingEvent):
+    """A traced SQL query, connection, or transaction operation."""
 
     event_name = "database.operation"
     span_kind = SpanKind.CLIENT
@@ -121,4 +111,3 @@ class DatabaseOperationEvent(TracingEvent):
 
     # TracingEvent derives operation_name in __post_init__; database callers pass the schematized name.
     operation_name: str = event_field()
-    result: Optional[DatabaseResultEvent] = event_field(default=None)

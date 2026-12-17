@@ -103,6 +103,42 @@ def test_limits(obj, res, trunc):
     assert (obs.string_length, obs.container_size, obs.container_depth) == trunc
 
 
+class _Text(str):
+    pass
+
+
+def test_str_subclass_is_a_string():
+    obs = _observator()
+    dd_obj = ddwaf_object({"k": _Text("toast")}, observator=obs, max_string_length=2)
+    assert dd_obj.struct == {"k": "to"}
+    assert obs.string_length == 5
+
+
+class _StrProxy:
+    """Forwards to a string, as werkzeug's LocalProxy does: it passes isinstance(proxy, str) without being one."""
+
+    def __init__(self, value):
+        self._value = value
+
+    @property
+    def __class__(self):
+        return str
+
+    def __len__(self):
+        return len(self._value)
+
+    def __iter__(self):
+        return iter(self._value)
+
+    def __getitem__(self, index):
+        return self._value[index]
+
+
+def test_str_proxy_is_serialized():
+    assert isinstance(_StrProxy("ab"), str)
+    assert ddwaf_object({"k": _StrProxy("ab")}).struct == {"k": ["a", "b"]}
+
+
 @pytest.mark.parametrize(
     "obj, res",
     [
