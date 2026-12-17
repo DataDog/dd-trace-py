@@ -30,7 +30,7 @@ class Payload:
     path: str
     content: PayloadType
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if isinstance(self.metadata, dict):
             self.metadata = ConfigMetadata(**self.metadata)
 

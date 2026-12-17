@@ -7,7 +7,7 @@ from ray.util.tracing.tracing_helper import _is_tracing_enabled
 log = logging.getLogger(__name__)
 
 
-def setup_tracing():
+def setup_tracing() -> None:
     from ddtrace import patch
     import ddtrace.auto  # noqa:F401
 

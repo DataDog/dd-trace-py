@@ -4,9 +4,17 @@ from typing import Any
 from typing import Optional
 from typing import cast
 
+from opentelemetry.trace import get_current_span
 import opentelemetry.version
 
 from ddtrace import config
+from ddtrace.internal.constants import LOG_ATTR_ENV
+from ddtrace.internal.constants import LOG_ATTR_SERVICE
+from ddtrace.internal.constants import LOG_ATTR_SPAN_ID
+from ddtrace.internal.constants import LOG_ATTR_TRACE_ID
+from ddtrace.internal.constants import LOG_ATTR_VALUE_EMPTY
+from ddtrace.internal.constants import LOG_ATTR_VALUE_ZERO
+from ddtrace.internal.constants import LOG_ATTR_VERSION
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.opentelemetry.utils import get_sdk_compression
 from ddtrace.internal.opentelemetry.utils import set_http_exporter_marker
@@ -16,6 +24,7 @@ from ddtrace.internal.settings._opentelemetry import otel_config
 from ddtrace.internal.settings._opentelemetry import otel_resource_attributes
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.internal.wrapping import wrap
 
 
@@ -26,6 +35,11 @@ API_VERSION = tuple(int(x) for x in opentelemetry.version.__version__.split(".")
 
 DEFAULT_PROTOCOL = "grpc"
 DD_LOGS_PROVIDER_CONFIGURED = False
+# Trace correlation fields that log injection adds to every logging.LogRecord. The OTLP log record already
+# carries the trace context (trace_id, span_id) and the service, env and version (resource attributes).
+LOG_CORRELATION_ATTRIBUTES = frozenset(
+    (LOG_ATTR_TRACE_ID, LOG_ATTR_SPAN_ID, LOG_ATTR_SERVICE, LOG_ATTR_ENV, LOG_ATTR_VERSION)
+)
 
 
 def set_otel_logs_provider() -> None:
@@ -47,8 +61,6 @@ def set_otel_logs_provider() -> None:
 
     global DD_LOGS_PROVIDER_CONFIGURED
     DD_LOGS_PROVIDER_CONFIGURED = True
-    # Disable log injection to prevent duplicate log attributes from being sent.
-    config._logs_injection = False
 
 
 def _should_configure_logs_exporter() -> bool:
@@ -161,6 +173,69 @@ class _SelfTelemetryLogFilter(logging.Filter):
         return not any(name == namespace or name.startswith(namespace + ".") for namespace in self._EXCLUDED_NAMESPACES)
 
 
+def _resource_correlation_values(resource: Any) -> dict[str, str]:
+    """The service, env and version the exported OTLP records carry, from the provider's resource."""
+    attributes = getattr(resource, "attributes", None) or {}
+    env = attributes.get("deployment.environment.name", attributes.get("deployment.environment"))
+    return {
+        LOG_ATTR_SERVICE: str(attributes.get("service.name") or LOG_ATTR_VALUE_EMPTY),
+        LOG_ATTR_ENV: str(env or LOG_ATTR_VALUE_EMPTY),
+        LOG_ATTR_VERSION: str(attributes.get("service.version") or LOG_ATTR_VALUE_EMPTY),
+    }
+
+
+def _drop_injected_duplicates(attributes: dict[str, Any], resource_values: dict[str, str]) -> None:
+    """Drop each dd.* field whose value the exported OTLP record already carries.
+
+    dd.trace_id and dd.span_id are dropped when they are what log injection sets for the active span ("0" with no
+    span); dd.service, dd.env and dd.version when they equal the record's resource values. A field with any other
+    value (set by the application through ``extra``, or carried by a forwarded record rebuilt with
+    logging.makeLogRecord) is kept. The OTLP handler builds the record synchronously on the thread that logged it,
+    so the active span is the one injection read when the record was created.
+    """
+    if not (config._logs_injection and getattr(logging, "_datadog_patch", False)):
+        return
+    span_context = get_current_span().get_span_context()
+    if span_context.is_valid:
+        injected_trace_id = format_trace_id(span_context.trace_id)
+        injected_span_id = str(span_context.span_id)
+    else:
+        injected_trace_id = injected_span_id = LOG_ATTR_VALUE_ZERO
+    duplicates = {LOG_ATTR_TRACE_ID: injected_trace_id, LOG_ATTR_SPAN_ID: injected_span_id, **resource_values}
+    for key, value in duplicates.items():
+        if key not in attributes:
+            continue
+        # An empty service, env or version is the placeholder injection sets when none is configured. It carries
+        # nothing, even when the resource holds an SDK fallback such as "unknown_service".
+        if attributes[key] == value or (key in resource_values and attributes[key] == LOG_ATTR_VALUE_EMPTY):
+            del attributes[key]
+
+
+def _exclude_log_correlation_attributes(handler: logging.Handler, resource: Any = None) -> None:
+    """Keep the log injection fields out of the OTLP log record built by the handler.
+
+    The LogRecord is shared with the application's other handlers, so the fields are dropped from the
+    attributes the handler builds rather than from the record: stdout handlers still format them.
+    The SDK's LoggingHandler has built its attributes with _get_attributes since 1.15. If a later version drops
+    it, the fields are exported again as extra attributes next to the record's own trace context.
+    """
+    get_attributes = getattr(handler, "_get_attributes", None)
+    if get_attributes is None:
+        log.debug("OpenTelemetry LoggingHandler has no _get_attributes, log injection fields stay in OTLP records")
+        return
+
+    resource_values = _resource_correlation_values(resource)
+
+    def _get_attributes(record: logging.LogRecord) -> dict[str, Any]:
+        # The SDK builds a new dict for every record, so it can be changed in place.
+        attributes: dict[str, Any] = get_attributes(record)
+        # Drop only the dd.* fields that duplicate what log injection set for this record.
+        _drop_injected_duplicates(attributes, resource_values)
+        return attributes
+
+    setattr(handler, "_get_attributes", _get_attributes)
+
+
 def _prepare_agentless_export(endpoint_env_var: str, headers_env_var: str, protocol: str, signal: str) -> None:
     """Set up a direct-to-intake OTLP export, or warn when it cannot work."""
     if not agentless_config.enabled:
@@ -240,6 +315,7 @@ def _initialize_logging(exporter_class, protocol, resource):
             set_event_logger_provider(EventLoggerProvider(logger_provider=provider))
     handler = LoggingHandler(logger_provider=provider, **handler_options)
     handler.addFilter(_SelfTelemetryLogFilter())
+    _exclude_log_correlation_attributes(handler, resource)
     root = logging.getLogger()
     root.addHandler(handler)
 
