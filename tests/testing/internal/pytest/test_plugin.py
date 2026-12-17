@@ -1467,6 +1467,15 @@ class _LoudSet(set):
         return "LoudSet"
 
 
+class _Grower:
+    def __init__(self, target: set) -> None:
+        self.target = target
+
+    def __repr__(self) -> str:
+        self.target.add(len(self.target))
+        return "Grower"
+
+
 # The values are built in the child process, so the iteration order of their sets follows its hash seed.
 _ENCODE_WITH_HASH_SEED = textwrap.dedent(
     """
@@ -1537,6 +1546,12 @@ class TestEncodeTestParameter:
 
     def test_set_subclass_keeps_its_repr(self) -> None:
         assert _encode_test_parameter(_LoudSet({"b", "a"})) == "LoudSet"
+
+    def test_set_changed_by_element_repr(self) -> None:
+        value: set = set()
+        value.add(_Grower(value))
+
+        assert _encode_test_parameter(value) == "{Grower}"
 
     @pytest.mark.parametrize(
         "value",

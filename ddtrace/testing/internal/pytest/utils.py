@@ -90,7 +90,8 @@ def _encode_test_parameter(parameter: t.Any) -> str:
     if (kind is set or kind is frozenset) and parameter:
         # The iteration order of a set depends on the string hash seed, so it changes from one process to the
         # next. Write its elements sorted by their text, because elements of different types can't be compared.
-        elements = ", ".join(sorted(_encode_test_parameter(element) for element in parameter))
+        # Copy the elements first, as repr does: the repr of an element can add elements to the set.
+        elements = ", ".join(sorted(_encode_test_parameter(element) for element in list(parameter)))
         return ("{%s}" if kind is set else "frozenset({%s})") % elements
     param_repr = repr(parameter)
     # if the representation includes an id() we'll remove it
