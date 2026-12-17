@@ -1,3 +1,4 @@
+import sys
 from types import FrameType
 import typing as t
 
@@ -13,6 +14,10 @@ from greenlet import settrace
 
 from ddtrace.internal import forksafe
 from ddtrace.internal.datadog.profiling import stack
+from ddtrace.internal.logger import get_logger
+
+
+log = get_logger(__name__)
 
 
 # Original objects
@@ -102,7 +107,8 @@ def record_greenlet_switch(
     stack.record_greenlet_switch(origin_id, origin_frame, target_id, target_frame, update_target_frame)
 
 
-def greenlet_tracer(event: str, args: t.Any) -> None:
+def _python_greenlet_tracer(event: str, args: t.Any) -> None:
+    # Only used when the compiled tracer in _gevent_tracer is not available.
     # Greenlets that already exist when profiling is enabled are discovered lazily.
     # We only start tracking them once a post-patch "switch"/"throw" event is observed.
     # A greenlet that exits before switching again may not be tracked.
@@ -181,6 +187,18 @@ def greenlet_tracer(event: str, args: t.Any) -> None:
 
     if (original_tracer := _original_greenlet_tracers.get(_get_native_thread_ident())) is not None:
         original_tracer(event, args)
+
+
+greenlet_tracer: TraceCallback
+try:
+    from ddtrace.profiling import _gevent_tracer
+except ImportError:
+    log.debug("[profiling] failed to import the compiled greenlet tracer", exc_info=True)
+    _gevent_tracer = None  # type: ignore[assignment]
+    greenlet_tracer = _python_greenlet_tracer
+else:
+    _gevent_tracer.bind(sys.modules[__name__], greenlet.dead)
+    greenlet_tracer = _gevent_tracer.greenlet_tracer
 
 
 def _untrack_greenlet_by_id(greenlet_id: int) -> None:
@@ -346,12 +364,16 @@ def patch() -> None:
         _original_greenlet_tracers[thread_ident] = t.cast(t.Optional[TraceCallback], settrace(greenlet_tracer))
 
     _greenlet_tracer_enabled = True
+    if _gevent_tracer is not None:
+        _gevent_tracer.set_enabled(True)
 
 
 def unpatch() -> None:
     global _greenlet_tracer_enabled
 
     _greenlet_tracer_enabled = False
+    if _gevent_tracer is not None:
+        _gevent_tracer.set_enabled(False)
 
     gevent.Greenlet = gevent.greenlet.Greenlet = _Greenlet
     gevent.spawn = _Greenlet.spawn

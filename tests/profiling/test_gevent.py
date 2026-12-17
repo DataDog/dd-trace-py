@@ -338,6 +338,60 @@ def test_patch_is_idempotent() -> None:
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
+@pytest.mark.skipif(sys.version_info >= (3, 16), reason="The profiling Cython extensions are not built")
+@pytest.mark.subprocess()
+def test_patch_installs_compiled_greenlet_tracer() -> None:
+    from greenlet import gettrace
+
+    from ddtrace.profiling import _gevent
+    from ddtrace.profiling import _gevent_tracer
+
+    assert _gevent.greenlet_tracer is _gevent_tracer.greenlet_tracer
+    _gevent.patch()
+    assert gettrace() is _gevent_tracer.greenlet_tracer
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess()
+def test_greenlet_tracer_tracks_greenlets_by_gevent_thread_ident() -> None:
+    import gevent
+    from gevent import thread
+    import greenlet
+
+    from ddtrace.profiling import _gevent
+
+    _gevent.patch()
+
+    main = greenlet.getcurrent()
+    raw_tracked: list[bool] = []
+
+    def raw_run() -> None:
+        raw_tracked.append(thread.get_ident(greenlet.getcurrent()) in _gevent._tracked_greenlets)
+
+    # Plain greenlets have no name, so only the tracer itself tracks them.
+    raw = greenlet.greenlet(raw_run)
+    raw.switch()
+    assert raw_tracked == [True], "the tracer did not track the target greenlet by its gevent thread ident"
+    assert thread.get_ident(main) in _gevent._tracked_greenlets, "the tracer did not track the origin greenlet"
+    assert thread.get_ident(raw) not in _gevent._tracked_greenlets, "the tracer did not untrack the dead greenlet"
+
+    started: list[greenlet.greenlet] = []
+    spawned = gevent.spawn(lambda: started.append(gevent.getcurrent()))
+    unspawned = gevent.Greenlet(lambda: started.append(gevent.getcurrent()))
+    unspawned.start()
+    gevent.sleep(0)
+
+    for gl in [main, raw, gevent.get_hub(), spawned, unspawned, *started]:
+        assert thread.get_ident(gl) == id(gl), type(gl)
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
 @pytest.mark.subprocess()
 def test_patch_installs_tracer_in_each_native_thread() -> None:
     import threading

@@ -1980,6 +1980,11 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
                     language="c",
                 ),
                 CythonExtension(  # type: ignore[no-untyped-call]
+                    "ddtrace.profiling._gevent_tracer",
+                    sources=["ddtrace/profiling/_gevent_tracer.pyx"],
+                    language="c",
+                ),
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._task",
                     sources=["ddtrace/profiling/collector/_task.pyx"],
                     language="c",
