@@ -23,6 +23,28 @@ def test_deferred_global_initialization_keeps_registration_imports_lazy() -> Non
         assert module not in sys.modules, module
 
 
+@pytest.mark.subprocess(
+    env={
+        "_DD_GLOBAL_TRACER_INIT": "false",
+        "DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false",
+        "AWS_LAMBDA_MICROVM_IMAGE_ARN": None,
+    }
+)
+def test_wsgi_request_contract_does_not_import_contrib() -> None:
+    import sys
+
+    from ddtrace._trace.wsgi import WSGIRequestEvent
+    from ddtrace.internal import core
+
+    assert WSGIRequestEvent.event_name == "web.request.wsgi"
+    assert not any(name == "ddtrace.contrib" or name.startswith("ddtrace.contrib.") for name in tuple(sys.modules))
+    assert "ddtrace._trace.subscribers" not in sys.modules
+    assert "ddtrace.trace" not in sys.modules
+    assert not core.has_listeners("context.started.web.request.wsgi")
+    assert not core.has_listeners("web.response.started")
+    assert not core.has_listeners("context.started.web.request")
+
+
 @pytest.mark.subprocess(env=dict(_DD_GLOBAL_TRACER_INIT="false"))
 def test_tracing_subscriber_definitions_do_not_register_listeners() -> None:
     from importlib import import_module
@@ -158,6 +180,7 @@ def test_deferred_global_initialization_preserves_manual_tracing() -> None:
     # Error recording and the web request bundle are available with manual tracing.
     assert core.has_listeners("context.started.web.request")
     assert core.has_listeners("context.ended.web.request")
+    assert core.has_listeners("context.started.web.request.wsgi")
     assert core.has_listeners("web.response.started")
     assert core.has_listeners("context.exception")
     assert tracer is not None
@@ -267,7 +290,8 @@ def test_subscriber_package_activation_under_deferred_init() -> None:
     from ddtrace.internal.core.exception import ContextExceptionEvent
 
     # In deferred mode the manual families, including exception recording, and the web
-    # bundle load with this package.
+    # bundle load with this package: WSGI requests need the web subscribers to create their spans.
     assert core.has_listeners("context.started.web.request")
+    assert core.has_listeners("context.started.web.request.wsgi")
     assert core.has_listeners(ContextExceptionEvent.event_name)
     assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]
