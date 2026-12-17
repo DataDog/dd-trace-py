@@ -41,10 +41,7 @@ function(dd_wrapper_add_test name)
     # own headers, the profiling root (for "dd_wrapper/include/sample.hpp"), Python, echion, and the libdatadog
     # Rust-generated headers.
     target_include_directories(${name} PRIVATE ../include ../..)
-    target_include_directories(
-        ${name} SYSTEM
-        PRIVATE ${Python3_INCLUDE_DIRS} ../echion
-                ../../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include)
+    target_include_directories(${name} SYSTEM PRIVATE ${Python3_INCLUDE_DIRS} ../echion ${RUST_GENERATED_HEADERS_DIR})
     # this has to refer to the stack extension name to properly link against
     target_link_libraries(${name} PRIVATE gmock gtest_main ${EXTENSION_NAME})
 
@@ -93,10 +90,8 @@ dd_wrapper_add_test(test_lru_cache test_lru_cache.cpp)
 
 function(configure_stack_internal_test name)
     target_include_directories(${name} PRIVATE ../..)
-    target_include_directories(
-        ${name} SYSTEM
-        PRIVATE ${Python3_INCLUDE_DIRS} ../echion ../include/vendored ../include/util
-                ../../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include)
+    target_include_directories(${name} SYSTEM PRIVATE ${Python3_INCLUDE_DIRS} ../echion ../include/vendored
+                                                      ../include/util ${RUST_GENERATED_HEADERS_DIR})
     target_compile_definitions(${name} PRIVATE "$<TARGET_PROPERTY:${EXTENSION_NAME},COMPILE_DEFINITIONS>")
     if(LIB_INSTALL_DIR)
         set_property(

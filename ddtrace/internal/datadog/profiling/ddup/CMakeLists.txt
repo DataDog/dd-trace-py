@@ -91,11 +91,15 @@ elseif(UNIX)
     endif()
 endif()
 
-target_include_directories(
-    ${EXTENSION_NAME}
-    PRIVATE ../dd_wrapper/include
-            ../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include/
-            ${Datadog_INCLUDE_DIRS} ${Python3_INCLUDE_DIRS})
+# setup.py passes RUST_GENERATED_HEADERS_DIR (derived from CARGO_TARGET_DIR); standalone builds use the in-repo default.
+if(NOT DEFINED RUST_GENERATED_HEADERS_DIR)
+    set(RUST_GENERATED_HEADERS_DIR
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include
+    )
+endif()
+
+target_include_directories(${EXTENSION_NAME} PRIVATE ../dd_wrapper/include ${RUST_GENERATED_HEADERS_DIR}
+                                                     ${Datadog_INCLUDE_DIRS} ${Python3_INCLUDE_DIRS})
 
 target_link_libraries(${EXTENSION_NAME} PRIVATE dd_wrapper)
 
