@@ -158,8 +158,7 @@ def get_container_info(pid: Union[Literal["self"], int] = "self") -> Optional[CG
 def get_external_env() -> Optional[str]:
     """Return the value of DD_EXTERNAL_ENV, which is set when the container starts.
 
-    The result is cached: reading an unset variable raises and catches KeyErrors, which the
-    exception profiler would otherwise record on every agent request.
+    The result is cached because env.get raises and catches KeyErrors internally when the variable is unset.
     """
     return env.get(EXTERNAL_ENV_ENVIRONMENT_VARIABLE)
 
