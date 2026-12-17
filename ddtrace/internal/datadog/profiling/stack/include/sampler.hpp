@@ -181,6 +181,7 @@ class Sampler
     void untrack_greenlet(uintptr_t greenlet_id);
     void link_greenlets(uintptr_t child, uintptr_t parent);
     // Records the switch. With wait_for_lock = false, returns false without waiting if greenlet_info_map_lock is busy.
+    // On that path the caller holds the GIL, so keep the locked section short and free of Python API calls.
     bool record_greenlet_switch(uintptr_t origin_id,
                                 PyObject* origin_frame,
                                 uintptr_t target_id,
