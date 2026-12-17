@@ -240,6 +240,12 @@
       },
       {
         "rule": "unsupported-operator",
+        "startColumn": 24,
+        "endColumn": 64,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
         "startColumn": 11,
         "endColumn": 46,
         "lineCount": 1
@@ -306,8 +312,8 @@
       },
       {
         "rule": "invalid-assignment",
-        "startColumn": 19,
-        "endColumn": 52,
+        "startColumn": 23,
+        "endColumn": 56,
         "lineCount": 1
       }
     ],
