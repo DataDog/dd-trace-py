@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    AI Guard: Sets ``ai_guard.mcp.unchecked_approval:true`` on the local root span, and keeps the trace, when an
+    application approves an OpenAI hosted MCP tool call that has no AI Guard verdict, for example because another
+    process evaluated the approval request or its evaluation failed. Set ``DD_AI_GUARD_MCP_ENABLED=false`` to disable.

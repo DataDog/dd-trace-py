@@ -30,6 +30,7 @@ from ddtrace.aiguard.integrations._openai_responses import _openai_response_crea
 from ddtrace.aiguard.integrations._openai_responses import _openai_response_create_before
 from ddtrace.aiguard.integrations._openai_responses import may_request_mcp_approval
 from ddtrace.aiguard.integrations._openai_responses_streaming import reconstruct_openai_responses
+from ddtrace.constants import USER_KEEP
 from ddtrace.internal.settings.aiguard import AIGuardConfig
 from tests.aiguard.openai._span_helpers import assert_block_emits_both_spans
 from tests.aiguard.utils import mock_evaluate_response
@@ -1861,11 +1862,66 @@ def test_multiple_approval_requests_in_one_response(mock_execute_request, mcp_en
 
 
 @patch(EXECUTE_REQUEST)
-def test_unknown_approval_without_replay_proceeds(mock_execute_request, mcp_enabled):
-    """The request was returned to another process, which enforced it then."""
-    _openai_response_create_before(new_ai_guard_client(), _continuation(_approval_response("mcpr_unknown")))
+def test_unknown_approval_without_replay_proceeds(mock_execute_request, mcp_enabled, tracer):
+    """Another process or an unevaluated path (retrieve, raw responses) returned the request: it proceeds, tagged."""
+    with tracer.trace("web.request") as root_span, tracer.trace("openai.request") as request_span:
+        _openai_response_create_before(new_ai_guard_client(), _continuation(_approval_response("mcpr_unknown")))
 
     mock_execute_request.assert_not_called()
+    assert root_span.get_tag(AI_GUARD.MCP_UNCHECKED_APPROVAL_TAG) == "true"
+    assert root_span.context.sampling_priority == USER_KEEP
+    assert request_span.get_tag(AI_GUARD.MCP_UNCHECKED_APPROVAL_TAG) is None
+
+
+@patch(EXECUTE_REQUEST)
+def test_approval_whose_evaluation_fails_proceeds_tagged(mock_execute_request, mcp_enabled, tracer):
+    mock_execute_request.side_effect = RuntimeError("ai-guard service unreachable")
+
+    with tracer.trace("web.request") as root_span:
+        _openai_response_create_before(new_ai_guard_client(), _continuation(_approval_request(), _approval_response()))
+
+    assert root_span.get_tag(AI_GUARD.MCP_UNCHECKED_APPROVAL_TAG) == "true"
+
+
+@patch(EXECUTE_REQUEST)
+def test_unchecked_approval_is_tagged_when_the_prompt_is_blocked(mock_execute_request, mcp_enabled, tracer):
+    """The tag reports the approval check; the prompt evaluation of the same call can still block it."""
+    mock_execute_request.return_value = mock_evaluate_response("DENY", block=True)
+    kwargs = _continuation(_approval_response("mcpr_unknown"), {"role": "user", "content": "Run it"})
+
+    with tracer.trace("web.request") as root_span, pytest.raises(AIGuardAbortError):
+        _openai_response_create_before(new_ai_guard_client(), kwargs)
+
+    assert root_span.get_tag(AI_GUARD.MCP_UNCHECKED_APPROVAL_TAG) == "true"
+
+
+@patch(EXECUTE_REQUEST)
+def test_unchecked_approval_is_not_tagged_when_a_later_approval_is_blocked(mock_execute_request, mcp_enabled, tracer):
+    with pytest.raises(AIGuardAbortError):
+        _return_approval_requests(decision="DENY")
+
+    with tracer.trace("web.request") as root_span, pytest.raises(AIGuardAbortError):
+        _openai_response_create_before(
+            new_ai_guard_client(), _continuation(_approval_response("mcpr_unknown"), _approval_response())
+        )
+
+    assert root_span.get_tag(AI_GUARD.MCP_UNCHECKED_APPROVAL_TAG) is None
+
+
+@pytest.mark.parametrize("approval", ["recorded", "replayed", "rejected"])
+@patch(EXECUTE_REQUEST)
+def test_approval_with_a_verdict_or_rejected_is_not_tagged(mock_execute_request, mcp_enabled, tracer, approval):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    if approval == "recorded":
+        _return_approval_requests()
+        kwargs = _continuation(_approval_response())
+    else:
+        kwargs = _continuation(_approval_request(), _approval_response(approve=approval == "replayed"))
+
+    with tracer.trace("web.request") as root_span:
+        _openai_response_create_before(new_ai_guard_client(), kwargs)
+
+    assert root_span.get_tag(AI_GUARD.MCP_UNCHECKED_APPROVAL_TAG) is None
 
 
 @patch(EXECUTE_REQUEST)
