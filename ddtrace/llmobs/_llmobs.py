@@ -43,7 +43,6 @@ from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
 from ddtrace.internal.native._native import Context
 from ddtrace.internal.otel_semantics import http as otel_http
-from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
 from ddtrace.internal.service import Service
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings import env as _env
@@ -1195,7 +1194,9 @@ class LLMObs(Service):
         :param str agent_service: The name of your agent service. Takes precedence over ``ml_app`` and
                                   ``service``, in that order.
         :param bool integrations_enabled: set to `true` to enable LLM integrations.
-        :param bool agentless_enabled: set to `true` to disable sending data that requires a Datadog Agent.
+        :param bool agentless_enabled: Set to ``True`` to send data directly to Datadog, or ``False`` to use
+            the Datadog Agent. When no transport is explicitly configured, uses agentless mode if an API key is
+            configured, otherwise the Agent. Transport selection does not wait for the Agent to become available.
         :param set[str] instrumented_proxy_urls: A set of instrumented proxy URLs to help detect when to emit LLM spans.
         :param str site: Your datadog site.
         :param str api_key: Your datadog api key.
@@ -1276,12 +1277,6 @@ class LLMObs(Service):
                 # Since the API key can be set programmatically and TelemetryWriter is already initialized by now,
                 # we need to force telemetry to use agentless configuration
                 telemetry_writer.enable_agentless_client(True)
-                # Remote Configuration is shared by every product, so keep it on an agent that serves it.
-                # Only fall back to the intake, on the key validated above, when there is no such agent.
-                if remoteconfig_poller.agent_serves_remote_config():
-                    log.debug("LLMObs agentless mode enabled; Remote Configuration stays on the agent")
-                else:
-                    remoteconfig_poller.switch_to_agentless()
 
             if integrations_enabled:
                 cls._patch_integrations()

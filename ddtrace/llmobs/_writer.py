@@ -13,7 +13,6 @@ from urllib.parse import quote
 from urllib.parse import urlparse
 
 from ddtrace import config
-from ddtrace.internal import agent
 from ddtrace.internal.evp_proxy.constants import EVP_NEEDS_APP_KEY_HEADER_NAME
 from ddtrace.internal.evp_proxy.constants import EVP_NEEDS_APP_KEY_HEADER_VALUE
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
@@ -65,35 +64,14 @@ from ddtrace.version import __version__
 logger = get_logger(__name__)
 
 
-_SHOULD_USE_AGENTLESS: Optional[bool] = None
-
 _WriterT = TypeVar("_WriterT", bound="BaseLLMObsWriter")
 
 
 def should_use_agentless(user_defined_agentless_enabled: Optional[bool] = None) -> bool:
-    """Determine whether to use agentless mode based on agent availability and capabilities."""
+    """Choose a transport without waiting for an agent during application startup."""
     if user_defined_agentless_enabled is not None:
         return user_defined_agentless_enabled
-
-    global _SHOULD_USE_AGENTLESS
-
-    if _SHOULD_USE_AGENTLESS is False:
-        # perf: Agent with EVP proxy confirmed present; skip the network call on repeat invocations.
-        return _SHOULD_USE_AGENTLESS
-
-    agent_info: Optional[dict[str, Any]]
-
-    try:
-        agent_info = agent.info()
-    except Exception:
-        agent_info = None
-
-    if agent_info is None:
-        return True
-
-    endpoints = agent_info.get("endpoints", [])
-    _SHOULD_USE_AGENTLESS = not any(EVP_PROXY_AGENT_BASE_PATH in endpoint for endpoint in endpoints)
-    return _SHOULD_USE_AGENTLESS
+    return bool(config._dd_api_key)
 
 
 class _TenantBuffer:

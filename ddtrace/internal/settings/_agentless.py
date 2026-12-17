@@ -20,8 +20,8 @@ class AgentlessConfig(DDConfig):
 
     apm_tracing = DDConfig.d(bool, lambda c: c.enabled if c._apm_tracing is None else c._apm_tracing)
     ci_visibility = DDConfig.d(bool, lambda c: c.enabled if c._ci_visibility is None else c._ci_visibility)
-    # LLM Observability keeps a third state: left unset (and with no global switch) it
-    # probes the agent at startup and decides then, so it must not collapse to False.
+    # LLM Observability resolves an unset transport when enabled, after an API key
+    # may have been supplied in code, so it must not collapse to False here.
     llmobs = DDConfig.d(t.Optional[bool], lambda c: True if c.enabled and c._llmobs is None else c._llmobs)
 
     #: Whether anything at all submits agentlessly. Products without a transport

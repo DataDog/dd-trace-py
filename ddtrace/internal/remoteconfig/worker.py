@@ -15,7 +15,6 @@ from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 from ddtrace.internal.remoteconfig.client import config as rc_config
 from ddtrace.internal.remoteconfig.constants import REMOTE_CONFIG_AGENT_ENDPOINT
 from ddtrace.internal.service import ServiceStatus
-from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.utils.time import StopWatch
 
 
@@ -61,25 +60,24 @@ class RemoteConfigPoller(periodic.AwakeablePeriodicService):
         self._subscriber: Optional[RemoteConfigSubscriber] = None
         self._before_fork_registered = False
 
-    @staticmethod
-    def agent_serves_remote_config() -> bool:
-        """Whether the agent answers /info and advertises the Remote Config endpoint."""
+    def _agent_check(self) -> None:
         try:
             info = agent.info()
         except Exception:
-            return False
-        endpoints = (info or {}).get("endpoints") or []
-        return REMOTE_CONFIG_AGENT_ENDPOINT in endpoints or ("/" + REMOTE_CONFIG_AGENT_ENDPOINT) in endpoints
+            info = None
 
-    def _agent_check(self) -> None:
-        if self.agent_serves_remote_config():
-            log.debug("Remote Config Agent available; configuration polling resumes")
-            self._state = self._online
-            # Immediately query the agent for the remote config configuration
-            self._online()
-            return
+        if info:
+            endpoints = info.get("endpoints", [])
+            if endpoints and (
+                REMOTE_CONFIG_AGENT_ENDPOINT in endpoints or ("/" + REMOTE_CONFIG_AGENT_ENDPOINT) in endpoints
+            ):
+                log.debug("Remote Config Agent available; configuration polling resumes")
+                self._state = self._online
+                # Immediately query the agent for the remote config configuration
+                self._online()
+                return
         # Remote activation needs polling before LLMObs.enable() has run.
-        if agentless_config.llmobs and self.switch_to_agentless():
+        if ddconfig._llmobs_agentless_enabled and self.switch_to_agentless():
             self._online()
             return
         log.debug(

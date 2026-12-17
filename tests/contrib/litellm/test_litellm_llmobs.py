@@ -41,8 +41,7 @@ LITELLM_TAGS = {"ml_app": "<ml-app-name>", "service": "tests.contrib.litellm", "
 
 
 def test_llmobs_test_writer_without_agent(tracer, monkeypatch, request):
-    monkeypatch.setattr("ddtrace.llmobs._writer._SHOULD_USE_AGENTLESS", None)
-    monkeypatch.setattr("ddtrace.llmobs._writer.agent.info", lambda: None)
+    monkeypatch.setattr("ddtrace.internal.agent.info", lambda: None)
     request.getfixturevalue("litellm_llmobs")
     assert isinstance(tracer._span_aggregator.writer, DummyWriter)
 

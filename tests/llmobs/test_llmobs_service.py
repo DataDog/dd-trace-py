@@ -141,48 +141,32 @@ def test_enable_agentless():
     llmobs_service.disable()
 
 
-def test_enable_agent_proxy_when_agent_is_available(tracer, agent):
-    with override_global_config(dict(_dd_api_key="<not-a-real-api-key>", _llmobs_ml_app="<ml-app-name>")):
-        llmobs_service.enable(_tracer=tracer)
-        llmobs_instance = llmobs_service._instance
-        assert llmobs_instance is not None
-        assert llmobs_service.enabled
-        assert llmobs_instance._llmobs_span_writer._agentless is False
-
-        llmobs_service.disable()
-
-
-def test_enable_agentless_when_agent_info_is_not_available(tracer, no_agent_info):
-    with override_global_config(dict(_dd_api_key="<not-a-real-api-key>", _llmobs_ml_app="<ml-app-name>")):
-        llmobs_service.enable(_tracer=tracer)
-        llmobs_instance = llmobs_service._instance
-        assert llmobs_instance is not None
-        assert llmobs_service.enabled
-        assert llmobs_instance._llmobs_span_writer._agentless is True
-
-        llmobs_service.disable()
-
-
-def test_enable_agentless_when_agent_is_not_available(tracer, no_agent):
-    with override_global_config(dict(_dd_api_key="<not-a-real-api-key>", _llmobs_ml_app="<ml-app-name>")):
-        llmobs_service.enable(_tracer=tracer)
-        llmobs_instance = llmobs_service._instance
-        assert llmobs_instance is not None
-        assert llmobs_service.enabled
-        assert llmobs_instance._llmobs_span_writer._agentless is True
-
-        llmobs_service.disable()
-
-
-def test_enable_agentless_when_agent_does_not_have_proxy(tracer, agent_missing_proxy):
-    with override_global_config(dict(_dd_api_key="<not-a-real-api-key>", _llmobs_ml_app="<ml-app-name>")):
-        llmobs_service.enable(_tracer=tracer)
-        llmobs_instance = llmobs_service._instance
-        assert llmobs_instance is not None
-        assert llmobs_service.enabled
-        assert llmobs_instance._llmobs_span_writer._agentless is True
-
-        llmobs_service.disable()
+@pytest.mark.parametrize(
+    "api_key,agentless_enabled,expected_agentless",
+    [
+        (None, None, False),
+        ("", None, False),
+        ("<not-a-real-api-key>", None, True),
+        ("<not-a-real-api-key>", False, False),
+        ("<not-a-real-api-key>", True, True),
+    ],
+)
+def test_enable_selects_transport_without_agent_discovery(tracer, api_key, agentless_enabled, expected_agentless):
+    with (
+        override_global_config(
+            dict(_dd_api_key=api_key, _llmobs_agentless_enabled=None, _llmobs_ml_app="<ml-app-name>")
+        ),
+        mock.patch(
+            "ddtrace.internal.agent.info", side_effect=AssertionError("startup must not query the agent")
+        ) as info,
+    ):
+        try:
+            llmobs_service.enable(_tracer=tracer, agentless_enabled=agentless_enabled, integrations_enabled=False)
+            assert llmobs_service.enabled
+            assert llmobs_service._instance._llmobs_span_writer._agentless is expected_agentless
+            info.assert_not_called()
+        finally:
+            llmobs_service.disable()
 
 
 # Feature Flags off: with a fake key, model A/B's provider would get a real HTTP 401 and warn on stderr.
@@ -4118,8 +4102,12 @@ def test_agentless_via_keyword_argument_repoints_remote_configuration():
 
     assert remoteconfig_poller._client.agentless is False
 
-    with mock.patch("ddtrace.internal.agent.info", return_value=None):
+    with mock.patch("ddtrace.internal.agent.info", return_value=None) as info:
         llmobs_service.enable(agentless_enabled=True)
+        info.assert_not_called()
+        assert remoteconfig_poller._client.agentless is False
+        with mock.patch.object(remoteconfig_poller._client, "request", return_value=True):
+            remoteconfig_poller._state()
 
     assert remoteconfig_poller._client.agentless is True
     assert remoteconfig_poller._state == remoteconfig_poller._online
@@ -4146,11 +4134,15 @@ def test_agentless_keeps_remote_configuration_on_an_agent_that_serves_it():
     from ddtrace.llmobs import LLMObs as llmobs_service
 
     state = remoteconfig_poller._state
-    with mock.patch.object(agent, "info", return_value={"endpoints": ["/v0.7/config", "/evp_proxy/v2/"]}):
+    with mock.patch.object(agent, "info", return_value={"endpoints": ["/v0.7/config", "/evp_proxy/v2/"]}) as info:
         llmobs_service.enable(agentless_enabled=None if os.environ.get("DD_LLMOBS_AGENTLESS_ENABLED") else True)
+        info.assert_not_called()
+        assert remoteconfig_poller._state == state
+        with mock.patch.object(remoteconfig_poller._client, "request", return_value=True):
+            remoteconfig_poller._state()
 
     assert remoteconfig_poller._client.agentless is False
-    assert remoteconfig_poller._state == state
+    assert remoteconfig_poller._state == remoteconfig_poller._online
 
 
 @pytest.mark.subprocess(
@@ -4172,8 +4164,12 @@ def test_agentless_environment_variable_does_not_move_remote_configuration_at_im
 
     assert remoteconfig_poller._client.agentless is False
 
-    with mock.patch.object(agent, "info", return_value=None):
+    with mock.patch.object(agent, "info", return_value=None) as info:
         llmobs_service.enable()
+        info.assert_not_called()
+        assert remoteconfig_poller._client.agentless is False
+        with mock.patch.object(remoteconfig_poller._client, "request", return_value=True):
+            remoteconfig_poller._state()
 
     # Without an agent that serves it, Remote Configuration falls back to the intake.
     assert remoteconfig_poller._client.agentless is True
@@ -4199,8 +4195,12 @@ def test_an_api_key_passed_in_code_repoints_remote_configuration():
 
     assert remoteconfig_poller._client.agentless is False
 
-    with mock.patch("ddtrace.internal.agent.info", return_value=None):
+    with mock.patch("ddtrace.internal.agent.info", return_value=None) as info:
         llmobs_service.enable(agentless_enabled=True, api_key="a-key-from-code")
+        info.assert_not_called()
+        assert remoteconfig_poller._client.agentless is False
+        with mock.patch.object(remoteconfig_poller._client, "request", return_value=True):
+            remoteconfig_poller._state()
 
     assert remoteconfig_poller._client.agentless is True
 

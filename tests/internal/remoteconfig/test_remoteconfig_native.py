@@ -1050,37 +1050,8 @@ def test_switch_to_agentless_refuses_without_an_api_key(monkeypatch):
         assert poller._state == poller._agent_check
 
 
-@pytest.mark.parametrize(
-    "info,expected",
-    [
-        ({"endpoints": ["/v0.7/config"]}, True),
-        ({"endpoints": ["v0.7/config"]}, True),
-        ({"endpoints": ["/v0.4/traces"]}, False),
-        ({}, False),
-        (None, False),
-    ],
-)
-def test_agent_serves_remote_config(monkeypatch, info, expected):
-    from ddtrace.internal import agent
-    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
-
-    monkeypatch.setattr(agent, "info", lambda: info)
-    assert RemoteConfigPoller.agent_serves_remote_config() is expected
-
-
-def test_agent_serves_remote_config_when_the_agent_is_down(monkeypatch):
-    from ddtrace.internal import agent
-    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
-
-    def _unreachable():
-        raise ConnectionRefusedError()
-
-    monkeypatch.setattr(agent, "info", _unreachable)
-    assert RemoteConfigPoller.agent_serves_remote_config() is False
-
-
 def test_llmobs_agentless_alone_keeps_remote_configuration_on_the_agent(monkeypatch):
-    """Agentless LLMObs selects only the LLMObs transport; LLMObs.enable() decides about Remote Configuration."""
+    """Remote Configuration waits for background agent discovery before choosing its transport."""
     with _agentless_settings(DD_AGENTLESS_ENABLED="false", DD_LLMOBS_AGENTLESS_ENABLED="true", DD_API_KEY="an-api-key"):
         assert RemoteConfigClient().agentless is False
 
@@ -1106,6 +1077,9 @@ def test_agentless_stays_on_the_agent_when_the_build_lacks_support(monkeypatch):
     "info,api_key,supported,llmobs_agentless,requests",
     [
         ({"endpoints": ["/v0.7/config"]}, "an-api-key", True, "true", [False]),
+        ({"endpoints": ["v0.7/config"]}, "an-api-key", True, "true", [False]),
+        ({"endpoints": None}, "an-api-key", True, "true", [True]),
+        ({}, "an-api-key", True, "true", [True]),
         ({"endpoints": ["/v0.4/traces"]}, "an-api-key", True, "true", [True]),
         (None, "an-api-key", True, "true", [True]),
         (None, None, True, "true", []),
@@ -1130,7 +1104,9 @@ def test_llmobs_agentless_discovers_transport_before_activation(
             DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
             DD_LLMOBS_AGENTLESS_ENABLED=llmobs_agentless,
         ),
-        override_global_config(dict(_dd_api_key=api_key, _llmobs_enabled=False)),
+        override_global_config(
+            dict(_dd_api_key=api_key, _llmobs_enabled=False, _llmobs_agentless_enabled=llmobs_agentless == "true")
+        ),
     ):
         poller = RemoteConfigPoller()
         polled_transports = []
@@ -1145,3 +1121,34 @@ def test_llmobs_agentless_discovers_transport_before_activation(
         assert polled_transports == requests
         assert poller._client.agentless is (requests == [True])
         assert poller._state == (poller._online if requests else poller._agent_check)
+
+
+@pytest.mark.parametrize("llmobs_agentless", [False, True])
+def test_remote_config_waits_for_a_late_agent_without_an_api_key(llmobs_agentless):
+    from unittest import mock
+
+    from ddtrace.internal import agent
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+    from tests.utils import override_global_config
+
+    with (
+        _agentless_settings(DD_AGENTLESS_ENABLED="false"),
+        override_global_config(dict(_dd_api_key=None, _llmobs_agentless_enabled=llmobs_agentless)),
+    ):
+        poller = RemoteConfigPoller()
+        with (
+            mock.patch.object(
+                agent, "info", side_effect=[ConnectionRefusedError(), None, {"endpoints": ["/v0.7/config"]}]
+            ),
+            mock.patch.object(poller._client, "request", return_value=True) as request,
+        ):
+            for _ in range(2):
+                poller._state()
+                request.assert_not_called()
+                assert poller._state == poller._agent_check
+                assert poller._client.agentless is False
+
+            poller._state()
+            request.assert_called_once_with()
+            assert poller._state == poller._online
+            assert poller._client.agentless is False

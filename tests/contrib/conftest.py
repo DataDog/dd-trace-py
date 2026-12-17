@@ -6,7 +6,6 @@ import pytest
 
 from tests.contrib.patch import PatchTestCase
 from tests.contrib.patch import PatchTestClass
-from tests.llmobs.conftest import reset_agentless_cache  # noqa: F401
 
 
 # Add scripts/ to sys.path so integration_registry package is importable

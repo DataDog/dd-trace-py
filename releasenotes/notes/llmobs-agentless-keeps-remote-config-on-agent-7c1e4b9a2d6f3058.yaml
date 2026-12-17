@@ -1,8 +1,10 @@
 ---
 fixes:
   - |
-    LLM Observability: Fixes an issue where enabling agentless mode, with ``agentless_enabled=True`` or
-    ``DD_LLMOBS_AGENTLESS_ENABLED``, also moved Remote Configuration from the Datadog Agent to direct backend
-    requests. When the backend rejected those requests, Remote Configuration products such as feature flags, dynamic
-    instrumentation and remote tracer settings stopped receiving updates. Remote Configuration now stays on the Agent
-    when one serves it, and only uses direct requests when no Agent is available.
+    LLM Observability: Fixes an issue where enabling agentless mode also moves Remote Configuration away from an
+    available Datadog Agent, interrupting configuration updates when direct requests are rejected. Remote Configuration
+    now discovers the Agent in the background and falls back to direct requests when an API key is available.
+  - |
+    LLM Observability: Fixes startup delays caused by waiting for Agent discovery when LLM Observability is enabled.
+    When no transport is explicitly configured, uses agentless submission if an API key is present and otherwise
+    continues through the Agent when it becomes available.
