@@ -1942,12 +1942,13 @@ suites:
             SDK_EXPORTER_INSTALLED: '1'
         - name: opentelemetry
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp]
+          # pytest-asyncio 0.21 is incompatible with pytest 9.2.
+          dependencies: ['pytest<9', pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp, opentelemetry-instrumentation-logging]
           env:
             SDK_EXPORTER_INSTALLED: '1'
         - name: opentelemetry
           python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp]
+          dependencies: ['pytest<9', pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp, opentelemetry-instrumentation-logging]
           env:
             SDK_EXPORTER_INSTALLED: '1'
   protobuf:

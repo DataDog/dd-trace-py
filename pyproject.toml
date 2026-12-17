@@ -56,6 +56,7 @@ dependencies = [
 [project.optional-dependencies]
 opentelemetry = [
     "opentelemetry-exporter-otlp>=1,<2",
+    "opentelemetry-instrumentation-logging>=0.61b0,<1",
 ]
 openfeature = [
     "openfeature-sdk>=0.8,<1",
@@ -122,6 +123,10 @@ Changelog = "https://github.com/DataDog/dd-trace-py/releases"
 Documentation = "https://ddtrace.readthedocs.io/en/stable/"
 Homepage = "https://github.com/DataDog/dd-trace-py"
 "Source Code" = "https://github.com/DataDog/dd-trace-py/"
+
+[tool.uv]
+# The test agent used by lint pins an older SDK than the logging extra supports.
+conflicts = [[{ extra = "opentelemetry" }, { group = "lint" }]]
 
 [dependency-groups]
 lint = [
