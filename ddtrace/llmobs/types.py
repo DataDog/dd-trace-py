@@ -366,9 +366,7 @@ class PromptServerError(PromptAPIError):
 
 
 class MCPUser(TypedDict, total=False):
-    """The user of an MCP server tool call. ``id`` is hashed before it is recorded, unless
-    ``ddtrace.config.mcp["hash_user_id"]`` is ``False``.
-    """
+    """The user of an MCP server tool call. ``id`` is hashed if ``DD_MCP_HASH_USER_ID`` is true."""
 
     id: str
     role: str

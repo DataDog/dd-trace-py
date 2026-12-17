@@ -26,9 +26,6 @@ def _token(**fields):
     return SimpleNamespace(token=RAW_TOKEN, client_id="claude-code", scopes=["read", "write"], **fields)
 
 
-CLIENT_ID_HASH = hash_user_value("claude-code")
-
-
 def _http_request(token=None, authorization=None, user=None):
     from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
@@ -55,19 +52,23 @@ def _user_tags(http_request):
     return tags, span
 
 
-def test_sdk_auth_user_is_hashed(mcp_llmobs):
+@pytest.mark.parametrize("hash_ids", [False, True])
+def test_sdk_auth_user(mcp_llmobs, hash_ids):
     token = _token(subject="alice-sub", claims={"email": "alice@example.com", "name": "Alice", "org": "acme"})
-    tags, span = _user_tags(_http_request(token, authorization="Bearer " + RAW_TOKEN))
+    with override_config("mcp", dict(hash_user_id=hash_ids)):
+        tags, span = _user_tags(_http_request(token, authorization="Bearer " + RAW_TOKEN))
 
+    ids = (hash_user_value("alice-sub"), hash_user_value("claude-code")) if hash_ids else ("alice-sub", "claude-code")
     assert tags == {
-        "usr.id": hash_user_value("alice-sub"),
+        "usr.id": ids[0],
         "mcp_user_scope": "read write",
         "mcp_auth": "sdk",
-        "mcp_auth_client_id": CLIENT_ID_HASH,
+        "mcp_auth_client_id": ids[1],
         "mcp_user_source": "sdk_auth",
     }
     recorded = json.dumps([_get_llmobs_data_metastruct(span), span.get_tags()], default=str)
-    for raw in (RAW_TOKEN, "alice-sub", "alice@example.com", "Alice", "acme", "claude-code"):
+    never = (RAW_TOKEN, "alice@example.com", "Alice", "acme") + (("alice-sub", "claude-code") if hash_ids else ())
+    for raw in never:
         assert raw not in recorded
 
 
@@ -75,13 +76,13 @@ def test_sdk_auth_user_is_hashed(mcp_llmobs):
 def test_sub_used_without_subject(mcp_llmobs, fields):
     tags, _ = _user_tags(_http_request(_token(**fields)))
 
-    assert tags["usr.id"] == hash_user_value("bob-sub")
+    assert tags["usr.id"] == "bob-sub"
 
 
 def test_client_id_is_not_a_user(mcp_llmobs):
     tags, _ = _user_tags(_http_request(_token()))
 
-    assert tags == {"mcp_user_scope": "read write", "mcp_auth": "sdk", "mcp_auth_client_id": CLIENT_ID_HASH}
+    assert tags == {"mcp_user_scope": "read write", "mcp_auth": "sdk", "mcp_auth_client_id": "claude-code"}
 
 
 @pytest.mark.parametrize(
@@ -110,11 +111,11 @@ def test_identify_callback_replaces_fields(mcp_llmobs):
     tags, _ = _user_tags(_http_request(token, authorization="Bearer x"))
 
     assert tags == {
-        "usr.id": hash_user_value("user-1"),
+        "usr.id": "user-1",
         "mcp_user_role": "admin",
         "mcp_user_scope": "read write",
         "mcp_auth": "sdk",
-        "mcp_auth_client_id": CLIENT_ID_HASH,
+        "mcp_auth_client_id": "claude-code",
         "mcp_user_source": "callback",
     }
     assert requests[0].access_token is token
@@ -126,7 +127,7 @@ def test_auth_middleware_user(mcp_llmobs):
 
     tags, _ = _user_tags(_http_request(user=SimpleUser("bob"), authorization="Bearer x"))
 
-    assert tags == {"usr.id": hash_user_value("bob"), "mcp_auth": "middleware", "mcp_user_source": "auth_middleware"}
+    assert tags == {"usr.id": "bob", "mcp_auth": "middleware", "mcp_user_source": "auth_middleware"}
 
 
 def test_access_token_needs_sdk_auth(mcp_llmobs):
@@ -137,11 +138,12 @@ def test_access_token_needs_sdk_auth(mcp_llmobs):
     user.access_token = _token(subject="not-the-user")
     tags, _ = _user_tags(_http_request(user=user, authorization="Bearer x"))
 
-    assert tags == {"usr.id": hash_user_value("bob"), "mcp_auth": "middleware", "mcp_user_source": "auth_middleware"}
+    assert tags == {"usr.id": "bob", "mcp_auth": "middleware", "mcp_user_source": "auth_middleware"}
 
 
 def test_identifiers_are_hashed_as_they_are(mcp_llmobs):
-    tags, _ = _user_tags(_http_request(_token(subject="alice-sub ")))
+    with override_config("mcp", dict(hash_user_id=True)):
+        tags, _ = _user_tags(_http_request(_token(subject="alice-sub ")))
 
     assert tags["usr.id"] == hash_user_value("alice-sub ") != hash_user_value("alice-sub")
 
@@ -167,7 +169,7 @@ def test_identify_callback_without_user_keeps_sdk_auth_user(mcp_llmobs, result):
     LLMObs.register_mcp_identify(lambda request: result)
     tags, _ = _user_tags(_http_request(_token(subject="alice-sub")))
 
-    assert (tags["usr.id"], tags["mcp_user_source"]) == (hash_user_value("alice-sub"), "sdk_auth")
+    assert (tags["usr.id"], tags["mcp_user_source"]) == ("alice-sub", "sdk_auth")
 
 
 def test_identify_callback_error_keeps_sdk_auth_user(mcp_llmobs):
@@ -177,11 +179,11 @@ def test_identify_callback_error_keeps_sdk_auth_user(mcp_llmobs):
     LLMObs.register_mcp_identify(identify)
     tags, _ = _user_tags(_http_request(_token(subject="alice-sub")))
 
-    assert tags["usr.id"] == hash_user_value("alice-sub")
+    assert tags["usr.id"] == "alice-sub"
 
 
 @pytest.mark.parametrize("root_user", [None, "app-user"])
-def test_user_is_set_on_the_tool_span_only(mcp_llmobs, root_user):
+def test_set_user_wins_and_tool_span_only(mcp_llmobs, root_user):
     with LLMObs.workflow(name="http.request") as root:
         if root_user:
             root.set_tag("usr.id", root_user)
@@ -189,21 +191,14 @@ def test_user_is_set_on_the_tool_span_only(mcp_llmobs, root_user):
             get_integration("mcp").set_user_tags(span, _http_request(_token(subject="alice-sub")))
 
     assert root.get_tag("usr.id") == root_user
-    assert _llmobs_user_id(span) == hash_user_value("alice-sub")
-
-
-def test_hashing_off(mcp_llmobs):
-    with override_config("mcp", dict(hash_user_id=False)):
-        tags, _ = _user_tags(_http_request(_token(subject="alice-sub")))
-
-    assert (tags["usr.id"], tags["mcp_auth_client_id"]) == ("alice-sub", "claude-code")
+    assert _llmobs_user_id(span) == (root_user or "alice-sub")
 
 
 def test_long_plain_values_are_cut(mcp_llmobs):
     LLMObs.register_mcp_identify(lambda request: {"id": "u" * 1000, "role": "r" * 1000})
     tags, _ = _user_tags(None)
 
-    assert tags["usr.id"] == hash_user_value("u" * 1000)
+    assert tags["usr.id"] == "u" * 1000
     assert tags["mcp_user_role"] == "r" * 256
 
 
@@ -253,7 +248,7 @@ def test_identify_callback_runs_on_tool_calls(mcp_llmobs, test_spans):
 
     tags = _server_span_tags(test_spans)
     assert len(requests) == 1
-    assert (tags["usr.id"], tags["mcp_user_source"]) == (hash_user_value("user-1"), "callback")
+    assert (tags["usr.id"], tags["mcp_user_source"]) == ("user-1", "callback")
     # In-memory transports have no HTTP request, so there is no auth to report
     assert "mcp_auth" not in tags
 
@@ -351,6 +346,6 @@ def test_sdk_auth_user_over_http(mcp_llmobs, test_spans, stateless):
         thread.join(timeout=5)
 
     spans = [span for trace in test_spans.pop_traces() for span in trace if span.resource == "server_tool_call"]
-    assert sorted(_llmobs_user_id(span) for span in spans) == sorted(hash_user_value(user) for user in users.values())
+    assert sorted(_llmobs_user_id(span) for span in spans) == sorted(users.values())
     assert {get_llmobs_tags(span)["mcp_auth"] for span in spans} == {"sdk"}
     assert not [k for span in spans for k in span.get_tags() if k.startswith("usr.")]

@@ -18,7 +18,7 @@ MCP_AUTH_TAG = "mcp_auth"
 MCP_USER_SOURCE_TAG = "mcp_user_source"
 MCP_USER_TAG_PREFIX = "mcp_user_"
 # The OAuth client the token was issued to: a client app, or with some verifiers the user. Never used as the user ID.
-# Unless config.mcp["hash_user_id"] is False, both IDs are recorded as hashes.
+# If config.mcp["hash_user_id"] is True, both IDs are recorded as hashes.
 MCP_CLIENT_ID_TAG = "mcp_auth_client_id"
 # Like AppSec's anonymized users, emails and names are not recorded.
 PLAIN_FIELDS = ("role", "scope")
@@ -98,10 +98,10 @@ def _identifier(value: str, hash_ids: bool) -> str:
     return hash_user_value(value) if hash_ids else value
 
 
-def user_tags(http_request: Any, hash_ids: bool = True) -> tuple[Optional[str], dict[str, str]]:
+def user_tags(http_request: Any, hash_ids: bool = False) -> tuple[Optional[str], dict[str, str]]:
     """A tool call's user ID and LLMObs tags: the SDK-verified token's user, updated by the identify callback.
 
-    The user and client IDs are hashed unless hash_ids is False.
+    The user and client IDs are hashed if hash_ids is True.
     """
     tags: dict[str, str] = {}
     scope = _get_attr(http_request, "scope", None)
