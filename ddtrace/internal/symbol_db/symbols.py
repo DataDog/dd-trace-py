@@ -18,7 +18,6 @@ from itertools import tee
 import json
 import os
 from pathlib import Path
-import re
 import sys
 from types import CodeType
 from types import FunctionType
@@ -57,6 +56,13 @@ from ddtrace.internal.wrapping import get_wrapped
 
 log = get_logger(__name__)
 
+
+def plain_dict(mapping: t.Any) -> dict[str, t.Any]:
+    if not _isinstance(mapping, dict):
+        return {}
+    return {k: v for k, v in dict.items(mapping) if type(k) is str}
+
+
 if sys.version_info >= (3, 14):
     import annotationlib
 
@@ -65,7 +71,7 @@ if sys.version_info >= (3, 14):
         # real globals (CPython gh-138764), which would evaluate the annotations.
         annotate = f.__annotate__
         if annotate is None:
-            return f.__annotations__
+            return plain_dict(f.__annotations__)
         if not _isinstance(annotate, FunctionType):
             return {}
         try:
@@ -82,15 +88,14 @@ if sys.version_info >= (3, 14):
         except (AttributeError, TypeError, NotImplementedError):
             log.debug("Cannot get the annotations of %s", f.__qualname__, exc_info=True)
             return {}
-        return {name: annotationlib._stringify_single(value) for name, value in annotations.items()}
+        return {name: annotationlib._stringify_single(value) for name, value in plain_dict(annotations).items()}
 
 else:
 
     def function_annotations(f: FunctionType) -> dict[str, t.Any]:
-        return f.__annotations__
+        return plain_dict(f.__annotations__)
 
 
-_DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 _TYPING_MODULES = frozenset({"builtins", "types", "typing"})
 
 SOF = 0
@@ -139,10 +144,20 @@ def _line_ranges(lines: set[int]) -> list[dict[str, int]]:
     return ranges
 
 
+def module_name(obj: t.Any) -> str:
+    if _isinstance(obj, type):
+        module = vars(type)["__module__"].__get__(obj)
+    else:
+        module = object.__getattribute__(obj, "__module__")
+    if type(module) is not str:
+        raise AttributeError("__module__")
+    return module
+
+
 @cached()
 def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
     try:
-        path = origin(sys.modules[object.__getattribute__(obj, "__module__")])
+        path = origin(sys.modules[module_name(obj)])
         return packages.is_user_code(path) if path is not None else None
     except (AttributeError, KeyError):
         return None
@@ -151,7 +166,7 @@ def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
 def renders_safely(obj: t.Any) -> bool:
     if obj is None or obj is Ellipsis or _isinstance(obj, (type, str, bytes, int)):
         return True
-    if object.__getattribute__(type(obj), "__module__") not in _TYPING_MODULES:
+    if module_name(type(obj)) not in _TYPING_MODULES:
         return False
     for attr in ("__args__", "__metadata__"):
         try:
@@ -167,13 +182,10 @@ def type_qualname(_type: t.Any) -> str:
     if not _isinstance(_type, type):
         return str(_type) if renders_safely(_type) else type_qualname(type(_type))
 
-    try:
-        qualname: str = object.__getattribute__(_type, "__qualname__")
-    except AttributeError:
-        qualname = vars(type)["__qualname__"].__get__(_type)
+    qualname: str = vars(type)["__qualname__"].__get__(_type)
 
     try:
-        module = object.__getattribute__(_type, "__module__")
+        module = module_name(_type)
     except AttributeError:
         module = "<unknown>"
 
@@ -202,7 +214,7 @@ def resolve_name(f: FunctionType, name: str) -> t.Any:
 def annotation_name(f: FunctionType, ann: t.Any) -> str:
     if not _isinstance(ann, str):
         return type_qualname(ann)
-    if _DOTTED_NAME.fullmatch(ann) and _isinstance(obj := resolve_name(f, ann), type):
+    if all(_.isidentifier() for _ in ann.split(".")) and _isinstance(obj := resolve_name(f, ann), type):
         return type_qualname(obj)
     return t.cast(str, ann)
 
@@ -422,7 +434,7 @@ class Scope:
         scopes = []
 
         try:
-            type_origin = origin(sys.modules[object.__getattribute__(obj, "__module__")])
+            type_origin = origin(sys.modules[module_name(obj)])
             if type_origin is None or type_origin != data.origin:
                 return None
         except (KeyError, AttributeError):
@@ -435,7 +447,7 @@ class Scope:
                 if _isinstance(child, FunctionType):
                     child = undecorated(child, name, type_origin)
                 try:
-                    if object.__getattribute__(child, "__module__") == "builtins":
+                    if module_name(child) == "builtins":
                         # We don't want to see builtins. This also stops an
                         # infinite recursion.
                         continue

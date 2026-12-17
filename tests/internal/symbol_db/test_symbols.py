@@ -218,6 +218,38 @@ def test_annotation_name_does_not_call_module_dict_property():
     assert annotation_name(module.f, "lazy_pkg.Thing") == "lazy_pkg.Thing"
 
 
+def test_annotation_name_does_not_call_metaclass_descriptors():
+    class Meta(type):
+        @property
+        def __module__(cls):
+            raise AssertionError("__module__ property called")
+
+    module = ModuleType("annotated")
+    exec("def f(a: 'Model'): pass\n", vars(module))
+    vars(module)["Model"] = Meta("Model", (), {"__module__": "annotated"})
+
+    assert annotation_name(module.f, "Model") == "annotated.Model"
+
+
+def test_symbols_function_annotations_dict_subclass():
+    class Annotations(dict):
+        def _fail(self, *args):
+            raise AssertionError("mapping method called")
+
+        __contains__ = __getitem__ = __iter__ = keys = items = get = _fail
+
+    def typed(n):
+        return str(n)
+
+    typed.__annotations__ = Annotations(n=int, **{"return": str})
+
+    scope = Scope._get_from(typed, ScopeData(Path(__file__), set()))
+
+    assert scope is not None
+    assert scope.language_specifics["return_type"] == "str"
+    assert [s.type for s in scope.symbols if s.symbol_type == SymbolType.ARG] == ["int"]
+
+
 def test_symbols_wrapped_function_keeps_annotations():
     from ddtrace.internal.wrapping import unwrap
     from ddtrace.internal.wrapping import wrap
