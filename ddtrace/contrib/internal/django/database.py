@@ -17,7 +17,6 @@ from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.ext import sql as sqlx
 from ddtrace.internal.compat import is_wrapted
-from ddtrace.internal.database import DatabaseQueryAdapter
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings.integration import IntegrationConfig
@@ -152,7 +151,7 @@ def get_conn_config(vendor: str, service: Optional[str]) -> IntegrationConfig:
         _default_service=service,
         _dbapi_span_name_prefix=prefix,
         trace_fetch_methods=config_django.trace_fetch_methods,
-        _query_adapter=DatabaseQueryAdapter(0, "query"),
+        _query_adapter=config_django._query_adapter,
     )
 
 

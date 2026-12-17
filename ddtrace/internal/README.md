@@ -261,8 +261,9 @@ loads, including when global tracer initialization is deferred.
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
 Its `register_subscribers()` helper activates every declared bundle, and also the Database
 Monitoring bundle when DBM's config enables propagation, whichever bundles it is passed. Applications may
-set DBM's settings in code until a database integration is patched, so tracing also re-reads them and
-activates DBM on the `integration.patched` event that `ddtrace._monkey` dispatches. Product startup
+set DBM's settings in code until a database integration is patched, so tracing re-reads them once, on the
+`integration.patched` event that `ddtrace._monkey` dispatches for the first integration whose config declares
+`_query_adapter`, and activates DBM if they enable it. Product startup
 calls this helper directly. `ddtrace` initialization, normal or deferred, activates the
 bundles at the end of the subscriber package itself, which loads together with contrib.
 Registering there avoids registering against partially initialized subscriber bases

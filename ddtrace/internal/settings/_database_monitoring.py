@@ -62,7 +62,9 @@ def refresh_dbm_config() -> None:
     values = _env_values()
     if values == _last_env_values:
         return
-    _last_env_values = values
     fresh = DatabaseMonitoringConfig()
     for name, _ in DatabaseMonitoringConfig.items():
         setattr(dbm_config, name, getattr(fresh, name))
+    # Published last: a concurrent caller that sees the new snapshot must also see the new settings. Two callers
+    # refreshing at once is harmless.
+    _last_env_values = values

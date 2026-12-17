@@ -4,6 +4,7 @@ import sys
 
 from ddtrace.internal import core
 from ddtrace.internal.core.subscriber import SubscriberBundle
+from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings._database_monitoring import DBM_INJECTION_MODES
 from ddtrace.internal.settings._database_monitoring import dbm_config
 from ddtrace.internal.settings._database_monitoring import refresh_dbm_config
@@ -100,9 +101,23 @@ def _activate_dbm_if_enabled() -> None:
         DATABASE_MONITORING_SUBSCRIBERS.register()
 
 
+# Set once a database integration has been patched; DBM's settings are not re-read after that.
+_dbm_settings_final = False
+
+
 def _on_integration_patched(integration_name: str) -> None:
+    global _dbm_settings_final
+
+    if _dbm_settings_final:
+        return
+    # Database integrations declare a query adapter, so other patches leave DBM's settings alone.
+    integration_config = config._integration_configs.get(integration_name)
+    if integration_config is None or integration_config.get("_query_adapter") is None:
+        return
     refresh_dbm_config()
     _activate_dbm_if_enabled()
+    # Set last, so a concurrent database patch that returns early finds DBM already activated.
+    _dbm_settings_final = True
 
 
 def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bundles) -> None:

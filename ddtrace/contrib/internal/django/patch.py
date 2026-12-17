@@ -25,6 +25,7 @@ from ddtrace.internal import core
 from ddtrace.internal.compat import is_wrapted
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.event_hub import ResultType
+from ddtrace.internal.database import DatabaseQueryAdapter
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema import schematize_url_operation
@@ -52,6 +53,7 @@ config._add(
         database_service_name_prefix=env.get("DD_DJANGO_DATABASE_SERVICE_NAME_PREFIX", default=""),
         database_service_name=env.get("DD_DJANGO_DATABASE_SERVICE", default=""),
         trace_fetch_methods=asbool(env.get("DD_DJANGO_TRACE_FETCH_METHODS", default=False)),
+        _query_adapter=DatabaseQueryAdapter(0, "query"),
         distributed_tracing_enabled=True,
         instrument_middleware=asbool(env.get("DD_DJANGO_INSTRUMENT_MIDDLEWARE", default=True)),
         instrument_templates=asbool(env.get("DD_DJANGO_INSTRUMENT_TEMPLATES", default=not DJANGO_TRACING_MINIMAL)),
