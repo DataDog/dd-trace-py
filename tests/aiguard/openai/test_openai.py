@@ -24,6 +24,7 @@ from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_respons
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_output_messages
 from ddtrace.trace import tracer
+from tests.aiguard.openai._raw_response import assert_raw_reply_still_readable
 from tests.aiguard.openai._span_helpers import assert_block_emits_both_spans
 from tests.aiguard.utils import mock_evaluate_response
 from tests.aiguard.utils import override_ai_guard_config
@@ -823,6 +824,108 @@ def test_chat_streaming_after_hook_not_invoked(mock_execute_request, openai_clie
 # ``action`` / ``blocked`` tags) and the LLMObs/openai span (with
 # ``error.type`` set to the abort exception). These tests pin that contract.
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_with_raw_response_evaluates_the_reply(mock_execute_request, openai_client_mock, decision):
+    """with_raw_response (used by LangChain's ChatOpenAI) hands the after-hook the parsed reply."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    create = openai_client_mock.chat.completions.with_raw_response.create
+
+    if decision == "ALLOW":
+        raw = create(messages=_user_messages(), **CHAT_PARAMS)
+        assert raw.parse().choices[0].message.content == "ok"
+        assert_raw_reply_still_readable(raw)
+    else:
+        with pytest.raises(AIGuardAbortError):
+            create(messages=_user_messages(), **CHAT_PARAMS)
+
+    assert mock_execute_request.call_count == 2
+    after_messages = mock_execute_request.call_args_list[1].args[1]["data"]["attributes"]["messages"]
+    assert after_messages[-1] == {"role": "assistant", "content": "ok"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_chat_async_with_raw_response_evaluates_the_reply(
+    mock_execute_request, async_openai_client_mock, decision
+):
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    create = async_openai_client_mock.chat.completions.with_raw_response.create
+
+    if decision == "ALLOW":
+        raw = await create(messages=_user_messages(), **CHAT_PARAMS)
+        assert raw.parse().choices[0].message.content == "ok"
+        assert_raw_reply_still_readable(raw)
+    else:
+        with pytest.raises(AIGuardAbortError):
+            await create(messages=_user_messages(), **CHAT_PARAMS)
+
+    assert mock_execute_request.call_count == 2
+    after_messages = mock_execute_request.call_args_list[1].args[1]["data"]["attributes"]["messages"]
+    assert after_messages[-1] == {"role": "assistant", "content": "ok"}
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_with_raw_response_stream_is_returned_untouched(mock_execute_request, openai_client_stream):
+    """A raw stream gets no after event, so the contrib never parses it: the caller reads every chunk."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    raw = openai_client_stream.chat.completions.with_raw_response.create(
+        messages=_user_messages(), **{**CHAT_PARAMS, "stream": True}
+    )
+
+    assert "".join(chunk.choices[0].delta.content or "" for chunk in raw.parse()) == "Hi"
+    mock_execute_request.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_chat_async_with_raw_response_stream_is_returned_untouched(
+    mock_execute_request, async_openai_client_stream
+):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    raw = await async_openai_client_stream.chat.completions.with_raw_response.create(
+        messages=_user_messages(), **{**CHAT_PARAMS, "stream": True}
+    )
+
+    assert "".join([chunk.choices[0].delta.content or "" async for chunk in raw.parse()]) == "Hi"
+    mock_execute_request.assert_called_once()
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_with_streaming_response_is_returned_unread(mock_execute_request, openai_client_mock):
+    """with_streaming_response leaves the body unread, so the contrib passes it through and the caller reads it.
+    Known gap: its reply is not evaluated.
+    """
+    if not hasattr(openai_client_mock.chat.completions, "with_streaming_response"):
+        pytest.skip("with_streaming_response is not available in this openai version")
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    with openai_client_mock.chat.completions.with_streaming_response.create(
+        messages=_user_messages(), **CHAT_PARAMS
+    ) as resp:
+        assert resp.parse().choices[0].message.content == "ok"
+
+    mock_execute_request.assert_called_once()
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_chat_async_with_streaming_response_is_returned_unread(mock_execute_request, async_openai_client_mock):
+    if not hasattr(async_openai_client_mock.chat.completions, "with_streaming_response"):
+        pytest.skip("with_streaming_response is not available in this openai version")
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    async with async_openai_client_mock.chat.completions.with_streaming_response.create(
+        messages=_user_messages(), **CHAT_PARAMS
+    ) as resp:
+        assert (await resp.parse()).choices[0].message.content == "ok"
+
+    mock_execute_request.assert_called_once()
 
 
 @pytest.mark.parametrize("decision", ["DENY", "ABORT"], ids=["deny", "abort"])

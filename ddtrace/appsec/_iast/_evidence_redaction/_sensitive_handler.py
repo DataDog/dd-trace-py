@@ -1,12 +1,19 @@
 import re
 import string
+from typing import Callable
 from typing import NamedTuple
 from typing import Optional
+from typing import Sequence
+from typing import TypedDict
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
 
+from .._report_types import Evidence
+from .._report_types import EvidenceRange
+from .._report_types import EvidenceValuePart
+from .._report_types import Source
 from .._taint_tracking import OriginType
 from .._utils import _SourceIndex
 from ..constants import MAX_REDACTION_VALUE_LENGTH
@@ -45,6 +52,16 @@ _KIND_TAINTED_REDACTED = "tainted_redacted"
 _KIND_TAINTED_PLAIN = "tainted_plain"
 
 
+class _ScrubbedEvidence(TypedDict):
+    redacted_value_parts: list[EvidenceValuePart]
+    redacted_sources: list[int]
+
+
+_SensitiveAnalyzer = Callable[
+    [Evidence, re.Pattern[str], re.Pattern[str], Optional[re.Pattern[bytes]]], list[dict[str, int]]
+]
+
+
 class _TaintedSpan(NamedTuple):
     start: int
     end: int
@@ -61,14 +78,16 @@ class _SweepRun(NamedTuple):
     owner_order: Optional[int]
 
 
-def get_redacted_source(length):
+def get_redacted_source(length: int) -> str:
     full_repeats = length // LEN_SOURCE_BUFFER
     remainder = length % LEN_SOURCE_BUFFER
     result = REDACTED_SOURCE_BUFFER * full_repeats + REDACTED_SOURCE_BUFFER[:remainder]
     return result
 
 
-def _normalize_sensitive(ranges, max_end):
+def _normalize_sensitive(
+    ranges: Optional[Sequence[dict[str, int]]], max_end: int
+) -> tuple[list[tuple[int, int]], set[int]]:
     """Clip and merge analyzer-sensitive intervals, and collect standalone empty markers."""
     non_empty = []
     empty_at = set()
@@ -85,7 +104,7 @@ def _normalize_sensitive(ranges, max_end):
                 non_empty.append((a, b))
 
     non_empty.sort()
-    merged = []
+    merged: list[tuple[int, int]] = []
     for a, b in non_empty:
         if merged and a <= merged[-1][1]:
             if b > merged[-1][1]:
@@ -110,13 +129,13 @@ class SensitiveHandler:
     Class responsible for handling sensitive information.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._name_pattern = re.compile(asm_config._iast_redaction_name_pattern, re.IGNORECASE | re.MULTILINE)
         self._value_pattern = re.compile(asm_config._iast_redaction_value_pattern, re.IGNORECASE | re.MULTILINE)
         # Query string obfuscation pattern for synchronization with span-level redaction
         self._query_string_pattern = config._obfuscation_query_string_pattern
 
-        self._sensitive_analyzers = {
+        self._sensitive_analyzers: dict[str, _SensitiveAnalyzer] = {
             VULN_CMDI: command_injection_sensitive_analyzer,
             VULN_SQL_INJECTION: sql_sensitive_analyzer,
             VULN_SSRF: url_sensitive_analyzer,
@@ -199,19 +218,14 @@ class SensitiveHandler:
         # Standard IAST redaction patterns
         return self.is_sensible_value(source.value)
 
-    def scrub_evidence(self, vulnerability_type, evidence, tainted_ranges, sources):
-        """
-        Scrubs evidence based on the given vulnerability type.
-
-        Args:
-        - vulnerability_type (str): The vulnerability type.
-        - evidence (dict): The evidence to scrub.
-        - tainted_ranges (list): List of tainted ranges.
-        - sources (list): List of sources.
-
-        Returns:
-        - dict: The scrubbed evidence.
-        """
+    def scrub_evidence(
+        self,
+        vulnerability_type: str,
+        evidence: Evidence,
+        tainted_ranges: Sequence[EvidenceRange],
+        sources: Sequence[Source],
+    ) -> Optional[_ScrubbedEvidence]:
+        """Scrub evidence using the analyzer for the given vulnerability type."""
         if asm_config._iast_redaction_enabled:
             sensitive_analyzer = self._sensitive_analyzers.get(vulnerability_type)
             if sensitive_analyzer:
@@ -226,7 +240,7 @@ class SensitiveHandler:
         return None
 
     @staticmethod
-    def _redact_source(source, source_index, redacted):
+    def _redact_source(source: Source, source_index: int, redacted: set[int]) -> None:
         redacted.add(source_index)
         if not source.redacted:
             if source.value is not None:
@@ -234,14 +248,20 @@ class SensitiveHandler:
             source.redacted = True
 
     @staticmethod
-    def _pattern_for(chunk, source):
+    def _pattern_for(chunk: str, source: Source) -> str:
         if isinstance(source.value, str) and source.pattern:
             idx = source.value.find(chunk)
             if idx > -1 and idx + len(chunk) <= len(source.pattern):
                 return source.pattern[idx : idx + len(chunk)]
         return "*" * len(chunk)
 
-    def to_redacted_json(self, evidence_value, sensitive, tainted_ranges, sources):
+    def to_redacted_json(
+        self,
+        evidence_value: str,
+        sensitive: Optional[Sequence[dict[str, int]]],
+        tainted_ranges: Optional[Sequence[EvidenceRange]],
+        sources: Sequence[Source],
+    ) -> _ScrubbedEvidence:
         """Convert evidence_value into redacted valueParts and redacted source indices."""
         n = len(evidence_value)
         sens, empty_at = _normalize_sensitive(sensitive, n)
@@ -250,29 +270,29 @@ class SensitiveHandler:
 
         # Resolve and classify every tainted range's source (including zero-length/clipped ranges),
         # caching is_sensible_source per canonical index.
-        sensible_by_idx = {}
-        redacted = set()
+        sensible_by_idx: dict[int, bool] = {}
+        redacted: set[int] = set()
         tainted = []
         for order, r in enumerate(tainted_ranges or ()):
             src = r["source"]
-            src_idx = source_index_lookup.find(src)
+            source_index = source_index_lookup.find(src)
 
-            if 0 <= src_idx < len(sources):
-                is_sens = sensible_by_idx.get(src_idx)
+            if 0 <= source_index < len(sources):
+                is_sens = sensible_by_idx.get(source_index)
                 if is_sens is None:
-                    is_sens = self.is_sensible_source(sources[src_idx])
-                    sensible_by_idx[src_idx] = is_sens
-                if sources[src_idx].value is None and not is_sens and self.is_sensible_source(src):
+                    is_sens = self.is_sensible_source(sources[source_index])
+                    sensible_by_idx[source_index] = is_sens
+                if sources[source_index].value is None and not is_sens and self.is_sensible_source(src):
                     is_sens = True
                 if is_sens:
-                    self._redact_source(sources[src_idx], src_idx, redacted)
+                    self._redact_source(sources[source_index], source_index, redacted)
                 prio = _PRIO_SENSITIVE if is_sens else _PRIO_ORDINARY
             else:
-                src_idx, prio = -1, _PRIO_UNRESOLVED
+                source_index, prio = -1, _PRIO_UNRESOLVED
 
             a, b = max(0, r["start"]), min(n, r["end"])
             if a < b:
-                tainted.append(_TaintedSpan(a, b, prio, order, src_idx))
+                tainted.append(_TaintedSpan(a, b, prio, order, source_index))
         tainted.sort()
 
         # Collect every boundary where a range starts or ends; between consecutive cuts the active set is fixed.
@@ -301,6 +321,8 @@ class SensitiveHandler:
             if a in empty_at and (winner is None or winner.priority == _PRIO_ORDINARY):
                 runs.append(_SweepRun(a, a, _KIND_MARKER, None, None))
 
+            src_idx: Optional[int]
+            owner: Optional[int]
             if winner is None:
                 kind = _KIND_UNTAINTED_REDACTED if in_sens else _KIND_UNTAINTED_PLAIN
                 src_idx, owner = None, None
@@ -330,13 +352,13 @@ class SensitiveHandler:
             else:
                 runs.append(_SweepRun(a, b, kind, src_idx, owner))
 
-        value_parts = []
+        value_parts: list[EvidenceValuePart] = []
         for run in runs:
             if run.kind in (_KIND_MARKER, _KIND_UNTAINTED_REDACTED, _KIND_UNRESOLVED):
                 value_parts.append({"redacted": True})
             elif run.kind == _KIND_UNTAINTED_PLAIN:
                 self.write_value_part(value_parts, evidence_value[run.start : run.end])
-            elif run.kind == _KIND_TAINTED_REDACTED:
+            elif run.kind == _KIND_TAINTED_REDACTED and run.source_index is not None:
                 chunk = evidence_value[run.start : run.end]
                 value_parts.append(
                     {
@@ -352,7 +374,9 @@ class SensitiveHandler:
 
         return {"redacted_value_parts": value_parts, "redacted_sources": sorted(redacted)}
 
-    def write_value_part(self, value_parts, value, source_index=None):
+    def write_value_part(
+        self, value_parts: list[EvidenceValuePart], value: str, source_index: Optional[int] = None
+    ) -> None:
         if value:
             if source_index is not None:
                 value_parts.append({"value": value, "source": source_index})
