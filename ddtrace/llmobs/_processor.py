@@ -53,10 +53,18 @@ class LLMObsProcessor(TraceProcessor):
         self._keep_meta_struct = keep_meta_struct
         self._sampling_resolver = sampling_resolver
 
+    def _process_apm_discarded_trace(self, trace: list[Any]) -> None:
+        self._process_trace(trace, no_apm_carrier=True)
+
     def process_trace(self, trace: list[Any]) -> Optional[list[Any]]:
-        # Two decisions, deliberately separate. No APM trace can carry an LLMObs event once APM
-        # tracing is off, including in standalone, where it survives but is rate limited to 1/min.
+        # Standalone traces can survive with APM off, but still cannot carry LLMObs events.
         no_apm_carrier = not standalone_config.apm_tracing_enabled or not self._tracer.enabled
+        self._process_trace(trace, no_apm_carrier)
+        if no_apm_carrier and not standalone_config.apm_opt_out:
+            return None
+        return trace
+
+    def _process_trace(self, trace: list[Any], no_apm_carrier: bool) -> None:
         try:
             self._stamp_sampling_decisions(trace)
         except Exception:
@@ -68,11 +76,6 @@ class LLMObsProcessor(TraceProcessor):
                 self._route_span(span, no_apm_carrier)
             except Exception:
                 log.debug("Failed to route LLMObs event for span %s.", span, exc_info=True)
-        # Standalone products (AI Guard, AppSec, IAST, SCA) run with APM tracing off and the tracer
-        # disabled on purpose, and still need their traces delivered, so never drop them here.
-        if no_apm_carrier and not standalone_config.apm_opt_out:
-            return None
-        return trace
 
     def _stamp_sampling_decisions(self, trace: list[_LLMObsSpan]) -> None:
         """Resolve each LLMObs trace in this chunk and write its decision onto every span.
