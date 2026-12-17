@@ -371,8 +371,10 @@ async def test_proxy_requests_are_left_to_the_guardrail(provider, evaluations, i
 
     await _completion(is_async, messages=MESSAGES, proxy_server_request=proxy_request, **OPENAI)
 
-    # The hook takes no claim, so the OpenAI listener evaluates the prompt when litellm uses the create method.
-    assert evaluations == ([] if _litellm_sends_openai_chat_with_post() else [("openai", "prompt")])
+    # No Datadog guardrail checks the request, so the hook takes no claim and the OpenAI listener evaluates the
+    # prompt and the answer when litellm uses the create method.
+    expected = [] if _litellm_sends_openai_chat_with_post() else [("openai", "prompt"), ("openai", "answer")]
+    assert evaluations == expected
     assert provider.claimed == [False]
     assert not is_aiguard_context_active()
 
@@ -438,8 +440,8 @@ async def test_switch_off_leaves_litellm_calls_to_the_other_integrations(
 ):
     await _completion(is_async, messages=MESSAGES, **_chat_args(provider, name, is_async))
 
-    # The OpenAI listener evaluates the prompt when litellm uses the create method of the OpenAI SDK.
+    # The OpenAI listener evaluates the prompt and the answer when litellm uses the create method of the OpenAI SDK.
     # From litellm 1.108.1, litellm sends OpenAI chat with the post method, and Azure chat still with create.
     uses_create = name == "azure" or not _litellm_sends_openai_chat_with_post()
-    assert evaluations == ([("openai", "prompt")] if uses_create else [])
+    assert evaluations == ([("openai", "prompt"), ("openai", "answer")] if uses_create else [])
     assert provider.claimed == [False]

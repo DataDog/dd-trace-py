@@ -107,11 +107,11 @@ jobs:
   serverless-system-tests:
     needs: [serverless-system-tests-build-layer]
     # Automatically managed, use scripts/update-system-tests-version to update
-    uses: DataDog/system-tests/.github/workflows/system-tests.yml@5e234515a69d8d7e1f42e8dbdbdcb4e3d1fa35a5
+    uses: DataDog/system-tests/.github/workflows/system-tests.yml@f5ef5a8c5891329a13545d049b6aa4f92a9f2f87
     secrets: inherit
     with:
       library: python_lambda
-      ref: '5e234515a69d8d7e1f42e8dbdbdcb4e3d1fa35a5'
+      ref: 'f5ef5a8c5891329a13545d049b6aa4f92a9f2f87'
       binaries_artifact: serverless_system_tests_binaries
       scenarios_groups: lambda_end_to_end
       skip_empty_scenarios: true
@@ -144,11 +144,11 @@ jobs:
     if: github.event_name != 'schedule' || github.event.repository.fork == false
     needs: [integration-frameworks-combine-wheels]
     # Automatically managed, use scripts/update-system-tests-version to update
-    uses: DataDog/system-tests/.github/workflows/system-tests.yml@5e234515a69d8d7e1f42e8dbdbdcb4e3d1fa35a5
+    uses: DataDog/system-tests/.github/workflows/system-tests.yml@f5ef5a8c5891329a13545d049b6aa4f92a9f2f87
     secrets: inherit
     with:
       library: python
-      ref: '5e234515a69d8d7e1f42e8dbdbdcb4e3d1fa35a5'
+      ref: 'f5ef5a8c5891329a13545d049b6aa4f92a9f2f87'
       scenarios: INTEGRATION_FRAMEWORKS
       binaries_artifact: integration-frameworks-wheels
       push_to_test_optimization: true
@@ -156,11 +156,11 @@ jobs:
   tracer-release:
     needs:
       - download-s3-wheels
-    uses: DataDog/system-tests/.github/workflows/system-tests.yml@5e234515a69d8d7e1f42e8dbdbdcb4e3d1fa35a5
+    uses: DataDog/system-tests/.github/workflows/system-tests.yml@f5ef5a8c5891329a13545d049b6aa4f92a9f2f87
     secrets: inherit
     with:
       library: python
-      ref: '5e234515a69d8d7e1f42e8dbdbdcb4e3d1fa35a5'
+      ref: 'f5ef5a8c5891329a13545d049b6aa4f92a9f2f87'
       binaries_artifact: wheels-manylinux_x86_64
       desired_execution_time: 900
       scenarios_groups: tracer-release
