@@ -410,7 +410,7 @@ def context_with_data(
     )
 
 
-def nearest_active_context() -> ExecutionContext:
+def nearest_active_context() -> ExecutionContext[Event]:
     """Return the current context, or its closest ancestor that has not exited yet.
 
     A context that already exited stays reachable from every context copied while it

@@ -31,7 +31,6 @@ from ddtrace.internal._exceptions import BlockingException
 from ddtrace.propagation import http as http_propagation
 from ddtrace.trace import tracer
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
-from tests.contrib.otel_http_server import OTEL_SERVER_ENV
 from tests.contrib.utils import assert_web_and_inferred_aws_api_gateway_span_data
 from tests.utils import override_config
 from tests.utils import override_global_config
