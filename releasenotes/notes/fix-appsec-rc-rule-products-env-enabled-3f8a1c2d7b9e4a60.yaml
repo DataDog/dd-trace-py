@@ -1,6 +1,6 @@
 ---
 fixes:
   - |
-    App and API Protection: Fixes an issue where an ``ASM_FEATURES`` remote configuration update that
-    disabled or removed remote activation stopped security rule, exclusion and blocking data updates
-    while ``DD_APPSEC_ENABLED=true`` kept App and API Protection enabled.
+    App and API Protection: Fixes an issue where remote configuration updates could stop
+    security rule and blocking updates when App and API Protection was explicitly enabled
+    via ``DD_APPSEC_ENABLED=true``.
