@@ -93,14 +93,14 @@ def _is_set(value: t.Any) -> bool:
 def _encode_test_parameter(parameter: t.Any) -> str:
     # The iteration order of a set depends on the string hash seed, so it changes from one process to the next.
     # Sets, and sets directly inside a list or tuple, are written with their elements sorted by their text,
-    # because elements of different types can't be compared. Elements are copied first, as repr does, because
-    # the repr of an element can change its container.
+    # because elements of different types can't be compared. Set elements are copied first, as repr does, because
+    # the repr of an element can change the set, and a set raises if it changes during iteration.
     kind = type(parameter)
     if _is_set(parameter) and parameter:
         elements = ", ".join(sorted(_encode_test_parameter(element) for element in list(parameter)))
         return ("{%s}" if kind is set else "frozenset({%s})") % elements
     if (kind is list or kind is tuple) and any(_is_set(element) for element in parameter):
-        items = [_encode_test_parameter(item) if _is_set(item) else repr(item) for item in list(parameter)]
+        items = [_encode_test_parameter(item) if _is_set(item) else repr(item) for item in parameter]
         param_repr = ("[%s]" if kind is list else "(%s,)" if len(items) == 1 else "(%s)") % ", ".join(items)
     else:
         param_repr = repr(parameter)
