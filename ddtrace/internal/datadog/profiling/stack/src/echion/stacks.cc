@@ -146,7 +146,7 @@ unwind_frame(EchionSampler& echion,
              bool detect_truncation)
 {
     std::unordered_set<PyObject*> local_seen_frames;
-    return unwind_frame(echion, frame_addr, stack, local_seen_frames, max_frames_to_add, detect_truncation);
+    return unwind_frame(echion, frame_addr, stack, local_seen_frames, max_frames_to_add, detect_truncation, nullptr);
 }
 
 Result<UnwindResult>

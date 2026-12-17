@@ -276,7 +276,7 @@ TaskInfo::unwind(EchionSampler& echion, FrameStack& stack, bool using_uvloop, si
         // A coroutine that triggers a collection itself (e.g. by calling gc.collect) is both the
         // interpreter's on-CPU frame and a Task frame. unwind_tasks substitutes these frames for
         // their python_stack counterparts, so the marker has to be carried here as well.
-        auto frame_unwind_result = unwind_frame(echion, frame, stack, echion.seen_frames_scratch(), 1, false);
+        auto frame_unwind_result = unwind_frame(echion, frame, stack, echion.seen_frames_scratch(), 1, false, nullptr);
         assert(frame_unwind_result.frames_added <= 1 &&
                "expected exactly 1 frame to be unwound (or 0 in case of an error)");
 

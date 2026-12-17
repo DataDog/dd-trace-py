@@ -63,7 +63,7 @@ class EchionSampler;
 // Disabling detection always returns Unknown. With detection enabled, only a
 // reportable frame beyond the limit proves Truncated; reaching the end proves
 // NotTruncated. An incomplete probe (read failure, unreadable frame, cycle, or safety limit) stays Unknown.
-// When frame_addrs is set, the address of each frame pushed to stack is appended to it, in the same order.
+// Unless frame_addrs is null, the address of each frame pushed to stack is appended to it, in the same order.
 UnwindResult
 unwind_frame(EchionSampler& echion,
              PyObject* frame_addr,
@@ -71,7 +71,7 @@ unwind_frame(EchionSampler& echion,
              std::unordered_set<PyObject*>& seen_frames,
              size_t max_frames_to_add,
              bool detect_truncation,
-             std::vector<PyObject*>* frame_addrs = nullptr);
+             std::vector<PyObject*>* frame_addrs);
 
 // Convenience variant that owns a local scratch set, for callers that have no
 // reusable scratch to share (fuzz harnesses and other callers outside the
@@ -85,13 +85,13 @@ unwind_frame(EchionSampler& echion,
 
 // ----------------------------------------------------------------------------
 // Failure to copy the initial C frame aborts unwinding before task/greenlet discovery.
-// When frame_addrs is set, it is cleared and then holds the address of each frame in stack, in the same order.
+// Unless frame_addrs is null, it is cleared and then holds the address of each frame in stack, in the same order.
 Result<UnwindResult>
 unwind_python_stack(EchionSampler& echion,
                     PyThreadState* tstate,
                     FrameStack& stack,
                     size_t max_frames,
-                    std::vector<PyObject*>* frame_addrs = nullptr);
+                    std::vector<PyObject*>* frame_addrs);
 
 // ----------------------------------------------------------------------------
 class StackInfo

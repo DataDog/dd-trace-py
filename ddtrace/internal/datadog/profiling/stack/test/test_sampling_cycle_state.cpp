@@ -556,17 +556,18 @@ TEST(StackUnwind, ProbeBudgetExhaustionRemainsUnknown)
 
     // Ignored frames do not prove truncation, even when lookahead reaches its safety ceiling.
     std::unordered_set<PyObject*> seen_frames;
-    auto result = unwind_frame(echion, reinterpret_cast<PyObject*>(frames.data()), stack, seen_frames, 0, true);
+    auto result =
+      unwind_frame(echion, reinterpret_cast<PyObject*>(frames.data()), stack, seen_frames, 0, true, nullptr);
     EXPECT_EQ(seen_frames.size(), MAX_STACK_UNWIND_SAFETY_LIMIT);
     EXPECT_EQ(result.frames_added, 0);
     EXPECT_EQ(result.truncation, TruncationStatus::Unknown);
 
     // Within the probe budget, the same ignored chain can prove the stack is complete.
     frames[MAX_STACK_UNWIND_SAFETY_LIMIT - 1].previous = nullptr;
-    result = unwind_frame(echion, reinterpret_cast<PyObject*>(frames.data()), stack, seen_frames, 0, true);
+    result = unwind_frame(echion, reinterpret_cast<PyObject*>(frames.data()), stack, seen_frames, 0, true, nullptr);
     EXPECT_EQ(result.truncation, TruncationStatus::NotTruncated);
 
-    result = unwind_frame(echion, reinterpret_cast<PyObject*>(frames.data()), stack, seen_frames, 0, false);
+    result = unwind_frame(echion, reinterpret_cast<PyObject*>(frames.data()), stack, seen_frames, 0, false, nullptr);
     EXPECT_TRUE(seen_frames.empty());
     EXPECT_EQ(result.truncation, TruncationStatus::Unknown);
 }
