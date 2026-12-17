@@ -36,24 +36,32 @@ literal_name(GreenletInfo::ID id)
     return "greenlet-with-a-long-name-" + std::to_string(id);
 }
 
+// Tracks a greenlet of the thread NATIVE_ID, as Sampler::track_greenlet does.
 void
 track(EchionSampler& echion, GreenletInfo::ID id, PyObject* frame)
 {
-    echion.greenlet_info_map().emplace(
-      id, std::make_unique<GreenletInfo>(id, frame, TaskName::from_literal(literal_name(id))));
+    auto info = std::make_unique<GreenletInfo>(
+      id, frame, TaskName::from_literal(literal_name(id)), &echion.greenlet_thread_leaves()[NATIVE_ID]);
+    GreenletInfo& greenlet = *info;
+    echion.greenlet_info_map()[id] = std::move(info);
+    greenlet.update_leaf(echion);
 }
 
+// Links a greenlet that has no parent yet, as Sampler::link_greenlets does.
 void
 link(EchionSampler& echion, GreenletInfo::ID parent, GreenletInfo::ID child)
 {
     echion.greenlet_parent_map()[child] = parent;
+    echion.greenlet_children_map()[parent].insert(child);
+    if (auto it = echion.greenlet_info_map().find(parent); it != echion.greenlet_info_map().end()) {
+        it->second->update_leaf(echion);
+    }
 }
 
 // Greenlets 1..depth form a chain (1's parent is 2, and so on), and every leaf is linked to greenlet 1.
 void
 track_leaves_with_shared_chain(EchionSampler& echion, size_t n_leaves, size_t depth)
 {
-    echion.greenlet_thread_map()[NATIVE_ID] = 1;
     for (GreenletInfo::ID id = 1; id <= depth; id++) {
         track(echion, id, &suspended_frame);
         if (id < depth) {
@@ -110,7 +118,6 @@ TEST(GreenletSnapshot, UncappedSnapshotKeepsEveryLeafAndStopsChainsAtUnwindableP
     PyObject frames[8]{};
     EchionSampler echion;
     echion.set_max_tasks_per_sample(0);
-    echion.greenlet_thread_map()[NATIVE_ID] = 1;
 
     // 10 -> 11 -> 12 (not started) -> 13: the chain stops before the parent without a frame.
     track(echion, 10, &frames[0]);
@@ -173,7 +180,6 @@ TEST(GreenletSnapshot, ParentChainStopsAt512)
 TEST(GreenletSnapshot, ThreadWithoutStartedLeavesIsEmpty)
 {
     EchionSampler echion;
-    echion.greenlet_thread_map()[NATIVE_ID] = 1;
     track(echion, 1, FRAME_NOT_SET);
 
     auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
@@ -183,7 +189,7 @@ TEST(GreenletSnapshot, ThreadWithoutStartedLeavesIsEmpty)
     EXPECT_EQ(snapshots.copied_names, 0);
 }
 
-TEST(GreenletSnapshot, ReservoirSelectsOffCpuLeavesUniformly)
+TEST(GreenletSnapshot, SelectsOffCpuLeavesUniformly)
 {
     constexpr size_t n_off_cpu_leaves = 10;
     constexpr size_t max_tasks = 3;

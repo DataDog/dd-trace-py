@@ -1,15 +1,22 @@
 #include "dd_wrapper/include/profiler_stats.hpp"
 #include "echion/echion_sampler.h"
+#include "echion/greenlets.h"
 #include "echion/task_name.h"
 #include "sampler.hpp"
 
 #include <gtest/gtest.h>
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <random>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <unordered_set>
 
@@ -896,6 +903,195 @@ TEST(SamplingCycleState, GreenletLinksRecordEachTrackedChildOnce)
     sampler.untrack_greenlet(child_id);
     sampler.untrack_greenlet(old_parent_id);
     sampler.untrack_greenlet(old_parent_child_id);
+    {
+        std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+        EXPECT_TRUE(echion.greenlet_parent_map().empty());
+        EXPECT_TRUE(echion.greenlet_children_map().empty());
+    }
+}
+
+namespace {
+
+// The IDs of the greenlets selected by an uncapped snapshot of the thread native_id. Expects a running leaf, if any,
+// to come first.
+std::unordered_set<GreenletInfo::ID>
+greenlet_snapshot_leaves(EchionSampler& echion, unsigned long native_id)
+{
+    const unsigned int max_tasks = echion.max_tasks_per_sample();
+    echion.set_max_tasks_per_sample(0);
+    auto snapshots = snapshot_greenlets(echion, native_id);
+    echion.set_max_tasks_per_sample(max_tasks);
+
+    EXPECT_EQ(snapshots.n_leaves, snapshots.selected.size());
+    std::unordered_set<GreenletInfo::ID> ids;
+    for (const auto& snap : snapshots.selected) {
+        EXPECT_TRUE(ids.insert(snap.greenlet_id).second) << "duplicate leaf " << snap.greenlet_id;
+        if (snap.frame == Py_None) {
+            EXPECT_EQ(snapshots.selected[0].frame, Py_None) << "running leaf " << snap.greenlet_id << " is not first";
+        }
+    }
+    return ids;
+}
+
+} // namespace
+
+TEST(SamplingCycleState, GreenletSnapshotSelectsTheLeavesOfItsThread)
+{
+    constexpr GreenletInfo::ID parent_id = 301;
+    constexpr GreenletInfo::ID child_id = 302;
+    constexpr GreenletInfo::ID other_thread_id = 303;
+    PyObject suspended_frame{};
+
+    Datadog::Sampler& sampler = Datadog::Sampler::get();
+    EchionSampler& echion = sampler.get_echion();
+    const unsigned long native_id = PyThread_get_thread_native_id();
+    sampler.track_greenlet(parent_id, TaskName::from_literal("parent"), &suspended_frame);
+    sampler.track_greenlet(child_id, TaskName::from_literal("child"), &suspended_frame);
+    std::thread([&] {
+        sampler.track_greenlet(other_thread_id, TaskName::from_literal("other"), &suspended_frame);
+    }).join();
+
+    // The greenlet tracked by the other thread runs there.
+    EXPECT_EQ(greenlet_snapshot_leaves(echion, native_id),
+              (std::unordered_set<GreenletInfo::ID>{ parent_id, child_id }));
+
+    // A greenlet with children is not a leaf, even when one of them switches to it.
+    sampler.link_greenlets(child_id, parent_id);
+    EXPECT_EQ(greenlet_snapshot_leaves(echion, native_id), std::unordered_set<GreenletInfo::ID>{ child_id });
+    sampler.record_greenlet_switch(child_id, &suspended_frame, parent_id, Py_None);
+    EXPECT_EQ(greenlet_snapshot_leaves(echion, native_id), std::unordered_set<GreenletInfo::ID>{ child_id });
+
+    // A finished greenlet is not a leaf, and its parent is a leaf again once it is untracked.
+    sampler.record_greenlet_switch(parent_id, &suspended_frame, child_id, Py_None);
+    sampler.record_greenlet_switch(child_id, FRAME_NOT_SET, parent_id, Py_None);
+    EXPECT_TRUE(greenlet_snapshot_leaves(echion, native_id).empty());
+    sampler.untrack_greenlet(child_id);
+    EXPECT_EQ(greenlet_snapshot_leaves(echion, native_id), std::unordered_set<GreenletInfo::ID>{ parent_id });
+
+    sampler.untrack_greenlet(parent_id);
+    sampler.untrack_greenlet(other_thread_id);
+    EXPECT_TRUE(greenlet_snapshot_leaves(echion, native_id).empty());
+}
+
+namespace {
+
+// Runs functions on a second native thread, one at a time, while the caller waits.
+class OtherNativeThread
+{
+  public:
+    ~OtherNativeThread()
+    {
+        run(nullptr);
+        thread_.join();
+    }
+
+    void run(std::function<void()> fn)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        fn_ = std::move(fn);
+        pending_ = true;
+        cv_.notify_all();
+        cv_.wait(lock, [this] { return !pending_; });
+    }
+
+  private:
+    void loop()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (bool stop = false; !stop;) {
+            cv_.wait(lock, [this] { return pending_; });
+            stop = fn_ == nullptr;
+            if (!stop) {
+                fn_();
+            }
+            pending_ = false;
+            cv_.notify_all();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::function<void()> fn_;
+    bool pending_ = false;
+    // Last, so that it starts after the other members are initialized.
+    std::thread thread_{ [this] { loop(); } };
+};
+
+} // namespace
+
+// The snapshot selects from leaf lists that the Sampler updates on every change to the greenlet maps. After each of a
+// random sequence of changes, including greenlet IDs reused on another thread, the lists must match a scan of the
+// maps.
+TEST(SamplingCycleState, GreenletLeafListsMatchTheGreenletMaps)
+{
+    constexpr GreenletInfo::ID first_id = 401;
+    constexpr GreenletInfo::ID n_ids = 12;
+    PyObject frames[2]{};
+    PyObject* const frame_choices[] = { FRAME_NOT_SET, Py_None, &frames[0], &frames[1] };
+
+    Datadog::Sampler& sampler = Datadog::Sampler::get();
+    EchionSampler& echion = sampler.get_echion();
+    OtherNativeThread other_thread;
+    const unsigned long native_id = PyThread_get_thread_native_id();
+    unsigned long other_native_id = 0;
+    other_thread.run([&] { other_native_id = PyThread_get_thread_native_id(); });
+    // The native ID of the thread that last tracked each tracked greenlet.
+    std::map<GreenletInfo::ID, unsigned long> greenlet_threads;
+
+    std::minstd_rand rng(54321);
+    auto random_id = [&] { return first_id + std::uniform_int_distribution<GreenletInfo::ID>(0, n_ids - 1)(rng); };
+    auto random_frame = [&] { return frame_choices[std::uniform_int_distribution<size_t>(0, 3)(rng)]; };
+    for (int step = 0; step < 2000; step++) {
+        const GreenletInfo::ID id = random_id();
+        const GreenletInfo::ID other_id = random_id();
+        switch (std::uniform_int_distribution<int>(0, 4)(rng)) {
+            case 0: {
+                PyObject* frame = random_frame();
+                auto track = [&] { sampler.track_greenlet(id, TaskName::from_literal("greenlet"), frame); };
+                if (std::uniform_int_distribution<int>(0, 1)(rng) == 0) {
+                    track();
+                    greenlet_threads[id] = native_id;
+                } else {
+                    other_thread.run(track);
+                    greenlet_threads[id] = other_native_id;
+                }
+                break;
+            }
+            case 1:
+                sampler.untrack_greenlet(id);
+                greenlet_threads.erase(id);
+                break;
+            case 2:
+                if (id != other_id) {
+                    sampler.link_greenlets(id, other_id);
+                }
+                break;
+            default:
+                sampler.record_greenlet_switch(id, random_frame(), other_id, random_frame());
+                break;
+        }
+
+        for (unsigned long thread_id : { native_id, other_native_id }) {
+            std::unordered_set<GreenletInfo::ID> expected;
+            {
+                std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+                for (const auto& [greenlet_id, greenlet] : echion.greenlet_info_map()) {
+                    auto owner = greenlet_threads.find(greenlet_id);
+                    if (owner != greenlet_threads.end() && owner->second == thread_id &&
+                        greenlet->frame != FRAME_NOT_SET && !echion.greenlet_children_map().contains(greenlet_id)) {
+                        expected.insert(greenlet_id);
+                    }
+                }
+            }
+            ASSERT_EQ(greenlet_snapshot_leaves(echion, thread_id), expected) << "step " << step;
+        }
+    }
+
+    for (GreenletInfo::ID id = first_id; id < first_id + n_ids; id++) {
+        sampler.untrack_greenlet(id);
+    }
+    EXPECT_TRUE(greenlet_snapshot_leaves(echion, native_id).empty());
+    EXPECT_TRUE(greenlet_snapshot_leaves(echion, other_native_id).empty());
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         EXPECT_TRUE(echion.greenlet_parent_map().empty());

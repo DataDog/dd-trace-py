@@ -1277,6 +1277,80 @@ def test_gevent_greenlets_emit_task_labels() -> None:
     )
 
 
+def _main_thread_greenlet(deadline: float) -> None:
+    import gevent
+
+    while time.monotonic() < deadline:
+        _fib(20)
+        gevent.sleep(0)
+
+
+def _other_thread_greenlet(deadline: float) -> None:
+    import gevent
+
+    while time.monotonic() < deadline:
+        _fib(20)
+        gevent.sleep(0)
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess()
+def test_gevent_greenlets_are_sampled_on_their_own_thread() -> None:
+    """The samples of a thread only show the greenlets of that thread, when several threads run gevent."""
+    import os
+    import threading
+    import time
+
+    import gevent
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+    from tests.profiling.collector import pprof_utils
+    from tests.profiling.collector.stack.test_stack import _main_thread_greenlet
+    from tests.profiling.collector.stack.test_stack import _other_thread_greenlet
+
+    test_name = "test_gevent_greenlets_are_sampled_on_their_own_thread"
+    pprof_prefix = "/tmp/" + test_name
+    output_filename = pprof_prefix + "." + str(os.getpid())
+
+    assert ddup.is_available
+    ddup.config(env="test", service=test_name, version="my_version", output_filename=pprof_prefix)
+    ddup.start()
+    ddup.upload()
+
+    other_thread_name = "OtherGeventThread"
+
+    with stack.StackCollector():
+        deadline = time.monotonic() + 2
+        # gevent is not monkey-patched, so this is a native thread, with its own gevent hub.
+        other_thread = threading.Thread(
+            target=lambda: gevent.joinall([gevent.spawn(_other_thread_greenlet, deadline) for _ in range(3)]),
+            name=other_thread_name,
+        )
+        other_thread.start()
+        gevent.joinall([gevent.spawn(_main_thread_greenlet, deadline) for _ in range(3)])
+        other_thread.join()
+
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    main_thread_greenlet_threads = pprof_utils.get_label_str_values_for_function(
+        profile, profile.sample, "thread name", "_main_thread_greenlet"
+    )
+    other_thread_greenlet_threads = pprof_utils.get_label_str_values_for_function(
+        profile, profile.sample, "thread name", "_other_thread_greenlet"
+    )
+    assert main_thread_greenlet_threads, "no samples of the main thread's greenlets"
+    assert other_thread_name not in main_thread_greenlet_threads, (
+        "the main thread's greenlets were charged to the other thread"
+    )
+    assert other_thread_greenlet_threads, "no samples of the other thread's greenlets"
+    assert set(other_thread_greenlet_threads) == {other_thread_name}, other_thread_greenlet_threads
+
+
 @pytest.mark.skipif(
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",

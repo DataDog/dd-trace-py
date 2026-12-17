@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where, with several threads running gevent, the stack profiler attributed greenlets
+    to the wrong thread. Sampling also no longer blocks greenlet switches for a time that grows with the number of
+    greenlets.

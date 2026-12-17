@@ -3,10 +3,10 @@
 #include <echion/echion_sampler.h>
 
 #include <algorithm>
-#include <iterator>
 #include <mutex>
 #include <random>
 #include <unordered_set>
+#include <vector>
 
 // The parent-chain walk runs under the lock that every greenlet switch takes, so it is capped at this many parents.
 // The cap does not depend on the frame limit: a parent's frames are only read after the lock is released, and may
@@ -54,75 +54,97 @@ GreenletInfo::unwind(EchionSampler& echion, PyObject* cur_frame, PyThreadState* 
     unwind_frame(echion, frame_addr, stack, echion.seen_frames_scratch(), MAX_STACK_UNWIND_SAFETY_LIMIT, false);
 }
 
+void
+GreenletInfo::leave_leaf_list()
+{
+    if (leaf_list_ == nullptr) {
+        return;
+    }
+    GreenletInfo* last = leaf_list_->back();
+    (*leaf_list_)[leaf_index_] = last;
+    last->leaf_index_ = leaf_index_;
+    leaf_list_->pop_back();
+    leaf_list_ = nullptr;
+}
+
+void
+GreenletInfo::update_leaf(EchionSampler& echion)
+{
+    if (thread_leaves_ == nullptr) {
+        return;
+    }
+    std::vector<GreenletInfo*>* wanted = nullptr;
+    // A greenlet that has not been started yet or has finished has no frame.
+    if (frame != FRAME_NOT_SET && !echion.greenlet_children_map().contains(greenlet_id)) {
+        wanted = frame == Py_None ? &thread_leaves_->running_ : &thread_leaves_->suspended_;
+    }
+    if (wanted == leaf_list_) {
+        return;
+    }
+    leave_leaf_list();
+    if (wanted != nullptr) {
+        leaf_index_ = wanted->size();
+        wanted->push_back(this);
+        leaf_list_ = wanted;
+    }
+}
+
 GreenletSnapshots
 snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
 {
     GreenletSnapshots snapshots;
 
     // record_greenlet_switch() takes this lock on every greenlet switch, so the work done here blocks the
-    // application. Beyond one pass over the maps, it is bounded by max_tasks_per_sample (unless that is 0).
+    // application. It is bounded by max_tasks_per_sample (unless that is 0) times the length of the parent chains,
+    // whatever the number of greenlets.
     const std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
 
     auto& greenlet_info_map = echion.greenlet_info_map();
     auto& greenlet_parent_map = echion.greenlet_parent_map();
-    auto& greenlet_thread_map = echion.greenlet_thread_map();
+    auto& greenlet_thread_leaves = echion.greenlet_thread_leaves();
 
-    if (greenlet_thread_map.find(native_id) == greenlet_thread_map.end())
+    auto thread_leaves = greenlet_thread_leaves.find(native_id);
+    if (thread_leaves == greenlet_thread_leaves.end())
         return snapshots;
-
-    std::unordered_set<GreenletInfo::ID> parent_greenlets;
-    parent_greenlets.reserve(greenlet_parent_map.size());
-
-    // Collect all parent greenlets
-    std::transform(greenlet_parent_map.cbegin(),
-                   greenlet_parent_map.cend(),
-                   std::inserter(parent_greenlets, parent_greenlets.begin()),
-                   [](const std::pair<GreenletInfo::ID, GreenletInfo::ID>& kv) { return kv.second; });
-
-    // Select the leaf greenlets before copying names or walking parent chains. The first on-CPU leaf is always
-    // kept; the others are chosen by reservoir sampling (Algorithm R).
-    const size_t max_tasks = echion.max_tasks_per_sample();
-    auto& rng = echion.rng();
-    const GreenletInfo* on_cpu_leaf = nullptr;
-    std::vector<const GreenletInfo*> off_cpu_leaves;
-    off_cpu_leaves.reserve(max_tasks > 0 ? std::min(max_tasks, greenlet_info_map.size()) : greenlet_info_map.size());
-    size_t n_off_cpu_leaves = 0;
-    for (auto& [gid, greenlet] : greenlet_info_map) {
-        if (parent_greenlets.contains(gid))
-            continue;
-
-        if (greenlet->frame == FRAME_NOT_SET) {
-            // The greenlet has not been started yet or has finished
-            continue;
-        }
-
-        if (greenlet->frame == Py_None && on_cpu_leaf == nullptr) {
-            on_cpu_leaf = greenlet.get();
-            continue;
-        }
-
-        if (max_tasks == 0 || off_cpu_leaves.size() < max_tasks) {
-            off_cpu_leaves.push_back(greenlet.get());
-        } else {
-            std::uniform_int_distribution<size_t> dist(0, n_off_cpu_leaves);
-            const size_t j = dist(rng);
-            if (j < max_tasks) {
-                off_cpu_leaves[j] = greenlet.get();
-            }
-        }
-        ++n_off_cpu_leaves;
-    }
-    snapshots.n_leaves = n_off_cpu_leaves + (on_cpu_leaf != nullptr ? 1 : 0);
+    const auto& running = thread_leaves->second.running();
+    const auto& suspended = thread_leaves->second.suspended();
+    snapshots.n_leaves = running.size() + suspended.size();
     if (snapshots.n_leaves == 0) {
         return snapshots;
     }
 
-    // The on-CPU leaf takes one of the max_tasks slots. Dropping a uniformly chosen entry keeps the others a uniform
-    // sample.
-    if (on_cpu_leaf != nullptr && max_tasks > 0 && off_cpu_leaves.size() == max_tasks) {
-        std::uniform_int_distribution<size_t> dist(0, max_tasks - 1);
-        off_cpu_leaves[dist(rng)] = off_cpu_leaves.back();
-        off_cpu_leaves.pop_back();
+    // Select the leaf greenlets before copying names or walking parent chains. The first running leaf is always kept
+    // as the on-CPU leaf, and takes one of the max_tasks slots. The other leaves are numbered from 0: the other
+    // running ones first, then the suspended ones.
+    const GreenletInfo* on_cpu_leaf = running.empty() ? nullptr : running.front();
+    const size_t n_other_running = running.empty() ? 0 : running.size() - 1;
+    const size_t n_others = n_other_running + suspended.size();
+    auto other_leaf = [&](size_t i) -> const GreenletInfo* {
+        return i < n_other_running ? running[i + 1] : suspended[i - n_other_running];
+    };
+
+    const size_t max_tasks = echion.max_tasks_per_sample();
+    const size_t n_selected_others =
+      max_tasks == 0 ? n_others : std::min(n_others, max_tasks - (on_cpu_leaf != nullptr ? 1 : 0));
+    std::vector<const GreenletInfo*> other_leaves;
+    other_leaves.reserve(n_selected_others);
+    if (n_selected_others == n_others) {
+        for (size_t i = 0; i < n_others; i++) {
+            other_leaves.push_back(other_leaf(i));
+        }
+    } else {
+        // Floyd's algorithm: a uniform sample of the other leaves, in n_selected_others steps.
+        auto& rng = echion.rng();
+        std::unordered_set<size_t> chosen;
+        chosen.reserve(n_selected_others);
+        for (size_t j = n_others - n_selected_others; j < n_others; j++) {
+            size_t i = std::uniform_int_distribution<size_t>(0, j)(rng);
+            if (!chosen.insert(i).second) {
+                i = j;
+                chosen.insert(j);
+            }
+            other_leaves.push_back(other_leaf(i));
+        }
     }
 
     // Reuse visited set for cycle detection across all leaf greenlets to minimize allocations
@@ -165,11 +187,11 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
         snapshots.selected.push_back(std::move(snap));
     };
 
-    snapshots.selected.reserve(off_cpu_leaves.size() + (on_cpu_leaf != nullptr ? 1 : 0));
+    snapshots.selected.reserve(other_leaves.size() + (on_cpu_leaf != nullptr ? 1 : 0));
     if (on_cpu_leaf != nullptr) {
         snapshot_leaf(*on_cpu_leaf);
     }
-    for (const GreenletInfo* greenlet : off_cpu_leaves) {
+    for (const GreenletInfo* greenlet : other_leaves) {
         snapshot_leaf(*greenlet);
     }
 
