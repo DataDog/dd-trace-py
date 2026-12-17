@@ -80,6 +80,7 @@ case "$cmd" in
     "$SCRIPT_DIR/lint" profiling-native-check
     "$SCRIPT_DIR/lint" error-log-check
     "$SCRIPT_DIR/lint" regex-linearity
+    "$SCRIPT_DIR/lint" type-comments-check
     "$SCRIPT_DIR/lint" supported-config-check
     "$SCRIPT_DIR/lint" sg
     "$SCRIPT_DIR/lint" sg-test
@@ -234,7 +235,7 @@ Subcommands:
   profiling-native-check    Check profiling native coverage
   error-log-check           Check constant log messages
   regex-linearity [paths]   Fail on ddtrace regexes whose time grows superlinearly (reproduced)
-  type-comments-check       Fail if new PEP 484 type comments were added
+  type-comments-check [paths] Fail on PEP 484 type comments
   supported-config-check    Check supported-configurations.json is in sync and complete
   ci-deps-check             scripts/check-ci-dependencies
 

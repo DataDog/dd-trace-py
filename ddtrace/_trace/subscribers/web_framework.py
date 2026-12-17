@@ -14,6 +14,7 @@ from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
+from ddtrace._trace.wsgi import WSGIRequestEvent
 from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal.core.subscriber import Subscriber
@@ -29,7 +30,7 @@ log = get_logger(__name__)
 class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent]):
     """Shared tracing logic for web framework integrations."""
 
-    event_names = (WebFrameworkRequestEvent.event_name,)
+    event_names = (WebFrameworkRequestEvent.event_name, WSGIRequestEvent.event_name)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:

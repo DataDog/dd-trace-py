@@ -88,8 +88,8 @@ gets extended to add support for additional features.
 
 ## Shared tracing event contracts
 
-Product-neutral HTTP event definitions live in `ddtrace.internal.core.http`, synchronous
-exception notifications in `ddtrace.internal.core.exception`, and span lifecycle listener
+Product-neutral HTTP event definitions live in `ddtrace.internal.core.events.http`, synchronous
+exception notifications in `ddtrace.internal.core.events.exception`, and span lifecycle listener
 contracts in `ddtrace.internal.core.span_lifecycle`. The web
 request event combines HTTP and tracing fields in `ddtrace._trace.web_framework`.
 The previous HTTP, exception, and web request paths in `ddtrace.contrib._events` remain
@@ -213,6 +213,20 @@ remote activation, and runtime switches share `load_appsec()` / `disable_appsec(
 product `stop()` also removes the operation listeners. These bundles do not own
 request cleanup, whose listeners remain registered separately. Repeated activation
 restores listeners after a reset without caching registration state.
+
+### WSGI request lifecycle
+
+Flask and WSGI open a `WSGIRequestEvent` context (defined in `ddtrace._trace.wsgi`) that
+stays open until the response iterable completes, with a nested `TracingEvent.create`
+context for the response span.
+- AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
+  the response is iterated.
+- Completion does not tag HTTP metadata. Request attributes, the response status and
+  headers, and the service are tagged at entry or by `start_response` hooks, so changes
+  made while the response streams survive.
+- Iteration failures and early closure mark only the response span. Only `Exception`
+  subclasses are errors; `GeneratorExit` and shutdown signals such as `GreenletExit` are
+  not. Failures before the iterable is returned mark both spans.
 
 ## Remote Configuration Callbacks
 
