@@ -264,7 +264,7 @@ def test_subscriber_package_activation_under_deferred_init() -> None:
 
     from ddtrace._trace import subscribers  # noqa: F401
     from ddtrace.internal import core
-    from ddtrace.internal.core.exception import ContextExceptionEvent
+    from ddtrace.internal.core.events.exception import ContextExceptionEvent
 
     # In deferred mode the manual families, including exception recording, and the web
     # bundle load with this package.
