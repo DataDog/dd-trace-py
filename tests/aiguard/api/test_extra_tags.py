@@ -10,7 +10,6 @@ from ddtrace.aiguard import Message
 from ddtrace.aiguard import Options
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.constants import USER_KEEP
-from ddtrace.internal.constants import SamplingMechanism
 from tests.aiguard.utils import find_ai_guard_span
 from tests.aiguard.utils import mock_evaluate_response
 
@@ -156,16 +155,16 @@ def test_extra_tags_never_override_tracer_tags(mock_execute_request, ai_guard_cl
     sampling_overrides = []
     original_override = Span._override_sampling_decision
 
-    def recording_override(self, decision, sampling_mechanism=SamplingMechanism.MANUAL):
-        sampling_overrides.append((decision, sampling_mechanism))
-        return original_override(self, decision, sampling_mechanism)
+    def recording_override(self, decision):
+        sampling_overrides.append(decision)
+        return original_override(self, decision)
 
     with patch.object(Span, "_override_sampling_decision", recording_override):
         ai_guard_client.evaluate(PROMPT)
 
     span = find_ai_guard_span(test_spans)
     # Only the AI Guard force-keep may touch the sampling decision, never a backend manual.keep/drop.
-    assert sampling_overrides == [(USER_KEEP, SamplingMechanism.AI_GUARD)]
+    assert sampling_overrides == [USER_KEEP]
     assert span.service != "forged-service"
     for key in ("service.version", "version", "env"):
         assert span.get_tag(key) not in ("forged-version", "forged-env")

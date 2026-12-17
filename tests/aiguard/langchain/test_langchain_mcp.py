@@ -202,30 +202,18 @@ async def test_npx_servers_report_the_package_they_run(mock_execute_request, lan
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "command,args,expected",
-    [
-        ("node", ["/home/u/srv/server.js", "--token=tok-secret"], ["server.js"]),
-        ("docker", ["run", "-e", "TOKEN=tok-secret", "image"], None),
-    ],
-)
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-async def test_stdio_script_reports_its_file_name_and_other_launches_no_args(
-    mock_execute_request, langchain, command, args, expected
-):
+async def test_stdio_server_without_a_known_launcher_reports_no_args(mock_execute_request, langchain):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    connection = {"transport": "stdio", "command": command, "args": args}
+    connection = {"transport": "stdio", "command": "node", "args": ["server.js"]}
     (search,) = await _load(FakeSession(), connection=connection, server_name="local")
 
     await search.ainvoke({"query": "a"})
 
-    request = _requests(mock_execute_request)[0]
-    (server,) = request["mcp_servers"]
+    (server,) = _requests(mock_execute_request)[0]["mcp_servers"]
     assert server["id"] == SERVER_ID
-    assert server["command"] == command
-    assert server.get("args") == expected
-    assert "tok-secret" not in json.dumps(request)
-    assert "/home/u" not in json.dumps(request)
+    assert server["command"] == "node"
+    assert "args" not in server
 
 
 @pytest.mark.asyncio

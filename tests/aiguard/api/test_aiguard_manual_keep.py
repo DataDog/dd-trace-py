@@ -11,28 +11,13 @@ from ddtrace.constants import USER_KEEP
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import TRACE_SOURCE_PROPAGATION_KEY
 from ddtrace.internal.constants import SamplingMechanism
-from ddtrace.propagation.http import HTTPPropagator
 from tests.aiguard.utils import mock_evaluate_response
 from tests.aiguard.utils import override_ai_guard_config
-from tests.utils import override_global_config
 
 
 MESSAGES = [
     Message(role="user", content="What is the meaning of life?"),
 ]
-
-AI_GUARD_DM = "-%d" % SamplingMechanism.AI_GUARD
-
-
-def _manual_keep(span):
-    span._override_sampling_decision(USER_KEEP)
-
-
-def _chunk_sampling_tags(chunks):
-    return [
-        [(s.name, s.get_tag(SAMPLING_DECISION_TRACE_TAG_KEY), s.get_tag(TRACE_SOURCE_PROPAGATION_KEY)) for s in chunk]
-        for chunk in chunks
-    ]
 
 
 class TestAiguardManualKeep:
@@ -62,51 +47,6 @@ class TestAiguardManualKeep:
             _asm_manual_keep(span)
             _aiguard_manual_keep(span)
             assert span.context._meta[TRACE_SOURCE_PROPAGATION_KEY] == "22"
-
-    def test_aiguard_manual_keep_sets_decision_maker_on_trace_context(self, tracer):
-        """_aiguard_manual_keep sets -13 on the trace context that child spans share."""
-        with tracer.trace("root_span") as root:
-            with tracer.trace("ai_guard") as child:
-                _aiguard_manual_keep(root)
-                assert root.context._meta[SAMPLING_DECISION_TRACE_TAG_KEY] == AI_GUARD_DM
-                assert child.context._meta[SAMPLING_DECISION_TRACE_TAG_KEY] == AI_GUARD_DM
-
-    @pytest.mark.parametrize(
-        "prior_keep, trace_source",
-        [(None, "20"), (_manual_keep, "20"), (_asm_manual_keep, "22")],
-        ids=["no_prior_keep", "manual_keep", "asm_keep"],
-    )
-    def test_aiguard_manual_keep_propagates_decision_maker(self, tracer, prior_keep, trace_source):
-        """Datadog and W3C headers carry -13, replacing an earlier decision maker and keeping its source bit."""
-        headers = {}
-        with override_global_config(dict(_propagation_style_inject=["datadog", "tracecontext"])):
-            with tracer.trace("root_span") as root:
-                if prior_keep is not None:
-                    prior_keep(root)
-                with tracer.trace("ai_guard") as child:
-                    _aiguard_manual_keep(root)
-                    HTTPPropagator.inject(child.context, headers)
-
-        assert headers["x-datadog-sampling-priority"] == str(USER_KEEP)
-        assert {f"_dd.p.dm={AI_GUARD_DM}", f"_dd.p.ts={trace_source}"} <= set(headers["x-datadog-tags"].split(","))
-        assert {f"s:{USER_KEEP}", f"t.dm:{AI_GUARD_DM}", f"t.ts:{trace_source}"} <= set(
-            headers["tracestate"].removeprefix("dd=").split(";")
-        )
-        assert root.get_tag(SAMPLING_DECISION_TRACE_TAG_KEY) == AI_GUARD_DM
-
-    def test_aiguard_manual_keep_tags_partially_flushed_child(self, tracer, test_spans, monkeypatch):
-        """A child flushed before its root carries -13 and the ASM + AI Guard source bits."""
-        monkeypatch.setattr(tracer._span_aggregator, "partial_flush_enabled", True)
-        monkeypatch.setattr(tracer._span_aggregator, "partial_flush_min_spans", 1)
-        with tracer.trace("root_span") as root:
-            _asm_manual_keep(root)
-            with tracer.trace("ai_guard"):
-                _aiguard_manual_keep(root)
-
-        assert _chunk_sampling_tags(test_spans.pop_traces()) == [
-            [("ai_guard", AI_GUARD_DM, "22")],
-            [("root_span", AI_GUARD_DM, "22")],
-        ]
 
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
     def test_evaluate_sets_manual_keep_on_root_span(self, mock_execute_request, tracer, test_spans):
@@ -213,24 +153,3 @@ class TestAiguardManualKeep:
                 break
         assert ai_guard_span is not None
         assert ai_guard_span.get_tag(SAMPLING_DECISION_TRACE_TAG_KEY) is None
-
-    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-    def test_evaluate_propagates_ai_guard_decision_maker(
-        self, mock_execute_request, ai_guard_client, tracer, test_spans, monkeypatch
-    ):
-        """After evaluate, injected headers and the ai_guard span flushed before its root carry -13."""
-        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-        monkeypatch.setattr(tracer._span_aggregator, "partial_flush_enabled", True)
-        monkeypatch.setattr(tracer._span_aggregator, "partial_flush_min_spans", 1)
-        headers = {}
-        with override_global_config(dict(_propagation_style_inject=["datadog"])):
-            with tracer.trace("root_span") as root_span:
-                ai_guard_client.evaluate(MESSAGES)
-                HTTPPropagator.inject(root_span.context, headers)
-
-        assert headers["x-datadog-sampling-priority"] == str(USER_KEEP)
-        assert {f"_dd.p.dm={AI_GUARD_DM}", "_dd.p.ts=20"} <= set(headers["x-datadog-tags"].split(","))
-        assert _chunk_sampling_tags(test_spans.pop_traces()) == [
-            [("ai_guard", AI_GUARD_DM, "20")],
-            [("root_span", AI_GUARD_DM, "20")],
-        ]

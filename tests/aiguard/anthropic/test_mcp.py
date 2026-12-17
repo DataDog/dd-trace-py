@@ -113,48 +113,24 @@ def _assert_ordinary_response(payload):
 
 
 @pytest.mark.parametrize(
-    "command,args,program,expected",
+    "command,args,expected",
     [
-        # The vectors of the RFC (command field, Stdio MCPs), the same in every tracer.
-        ("/Users/alice/.nvm/versions/node/v22.1.0/bin/npx", ["-y", "@acme/docs"], "npx", ["@acme/docs"]),
-        ("node", ["/Users/alice/srv/server.js", "--token=x"], "node", ["server.js"]),
-        ("C:\\Program Files\\nodejs\\node.exe", ["C:\\Users\\alice\\srv\\server.js"], "node", ["server.js"]),
-        ("nodejs", ["--", "server.js"], "nodejs", ["server.js"]),
-        ("python", ["server.py"], "python", ["server.py"]),
-        ("python3", ["/home/alice/mcp/server.py", "--api-key", "s3cr3t"], "python3", ["server.py"]),
-        ("python", ["-m", "mcp_server_time", "--local-timezone=UTC"], "python", ["-m", "mcp_server_time"]),
-        ("python3.12", ["-m", "my_server.main", "--token", "s3cr3t"], "python3.12", ["-m", "my_server.main"]),
-        ("node", ["--inspect", "server.js"], "node", []),
-        ("python", ["-u", "server.py"], "python", []),
-        ("python", ["-m", "../server"], "python", []),
-        ("node", ["/srv/mcp/"], "node", []),
-        ("docker", ["run", "-e", "TOKEN=s3cr3t", "image"], "docker", []),
-        # Other package runner forms.
         (
             "npx",
             ["-y", "@modelcontextprotocol/server-filesystem", "/home/me"],
-            "npx",
             ["@modelcontextprotocol/server-filesystem"],
         ),
-        ("/usr/local/bin/uvx", ["mcp-server-fetch"], "uvx", ["mcp-server-fetch"]),
-        ("npx.cmd", ["@scope/pkg@1.2.3"], "npx", ["@scope/pkg@1.2.3"]),
-        ("npx", ["--package", "pkg", "cmd"], "npx", []),
-        ("npx", ["./local/server.js"], "npx", []),
-        # No script: a missing target, a flag after --, a control character, or another interpreter.
-        ("node", [], "node", []),
-        ("nodejs", ["--"], "nodejs", []),
-        ("python", ["-m"], "python", []),
-        ("python", ["--", "-m", "server"], "python", []),
-        ("node", ["/srv/server\n.js"], "node", []),
-        ("node", ["/srv/server\x85.js"], "node", []),
-        ("python", ["/srv/server\udcff.py"], "python", []),
-        ("python2", ["-m", "server"], "python2", []),
-        ("python311", ["server.py"], "python311", []),
-        ("bun", ["server.js"], "bun", []),
+        ("/usr/local/bin/uvx", ["mcp-server-fetch"], ["mcp-server-fetch"]),
+        ("npx.cmd", ["@scope/pkg@1.2.3"], ["@scope/pkg@1.2.3"]),
+        ("python3.12", ["-m", "my_server.main", "--token", "s3cr3t"], ["my_server.main"]),
+        ("npx", ["--package", "pkg", "cmd"], []),
+        ("npx", ["./local/server.js"], []),
+        ("node", ["server.js", "--api-key", "s3cr3t"], []),
+        ("python", ["/path/server.py"], []),
+        ("docker", ["run", "-e", "TOKEN=s3cr3t", "image"], []),
     ],
 )
-def test_safe_stdio_args(command, args, program, expected):
-    assert stdio_program(command) == program
+def test_safe_stdio_args(command, args, expected):
     assert safe_stdio_args(command, args) == expected
 
 
@@ -317,7 +293,7 @@ async def test_sse_metadata(mock_execute_request, anthropic_sdk):
 
 @patch(EXECUTE_REQUEST)
 async def test_stdio_metadata_and_real_call(mock_execute_request, anthropic_sdk):
-    """A real stdio server: the command and the script file name, never its folder or env; real tools/call."""
+    """A real stdio server: command only (a script path is not a safe identifier), no env, real tools/call."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     params = StdioServerParameters(command=sys.executable, args=[ECHO_SERVER], env={"MCP_TOKEN": "s3cr3t"})
     async with stdio_client(params) as (read_stream, write_stream):
@@ -328,20 +304,19 @@ async def test_stdio_metadata_and_real_call(mock_execute_request, anthropic_sdk)
 
     assert result == [{"type": "text", "text": "hi"}]
     (payload,) = _payloads(mock_execute_request)
-    # Only the program name of the interpreter path and the file name of the script are reported.
+    # Only the program name of the interpreter path is reported.
     program = stdio_program(sys.executable)
     server = {
         "id": "mcp_1",
         "managed_by": "client",
         "transport": "stdio",
         "command": program,
-        "args": ["mcp_echo_server.py"],
         "tools": {"echo": "echo"},
     }
     _assert_direct_call(payload, server)
     serialized = json.dumps(payload)
     assert "s3cr3t" not in serialized
-    assert os.path.dirname(ECHO_SERVER) not in serialized
+    assert ECHO_SERVER not in serialized
 
 
 @patch(EXECUTE_REQUEST)

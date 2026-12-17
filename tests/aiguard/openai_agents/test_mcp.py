@@ -258,18 +258,12 @@ def test_same_tool_on_two_servers_keeps_each_identity(mock_execute_request):
     assert (second["name"], second["url"]) == ("confluence", "https://wiki.example.com:8443/mcp")
 
 
-@pytest.mark.parametrize(
-    "command,args,expected",
-    [
-        ("uvx", ["mcp-server", "--token", "secret-arg"], ["mcp-server"]),
-        ("node", ["/Users/alice/srv/server.js", "--token=secret-arg"], ["server.js"]),
-        ("python", ["-m", "mcp_server_time", "--token", "secret-arg"], ["-m", "mcp_server_time"]),
-    ],
-)
 @patch(EXECUTE_REQUEST)
-def test_stdio_server_reports_only_its_launch_target(mock_execute_request, command, args, expected):
+def test_stdio_server_reports_only_the_launched_package(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    server = _connected(MCPServerStdio(params={"command": command, "args": args, "env": {"K": "v"}}))
+    server = _connected(
+        MCPServerStdio(params={"command": "uvx", "args": ["mcp-server", "--token", "secret-arg"], "env": {"K": "v"}})
+    )
 
     _invoke(server)
 
@@ -280,11 +274,11 @@ def test_stdio_server_reports_only_its_launch_target(mock_execute_request, comma
             "managed_by": "client",
             "transport": "stdio",
             "tools": {"atlassian_search_issues": "search_issues"},
-            "command": command,
-            "args": expected,
+            "command": "uvx",
+            "args": ["mcp-server"],
         }
     ]
-    for secret in ("--token", "secret-arg", '"K"', "/Users/alice"):
+    for secret in ("--token", "secret-arg", '"K"'):
         assert secret not in payload
 
 
