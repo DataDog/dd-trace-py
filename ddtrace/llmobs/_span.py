@@ -24,6 +24,7 @@ class _LLMObsSpan(Protocol):
     error: int
     span_id: int
     trace_id: int
+    _trace_id_64bits: int
     start_ns: int
 
     @property

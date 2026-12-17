@@ -88,17 +88,30 @@
       "  - importer zone is 'internal-core' or 'contrib' and imported zone is any product, or",
       "  - importer and imported zones are two different products.",
       "Same-zone edges, and edges into/out of unclassified (foundation) modules, are never flagged.",
-      "'exceptions' lists zone-pairs that are exempt from the above -- e.g. if we later decide a",
-      "product may import a security product directly, add {\"from_zone\": \"product:x\", \"to_zone\":",
-      "\"product:aap\"} here rather than changing the detection logic.",
+      "'product_dependencies' lists products deliberately built on another product (LA-1). Such a",
+      "product may import the other's public modules, but an import of a private module (any dotted",
+      "component with a leading underscore) is reported as a 'private-surface' violation (LA-9).",
+      "'exceptions' lists zone-pairs that are exempt from the rules above with no further check. It is",
+      "for edges that are not a product dependency, such as contrib integrations importing tracing.",
       "'contract_zones' adds two rules per listed zone, checked before the ones above:",
       "  - an edge from the zone to any classified module other than those in 'may_import' is a violation, and",
       "  - an edge into the zone from a zone in 'forbidden_importers' is a violation.",
       "Imports of unclassified (foundation) modules stay allowed."
     ],
     "forbid_from_zones_into_products": ["internal-core", "contrib"],
+    "product_dependencies": [
+      {
+        "product": "product:ci_visibility",
+        "depends_on": "product:tracing",
+        "//": "CI Visibility is built on the tracer; it subclasses Tracer, TraceFilter and DefaultContextProvider and exposes Span/Tracer through its API"
+      },
+      {
+        "product": "product:llmobs",
+        "depends_on": "product:tracing",
+        "//": "LLMObs is built on the tracer: LLMObs spans are tracer spans, its public API returns and accepts Span, and it hooks a TraceProcessor and a DefaultContextProvider subclass into its own Tracer"
+      }
+    ],
     "exceptions": [
-      {"from_zone": "product:ci_visibility", "to_zone": "product:tracing", "//": "CI Visibility is built on the tracer; it subclasses Tracer, TraceFilter and DefaultContextProvider and exposes Span/Tracer through its API"},
       {
         "from_zone": "contrib",
         "to_zone": "product:tracing",

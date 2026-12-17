@@ -245,9 +245,9 @@ Layering and Imports
 
 ddtrace is split into zones: shared internal code (``internal-core``), integrations
 (``contrib``) and products (tracing, appsec, IAST, profiling, debugging, LLMObs, ...).
-``scripts/import-analysis/layers.json`` defines the zones and the allowed exceptions. The CI
-jobs ``detect_layering_violations`` and ``detect_circular_imports`` compare a PR against its
-merge base. The ``dependency-direction-analysis`` and ``circular-import-analysis`` skills explain
+``scripts/import-analysis/layers.json`` defines the zones, the product dependencies and the
+allowed exceptions. The CI jobs ``detect_layering_violations`` and ``detect_circular_imports``
+compare a PR against its merge base. The ``dependency-direction-analysis`` and ``circular-import-analysis`` skills explain
 how to run them locally and how to fix what they report. The rules below include the ones the
 detectors cannot see.
 
@@ -258,8 +258,11 @@ LA-1 Dependencies point from products to shared code
 
 - ``internal-core`` does not import products. ``contrib`` imports no product other than
   tracing (`LA-5`_).
-- Products do not import other products. The exceptions are listed in ``layers.json``
-  (currently: contrib and CI Visibility may use tracing).
+- Products do not import other products, except along a product dependency declared in
+  ``product_dependencies`` in ``layers.json``: a product deliberately built on another, such as
+  CI Visibility and LLMObs on tracing. Such a product still uses only the other's public surface
+  (`LA-9`_), and ``layers.py`` reports its imports of the other's private modules. Contrib may use
+  tracing through an entry in ``exceptions``.
 - Contrib depends on the tracer, not the other way around: integrations import tracing, but
   ``ddtrace/_trace`` and ``ddtrace/trace`` never import contrib. ``layers.py`` does not flag this
   edge, because contrib is not a product zone, so check it by hand. Tracing-side code that needs
@@ -338,8 +341,10 @@ LA-7 Classification and exceptions are explicit decisions
   ``layers.json``.
 - A product-owned package under ``ddtrace/internal/`` gets its own zone mapping rather than
   falling under the ``ddtrace.internal`` catch-all.
-- A new exception in ``layers.json`` is proposed only for a deliberate, lasting dependency, with
-  its reason in a ``//`` entry and in the PR description, for a human to accept.
+- A new product dependency or exception in ``layers.json`` is proposed only for a deliberate,
+  lasting dependency, with its reason in a ``//`` entry and in the PR description, for a human to
+  accept. A product built on another product is a product dependency, not an exception: the
+  detector keeps checking that it uses only the other's public modules.
 
 .. _LA-8:
 
@@ -361,6 +366,8 @@ for Feature Flags. It does not import the other product's underscore modules or 
 data structures and attributes: the owning team changes them without notice. When the public surface lacks
 something, the owning team adds it in its own code and reviews the change; a consumer does not
 widen the owner's internals for its own use, or add a ``layers.json`` exception to reach them.
+For a declared product dependency, ``layers.py`` reports imports of the other product's private
+modules (any module path component with a leading underscore); it cannot see private attributes.
 Tests may use another product's internals only to set up or reset its state, such as delivering a
 flag configuration.
 
