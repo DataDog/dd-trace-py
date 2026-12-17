@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes MCP policies not matching stdio MCP servers started as a ``node`` or ``python``
+    script or with ``python -m``. For a script, only its file name is reported, never its folder.
