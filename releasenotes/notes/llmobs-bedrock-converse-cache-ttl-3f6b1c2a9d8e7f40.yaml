@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where Amazon Bedrock Converse and ConverseStream spans did not report how many cache write tokens used the 1-hour or the 5-minute cache TTL, so estimated costs were too low for requests that used 1-hour prompt caching.
