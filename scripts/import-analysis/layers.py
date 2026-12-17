@@ -24,8 +24,14 @@ _Violation = TypedDict(
         "to_zone": str,
         "score": int,
         "in_tangle": bool,
+        "rule": str,
     },
 )
+
+# What a violation breaks: the dependency direction (LA-1), or the public surface of a product that
+# another product declares as a dependency (LA-9).
+_DIRECTION = "direction"
+_PRIVATE_SURFACE = "private-surface"
 
 # Module prefixes we don't control and can't restructure (e.g. vendored
 # third-party code), so there's no point reporting them.
@@ -50,13 +56,33 @@ _PRODUCT_PRODUCT_WEIGHT = 1
 _CYCLE_BONUS = 5
 
 
-def _load_zones(config_path: Path) -> tuple[dict[str, str], set[str], set[tuple[str, str]], set[str]]:
+class _Rules(TypedDict):
+    forbid_from: set[str]
+    exceptions: set[tuple[str, str]]
+    dependencies: set[tuple[str, str]]
+
+
+def _load_zones(config_path: Path) -> tuple[dict[str, str], _Rules, set[str]]:
     config = json.loads(config_path.read_text())
     zones: dict[str, str] = config["zones"]
-    forbid_from: set[str] = set(config["rules"]["forbid_from_zones_into_products"])
-    exceptions: set[tuple[str, str]] = {(e["from_zone"], e["to_zone"]) for e in config["rules"]["exceptions"]}
+    rules = config["rules"]
+    exceptions = {(e["from_zone"], e["to_zone"]) for e in rules["exceptions"]}
+    dependencies = {(d["product"], d["depends_on"]) for d in rules.get("product_dependencies", [])}
+    for product, dependency in dependencies:
+        if not (product.startswith("product:") and dependency.startswith("product:")):
+            raise ValueError(f"product_dependencies must link two product zones: {product} -> {dependency}")
+    if both := exceptions & dependencies:
+        raise ValueError(f"zone pairs listed both as exceptions and as product dependencies: {sorted(both)}")
     foundation_top_level: set[str] = set(config["foundation"]["top_level"])
-    return zones, forbid_from, exceptions, foundation_top_level
+    return (
+        zones,
+        {
+            "forbid_from": set(rules["forbid_from_zones_into_products"]),
+            "exceptions": exceptions,
+            "dependencies": dependencies,
+        },
+        foundation_top_level,
+    )
 
 
 def _uncovered_top_level(root: Path, zones: dict[str, str], foundation_top_level: set[str]) -> list[str]:
@@ -88,13 +114,24 @@ def _zone_of(module: str, zones: dict[str, str], prefixes: list[str]) -> str | N
     return None
 
 
-def _violates(from_zone: str, to_zone: str, forbid_from: set[str], exceptions: set[tuple[str, str]]) -> bool:
-    if from_zone == to_zone or (from_zone, to_zone) in exceptions:
-        return False
+def _is_public(module: str) -> bool:
+    """Whether no component of the dotted module name is private (a leading underscore)."""
+    return not any(part.startswith("_") and not part.endswith("__") for part in module.split("."))
+
+
+def _violation(from_zone: str, to_zone: str, imported: str, rules: _Rules) -> str | None:
+    """The rule the edge breaks, or None if it is allowed."""
+    if from_zone == to_zone:
+        return None
+    if (from_zone, to_zone) in rules["dependencies"]:
+        # A product built on another uses only its public surface (LA-9).
+        return None if _is_public(imported) else _PRIVATE_SURFACE
+    if (from_zone, to_zone) in rules["exceptions"]:
+        return None
     is_product = to_zone.startswith("product:")
-    if from_zone in forbid_from:
-        return is_product
-    return from_zone.startswith("product:") and is_product
+    if from_zone in rules["forbid_from"]:
+        return _DIRECTION if is_product else None
+    return _DIRECTION if from_zone.startswith("product:") and is_product else None
 
 
 def _severity(from_zone: str, metrics: dict[str, ModuleMetrics], imported: str) -> int:
@@ -109,7 +146,7 @@ def analyze(args: argparse.Namespace) -> None:
     root = args.root if args.root is not None else Path(__file__).parents[2] / "ddtrace"
     root = root.resolve()
     graph = DependencyGraph(root=root, include={"ddtrace"}, exclude=_EXCLUDED_PREFIXES)
-    zones, forbid_from, exceptions, foundation_top_level = _load_zones(_CONFIG_PATH)
+    zones, rules, foundation_top_level = _load_zones(_CONFIG_PATH)
     prefixes = sorted(zones, key=len, reverse=True)
     metrics = compute_metrics(graph)
 
@@ -120,7 +157,7 @@ def analyze(args: argparse.Namespace) -> None:
             continue
         for imported in imports:
             to_zone = _zone_of(imported, zones, prefixes)
-            if to_zone is None or not _violates(from_zone, to_zone, forbid_from, exceptions):
+            if to_zone is None or (rule := _violation(from_zone, to_zone, imported, rules)) is None:
                 continue
             target = metrics.get(imported)
             violations.append(
@@ -131,6 +168,7 @@ def analyze(args: argparse.Namespace) -> None:
                     "to_zone": to_zone,
                     "score": _severity(from_zone, metrics, imported),
                     "in_tangle": target is not None and target.nccd > 1.0,
+                    "rule": rule,
                 }
             )
 
@@ -170,7 +208,10 @@ def compare(args: argparse.Namespace) -> bool:
     def describe(v: _Violation, delta: int | None = None) -> str:
         arrow = "=×=>" if v["in_tangle"] else "-×->"
         trend = f", {delta:+d} vs base" if delta else ""
-        return f"{v['from']} {arrow} {v['to']}  ({v['from_zone']} -> {v['to_zone']}, score={v['score']}{trend})"
+        private = ", private module of a dependency" if v.get("rule") == _PRIVATE_SURFACE else ""
+        return (
+            f"{v['from']} {arrow} {v['to']}  ({v['from_zone']} -> {v['to_zone']}{private}, score={v['score']}{trend})"
+        )
 
     def print_lines(lines: list[str]) -> None:
         print("```")
@@ -208,7 +249,8 @@ def compare(args: argparse.Namespace) -> bool:
         print_capped([describe(v) for v in sorted_new], "Show new violations")
         print(
             "`ddtrace.internal` and `ddtrace.contrib` must not depend on product code, and products must not "
-            "depend on each other directly. See the `dependency-direction-analysis` skill for how to fix this."
+            "depend on each other directly. A product built on another (`product_dependencies` in `layers.json`) "
+            "uses only its public modules. See the `dependency-direction-analysis` skill for how to fix this."
         )
         print()
 
