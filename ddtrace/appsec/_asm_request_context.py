@@ -798,13 +798,19 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
             ),
         )
         headers_case_sensitive = core.get_item("headers_case_sensitive")
-        if headers_case_sensitive is None:
+        headers = core.get_item("headers")
+        if headers_case_sensitive is None or headers is None:
+            # Only read the event when needed: data-only contexts (ASGI, WSGI) raise on .event.
             event = getattr(getattr(core, "current"), "event", None)
-            headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers_case_sensitive is None:
+                headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers is None:
+                # Events-based web framework instrumentation stores request headers on the event.
+                headers = getattr(event, "request_headers", None)
 
         asm_request_context_set(
             core.get_item("remote_addr"),
-            core.get_item("headers"),
+            headers,
             headers_case_sensitive,
             core.get_item("block_request_callable"),
         )

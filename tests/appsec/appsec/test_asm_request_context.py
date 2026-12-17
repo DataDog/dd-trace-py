@@ -388,3 +388,47 @@ def test_flush_waf_triggers_writes_env_triggers_fire_and_forget(tracer, use_meta
 
             assert env.waf_triggers == []
             assert get_triggers(span) == [{"rule": {"id": "rule-1"}}, {"rule": {"id": "rule-2"}}]
+
+
+def test_start_context_reads_request_headers_from_event():
+    from dataclasses import dataclass
+    from typing import Any
+
+    from ddtrace._trace.span import Span
+    from ddtrace.internal import core
+    from ddtrace.internal.core.events import Event
+
+    @dataclass
+    class RequestEvent(Event):
+        event_name = "test.asm_request_context.request"
+        request_headers: Any = None
+        headers_case_sensitive: bool = False
+
+    span = Span("test")
+    with override_global_config(config_asm):
+        # Events-based web framework contexts carry the request headers on their event.
+        with core.context_with_event(RequestEvent(request_headers=_TEST_HEADERS, headers_case_sensitive=True)):
+            _asm_request_context.start_context(None, span, "")
+            assert _asm_request_context.get_headers() == _TEST_HEADERS
+            assert _asm_request_context.get_headers_case_sensitive()
+        # Context data still takes precedence over the event.
+        with core.context_with_event(RequestEvent(request_headers=_TEST_HEADERS)) as ctx:
+            ctx.set_item("headers", {"from": "context"})
+            _asm_request_context.start_context(None, span, "")
+            assert _asm_request_context.get_headers() == {"from": "context"}
+
+
+def test_start_context_skips_event_lookup_when_context_has_headers():
+    from unittest import mock
+
+    from ddtrace._trace.span import Span
+    from ddtrace.internal import core
+
+    span = Span("test")
+    with override_global_config(config_asm):
+        # Data-only contexts (ASGI, WSGI) provide headers and casing; their missing event is not read.
+        with core.context_with_data("test.data_only", headers=_TEST_HEADERS, headers_case_sensitive=True) as ctx:
+            with mock.patch.object(type(ctx), "event", new_callable=mock.PropertyMock) as event:
+                _asm_request_context.start_context(None, span, "")
+            event.assert_not_called()
+            assert _asm_request_context.get_headers() == _TEST_HEADERS
