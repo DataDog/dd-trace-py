@@ -19,20 +19,12 @@ def start_profiler() -> None:
         )
         return
 
-    from ddtrace.internal.profiling import remoteconfig
     from ddtrace.profiling import profiler
 
     with lifecycle.lock:
         lifecycle.stop_profiler()
 
-        # Remote all-off suppresses GC bootstrap without clearing the env opt-in
-        # that manual Profiler() still reads from profiling_config.
-        gc_enabled: bool = remoteconfig.gc_bootstrap_enabled()
-        # Suppress may skip GC while another collector (PyTorch, native heap) still
-        # starts. Note that so withdrawal can replace the instance with GC included;
-        # clearing suppress alone cannot re-run sitecustomize.
-        if not gc_enabled:
-            remoteconfig.note_gc_bootstrap_skipped_due_to_suppress()
+        gc_enabled: bool = bool(profiling_config.gc_time.enabled)
 
         # The Profiler can be enabled but all Collectors disabled.
         # A profiler without collectors would still upload empty profiles.
@@ -52,8 +44,7 @@ def start_profiler() -> None:
             LOG.debug("[profiling] No collector is enabled, not starting the profiler")
             return
 
-        # Pass the effective GC flag so remote suppress cannot leave the instance
-        # advertising gctime while the collector is off.
+        # Pass GC explicitly so the instance matches the env opt-in used above.
         new_profiler = profiler.Profiler(_gc_collector_enabled=gc_enabled)
         lifecycle.set_profiler(new_profiler)
         new_profiler.start()

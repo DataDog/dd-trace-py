@@ -60,13 +60,7 @@ class _Recorder:
         self.calls: list[dict[str, bool]] = []
         self.settings: list[dict[str, t.Any]] = []
 
-    def __call__(
-        self,
-        wanted: dict[str, bool],
-        settings: dict[str, t.Any],
-        *,
-        configs: t.Optional[list[dict[str, t.Any]]] = None,
-    ) -> None:
+    def __call__(self, wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
         self.calls.append(dict(wanted))
         self.settings.append(dict(settings))
 
@@ -646,11 +640,7 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
 
         def __init__(self, **kwargs: bool) -> None:
             created.append(kwargs)
-            # Empty _collectors so _gc_bootstrap_profiler_running can scan a restarted fake
-            # without AttributeError (real Profiler always has the list).
-            self._profiler: types.SimpleNamespace = types.SimpleNamespace(
-                status=ServiceStatus.STOPPED, _collectors=[], **kwargs
-            )
+            self._profiler: types.SimpleNamespace = types.SimpleNamespace(status=ServiceStatus.STOPPED, **kwargs)
             # The real Profiler reads the settings from profiling_config when it is built.
             self.settings: dict[str, t.Any] = remoteconfig._applied_settings()
 
@@ -662,21 +652,13 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
 
     monkeypatch.setattr(profiler_module, "Profiler", FakeProfiler)
     monkeypatch.delattr(bootstrap, "profiler", raising=False)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
     # Restore the settings and collectors _restart_profiler applies to profiling_config.
     for path in [*(path for path, _ in remoteconfig._SETTINGS.values()), *remoteconfig._COLLECTOR_ARGUMENTS.values()]:
         owner, name = remoteconfig._setting_owner(path)
         monkeypatch.setattr(owner, name, getattr(owner, name))
-    try:
-        yield created
-    finally:
-        # _restart_profiler may set the module flag after monkeypatch; force-clear so a
-        # later GC-only bootstrap test cannot see a leaked suppress under random order.
-        remoteconfig._GC_BOOTSTRAP_SUPPRESSED = False
-        remoteconfig._GC_RESUME_ON_WITHDRAWAL = False
-        if hasattr(bootstrap, "profiler"):
-            del bootstrap.profiler
+    yield created
+    if hasattr(bootstrap, "profiler"):
+        del bootstrap.profiler
 
 
 def test_stop_profiler_stops_and_removes_profiler(created_profilers: list[dict[str, bool]]) -> None:
@@ -754,44 +736,6 @@ def test_wanted_collectors_keeps_unavailable_collectors_disabled(monkeypatch: py
     assert remoteconfig._wanted_collectors(profilers) == _collectors(memory=True, lock=True)
 
 
-def test_wanted_collectors_ignores_heap_when_sample_size_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(remoteconfig, "stack_is_available", True)
-    monkeypatch.setattr(remoteconfig, "exception_is_available", True)
-    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
-
-    profilers: dict[str, bool] = {"heapSize": True, "heapObjects": True, "allocations": True}
-    assert remoteconfig._wanted_collectors(profilers) == _collectors()
-
-
-def test_configs_set_profilers_ignores_unavailable_memory_views(monkeypatch: pytest.MonkeyPatch) -> None:
-    # heap.sample_size == 0 means memory views cannot start; omitting them from an
-    # all-off policy must still count as disabling every available view.
-    monkeypatch.setattr(remoteconfig, "stack_is_available", True)
-    monkeypatch.setattr(remoteconfig, "exception_is_available", True)
-    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
-    monkeypatch.setattr(
-        remoteconfig,
-        "_PROFILERS_FROM_ENV",
-        {
-            "cpuTime": True,
-            "wallTime": True,
-            "heapObjects": True,
-            "heapSize": True,
-            "allocations": True,
-            "exceptions": True,
-            "locks": True,
-        },
-    )
-    # Disable every non-memory view; leave heap* / allocations unset.
-    disabled: dict[str, bool] = {
-        "cpuTime": False,
-        "wallTime": False,
-        "exceptions": False,
-        "locks": False,
-    }
-    assert remoteconfig._configs_set_profilers([{"profilers": disabled}]) is True
-
-
 def test_restart_profiler_starts_wanted_collectors(created_profilers: list[dict[str, bool]]) -> None:
     wanted = _collectors(stack=True, lock=True)
 
@@ -859,7 +803,7 @@ def test_start_profiler_waits_for_lifecycle_lock(created_profilers: list[dict[st
         assert created_profilers == []
 
     thread.join()
-    assert created_profilers == [{"_gc_collector_enabled": remoteconfig.gc_bootstrap_enabled()}]
+    assert created_profilers == [{"_gc_collector_enabled": bool(profiling_config.gc_time.enabled)}]
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
@@ -875,33 +819,15 @@ def test_start_profiler_after_remote_config_disabled_all_collectors(
 
     monkeypatch.setattr(profiling_config.pytorch, "enabled", False)
     monkeypatch.setattr(profiling_config.native_heap, "enabled", False)
-    # GC Time is env-only; remote all-off suppresses bootstrap without clearing the opt-in.
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", False)
     # The remote config payload arrives before post_preload imports ddtrace.profiling.auto.
     with lifecycle.lock:
-        remoteconfig._restart_profiler(
-            _collectors(),
-            remoteconfig._settings_from_env(),
-            configs=[
-                _profiling_content(
-                    {"env": ENV},
-                    dict.fromkeys(
-                        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-                    ),
-                )
-            ],
-        )
+        remoteconfig._restart_profiler(_collectors(), remoteconfig._settings_from_env())
 
-    assert profiling_config.gc_time.enabled is True
-    assert remoteconfig.gc_bootstrap_enabled() is False
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
     sitecustomize.start_profiler()
 
     assert created_profilers == []
     assert lifecycle.current_profiler() is None
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
 
 
 @pytest.mark.parametrize("only_enabled", ("native_heap", "gc_time"))
@@ -927,9 +853,6 @@ def test_start_profiler_with_only_native_heap_or_gc_enabled(
         monkeypatch.setattr(setting, "enabled", False)
     # Native heap profiling has no collector, but the Profiler arms it when it starts.
     monkeypatch.setattr(getattr(profiling_config, only_enabled), "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-    if only_enabled == "gc_time":
-        monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
 
     sitecustomize.start_profiler()
 
@@ -1043,50 +966,7 @@ def test_removing_config_restores_env_settings(
     assert profiling_config.max_frames == profiling_config.parsed.max_frames
 
 
-@pytest.mark.subprocess(
-    env={
-        "DD_PROFILING_ENABLED": "true",
-        "DD_PROFILING_GC_TIME_ENABLED": "true",
-        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_remote_config_profiling_off_stops_gc_collector",
-    },
-    err=None,
-)
-def test_remote_config_profiling_off_stops_gc_collector() -> None:
-    # Remote config turning every profiler off stops the GC collector too, instead of leaving a GC-only profiler.
-    from typing import Optional
-
-    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
-    from ddtrace.internal.profiling import lifecycle
-    from ddtrace.internal.profiling import remoteconfig
-    from ddtrace.internal.remoteconfig import ConfigMetadata
-    from ddtrace.internal.remoteconfig import Payload
-    from ddtrace.internal.service import ServiceStatus
-    import ddtrace.profiling.auto  # noqa: F401
-    from ddtrace.profiling.collector.gc import GCCollector
-    from ddtrace.profiling.profiler import Profiler
-
-    started: Optional[Profiler] = lifecycle.current_profiler()
-    assert started is not None
-    gc_collectors: list[GCCollector] = [c for c in started._profiler._collectors if isinstance(c, GCCollector)]
-    assert len(gc_collectors) == 1
-    assert _gc_pause._state()["installed"] == 1
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    payload: Payload = Payload(
-        metadata=ConfigMetadata(id="off", product_name="DEBUG", sha256_hash=None, length=None, tuf_version=1),
-        path="datadog/2/DEBUG/off/config",
-        content={"profilers": profilers_off},
-    )
-    remoteconfig.ProfilingRCCallback()([payload])
-
-    assert lifecycle.current_profiler() is None
-    assert gc_collectors[0].status is ServiceStatus.STOPPED
-    assert _gc_pause._state()["installed"] == 0
-
-
-def test_handle_profiling_configs_all_off_restarts_gc_only_profiler(
+def test_handle_profiling_configs_all_off_restarts_when_gc_running(
     monkeypatch: pytest.MonkeyPatch, tracer_identity: None
 ) -> None:
     # GC is not in _COLLECTOR_ARGUMENTS, so a GC-only profiler looks like all-false
@@ -1096,13 +976,13 @@ def test_handle_profiling_configs_all_off_restarts_gc_only_profiler(
 
     calls: list[dict[str, bool]] = []
 
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
         calls.append(dict(wanted))
 
     monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
     monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
     monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+    monkeypatch.setattr(remoteconfig, "_gc_collector_running", lambda: True)
 
     profilers_off: dict[str, bool] = dict.fromkeys(
         ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
@@ -1114,7 +994,7 @@ def test_handle_profiling_configs_all_off_restarts_gc_only_profiler(
     assert calls == [_collectors()]
 
 
-def test_handle_profiling_configs_settings_noop_keeps_gc_only_profiler(
+def test_handle_profiling_configs_settings_noop_keeps_gc_running(
     monkeypatch: pytest.MonkeyPatch, tracer_identity: None
 ) -> None:
     # Same all-false match as the all-off case, but a settings-only payload that
@@ -1124,616 +1004,19 @@ def test_handle_profiling_configs_settings_noop_keeps_gc_only_profiler(
 
     calls: list[dict[str, bool]] = []
 
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
         calls.append(dict(wanted))
 
     monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
     monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
     monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+    monkeypatch.setattr(remoteconfig, "_gc_collector_running", lambda: True)
 
-    applied: dict[str, t.Any] = remoteconfig._settings_from_env()
     callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
     with lifecycle.lock:
-        callback.handle_profiling_configs([{"settings": {"maxStackDepth": applied["maxStackDepth"]}}])
-
-    assert calls == []
-
-
-def test_handle_profiling_configs_settings_change_restarts_gc_only_profiler(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # A settings-only payload that *changes* a setting must restart so the new value
-    # applies, without treating the all-false collectors as a stop of GC-only.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-
-    calls: list[dict[str, bool]] = []
-    settings_seen: list[dict[str, t.Any]] = []
-
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
-        calls.append(dict(wanted))
-        settings_seen.append(dict(settings))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-
-    applied: dict[str, t.Any] = remoteconfig._settings_from_env()
-    new_depth: int = int(applied["maxStackDepth"]) + 1
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([{"settings": {"maxStackDepth": new_depth}}])
-
-    assert calls == [_collectors()]
-    assert settings_seen[-1]["maxStackDepth"] == new_depth
-
-
-def test_restart_profiler_settings_change_keeps_gc_only_profiler(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]]
-) -> None:
-    # _restart_profiler always stops first. When a GC-only profiler was running and the
-    # payload is settings-only (not an explicit all-off), rebuild so GC stays on.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-
-    settings: dict[str, t.Any] = {**remoteconfig._settings_from_env(), "maxStackDepth": 32}
-    remoteconfig._restart_profiler(_collectors(), settings, configs=[{"settings": {"maxStackDepth": 32}}])
-
-    assert len(created_profilers) == 1
-    assert profiling_config.max_frames == 32
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
-
-
-def test_restart_profiler_all_off_does_not_restart_gc_only_profiler(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # Explicit all-off must still stop GC-only without starting it again.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    remoteconfig._restart_profiler(
-        _collectors(),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, profilers_off)],
-    )
-
-    assert created_profilers == []
-    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is True
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-
-
-def test_restart_profiler_unavailable_heap_does_not_start_gc_only(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # heap.sample_size == 0 means heapSize cannot run. A heapSize-only RC enable must
-    # not start a profiler just to carry the env GC opt-in.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-
-    wanted: dict[str, bool] = remoteconfig._wanted_collectors({"heapSize": True})
-    assert wanted == _collectors()
-    remoteconfig._restart_profiler(
-        wanted,
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {"heapSize": True})],
-    )
-
-    assert created_profilers == []
-    assert remoteconfig.gc_bootstrap_enabled() is True
-
-
-def test_restart_profiler_withdraw_temporary_enable_keeps_gc(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # Local GC-only, then a temporary RC cpuTime enable, then withdraw. Withdrawal must
-    # restart GC-only because local GC was running before the policy.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-
-    remoteconfig._restart_profiler(
-        _collectors(stack=True),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {"cpuTime": True})],
-    )
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-    created_profilers.clear()
-
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
-    remoteconfig._restart_profiler(
-        _collectors(),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {})],
-    )
-
-    assert len(created_profilers) == 1
-    assert created_profilers[0] == _collectors()
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-
-
-def test_restart_profiler_settings_change_preserves_gc_resume_marker(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # Local GC-only → temporary cpuTime → maxStackDepth change must keep the resume
-    # marker so withdrawal still restores GC-only.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-
-    remoteconfig._restart_profiler(
-        _collectors(stack=True),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {"cpuTime": True})],
-    )
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-    created_profilers.clear()
-
-    # Mixed RC+GC is now running; a settings-only restart still has RC collectors.
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
-    settings: dict[str, t.Any] = {**remoteconfig._settings_from_env(), "maxStackDepth": 48}
-    remoteconfig._restart_profiler(
-        _collectors(stack=True),
-        settings,
-        configs=[_profiling_content({"env": ENV}, {"cpuTime": True}, {"maxStackDepth": 48})],
-    )
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-    assert profiling_config.max_frames == 48
-    created_profilers.clear()
-
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
-    remoteconfig._restart_profiler(
-        _collectors(),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {})],
-    )
-
-    assert len(created_profilers) == 1
-    assert created_profilers[0] == _collectors()
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-
-
-def test_restart_profiler_withdraw_rc_started_profiler_stops_side_effect_gc(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # Auto profiling off: nothing local was running. RC starts CPU (Profiler also arms env
-    # GC). Withdrawing that policy must stop everything — GC was only a side-effect.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-
-    remoteconfig._restart_profiler(
-        _collectors(stack=True),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {"cpuTime": True})],
-    )
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-    created_profilers.clear()
-
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
-    remoteconfig._restart_profiler(
-        _collectors(),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {})],
-    )
-
-    assert created_profilers == []
-    assert lifecycle.current_profiler() is None
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-
-
-def test_restart_profiler_all_off_after_rc_start_does_not_arm_gc_resume(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # RC starts CPU (side-effect GC), then a higher-priority all-off. Resume must stay false so
-    # withdrawing all-off does not leave GC running alone.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-
-    remoteconfig._restart_profiler(
-        _collectors(stack=True),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {"cpuTime": True})],
-    )
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-    created_profilers.clear()
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
-    remoteconfig._restart_profiler(
-        _collectors(),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, profilers_off)],
-    )
-    assert created_profilers == []
-    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is True
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-
-    # Withdraw all-off: suppress clears, but GC must not restart alone.
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    remoteconfig._restart_profiler(
-        _collectors(),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {})],
-    )
-    assert created_profilers == []
-    assert lifecycle.current_profiler() is None
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-
-
-def test_restart_profiler_keeps_resume_flag_when_manual_profiler_blocks(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # Pending resume must survive a blocked start so a later eligible update can retry.
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", True)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-
-    blocker: profiler_module.Profiler = profiler_module.Profiler()
-    blocker.start()
-    profiler_module.Profiler._active_instance = blocker
-    before_count: int = len(created_profilers)
-
-    try:
-        remoteconfig._restart_profiler(
-            _collectors(),
-            remoteconfig._settings_from_env(),
-            configs=[_profiling_content({"env": ENV}, {})],
+        callback.handle_profiling_configs(
+            [_profiling_content({"env": ENV}, {}, {"maxStackDepth": profiling_config.max_frames})]
         )
-    finally:
-        profiler_module.Profiler._active_instance = None
-
-    # Blocked path returns before constructing a replacement Profiler.
-    assert len(created_profilers) == before_count
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-    assert lifecycle.current_profiler() is None
-
-
-def test_restart_profiler_keeps_resume_flag_when_start_fails(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", True)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-
-    def fail_start(self: t.Any) -> None:
-        raise RuntimeError("cannot start")
-
-    monkeypatch.setattr(profiler_module.Profiler, "start", fail_start)
-
-    remoteconfig._restart_profiler(
-        _collectors(),
-        remoteconfig._settings_from_env(),
-        configs=[_profiling_content({"env": ENV}, {})],
-    )
-
-    assert len(created_profilers) == 1
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-    assert lifecycle.current_profiler() is None
-
-
-def test_handle_profiling_configs_unknown_profiler_keeps_gc_only_profiler(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # Unknown profiler keys are ignored by _wanted_collectors; they must not count
-    # as an explicit profilers request that stops a GC-only profiler.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-
-    calls: list[dict[str, bool]] = []
-
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
-        calls.append(dict(wanted))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {"unknown": True, "gcTime": True})])
-
-    assert calls == []
-
-
-def test_handle_profiling_configs_all_off_keeps_non_gc_bootstrap_profiler(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # PyTorch-only (or any non-GC) bootstrap also reports all-false RC collectors.
-    # An unchanged all-off payload must not fall through and stop it.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-    # GC disabled: pending GC bootstrap must not look like this non-GC case.
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", False)
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", False)
-
-    calls: list[dict[str, bool]] = []
-
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
-        calls.append(dict(wanted))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-    # A running non-GC bootstrap: not None, so gc_bootstrap_pending stays false.
-    monkeypatch.setattr(lifecycle, "current_profiler", lambda: object())
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-
-    assert calls == []
-
-
-def test_handle_profiling_configs_all_off_before_gc_bootstrap(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # All-off before post_preload with settings unchanged must suppress GC bootstrap
-    # without clearing the env opt-in or rewriting other collector defaults.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=True, memory=True, lock=True, exception=True)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-
-    calls: list[dict[str, bool]] = []
-
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
-        calls.append(dict(wanted))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(lifecycle, "current_profiler", lambda: None)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-
-    assert calls == []
-    assert profiling_config.gc_time.enabled is True
-    assert remoteconfig.gc_bootstrap_enabled() is False
-    assert profiling_config.stack.enabled is True
-    assert profiling_config.memory.enabled is True
-    assert profiling_config.lock.enabled is True
-    assert profiling_config.exception.enabled is True
-
-
-def test_handle_profiling_configs_withdraw_all_off_restores_gc_before_bootstrap(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # All-off before bootstrap suppresses GC; withdrawing that payload (including a
-    # settings change that forces _restart_profiler) must lift suppress so bootstrap
-    # can still honor the env opt-in.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-
-    restarts: list[tuple[dict[str, bool], bool]] = []
-
-    def capture(
-        wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Optional[list[dict[str, t.Any]]] = None
-    ) -> None:
-        suppress: bool = not any(wanted.values()) and (
-            configs is not None and remoteconfig._configs_set_profilers(configs)
-        )
-        remoteconfig._apply_collectors(wanted, suppress_gc_bootstrap=suppress)
-        restarts.append((dict(wanted), remoteconfig._GC_BOOTSTRAP_SUPPRESSED))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(lifecycle, "current_profiler", lambda: None)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-        assert profiling_config.gc_time.enabled is True
-        assert remoteconfig.gc_bootstrap_enabled() is False
-        # Unchanged-settings withdrawal.
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {})])
-        assert remoteconfig.gc_bootstrap_enabled() is True
-        # Re-suppress, then withdraw via a settings change that forces restart.
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-        assert remoteconfig.gc_bootstrap_enabled() is False
-        monkeypatch.setattr(
-            remoteconfig,
-            "_applied_settings",
-            lambda: {**remoteconfig._settings_from_env(), "maxStackDepth": 999},
-        )
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {})])
-
-    assert profiling_config.gc_time.enabled is True
-    assert remoteconfig.gc_bootstrap_enabled() is True
-    assert restarts[-1][1] is False
-
-
-def test_withdraw_all_off_resumes_gc_after_bootstrap_skipped_under_suppress(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # All-off before bootstrap suppresses GC. If sitecustomize then skips, withdrawal
-    # must resume GC-only: clearing suppress alone cannot re-run bootstrap.
-    # start_profiler takes lifecycle.lock itself, so call it outside the with-block.
-    from ddtrace.profiling.bootstrap import sitecustomize
-
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-    monkeypatch.setattr(profiling_config.pytorch, "enabled", False)
-    monkeypatch.setattr(profiling_config.native_heap, "enabled", False)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        lifecycle.stop_profiler()
-        created_profilers.clear()
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-        assert remoteconfig.gc_bootstrap_enabled() is False
-        assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-
-    sitecustomize.start_profiler()
-    assert created_profilers == []
-    assert lifecycle.current_profiler() is None
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {})])
-
-    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is False
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-    assert len(created_profilers) == 1
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
-
-
-def test_withdraw_all_off_resumes_gc_after_pytorch_bootstrap_under_suppress(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # All-off suppresses GC, but PyTorch still starts a non-GC bootstrap. Withdrawal must
-    # replace that instance with a GC-inclusive one; resume must not require profiler is None.
-    from ddtrace.profiling.bootstrap import sitecustomize
-
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-    monkeypatch.setattr(profiling_config.pytorch, "enabled", True)
-    monkeypatch.setattr(profiling_config.native_heap, "enabled", False)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        lifecycle.stop_profiler()
-        created_profilers.clear()
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-        assert remoteconfig.gc_bootstrap_enabled() is False
-        assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-
-    sitecustomize.start_profiler()
-    assert len(created_profilers) == 1
-    assert created_profilers[0] == {"_gc_collector_enabled": False}
-    assert lifecycle.current_profiler() is not None
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-    created_profilers.clear()
-
-    with lifecycle.lock:
-        monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-        monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-        monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {})])
-
-    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is False
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-    assert len(created_profilers) == 1
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
-
-
-def test_handle_profiling_configs_withdraw_all_off_resumes_stopped_gc_only(
-    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
-) -> None:
-    # After bootstrap, remote all-off stops a GC-only profiler. Withdrawal must
-    # restart it: clearing _GC_BOOTSTRAP_SUPPRESSED alone is too late for sitecustomize.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
-    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
-    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
-    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(
-        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
-    )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        # Simulate a running GC-only bootstrap profiler (all RC collectors false).
-        _start_bootstrap_profiler(_collectors())
-        monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-        assert lifecycle.current_profiler() is None
-        assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is True
-        assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is True
-        created_profilers.clear()
-
-        monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {})])
-
-    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is False
-    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
-    assert len(created_profilers) == 1
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
-
-
-def test_handle_profiling_configs_unavailable_profiler_keeps_gc_only_profiler(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # Enabling an unavailable profiler (exceptions before 3.12) leaves wanted
-    # collectors unchanged and must not stop a GC-only profiler.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-    monkeypatch.setattr(remoteconfig, "exception_is_available", False)
-
-    calls: list[dict[str, bool]] = []
-
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any], configs: t.Any = None) -> None:
-        calls.append(dict(wanted))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
-
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {"exceptions": True})])
 
     assert calls == []
 
@@ -1785,37 +1068,6 @@ def test_remote_config_all_off_stops_gc_only_profiler() -> None:
 
     assert lifecycle.current_profiler() is None
     assert gc_collectors[0].status is ServiceStatus.STOPPED
-    assert _gc_pause._state()["installed"] == 0
-
-
-@pytest.mark.subprocess(
-    env={
-        "DD_PROFILING_ENABLED": "false",
-        "DD_PROFILING_GC_TIME_ENABLED": "true",
-        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_remote_config_settings_do_not_start_gc_only_profiler",
-    },
-    err=None,
-)
-def test_remote_config_settings_do_not_start_gc_only_profiler() -> None:
-    # With profiling disabled and only the GC flag on, a settings-only update must not start a GC-only profiler.
-    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
-    from ddtrace.internal.profiling import lifecycle
-    from ddtrace.internal.profiling import remoteconfig
-    from ddtrace.internal.remoteconfig import ConfigMetadata
-    from ddtrace.internal.remoteconfig import Payload
-    from ddtrace.internal.settings.profiling import config as profiling_config
-
-    payload: Payload = Payload(
-        metadata=ConfigMetadata(id="settings", product_name="DEBUG", sha256_hash=None, length=None, tuf_version=1),
-        path="datadog/2/DEBUG/settings/config",
-        content={"settings": {"maxStackDepth": 32}},
-    )
-    remoteconfig.ProfilingRCCallback()([payload])
-
-    # The setting is applied, so the update did reach the restart.
-    assert profiling_config.max_frames == 32
-    assert lifecycle.current_profiler() is None
-    # No GC collector started outside a profiler either: nothing times GC pauses.
     assert _gc_pause._state()["installed"] == 0
 
 
