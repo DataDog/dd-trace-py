@@ -39,11 +39,13 @@ before changing event ownership or lifecycle behavior:
 - Event lifetime, exceptions, request contexts, and framework rules:
   [deferred context completion](../../../../ddtrace/internal/README.md#deferred-context-completion)
   and [web framework completion](../../../../ddtrace/internal/README.md#web-framework-completion).
+- Flask and WSGI deferral through response iteration:
+  [WSGI request lifecycle](../../../../ddtrace/internal/README.md#wsgi-request-lifecycle).
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
 listeners consume to create spans. Used by botocore,
-flask and django. This pattern decouples patch code from span creation.
+Flask child operations and django. This pattern decouples patch code from span creation.
 
 **Direct spans** (existing integrations): Read integration configuration directly and use
 is_tracing_enabled() before creating spans with tracer.trace().
