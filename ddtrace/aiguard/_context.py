@@ -7,7 +7,13 @@ context around its model call and the provider listener calls
 is_aiguard_context_active() to decide whether to short-circuit.
 
 A claim is a shared object, so a release from another asyncio task (whose
-Context is a copy) is seen by the task that claimed it.
+Context is a copy) is seen by the task that claimed it. current_claim() returns
+the innermost live claim.
+
+A claim may name its integration (LangChain names "langchain"). A provider then
+still evaluates the provider-managed MCP calls of the claimed call in that name,
+and records the reply it evaluated on evaluated_reply, so the framework does not
+evaluate that reply again.
 """
 
 from collections.abc import Generator
@@ -15,19 +21,21 @@ import contextlib
 import contextvars
 from typing import Optional
 
+from ddtrace.aiguard._types import Message
+
 
 class _Claim:
     """One framework claim; every copy of the Context shares this object.
     With an integration, provider integrations evaluate its provider-managed MCP calls under that name.
     """
 
-    __slots__ = ("released", "integration", "response_evaluated")
+    __slots__ = ("released", "integration", "evaluated_reply")
 
     def __init__(self, integration: Optional[str] = None) -> None:
         self.released = False
         self.integration = integration
-        # Set by the provider integration once it evaluated the reply of the claimed call.
-        self.response_evaluated = False
+        # The reply messages the provider integration evaluated for the claimed call.
+        self.evaluated_reply: Optional[list[Message]] = None
 
 
 _CLAIMS: contextvars.ContextVar[tuple[_Claim, ...]] = contextvars.ContextVar("ai_guard_claims", default=())

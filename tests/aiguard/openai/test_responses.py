@@ -2728,7 +2728,7 @@ def test_claim_without_integration_skips_hosted_mcp(mcp_enabled, claim):
     _openai_response_create_after(client, {"input": "Ask deepwiki", "tools": MCP_TOOLS}, _Item(output=[_mcp_call()]))
 
     assert client.calls == []
-    assert claim.response_evaluated is False
+    assert claim.evaluated_reply is None
 
 
 @pytest.mark.parametrize("claim", ["langchain"], indirect=True)
@@ -2740,7 +2740,7 @@ def test_claim_with_integration_skips_calls_without_hosted_mcp(mcp_enabled, clai
     _openai_response_create_after(client, {"input": "Hi"}, _Item(output=output))
 
     assert client.calls == []
-    assert claim.response_evaluated is False
+    assert claim.evaluated_reply is None
 
 
 @pytest.mark.parametrize("claim", ["langchain"], indirect=True)
@@ -2768,7 +2768,7 @@ def test_claim_with_integration_evaluates_the_hosted_mcp_reply(mcp_enabled, clai
     assert len(client.calls) == 1
     assert client.integrations == ["langchain"]
     assert client.mcp_servers[0][0]["url"] == "https://mcp.deepwiki.com/mcp"
-    assert claim.response_evaluated is True
+    assert claim.evaluated_reply == client.calls[0][1:]
 
 
 @pytest.mark.parametrize("claim", ["langchain"], indirect=True)
@@ -2783,7 +2783,7 @@ def test_claim_with_integration_raises_the_bare_abort_error(mock_execute_request
         )
 
     assert type(exc_info.value) is AIGuardAbortError
-    assert claim.response_evaluated is False
+    assert claim.evaluated_reply is None
 
 
 @pytest.mark.parametrize("claim", ["langchain"], indirect=True)
@@ -2797,7 +2797,7 @@ def test_claim_with_integration_failed_evaluation_leaves_the_reply_to_the_framew
         new_ai_guard_client(), {"input": "Ask deepwiki", "tools": MCP_TOOLS}, _Item(output=[_mcp_call()])
     )
 
-    assert claim.response_evaluated is False
+    assert claim.evaluated_reply is None
 
 
 @pytest.mark.parametrize("claim", ["langchain"], indirect=True)
@@ -2810,7 +2810,7 @@ def test_claim_with_server_side_state_leaves_the_reply_to_the_framework(mcp_enab
     _openai_response_create_after(client, kwargs, _Item(output=[_mcp_call()]))
 
     assert client.integrations == ["langchain"]
-    assert claim.response_evaluated is False
+    assert claim.evaluated_reply is None
 
 
 @pytest.mark.parametrize("claim", ["langchain"], indirect=True)

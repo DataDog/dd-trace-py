@@ -628,7 +628,7 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
         logger.debug("Failed to read OpenAI hosted MCP servers", exc_info=True)
         mcp_servers = None
     if claim is not None and not mcp_servers:
-        logger.debug("AI Guard openai responses before-hook skipped: framework context active")
+        logger.debug("AI Guard openai responses before-hook skipped: framework context active, no hosted MCP servers")
         return None
     integration = (claim.integration if claim is not None else None) or AI_GUARD.INTEGRATION_OPENAI
     if mcp_servers is not None:
@@ -714,7 +714,7 @@ def _openai_response_create_after(
         logger.debug("Failed to read OpenAI hosted MCP servers or approval requests", exc_info=True)
         mcp_servers, approval_ids = None, []
     if claim is not None and not mcp_servers:
-        logger.debug("AI Guard openai responses after-hook skipped: framework context active")
+        logger.debug("AI Guard openai responses after-hook skipped: framework context active, no hosted MCP servers")
         return None
     if approvals_only and not approval_ids:
         return None
@@ -752,6 +752,6 @@ def _openai_response_create_after(
     # With server-side state the input holds only the newest turns, so the framework evaluates the full history.
     server_state = kwargs.get("previous_response_id") or kwargs.get("conversation")
     if claim is not None and evaluation is not None and not server_state:
-        claim.response_evaluated = True
+        claim.evaluated_reply = response_messages
     mark_agent_mcp_calls(all_messages, evaluation)
     return None

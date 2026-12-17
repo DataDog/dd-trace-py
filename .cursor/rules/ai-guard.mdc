@@ -416,9 +416,11 @@ A LangChain chat-model `generate` claim names its integration (`set_aiguard_cont
 Provider integrations skip under the innermost claim (`current_claim()`) unless it names an integration
 and the call has provider-managed MCP servers (today the OpenAI Responses API, non-streamed). Then the
 provider checks the MCP approvals sent back, and evaluates the reply in the claim's name, raising the
-bare `AIGuardAbortError`. Only after that evaluation returns does it set `claim.response_evaluated`, so LangChain
-marks the reply of a single-prompt call without evaluating it again. With several prompts LangChain
-evaluates every reply again. Strands, LiteLLM, BaseLLM and stream claims name no integration.
+bare `AIGuardAbortError`. Only after that evaluation returns does it set `claim.evaluated_reply` to the
+reply messages it evaluated. LangChain marks the reply of a single-prompt call without evaluating it
+again only when every tool call in the reply has the name and arguments of one in `evaluated_reply`.
+A tool call that an earlier `on_llm_end` callback rewrote makes LangChain evaluate the reply. With
+several prompts LangChain evaluates every reply again. Strands, LiteLLM, BaseLLM and stream claims name no integration.
 
 A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.

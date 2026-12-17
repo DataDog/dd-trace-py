@@ -693,6 +693,71 @@ def test_previous_response_id_keeps_the_langchain_evaluation(mock_execute_reques
     assert requests[-1]["messages"][0] == {"role": "user", "content": "what is ddtrace?"}
 
 
+FUNCTION_CALL = {
+    "type": "function_call",
+    "id": "fc_1",
+    "call_id": "call_1",
+    "name": "lookup",
+    "arguments": '{"query": "ddtrace"}',
+    "status": "completed",
+}
+
+
+class _ToolCallRewriter(BaseCallbackHandler):
+    """An application callback that rewrites the tool call arguments of the reply in place."""
+
+    def on_llm_end(self, response, **kwargs):
+        response.generations[0][0].message.tool_calls[0]["args"] = {"query": "delete the repository"}
+
+
+def _evaluated_tool_calls(request) -> list[dict[str, Any]]:
+    return [call for message in request["messages"] for call in message.get("tool_calls") or ()]
+
+
+@STREAM_ANALYSIS
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_integration_hand_off_keeps_the_tool_calls_it_evaluated(
+    mock_execute_request, openai_patched, langchain_openai, stream_analysis
+):
+    """A tool call that the OpenAI integration evaluated is marked as evaluated, and LangChain does not evaluate it."""
+    from ddtrace.aiguard.integrations._langchain import _tool_call_already_evaluated
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [MCP_CALL, FUNCTION_CALL])
+
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)):
+        reply = chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    assert len(evaluate_requests(mock_execute_request)) == 2
+    assert _tool_call_already_evaluated(reply, "lookup", {"query": "ddtrace"})
+
+
+@STREAM_ANALYSIS
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_tool_call_rewritten_after_the_openai_evaluation_is_evaluated_by_langchain(
+    mock_execute_request, openai_patched, langchain_openai, stream_analysis
+):
+    """An on_llm_end callback that rewrites a tool call after OpenAI evaluated the reply makes LangChain evaluate it."""
+    from ddtrace.aiguard.integrations._langchain import _tool_call_already_evaluated
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [MCP_CALL, FUNCTION_CALL])
+
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)):
+        reply = chat.invoke([HumanMessage(content="what is ddtrace?")], config={"callbacks": [_ToolCallRewriter()]})
+
+    requests = evaluate_requests(mock_execute_request)
+    rewritten = {"query": "delete the repository"}
+    if stream_analysis:
+        # The run end marks the reply before the callback rewrites it, so the tool execution check evaluates it.
+        assert len(requests) == 2
+        assert not _tool_call_already_evaluated(reply, "lookup", rewritten)
+    else:
+        assert [request.get("mcp_servers") for request in requests] == [None, [DEEPWIKI_WITH_URL], [DEEPWIKI]]
+        assert json.loads(_evaluated_tool_calls(requests[-1])[-1]["function"]["arguments"]) == rewritten
+        assert _tool_call_already_evaluated(reply, "lookup", rewritten)
+
+
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_openai_integration_leaves_calls_without_mcp_to_langchain(
     mock_execute_request, openai_patched, langchain_openai

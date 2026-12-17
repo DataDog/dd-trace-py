@@ -260,7 +260,7 @@ def test_current_claim_is_the_innermost_live_claim():
         assert inner.integration is None and outer.integration == "langchain"
         reset_aiguard_context_active(inner)
         assert current_claim() is outer
-        assert outer.response_evaluated is False
+        assert outer.evaluated_reply is None
     finally:
         reset_aiguard_context_active(inner)
         reset_aiguard_context_active(outer)

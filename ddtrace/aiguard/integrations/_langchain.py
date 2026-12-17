@@ -607,18 +607,23 @@ def _langchain_chatmodel_generate_after(client: AIGuardClient, message_lists: An
     while the LangChain context counter is active, so without this listener the
     model response reached the caller unevaluated.
 
+    The OpenAI Responses integration evaluates a reply with provider-managed MCP
+    servers in LangChain's name; LangChain then skips a single-prompt reply whose
+    tool calls are all ones that evaluation saw.
+
     generations[i] holds the candidates produced for message_lists[i]; zip pairs
     them and tolerates a provider returning fewer of either.
     """
     if _evaluated_at_run_end():
         return
-    handed_off = _response_evaluated_by_provider()
+    scopes = _SCOPES.get()
+    scope = scopes[-1] if scopes else None
     generations = getattr(result, "generations", None) or []
     for messages, prompt_generations in zip(message_lists, generations):
         mcp_servers: dict[str, MCPServer] = {}
         response_messages = _convert_generations(prompt_generations, mcp_servers)
         if response_messages and (
-            handed_off
+            (scope is not None and _reply_evaluated_by_provider(scope, prompt_generations))
             or _evaluate_langchain_response(
                 client, _convert_messages(messages, mcp_servers), response_messages, mcp_servers
             )
@@ -1170,7 +1175,7 @@ class _CallScope:
         mcp_servers: dict[str, MCPServer] = {}
         response_messages = _convert_generations(generations, mcp_servers)
         if response_messages and (
-            (self.claim is not None and self.claim.response_evaluated)
+            _reply_evaluated_by_provider(self, generations)
             or _evaluate_langchain_response(
                 self.client, _convert_messages(self.requests[0], mcp_servers), response_messages, mcp_servers
             )
@@ -1198,15 +1203,23 @@ def _evaluated_at_run_end() -> bool:
     return bool(scopes) and scopes[-1].evaluated
 
 
-def _response_evaluated_by_provider() -> bool:
-    """Whether the provider integration already evaluated the reply of this single-prompt call.
-    With several prompts the flag cannot tell which reply was evaluated, so LangChain evaluates them all.
+def _reply_evaluated_by_provider(scope: _CallScope, generations: Sequence[Any]) -> bool:
+    """Whether the provider integration evaluated this reply of a single-prompt call, tool calls unchanged.
+    A tool call rewritten after that evaluation (by an on_llm_end callback) makes LangChain evaluate the reply.
     """
-    scopes = _SCOPES.get()
-    if not scopes:
+    reply = scope.claim.evaluated_reply if scope.claim is not None and len(scope.requests) == 1 else None
+    if not reply:
         return False
-    scope = scopes[-1]
-    return len(scope.requests) == 1 and scope.claim is not None and scope.claim.response_evaluated
+    evaluated = {
+        _tool_call_fingerprint(call.get("function", {}).get("name"), call.get("function", {}).get("arguments"))
+        for message in reply
+        for call in message.get("tool_calls") or ()
+    }
+    return all(
+        fingerprint in evaluated
+        for generation in generations
+        for fingerprint in _message_tool_call_fingerprints(getattr(generation, "message", None))
+    )
 
 
 def _stream_request(is_chat: bool, instance: Any, args: Any, kwargs: Any) -> list[list[Any]]:
