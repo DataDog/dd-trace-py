@@ -19,6 +19,7 @@ class _LLMObsSpan(Protocol):
 
     name: str
     resource: str
+    service: Optional[str]
     span_type: Optional[str]
     error: int
     span_id: int
