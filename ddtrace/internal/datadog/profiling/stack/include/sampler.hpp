@@ -179,13 +179,11 @@ class Sampler
     void sampling_thread(const uint64_t seq_num);
     void track_greenlet(uintptr_t greenlet_id, TaskName name, PyObject* frame);
     void untrack_greenlet(uintptr_t greenlet_id);
-    void link_greenlets(uintptr_t parent, uintptr_t child);
-    void unlink_greenlet(uintptr_t child);
+    void link_greenlets(uintptr_t child, uintptr_t parent);
     void record_greenlet_switch(uintptr_t origin_id,
                                 PyObject* origin_frame,
                                 uintptr_t target_id,
-                                PyObject* target_frame,
-                                bool update_target_frame);
+                                PyObject* target_frame);
     void set_uvloop_mode(uintptr_t thread_id, bool value);
 
     // The Python side dynamically adjusts the sampling rate based on overhead, so we need to be able to update our
