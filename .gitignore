@@ -17,9 +17,7 @@ ddtrace/profiling/collector/_traceback.c
 ddtrace/profiling/collector/stack.c
 ddtrace/profiling/exporter/pprof.c
 ddtrace/profiling/_build.c
-ddtrace/internal/datadog/profiling/ddup/_ddup.cpp
 ddtrace/internal/_encoding.c
-ddtrace/internal/native/_msgpack.c
 ddtrace/internal/_tagset.c
 ddtrace/internal/telemetry/metrics_namespaces.c
 pygoat/*
@@ -33,7 +31,6 @@ ddtrace/**/*.html
 # Dynamic binary libraries
 ddtrace/appsec/_ddwaf/libddwaf/
 libddwaf*.sha256
-ddtrace/internal/datadog/profiling/libdatadog/
 
 # Distribution / packaging
 .Python
@@ -219,7 +216,6 @@ tests/appsec/iast/fixtures/taint_sinks/not_exists.txt
 vgcore.*
 
 # Rust build artifacts
-src/native/target*
 src/native_heap_gotter/target*
 
 # Profiling collector local CMake build dir

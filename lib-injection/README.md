@@ -41,6 +41,16 @@ is injected into the application container. This enables the
 `sitecustomize.py` file to execute on any Python interpreter startup which
 results in the automatic instrumentation being applied to the application.
 
+Injection requires the `_ddtrace_native` package and its compiled `_native`
+extension from the bundle. By default, an application package that shadows
+this dependency prevents injection. `DD_INJECT_EXPERIMENTAL_OVERRIDE_USER_DDTRACE=true`
+gives the bundle priority, but cannot replace a native package or extension
+already loaded from elsewhere. Missing or conflicting native dependencies
+prevent injection even with `DD_INJECT_FORCE=true`. Injection checks again in
+child interpreters that inherit its `PYTHONPATH`. By default, the bundle follows
+user `PYTHONPATH` entries and precedes the child's installed site-packages.
+Injection cannot undo imports that application startup code performs before
+`sitecustomize` runs.
 
 ## Testing
 

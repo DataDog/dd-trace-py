@@ -1,8 +1,8 @@
 [build-system]
 requires = [
+    "setuptools",
     "cython",
     "cmake>=3.24.2,<3.28",
-    "setuptools-rust<2",
     "patchelf>=0.17.0.0; sys_platform == 'linux'",
 ]
 build-backend = "setuptools.build_meta"
@@ -41,6 +41,7 @@ dependencies = [
     "bytecode>=0.14.0,<1; python_version~='3.11.0'",
     "bytecode>=0.13.0,<1; python_version<'3.11'",
     "ddtrace-internal==0.4.1",
+    "ddtrace-native==0.2.0",
     "envier~=0.6.1",
     "opentelemetry-api>=1,<2",
     # TODO: lift the `!=2.2.0` exclusion once wrapt ships a release that
@@ -141,6 +142,7 @@ lint = [
     "coverage==7.3.0",
     "envier==0.6.1",
     "ddtrace-internal==0.4.1",
+    "ddtrace-native==0.2.0",
     # ddtrace-internal 0.4.1 depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x
     # ships type information that mypy flags across contrib code (fix tracked in #21989).
     "wrapt==1.17.3",
@@ -168,7 +170,6 @@ lint = [
 clean = [
     "cython",
     "cmake>=3.24.2,<3.28",
-    "setuptools-rust<2",
     "setuptools-scm[toml]>=4",
 ]
 
@@ -232,7 +233,6 @@ exclude_dirs = [
   "ddtrace_commands/ddtrace_run.py",
   "ddtrace/ext/git.py",
   "ddtrace/ext/test.py",
-  "ddtrace/internal/datadog/profiling/ddup/test/interface.py",
   "ddtrace/internal/module.py",
   "ddtrace/internal/rate_limiter.py",
   "ddtrace/internal/uwsgi.py",

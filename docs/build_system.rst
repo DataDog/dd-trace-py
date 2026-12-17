@@ -6,13 +6,10 @@ Build System
 Native Pre-Dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Some native extensions are written in Rust, Cython, or C++, requiring specific dependencies to build them.
-
-For Rust, you need the `rustc` and `cargo` tools installed. Install them by following these steps:
-
-.. code-block:: bash
-
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --default-toolchain stable -y
+``ddtrace`` builds its Cython and C/C++ extensions locally and installs the
+tracer's Rust extension and the native profiler from ``ddtrace-native``.
+Rust and Cargo are required only for the opt-in ``native_heap_gotter`` build or
+for installing tools such as ``sccache`` using Cargo.
 
 For C++, requirements vary by system, but you’ll need a C++ compiler and `cmake`. Install them as follows:
 
@@ -41,13 +38,14 @@ To see the current build dependencies, check the `[build-system]` section in the
 .. code-block:: toml
 
     [build-system]
-    requires = ["cython", "cmake>=3.24.2,<3.28; python_version>='3.8'", "setuptools-rust<2"]
+    requires = ["setuptools", "cython", "cmake>=3.24.2,<3.28", "patchelf>=0.17.0.0; sys_platform == 'linux'"]
 
 To install all dependencies in one step, use:
 
 .. code-block:: bash
 
-    pip install 'cython' 'cmake>=3.24.2,<3.28' 'setuptools-rust<2'
+    pip install 'setuptools' 'cython' 'cmake>=3.24.2,<3.28'
+    # On Linux, also install patchelf.
 
 Note that `pip install -e` (described below) also installs these build dependencies automatically.
 
@@ -90,8 +88,9 @@ with an editable or `PYTHONPATH` install would not find the one in the repositor
 
     python -m ddtrace_commands.ddtrace_run python my_traced_app.py
 
-To build and test the profiler's native C++ extensions outside ``setup.py`` (for CTest, sanitizers, Valgrind, or static analysis),
-see the `standalone profiler build guide <https://github.com/DataDog/dd-trace-py/tree/main/ddtrace/internal/datadog/profiling/docs/Standalone.md>`_.
+For a source checkout, install the pinned ``ddtrace-native`` wheel before
+running with ``PYTHONPATH``. Use a wheel matching your Python and platform.
+The native-profiler build and native tests live with ``ddtrace-native``.
 
 Using `sccache` to Speed Up Builds
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -367,9 +366,10 @@ CI wheel builds retain the complete output in ``debugwheelhouse/build_*.log`` an
 stream cache health messages to the job log. On stalled macOS ``amd64`` jobs, the watchdog
 also prints the latest build log's last 100 lines before collecting process samples.
 
-The build system compiles many native extensions (CMake C++, Cython, Rust). In CI,
-``ext_cache.py`` caches compiled ``.so`` files between runs. On a warm run (extensions
-already in cache), the entire ``pip install -e .`` should complete in **under 30s**.
+The build system compiles native extensions (CMake C++ and Cython plus the
+opt-in Rust ``native_heap_gotter``). In CI, ``ext_cache.py`` caches compiled
+``.so`` files between runs. On a warm run (extensions already in cache), the
+entire ``pip install -e .`` should complete in **under 30s**.
 
 How the Build Works
 ^^^^^^^^^^^^^^^^^^^
@@ -382,8 +382,6 @@ How the Build Works
            │    ├─ CleanLibraries.remove_artifacts()  ← SKIPPED when INCREMENTAL=1
            │    └─ LibDDWafDownload.run()
            └─ build_ext → CustomBuildExt.run()
-                ├─ build_rust()          → Rust _native extension
-                ├─ build_libdd_wrapper() → libdd_wrapper.so (C++)
                 ├─ build_shared_deps()   → absl (once, cached by sentinel file)
                 └─ super().run()         → build_extension() for every ext
                      ├─ CMakeExtension  → build_extension_cmake()

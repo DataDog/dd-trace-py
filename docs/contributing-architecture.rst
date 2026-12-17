@@ -40,7 +40,7 @@ exactly once per process (``Once`` / ``std::call_once``) because subinterpreters
 extension modules, and may rely on running before every Python after-fork hook, including on
 C-level forks that bypass ``os.register_at_fork``. Anything that needs Python code or ordered
 coordination with other ddtrace hooks still goes through ``forksafe``.
-``src/native/rand.rs`` (the RNG reseed) is the reference implementation.
+The RNG reseed in ``ddtrace-native`` is the reference implementation.
 
 .. _FS-2:
 

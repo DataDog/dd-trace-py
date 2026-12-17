@@ -3761,14 +3761,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/sqlalchemy/engine.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 24,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/sqlite3/patch.py": [
       {
         "rule": "no-matching-overload",
@@ -5373,20 +5365,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/datadog/profiling/ddup/test/interface.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 19,
-        "endColumn": 23,
-        "lineCount": 1
-      },
-      {
-        "rule": "unused-type-ignore-comment",
-        "startColumn": 31,
-        "endColumn": 72,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/debug.py": [
       {
         "rule": "missing-attribute",
@@ -5526,20 +5504,6 @@
         "rule": "missing-attribute",
         "startColumn": 23,
         "endColumn": 37,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/native/_msgpack.pyi": [
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 32,
-        "endColumn": 37,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 23,
-        "endColumn": 28,
         "lineCount": 1
       }
     ],
