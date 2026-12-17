@@ -34,7 +34,8 @@ def _request_details(_kwargs: Mapping[str, Any]) -> RequestInspectionDetails:
     """Read matched arguments from Flask, not the dispatch method's keyword arguments."""
     return RequestInspectionDetails(
         peer_ip=request.environ.get("REMOTE_ADDR"),
-        cookies=dict(request.cookies),
+        # Keep every value of a repeated cookie; the application can read them all with getlist().
+        cookies={name: values[0] if len(values) == 1 else values for name, values in request.cookies.lists()},
         path_params=dict(request.view_args or {}),
     )
 

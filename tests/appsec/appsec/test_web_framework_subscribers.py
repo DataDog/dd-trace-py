@@ -14,6 +14,7 @@ from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._contrib.web_framework.subscribers import AppSecWebFrameworkSubscriber
 from ddtrace.appsec._utils import Block_config
 from ddtrace.contrib._events.web_framework import WebFrameworkBlockResponseEvent
+from ddtrace.contrib._events.web_framework import WebFrameworkEvents
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestInspectEvent
 from ddtrace.contrib.internal.web_framework import RequestInspectionDetails
@@ -172,6 +173,36 @@ def test_inactive_appsec_does_not_inspect_or_replace_response(monkeypatch: pytes
     assert event.response_status_code == 201
     evaluate.assert_not_called()
     assert body.mock_calls == []
+
+
+def test_configured_client_ip_header_rejection_is_kept() -> None:
+    # The configured header is missing, so the peer address must not be used as the client IP.
+    config = {"_asm_enabled": True, "_ep_enabled": False, "_client_ip_header": "X-Use-This"}
+    with asm_context(config=config):
+        run(request_event(), Mock(return_value=Response(200, {}, b"ok")))
+        assert not asm.get_ip()
+
+
+@pytest.mark.parametrize(
+    "request_url",
+    ["http://example.test/items/42", "http://example.test/items/42?search=one&search=two&empty="],
+)
+def test_raw_uri_includes_query(request_url: str) -> None:
+    event = request_event()
+    event.request_url = request_url
+    with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}):
+        run(event, Mock(return_value=Response(200, {}, b"ok")))
+        assert asm.get_waf_address(SPAN_DATA_NAMES.REQUEST_URI_RAW) == "/items/42?search=one&search=two&empty="
+
+
+def test_shared_inspection_does_not_receive_bottle_inspection_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Bottle dispatches web.request.inspect with a bare request event that has no request_event attribute.
+    assert WebFrameworkEvents.WEB_REQUEST_INSPECT.value not in AppSecWebFrameworkSubscriber.event_names
+    evaluate = Mock()
+    monkeypatch.setattr(asm, "call_waf_callback", evaluate)
+    with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}):
+        core.dispatch(WebFrameworkEvents.WEB_REQUEST_INSPECT.value, (request_event("bottle"),))
+    evaluate.assert_not_called()
 
 
 def test_inspection_without_asm_context_does_not_run_waf(monkeypatch: pytest.MonkeyPatch) -> None:

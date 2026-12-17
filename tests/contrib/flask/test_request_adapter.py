@@ -94,12 +94,12 @@ def request_event(integration_config: IntegrationConfig) -> WebFrameworkRequestE
     )
 
 
-def run_response(app: flask.Flask, callback: Callable[[], flask.Response], path: str = "/items/42") -> tuple[Any, Any]:
+def run_response(
+    app: flask.Flask, callback: Callable[[], flask.Response], path: str = "/items/42", cookie: str = "session=abc"
+) -> tuple[Any, Any]:
     # This synthetic response-producing callback is not a proposed Flask hook:
     # production dispatch/finalization and WSGI lifetime still need an owner.
-    with app.test_request_context(
-        path, headers={"Cookie": "session=abc"}, environ_overrides={"REMOTE_ADDR": "192.0.2.1"}
-    ):
+    with app.test_request_context(path, headers={"Cookie": cookie}, environ_overrides={"REMOTE_ADDR": "192.0.2.1"}):
         integration_config = IntegrationConfig(Config(), "flask", _default_service="flask")
         event = request_event(integration_config)
         result = run_web_framework_request(
@@ -221,6 +221,28 @@ def test_discard_close_failure_does_not_replace_block_response(adapter_app: flas
     assert result.get_data() == b"blocked"
     assert event.response_status_code == 403
     body.close.assert_called_once_with()
+    result.close()
+
+
+def test_repeated_block_during_discard_close_keeps_block_response(adapter_app: flask.Flask, inspection: Any) -> None:
+    policy, _ = inspection
+    policy.update(phase="response", replacement=(403, {"Content-Type": "text/plain"}, b"blocked"))
+    original = adapter_app.response_class("original")
+
+    def block_again() -> None:
+        raise BlockingException(SimpleNamespace(status_code=403))
+
+    original.call_on_close(block_again)
+    result, event = run_response(adapter_app, lambda: original)
+    assert result.get_data() == b"blocked"
+    assert event.response_status_code == 403
+    result.close()
+
+
+def test_repeated_cookie_values_reach_inspection(adapter_app: flask.Flask, inspection: Any) -> None:
+    _, seen = inspection
+    result, _ = run_response(adapter_app, lambda: adapter_app.response_class("ok"), cookie="session=abc; session=def")
+    assert seen[0][2] == {"session": ["abc", "def"]}
     result.close()
 
 

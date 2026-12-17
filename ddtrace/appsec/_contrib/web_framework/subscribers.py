@@ -80,13 +80,18 @@ class AppSecWebFrameworkSubscriber(Subscriber):
 
             notification.cleanup_callbacks.append(restore_block_callable)
             asm.set_block_request_callable(_block_request)
-            client_ip = (
-                _get_request_header_client_ip(event.request_headers, notification.peer_ip, event.headers_case_sensitive)
-                or notification.peer_ip
+            # An empty result means a configured client IP header was missing or invalid; like
+            # AppSecSpanProcessor, keep that rejection instead of falling back to the peer address.
+            client_ip = _get_request_header_client_ip(
+                event.request_headers, notification.peer_ip, event.headers_case_sensitive
             )
             asm.asm_request_context_set(client_ip, event.request_headers, event.headers_case_sensitive)
+            request_url = event.request_url
+            # Callers may pass the query separately from a base URL.
+            if event.query and "?" not in request_url:
+                request_url = f"{request_url}?{event.query}"
             addresses = (
-                (SPAN_DATA_NAMES.REQUEST_URI_RAW, event.request_url),
+                (SPAN_DATA_NAMES.REQUEST_URI_RAW, request_url),
                 (SPAN_DATA_NAMES.REQUEST_METHOD, event.request_method),
                 (SPAN_DATA_NAMES.REQUEST_ROUTE, event.request_route),
                 (SPAN_DATA_NAMES.REQUEST_QUERY, parse_qs(event.query or "", keep_blank_values=True)),

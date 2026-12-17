@@ -6,6 +6,7 @@ from dataclasses import field
 from typing import Any
 from typing import Callable
 from typing import Optional
+from typing import Union
 
 from ddtrace._trace.web_framework import WebFrameworkEvents as WebFrameworkEvents
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent as WebFrameworkRequestEvent
@@ -18,10 +19,12 @@ from ddtrace.internal.utils import Block_config
 class WebFrameworkRequestInspectEvent(Event):
     """Request data available before invoking the route callback; the body is not consumed."""
 
-    event_name = "web.request.inspect"
+    # Distinct from WebFrameworkEvents.WEB_REQUEST_INSPECT, which Bottle dispatches with a bare request event.
+    event_name = "web.request.inspect.shared"
     request_event: WebFrameworkRequestEvent
     peer_ip: Optional[str]
-    cookies: Mapping[str, str]
+    # Repeated cookie names map to a list of values.
+    cookies: Mapping[str, Union[str, list[str]]]
     path_params: Mapping[str, Any]
     # Restore product state when the adapter's replacement window closes.
     cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)

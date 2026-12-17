@@ -6,6 +6,7 @@ from typing import Any
 from typing import NamedTuple
 from typing import Optional
 from typing import Protocol
+from typing import Union
 
 from ddtrace.contrib._events.web_framework import WebFrameworkBlockResponseEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
@@ -30,7 +31,7 @@ class RequestInspectionDetails(NamedTuple):
     """Framework-sourced request data that subscribers receive instead of request objects."""
 
     peer_ip: Optional[str]
-    cookies: Mapping[str, str]
+    cookies: Mapping[str, Union[str, list[str]]]
     path_params: Mapping[str, Any]
 
 
@@ -208,7 +209,8 @@ def _close_discarded_outcome(
     if callable(close):
         try:
             close()
-        except Exception:
+        except (Exception, BlockingException):
+            # A close callback may call the blocking SDK again; the block in progress already wins.
             log.debug("Failed to close the response discarded by a block", exc_info=True)
 
 
