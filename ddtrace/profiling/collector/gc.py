@@ -46,17 +46,18 @@ class GCCollector(collector.Collector):
         # _service_lock, and the profiler runs one GCCollector at a time. start() begins
         # an empty window, and the profiler's last flush drains before its collectors stop.
         gc_pause.start(None)
-        LOG.debug("GCCollector started")
+        LOG.debug("[profiling] GCCollector started")
 
     def _stop_service(self) -> None:
         # _rollback_start also runs this after a start that raised.
         if gc_pause.is_available:
             gc_pause.stop()
-        LOG.debug("GCCollector stopped")
+        LOG.debug("[profiling] GCCollector stopped")
 
     def snapshot(self) -> None:  # type: ignore[override]
         if not gc_pause.is_available:
             return
+
         # None while another snapshot() is draining. Nothing is lost: the next call gets these pauses.
         window: Optional[gc_pause.Window] = gc_pause.drain()
         if window is None:
@@ -66,6 +67,7 @@ class GCCollector(collector.Collector):
             n: int = window.pause_count[gen]
             if n == 0:
                 continue
+
             pause_handle: ddup.SampleHandle = ddup.SampleHandle()
             # pause_total_ns is already the window sum; push_gctime multiplies
             # ns*count (same contract as push_walltime), so pass count=1 for
@@ -84,7 +86,7 @@ class GCCollector(collector.Collector):
             stats: list[dict[str, int]] = gc.get_stats()
             total_collections: int = sum(int(s.get("collections", 0)) for s in stats)
             LOG.debug(
-                "GCCollector snapshot: enabled=%s thresholds=%s freeze=%d total_collections=%d skipped=%d",
+                "[profiling] GCCollector snapshot: enabled=%s thresholds=%s freeze=%d total_collections=%d skipped=%d",
                 enabled,
                 thresholds,
                 freeze_count,
@@ -100,4 +102,5 @@ def _reset_after_fork() -> Iterator[None]:
     # the middle of a collection are not in the child.
     if gc_pause.is_available:
         gc_pause.reset_after_fork()
+
     yield
