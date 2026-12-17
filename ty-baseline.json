@@ -240,6 +240,12 @@
       },
       {
         "rule": "unsupported-operator",
+        "startColumn": 24,
+        "endColumn": 64,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
         "startColumn": 11,
         "endColumn": 46,
         "lineCount": 1
@@ -306,8 +312,8 @@
       },
       {
         "rule": "invalid-assignment",
-        "startColumn": 19,
-        "endColumn": 52,
+        "startColumn": 23,
+        "endColumn": 56,
         "lineCount": 1
       }
     ],
@@ -766,116 +772,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 60,
         "endColumn": 69,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/appsec/_iast/_taint_tracking/__init__.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 63,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 64,
         "lineCount": 1
       }
     ],
@@ -4670,12 +4566,6 @@
         "rule": "redundant-cast",
         "startColumn": 95,
         "endColumn": 115,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 17,
-        "endColumn": 46,
         "lineCount": 1
       }
     ],

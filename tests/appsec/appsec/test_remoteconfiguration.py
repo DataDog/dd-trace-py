@@ -374,6 +374,45 @@ def test_rc_activation_with_auto_user_appsec_fixed(tracer, rc_poller, auto_user,
     disable_appsec_rc()
 
 
+def test_rc_asm_features_activation_keeps_rule_products_when_appsec_env_enabled(tracer, rc_poller, appsec_callback):
+    """DD_APPSEC_ENABLED=true wins over remote activation, so the asm key must not unsubscribe the rule products."""
+
+    def rule_products_registered():
+        return {
+            bool(rc_poller._client._product_callbacks.get(product))
+            for product in (RemoteConfigProduct.AsmData, RemoteConfigProduct.Asm, RemoteConfigProduct.AsmDd)
+        }
+
+    with (
+        override_env({APPSEC.ENV: "true"}),
+        override_global_config(
+            dict(
+                _remote_config_enabled=True,
+                _asm_enabled=True,
+                _auto_user_instrumentation_enabled=True,
+                api_version="v0.4",
+            )
+        ),
+    ):
+        tracer.configure(appsec_enabled=True)
+        enable_appsec_rc(appsec_callback)
+        # ASM_FEATURES stays subscribed for the login tracking mode.
+        assert rc_poller._client._product_callbacks.get(RemoteConfigProduct.AsmFeatures)
+        assert rule_products_registered() == {True}
+
+        features = {"asm": {"enabled": False}, "auto_user_instrum": {"mode": "anonymization"}}
+        appsec_callback([build_payload("ASM_FEATURES", features, "config")])
+        assert asm_config._asm_enabled
+        assert rule_products_registered() == {True}
+
+        # Removing the config resets the asm key to disabled, which must not unsubscribe them either.
+        appsec_callback([build_payload("ASM_FEATURES", None, "config")])
+        assert asm_config._asm_enabled
+        assert rule_products_registered() == {True}
+
+    disable_appsec_rc()
+
+
 @pytest.mark.parametrize(
     "replacement, expected",
     [
