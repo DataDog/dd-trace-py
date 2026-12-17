@@ -15,6 +15,7 @@ from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 from ddtrace.internal.remoteconfig.client import config as rc_config
 from ddtrace.internal.remoteconfig.constants import REMOTE_CONFIG_AGENT_ENDPOINT
 from ddtrace.internal.service import ServiceStatus
+from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.utils.time import StopWatch
 
 
@@ -75,6 +76,10 @@ class RemoteConfigPoller(periodic.AwakeablePeriodicService):
             log.debug("Remote Config Agent available; configuration polling resumes")
             self._state = self._online
             # Immediately query the agent for the remote config configuration
+            self._online()
+            return
+        # Remote activation needs polling before LLMObs.enable() has run.
+        if agentless_config.llmobs and self.switch_to_agentless():
             self._online()
             return
         log.debug(

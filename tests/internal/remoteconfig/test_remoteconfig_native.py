@@ -1100,3 +1100,48 @@ def test_agentless_stays_on_the_agent_when_the_build_lacks_support(monkeypatch):
         assert poller._state == poller._agent_check
         assert poller.switch_to_agentless() is False
         assert poller._client.agentless is False
+
+
+@pytest.mark.parametrize(
+    "info,api_key,supported,llmobs_agentless,requests",
+    [
+        ({"endpoints": ["/v0.7/config"]}, "an-api-key", True, "true", [False]),
+        ({"endpoints": ["/v0.4/traces"]}, "an-api-key", True, "true", [True]),
+        (None, "an-api-key", True, "true", [True]),
+        (None, None, True, "true", []),
+        (None, "an-api-key", False, "true", []),
+        (None, "an-api-key", True, "false", []),
+    ],
+)
+def test_llmobs_agentless_discovers_transport_before_activation(
+    monkeypatch, info, api_key, supported, llmobs_agentless, requests
+):
+    from ddtrace.internal import agent
+    from ddtrace.internal.remoteconfig import client as client_mod
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+    from tests.utils import override_global_config
+
+    monkeypatch.setattr(agent, "info", lambda: info)
+    monkeypatch.setattr(client_mod, "REMOTE_CONFIG_AGENTLESS_SUPPORTED", supported)
+    with (
+        _agentless_settings(
+            DD_AGENTLESS_ENABLED="false",
+            _DD_APM_TRACING_AGENTLESS_ENABLED="false",
+            DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
+            DD_LLMOBS_AGENTLESS_ENABLED=llmobs_agentless,
+        ),
+        override_global_config(dict(_dd_api_key=api_key, _llmobs_enabled=False)),
+    ):
+        poller = RemoteConfigPoller()
+        polled_transports = []
+
+        def request():
+            polled_transports.append(poller._client.agentless)
+            return True
+
+        monkeypatch.setattr(poller._client, "request", request)
+        poller._state()
+
+        assert polled_transports == requests
+        assert poller._client.agentless is (requests == [True])
+        assert poller._state == (poller._online if requests else poller._agent_check)
