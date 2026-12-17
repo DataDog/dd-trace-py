@@ -37,13 +37,19 @@ const TOP_LEVEL_KEY: &str = "_dd.top_level";
 /// less than one lost span.
 pub(crate) fn build_wire_chunk_v1(
     py: Python<'_>,
-    spans: &[PyRef<'_, SpanData>],
+    spans: &[Py<SpanData>],
     dd_origin: Option<&PyBackedString>,
-) -> V1TraceChunk<PyTraceData> {
+) -> (V1TraceChunk<PyTraceData>, usize) {
+    let mut skipped: usize = 0;
     let mut chunk = V1TraceChunk::<PyTraceData> {
         trace_id: spans
             .first()
-            .map(|span| span.trace_id)
+            .and_then(|span| {
+                let Ok(span) = span.bind(py).try_borrow() else {
+                    return None;
+                };
+                Some(span.trace_id)
+            })
             .unwrap_or_default()
             .to_be_bytes(),
         // The origin is a reserved internal tag, exempt from the user-tag length cap.
@@ -56,17 +62,22 @@ pub(crate) fn build_wire_chunk_v1(
     let has_priority = chunk.priority.is_some();
     let has_mechanism = chunk.sampling_mechanism.is_some();
     for span in spans {
+        // Hold the borrow only while this span is projected.
+        let Ok(span) = span.bind(py).try_borrow() else {
+            skipped += 1;
+            continue;
+        };
         chunk
             .spans
-            .push(build_wire_span_v1(py, span, has_priority, has_mechanism));
+            .push(build_wire_span_v1(py, &span, has_priority, has_mechanism));
     }
-    chunk
+    (chunk, skipped)
 }
 
 /// Extract the origin, the sampling priority and the sampling mechanism onto the chunk.
 fn extract_chunk_attrs(
     py: Python<'_>,
-    spans: &[PyRef<'_, SpanData>],
+    spans: &[Py<SpanData>],
     chunk: &mut V1TraceChunk<PyTraceData>,
 ) {
     let mut origin: Option<PyBackedString> = None;
@@ -76,6 +87,9 @@ fn extract_chunk_attrs(
         let mut span_origin = None;
         let mut span_priority = None;
         let mut span_mechanism = None;
+        let Ok(span) = span.bind(py).try_borrow() else {
+            continue;
+        };
         let mut is_root = span.parent_id == 0;
         for (key, value) in &span.attributes {
             let Ok(wire_key) = PyBackedString::try_from(key.as_bound(py)) else {
