@@ -1496,6 +1496,8 @@ _ENCODE_WITH_HASH_SEED = textwrap.dedent(
         "set_of_frozensets": {frozenset({"a", "b", "c"}), frozenset({"d", "e", "f"})},
         "mixed_types": {1, "a", "b", None, 2.5, b"z", ("t",)},
         "objects": {Thing(), Thing(), "a"},
+        "list_of_sets": [set(letters[:4]), set(letters[4:8]), {"z"}],
+        "tuple_of_sets": (set(letters), "x", frozenset(letters)),
     }
     print(json.dumps({name: _encode_test_parameter(value) for name, value in values.items()}))
     """
@@ -1533,6 +1535,10 @@ class TestEncodeTestParameter:
             ({1, "a", None}, "{'a', 1, None}"),
             (set(), "set()"),
             (frozenset(), "frozenset()"),
+            ([{"b", "a"}, {"d", "c"}, {"e"}], "[{'a', 'b'}, {'c', 'd'}, {'e'}]"),
+            (({"b", "a"},), "({'a', 'b'},)"),
+            (({"b", "a"}, 1, frozenset({"d", "c"})), "({'a', 'b'}, 1, frozenset({'c', 'd'}))"),
+            ([set(), "x"], "[set(), 'x']"),
         ],
     )
     def test_set_elements_are_sorted_by_their_text(self, value: t.Any, expected: str) -> None:

@@ -85,15 +85,25 @@ def item_to_test_ref(item: pytest.Item) -> TestRef:
     return test_ref
 
 
+def _is_set(value: t.Any) -> bool:
+    # Exact types only, because a subclass can override __repr__. Comparing by identity never hashes the class.
+    return type(value) is set or type(value) is frozenset
+
+
 def _encode_test_parameter(parameter: t.Any) -> str:
+    # The iteration order of a set depends on the string hash seed, so it changes from one process to the next.
+    # Sets, and sets directly inside a list or tuple, are written with their elements sorted by their text,
+    # because elements of different types can't be compared. Elements are copied first, as repr does, because
+    # the repr of an element can change its container.
     kind = type(parameter)
-    if (kind is set or kind is frozenset) and parameter:
-        # The iteration order of a set depends on the string hash seed, so it changes from one process to the
-        # next. Write its elements sorted by their text, because elements of different types can't be compared.
-        # Copy the elements first, as repr does: the repr of an element can add elements to the set.
+    if _is_set(parameter) and parameter:
         elements = ", ".join(sorted(_encode_test_parameter(element) for element in list(parameter)))
         return ("{%s}" if kind is set else "frozenset({%s})") % elements
-    param_repr = repr(parameter)
+    if (kind is list or kind is tuple) and any(_is_set(element) for element in parameter):
+        items = [_encode_test_parameter(item) if _is_set(item) else repr(item) for item in list(parameter)]
+        param_repr = ("[%s]" if kind is list else "(%s,)" if len(items) == 1 else "(%s)") % ", ".join(items)
+    else:
+        param_repr = repr(parameter)
     # if the representation includes an id() we'll remove it
     # because it isn't constant across executions
     return re.sub(r" at 0[xX][0-9a-fA-F]+", "", param_repr)
