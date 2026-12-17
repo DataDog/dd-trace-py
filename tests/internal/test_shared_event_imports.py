@@ -8,12 +8,12 @@ import pytest
     [
         (
             "ddtrace.contrib._events.exception",
-            "ddtrace.internal.core.exception",
+            "ddtrace.internal.core.events.exception",
             ("ContextExceptionEvent",),
         ),
         (
             "ddtrace.contrib._events.http",
-            "ddtrace.internal.core.http",
+            "ddtrace.internal.core.events.http",
             (
                 "HttpBaseEvent",
                 "HttpRequestBaseEvent",

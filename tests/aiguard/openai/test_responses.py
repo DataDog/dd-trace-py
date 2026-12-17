@@ -16,6 +16,8 @@ import pytest
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import new_ai_guard_client
 from ddtrace.aiguard._constants import AI_GUARD
+from ddtrace.aiguard._context import reset_aiguard_context_active
+from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._listener import _with_listed_tools
 from ddtrace.aiguard._streaming import AsyncBufferedEvents
 from ddtrace.aiguard._streaming import BufferedEvents
@@ -927,10 +929,12 @@ class _RecordingClient:
     def __init__(self):
         self.calls: list = []
         self.mcp_servers: list = []
+        self.integrations: list = []
 
     def evaluate(self, messages, options, **kwargs):
         self.calls.append(list(messages))
         self.mcp_servers.append(kwargs.get("mcp_servers"))
+        self.integrations.append(kwargs.get("integration"))
         return {"action": "ALLOW", "reason": "", "tags": [], "sds": [], "tag_probs": None, "messages": messages}
 
 
@@ -2733,3 +2737,142 @@ def test_streamed_reusable_prompt_is_not_buffered_in_monitor_mode(
         )
 
     assert not isinstance(getattr(stream, "_iterator", None), (BufferedEvents, AsyncBufferedEvents))
+
+
+# ---------------------------------------------------------------------------
+# Framework claims: provider-managed MCP calls are evaluated in the framework's name
+# ---------------------------------------------------------------------------
+
+_REPLAYED_APPROVAL = {
+    "input": [
+        {"role": "user", "content": "Ask deepwiki"},
+        _approval_request("mcpr_claim"),
+        _approval_response("mcpr_claim"),
+    ],
+    "tools": MCP_TOOLS,
+}
+
+
+@pytest.fixture
+def claim(request):
+    handle = set_aiguard_context_active(request.param)
+    yield handle
+    reset_aiguard_context_active(handle)
+
+
+@pytest.mark.parametrize("claim", [None], indirect=True, ids=["no_integration"])
+def test_claim_without_integration_skips_hosted_mcp(mcp_enabled, claim):
+    """Strands and LiteLLM claims name no integration: they evaluate every call themselves."""
+    client = _RecordingClient()
+
+    _openai_response_create_before(client, _REPLAYED_APPROVAL)
+    _openai_response_create_after(client, {"input": "Ask deepwiki", "tools": MCP_TOOLS}, _Item(output=[_mcp_call()]))
+
+    assert client.calls == []
+    assert claim.evaluated_reply is None
+
+
+@pytest.mark.parametrize("claim", ["langchain"], indirect=True)
+def test_claim_with_integration_skips_calls_without_hosted_mcp(mcp_enabled, claim):
+    client = _RecordingClient()
+    output = [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hello"}]}]
+
+    _openai_response_create_before(client, {"input": "Hi", "tools": [{"type": "function", "name": "lookup"}]})
+    _openai_response_create_after(client, {"input": "Hi"}, _Item(output=output))
+
+    assert client.calls == []
+    assert claim.evaluated_reply is None
+
+
+@pytest.mark.parametrize("claim", ["langchain"], indirect=True)
+def test_claim_with_integration_checks_only_the_approvals(mcp_enabled, claim):
+    """The framework evaluates the prompt; the replayed approval request is evaluated in its name."""
+    client = _RecordingClient()
+
+    _openai_response_create_before(client, _REPLAYED_APPROVAL)
+
+    assert client.calls == [
+        [
+            {"role": "user", "content": "Ask deepwiki"},
+            {"role": "assistant", "tool_calls": [{**APPROVAL_TOOL_CALL, "id": "mcpr_claim"}]},
+        ]
+    ]
+    assert client.integrations == ["langchain"]
+
+
+@pytest.mark.parametrize("claim", ["langchain"], indirect=True)
+def test_claim_with_integration_evaluates_the_hosted_mcp_reply(mcp_enabled, claim):
+    client = _RecordingClient()
+
+    _openai_response_create_after(client, {"input": "Ask deepwiki", "tools": MCP_TOOLS}, _Item(output=[_mcp_call()]))
+
+    assert len(client.calls) == 1
+    assert client.integrations == ["langchain"]
+    assert client.mcp_servers[0][0]["url"] == "https://mcp.deepwiki.com/mcp"
+    assert claim.evaluated_reply == client.calls[0][1:]
+
+
+@pytest.mark.parametrize("claim", ["langchain"], indirect=True)
+@patch(EXECUTE_REQUEST)
+def test_claim_with_integration_raises_the_bare_abort_error(mock_execute_request, mcp_enabled, claim):
+    """Under a framework claim the block raises the framework's error, not the OpenAI SDK one."""
+    mock_execute_request.return_value = mock_evaluate_response("DENY")
+
+    with pytest.raises(AIGuardAbortError) as exc_info:
+        _openai_response_create_after(
+            new_ai_guard_client(), {"input": "Ask deepwiki", "tools": MCP_TOOLS}, _Item(output=[_mcp_call()])
+        )
+
+    assert type(exc_info.value) is AIGuardAbortError
+    assert claim.evaluated_reply is None
+
+
+@pytest.mark.parametrize("claim", ["langchain"], indirect=True)
+@patch(EXECUTE_REQUEST)
+def test_claim_with_integration_failed_evaluation_leaves_the_reply_to_the_framework(
+    mock_execute_request, mcp_enabled, claim
+):
+    mock_execute_request.side_effect = Exception("intake unreachable")
+
+    _openai_response_create_after(
+        new_ai_guard_client(), {"input": "Ask deepwiki", "tools": MCP_TOOLS}, _Item(output=[_mcp_call()])
+    )
+
+    assert claim.evaluated_reply is None
+
+
+@pytest.mark.parametrize("claim", ["langchain"], indirect=True)
+@pytest.mark.parametrize("server_state", ["previous_response_id", "conversation"])
+def test_claim_with_server_side_state_leaves_the_reply_to_the_framework(mcp_enabled, claim, server_state):
+    """The input then holds only the newest turns, so the framework still evaluates the full history."""
+    client = _RecordingClient()
+    kwargs = {"input": "Ask deepwiki", "tools": MCP_TOOLS, server_state: "state_1"}
+
+    _openai_response_create_after(client, kwargs, _Item(output=[_mcp_call()]))
+
+    assert client.integrations == ["langchain"]
+    assert claim.evaluated_reply is None
+
+
+@pytest.mark.parametrize("claim", ["langchain"], indirect=True)
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch(EXECUTE_REQUEST)
+def test_claim_with_integration_reuses_the_recorded_approval_decision(
+    mock_execute_request, mcp_enabled, claim, decision
+):
+    """The decision recorded on the returned request decides the approval sent back, in the framework's name."""
+    approval_id = f"mcpr_claim_recorded_{decision}"
+    mock_execute_request.return_value = mock_evaluate_response(decision)
+    after = {"input": "Ask deepwiki", "tools": MCP_TOOLS}
+
+    if decision == "ALLOW":
+        _openai_response_create_after(new_ai_guard_client(), after, _Item(output=[_approval_request(approval_id)]))
+        _openai_response_create_before(new_ai_guard_client(), _continuation(_approval_response(approval_id)))
+        assert mock_execute_request.call_count == 1
+    else:
+        with pytest.raises(AIGuardAbortError):
+            _openai_response_create_after(new_ai_guard_client(), after, _Item(output=[_approval_request(approval_id)]))
+        with pytest.raises(AIGuardAbortError) as exc_info:
+            _openai_response_create_before(new_ai_guard_client(), _continuation(_approval_response(approval_id)))
+        assert type(exc_info.value) is AIGuardAbortError
+        assert mock_execute_request.call_count == 1

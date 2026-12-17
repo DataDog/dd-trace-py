@@ -21,6 +21,24 @@ Install with :code:`pip`::
 
     pip version 18 and above is required to install the library.
 
+Switching between standard and serverless installations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If your deployment provides a ``ddtrace-serverless`` wheel, install it in a separate virtual
+environment from ``ddtrace``. Both distributions install the same ``ddtrace`` package files.
+Installing one on top of the other can overwrite files, and uninstalling either one can remove
+files the other still needs.
+
+If you need to reuse an environment, uninstall both distributions first::
+
+    python -m pip uninstall -y ddtrace ddtrace-serverless
+
+Install only the flavor you intend to use: ``ddtrace`` from PyPI, or the ``ddtrace-serverless``
+wheel supplied for your deployment. Verify the installation from outside a source checkout::
+
+    python -m pip check
+    python -c "import ddtrace"
+
 
 Quickstart
 ----------
