@@ -381,6 +381,7 @@ def test_fork():
 def test_fork_runtime_id_tag():
     env = os.environ.copy()
     env["DD_RUNTIME_METRICS_RUNTIME_ID_ENABLED"] = "true"
+    env["DD_RUNTIME_METRICS_ENABLED"] = "true"
     _, stderr, exitcode, _ = call_program(
         "python", os.path.join(os.path.dirname(__file__), "fork_runtime_id.py"), env=env
     )
