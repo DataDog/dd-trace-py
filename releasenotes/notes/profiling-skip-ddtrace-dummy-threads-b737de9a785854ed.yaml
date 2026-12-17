@@ -1,5 +1,5 @@
 ---
 fixes:
   - |
-    profiling: Fixes an issue where wall time profiles could include the tracer's own background threads, named
-    ``Dummy-N``, and so understate the share of time spent in application threads and asyncio tasks.
+    profiling: Fixes an issue where ddtrace's background threads could appear as ``Dummy-N`` in wall time profiles,
+    understating the time spent in application threads and asyncio tasks.
