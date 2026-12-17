@@ -1104,6 +1104,64 @@ def test_otel_logs_after_basic_config():
 
 
 @pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
+@pytest.mark.subprocess(
+    env={"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/protobuf"},
+    parametrize={"LOGGING_CONFIG": ["dict", "file", "invalid_dict", "invalid_file"]},
+    err=None,
+)
+def test_otel_logs_after_logging_config():
+    import io
+    import logging
+    from logging.config import dictConfig
+    from logging.config import fileConfig
+    import os
+
+    from opentelemetry._logs import get_logger_provider
+    import pytest
+
+    from ddtrace.internal.opentelemetry import logs
+    from tests.opentelemetry.test_logs import decode_logs_request
+    from tests.opentelemetry.test_logs import get_otlp_http_request
+    from tests.opentelemetry.test_logs import mock_otlp_http_request
+
+    logs.set_otel_logs_provider()
+    assert logs.DD_LOGS_PROVIDER_CONFIGURED
+    kind = os.environ["LOGGING_CONFIG"]
+    if kind == "dict":
+        dictConfig({"version": 1, "disable_existing_loggers": False, "root": {"level": "INFO", "handlers": []}})
+    elif kind == "file":
+        fileConfig(
+            io.StringIO(
+                "[loggers]\nkeys=root\n[handlers]\nkeys=\n[formatters]\nkeys=\n[logger_root]\nlevel=INFO\nhandlers=\n"
+            ),
+            disable_existing_loggers=False,
+        )
+    elif kind == "invalid_dict":
+        with pytest.raises(ValueError):
+            dictConfig({"version": 1, "handlers": {"broken": {"class": "missing.Handler"}}})
+    else:
+        with pytest.raises(KeyError):
+            fileConfig(io.StringIO("[loggers]\nkeys=root\n"))
+    with mock_otlp_http_request() as request:
+        logging.getLogger("application").warning("after logging configuration")
+        logging.getLogger("ddtrace.test").warning("excluded ddtrace record")
+        logging.getLogger("opentelemetry.test").warning("excluded OpenTelemetry record")
+        get_logger_provider().force_flush()
+    records = [
+        record.body.string_value
+        for call in request.call_args_list
+        for method, url, body in [get_otlp_http_request(call)]
+        if method == "POST" and "/v1/logs" in url
+        for resource_logs in decode_logs_request(body).resource_logs
+        for scope_logs in resource_logs.scope_logs
+        for record in scope_logs.log_records
+    ]
+    assert records.count("after logging configuration") == 1
+    assert "excluded ddtrace record" not in records
+    assert "excluded OpenTelemetry record" not in records
+
+
+@pytest.mark.skipif(EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION, reason="Requires OTLP exporters")
 @pytest.mark.subprocess(env={"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/protobuf"}, err=None)
 def test_otel_logs_concurrent_basic_config():
     import io

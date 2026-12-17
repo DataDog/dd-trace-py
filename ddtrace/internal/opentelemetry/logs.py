@@ -1,4 +1,5 @@
 import logging
+import logging.config
 from types import FunctionType
 from typing import Any
 from typing import Optional
@@ -328,8 +329,8 @@ def _initialize_logging(exporter_class, protocol, resource):
     root = logging.getLogger()
     root.addHandler(handler)
 
-    def basic_config(wrapped, args, kwargs):
-        # Match basicConfig's lock so concurrent calls cannot leave the handler detached.
+    def configure_logging(wrapped, args, kwargs):
+        # Logging configuration shares this lock, keeping the handler attached between concurrent calls.
         with logging._lock:  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
             installed = handler in root.handlers
             root.removeHandler(handler)
@@ -339,5 +340,6 @@ def _initialize_logging(exporter_class, protocol, resource):
                 if installed:
                     root.addHandler(handler)
 
-    wrap(cast(FunctionType, logging.basicConfig), basic_config)
+    for configure in (logging.basicConfig, logging.config.dictConfig, logging.config.fileConfig):
+        wrap(cast(FunctionType, configure), configure_logging)
     return True
