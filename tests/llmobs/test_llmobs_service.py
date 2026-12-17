@@ -4111,12 +4111,15 @@ class TestExperimentScope:
 )
 def test_agentless_via_keyword_argument_repoints_remote_configuration():
     """Remote Configuration read the environment at import; the keyword argument came later."""
+    from unittest import mock
+
     from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
     from ddtrace.llmobs import LLMObs as llmobs_service
 
     assert remoteconfig_poller._client.agentless is False
 
-    llmobs_service.enable(agentless_enabled=True)
+    with mock.patch("ddtrace.internal.agent.info", return_value=None):
+        llmobs_service.enable(agentless_enabled=True)
 
     assert remoteconfig_poller._client.agentless is True
     assert remoteconfig_poller._state == remoteconfig_poller._online
@@ -4130,10 +4133,12 @@ def test_agentless_via_keyword_argument_repoints_remote_configuration():
         "DD_AGENTLESS_ENABLED": None,
         "DD_LLMOBS_AGENTLESS_ENABLED": None,
     },
+    parametrize={"DD_LLMOBS_AGENTLESS_ENABLED": ["true", ""]},
     err=None,
 )
 def test_agentless_keeps_remote_configuration_on_an_agent_that_serves_it():
     """Agentless LLMObs only changes how LLMObs data is sent, not where Remote Configuration comes from."""
+    import os
     from unittest import mock
 
     from ddtrace.internal import agent
@@ -4142,7 +4147,7 @@ def test_agentless_keeps_remote_configuration_on_an_agent_that_serves_it():
 
     state = remoteconfig_poller._state
     with mock.patch.object(agent, "info", return_value={"endpoints": ["/v0.7/config", "/evp_proxy/v2/"]}):
-        llmobs_service.enable(agentless_enabled=True)
+        llmobs_service.enable(agentless_enabled=None if os.environ.get("DD_LLMOBS_AGENTLESS_ENABLED") else True)
 
     assert remoteconfig_poller._client.agentless is False
     assert remoteconfig_poller._state == state
@@ -4187,12 +4192,15 @@ def test_agentless_environment_variable_does_not_move_remote_configuration_at_im
 )
 def test_an_api_key_passed_in_code_repoints_remote_configuration():
     """The key exists nowhere in the environment, so only the late switch can supply it."""
+    from unittest import mock
+
     from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
     from ddtrace.llmobs import LLMObs as llmobs_service
 
     assert remoteconfig_poller._client.agentless is False
 
-    llmobs_service.enable(agentless_enabled=True, api_key="a-key-from-code")
+    with mock.patch("ddtrace.internal.agent.info", return_value=None):
+        llmobs_service.enable(agentless_enabled=True, api_key="a-key-from-code")
 
     assert remoteconfig_poller._client.agentless is True
 
