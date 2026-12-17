@@ -60,7 +60,7 @@ Configuration
    for example on servers that authenticate users in other ways.
    The user ID is hashed, in the ``anon_<hash>`` format, unless ``hash_user_id`` is off, and recorded as the LLM
    Observability span's user (``@usr.id``). The role and scope are recorded as the ``mcp_user_role`` and ``mcp_user_scope`` tags. Nothing is added
-   to the APM span. Emails, names, the raw token and other claims are never recorded.
+   to the APM span. Email and name claims, the raw token and other claims are never recorded.
    The ``mcp_user_source`` tag shows where the user ID came from: ``sdk_auth``, ``auth_middleware`` or ``callback``.
    On HTTP transports, the ``mcp_auth`` tag shows how the call was authenticated: ``sdk`` (a token verified by the MCP
    SDK), ``middleware`` (a user set by the server's own authentication backend), ``header_only`` (an ``Authorization``
@@ -72,7 +72,8 @@ Configuration
 
 .. py:data:: ddtrace.config.mcp["hash_user_id"]
    Whether to hash the user ID and the ``mcp_auth_client_id`` tag of MCP server tool calls before they are recorded.
-   Turn it off to record them as they are, for example to look up a specific user::
+   Turn it off to record them as they are, for example to look up a specific user. The user ID can then be an email
+   address or a name, if the identity provider or the application uses one as the ID::
 
        from ddtrace import config
        config.mcp["hash_user_id"] = False

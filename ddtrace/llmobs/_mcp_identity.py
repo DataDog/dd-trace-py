@@ -95,7 +95,7 @@ def _user_attribute(user: Any, attr: str) -> Optional[str]:
 
 
 def _identifier(value: str, hash_ids: bool) -> str:
-    return hash_user_value(value) if hash_ids else value[:MAX_PLAIN_VALUE_LENGTH]
+    return hash_user_value(value) if hash_ids else value
 
 
 def user_tags(http_request: Any, hash_ids: bool = True) -> tuple[Optional[str], dict[str, str]]:
