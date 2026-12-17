@@ -357,6 +357,11 @@ class ProfilingConfig(DDConfig):
         ),
     )
 
+    # Nested config attached by ProfilingConfig.include(..., namespace="gc_time") below.
+    # Declared here so ty sees it when checking this module (the .pyi only helps importers).
+    # Bare annotation does not set a real attribute, so include() still owns the namespace.
+    gc_time: ProfilingConfigGCTime
+
 
 class ProfilingConfigStack(DDConfig):
     __item__ = __prefix__ = "stack"
