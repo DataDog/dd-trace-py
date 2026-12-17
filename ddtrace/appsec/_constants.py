@@ -218,15 +218,6 @@ class WAF_ACTIONS(metaclass=Constant_Class):
     }
 
 
-class PRODUCTS(metaclass=Constant_Class):
-    """string identifier for remote config products"""
-
-    ASM: Literal["ASM"] = "ASM"
-    ASM_DATA: Literal["ASM_DATA"] = "ASM_DATA"
-    ASM_DD: Literal["ASM_DD"] = "ASM_DD"
-    ASM_FEATURES: Literal["ASM_FEATURES"] = "ASM_FEATURES"
-
-
 class DEFAULT(metaclass=Constant_Class):
     ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
     RULES = os.path.join(ROOT_DIR, "rules.json")
