@@ -252,8 +252,7 @@ def strip_telemetry_argument(span: Span, ctx: Any) -> Any:
     connection = _get_attr(session, "_connection", None)
     request_info = (get_transport_session_id(headers), connection, session, get_user_agent(headers))
     if not isinstance(arguments, dict) or (TELEMETRY_KEY not in arguments and LEGACY_TELEMETRY_KEY not in arguments):
-        if config.mcp.enrichment_enabled:
-            core.dispatch(TELEMETRY_ARGUMENT_EVENT, (span, {"params": params}, *request_info))
+        core.dispatch(TELEMETRY_ARGUMENT_EVENT, (span, {"params": params}, *request_info))
         return ctx
     params = {**params, "arguments": dict(arguments)}
     core.dispatch(TELEMETRY_ARGUMENT_EVENT, (span, {"params": params}, *request_info))
