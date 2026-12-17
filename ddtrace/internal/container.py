@@ -1,4 +1,5 @@
 import errno
+from functools import cache
 from functools import lru_cache
 import os
 import re
@@ -153,6 +154,16 @@ def get_container_info(pid: Union[Literal["self"], int] = "self") -> Optional[CG
     return None
 
 
+@cache
+def get_external_env() -> Optional[str]:
+    """Return the value of DD_EXTERNAL_ENV, which is set when the container starts.
+
+    The result is cached: reading an unset variable raises and catches KeyErrors, which the
+    exception profiler would otherwise record on every agent request.
+    """
+    return env.get(EXTERNAL_ENV_ENVIRONMENT_VARIABLE)
+
+
 def update_headers(headers: dict) -> None:
     """Get the container info (either the container ID or the cgroup inode) and add it to the headers."""
     container_info = get_container_info()
@@ -173,7 +184,7 @@ def update_headers(headers: dict) -> None:
 
     # Get the external environment info from the environment variable and add it
     # to the headers
-    external_info = env.get(EXTERNAL_ENV_ENVIRONMENT_VARIABLE)
+    external_info = get_external_env()
     if external_info:
         headers.update(
             {
