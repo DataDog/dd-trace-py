@@ -1741,6 +1741,68 @@ class TestLLMObsAnthropic:
             },
         )
 
+    @pytest.mark.skipif(ANTHROPIC_VERSION < (0, 66), reason="1h cache TTL not available until 0.66.0, skipping.")
+    def test_completion_stream_prompt_caching_1h_ttl(self, anthropic, anthropic_llmobs, test_spans, request_vcr):
+        """Test that the 1h TTL cache write breakdown, sent only in message_start, is kept for streamed completions."""
+        llm = anthropic.Anthropic()
+        large_system_prompt = [
+            {
+                "type": "text",
+                "text": "Network engineering best practices guide: "
+                + "Design every service so that it can fail safely. " * 300,
+                "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            },
+        ]
+        with request_vcr.use_cassette("anthropic_completion_stream_cache_write_1h_ttl.yaml"):
+            stream = llm.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=100,
+                system=large_system_prompt,
+                **sampling_kwargs(0.1),
+                messages=[{"role": "user", "content": "What are the key principles for designing scalable systems?"}],
+                stream=True,
+            )
+            for _ in stream:
+                pass
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            span_kind="llm",
+            model_name="claude-sonnet-4-6",
+            model_provider="anthropic",
+            input_messages=[
+                {
+                    "content": large_system_prompt[0]["text"],
+                    "role": "system",
+                },
+                {
+                    "content": "What are the key principles for designing scalable systems?",
+                    "role": "user",
+                },
+            ],
+            output_messages=[{"content": mock.ANY, "role": "assistant"}],
+            metadata={
+                **sampling_kwargs(0.1),
+                "max_tokens": 100.0,
+            },
+            metrics={
+                "input_tokens": 3026,
+                "output_tokens": 100,
+                "total_tokens": 3126,
+                "cache_write_input_tokens": 3009,
+                "cache_read_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 3009,
+                "ephemeral_5m_input_tokens": 0,
+            },
+            tags={
+                "ml_app": "<ml-app-name>",
+                "service": "tests.contrib.anthropic",
+                "integration": "anthropic",
+            },
+        )
+
     @pytest.mark.skipif(ANTHROPIC_VERSION < (0, 37), reason=BETA_SKIP_REASON)
     def test_beta_completion(self, anthropic, anthropic_llmobs, test_spans, request_vcr):
         """Ensure llmobs records are emitted for beta completion endpoints."""
@@ -2112,6 +2174,7 @@ def test_shadow_tags_chat_with_cache_tokens(tracer):
     response.usage.output_tokens = 8
     response.usage.cache_creation_input_tokens = 5
     response.usage.cache_read_input_tokens = 3
+    response.usage.cache_creation = None
     response.usage.server_tool_use = None
 
     with tracer.trace("anthropic.request") as span:
@@ -2121,6 +2184,54 @@ def test_shadow_tags_chat_with_cache_tokens(tracer):
 
     assert span.get_metric("_dd.llmobs.cache_read_input_tokens") == 3
     assert span.get_metric("_dd.llmobs.cache_write_input_tokens") == 5
+
+
+def test_stream_server_tool_cache_writes_count_as_5m_ttl(tracer):
+    """Cache writes added after message_start (server tool results) count as 5m TTL writes.
+
+    The TTL breakdown is sent only in message_start, while the cumulative total in message_delta also counts
+    the server tool result writes, which the API always makes with the 5m TTL.
+    """
+    from unittest.mock import MagicMock
+
+    from ddtrace.contrib.internal.anthropic._streaming import _construct_message
+    from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
+
+    chunks = [
+        {
+            "type": "message_start",
+            "message": {
+                "role": "assistant",
+                "content": [],
+                "usage": {
+                    "input_tokens": 17,
+                    "output_tokens": 1,
+                    "cache_creation_input_tokens": 3000,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 3000},
+                },
+            },
+        },
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {
+                "input_tokens": 40,
+                "output_tokens": 200,
+                "cache_creation_input_tokens": 4200,
+                "cache_read_input_tokens": 3000,
+                "server_tool_use": {"web_search_requests": 1},
+            },
+        },
+    ]
+    message = _construct_message(chunks)
+    integration = AnthropicIntegration(MagicMock())
+    with tracer.trace("anthropic.request") as span:
+        metrics = integration._extract_usage(span, message["usage"])
+
+    assert metrics["cache_write_input_tokens"] == 4200
+    assert metrics["ephemeral_1h_input_tokens"] == 3000
+    assert metrics["ephemeral_5m_input_tokens"] == 1200
 
 
 @pytest.mark.parametrize(
