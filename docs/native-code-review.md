@@ -40,7 +40,16 @@ only defense on musl.
 - Does this code call `PyGILState_Ensure()`, `PyEval_RestoreThread()`,
   `PyEval_SaveThread()`, or the `Py_BEGIN_ALLOW_THREADS` /
   `Py_END_ALLOW_THREADS` macros (which expand to `PyEval_SaveThread()` /
-  `PyEval_RestoreThread()`)? Is there a `py_is_finalizing()` check before each?
+  `PyEval_RestoreThread()`)? Is there a `py_is_finalizing()` check before each
+  call on a thread other than the finalizing one that may release the GIL after
+  finalization starts (for example native threads that attach to Python from
+  outside, like `ddtrace/internal/native/_threads.cpp`)?
+- A C/C++ function called from Python code that releases the GIL around its
+  body does not need the check: once finalization starts, only the finalizing
+  thread runs Python, and it may release and retake the GIL. A thread already
+  inside such a body when finalization starts exits or hangs when it retakes
+  the GIL, which no check can prevent, so the body must not hold a lock the
+  finalizing thread needs.
 - **TOCTTOU is inherent** — the check-then-call can never be fully atomic.
   Is there a `try/catch(abi::__forced_unwind&)` wrapping the code that might
   trigger `pthread_exit()`? The catch must re-throw (glibc aborts if swallowed).
@@ -66,7 +75,8 @@ only defense on musl.
 | 3.14+ | Hangs until program exits ([official](https://docs.python.org/3/c-api/threads.html)); `PyThread_exit_thread()` deprecated |
 | 3.15+ | `PyGILState_Ensure()` itself hangs safely |
 
-`py_is_finalizing()` checks are essential on all versions. On 3.13.8+,
+Where `py_is_finalizing()` checks are required (see the checklist above), they
+are essential on all versions. On 3.13.8+,
 they prevent infinite hangs instead of crashes. Note that `PyGILState_Ensure`,
 `PyEval_RestoreThread`, `PyEval_AcquireThread`, and `PyThreadState_Swap` all
 hang during finalization in 3.14+.

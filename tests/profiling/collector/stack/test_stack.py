@@ -744,6 +744,40 @@ def test_sampler_survives_native_exit_handlers() -> None:
     libc.exit(0)
 
 
+@pytest.mark.subprocess(err="finalizing=True paused=True\n", timeout=30)
+def test_gil_releasing_wrappers_during_finalization() -> None:
+    """The finalizing thread can release and retake the GIL in the _stack wrappers."""
+    import os
+    import sys
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.datadog.profiling.stack import _stack
+    from ddtrace.profiling.collector import stack
+
+    ddup.config(env="test", service="test_gil_releasing_wrappers_during_finalization", version="my_version")
+    ddup.start()
+    stack.StackCollector().start()
+
+    class CallWrappersOnTeardown:
+        # Module globals are cleared during teardown, so bind what __del__ needs.
+        def __del__(self, os=os, sys=sys, _stack=_stack) -> None:
+            finalizing = sys.is_finalizing()
+            _stack.link_span(1, 1, "web")
+            _stack.unlink_span(1)
+            _stack.track_greenlet(1, "parent", None)
+            _stack.track_greenlet(2, "child", None)
+            _stack.link_greenlets(2, 1)
+            _stack.unlink_greenlet(2)
+            _stack.untrack_greenlet(2)
+            _stack.untrack_greenlet(1)
+            paused = _stack.pause_sampling()
+            _stack.resume_sampling()
+            os.write(2, b"finalizing=%r paused=%r\n" % (finalizing, paused))
+
+    # Freed with the __main__ module, after the interpreter has started finalizing.
+    call_wrappers_on_teardown = CallWrappersOnTeardown()  # noqa: F841
+
+
 @pytest.mark.subprocess
 def test_restart_reinstalls_replaced_thread_hooks() -> None:
     import threading

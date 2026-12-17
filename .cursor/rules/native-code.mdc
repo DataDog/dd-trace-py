@@ -50,7 +50,11 @@ code, also consult `.cursor/rules/iast.mdc`.
 Any of these is an immediate blocker:
 
 1. `PyGILState_Ensure`, `PyEval_RestoreThread`, or `PyEval_SaveThread` without
-   a `py_is_finalizing()` check before the call. On glibc, also add
+   a `py_is_finalizing()` check before the call, on a thread other than the
+   finalizing one that may release the GIL after finalization starts (for
+   example native threads that attach to Python from outside). Not needed in a
+   C/C++ function called from Python code that releases the GIL around its body
+   (`docs/native-code-review.md` §1). On glibc, also add
    `try/catch(abi::__forced_unwind&)` that re-throws as a TOCTTOU safety net.
 2. Operating on inherited sync primitives in child after `fork()` instead of
    recreating from scratch
@@ -79,7 +83,7 @@ what to check for each:
 
 | Dimension | §  | Core question |
 |-----------|----|--------------|
-| GIL & finalization | §1 | Is every GIL acquire/release/restore guarded by `py_is_finalizing()`? |
+| GIL & finalization | §1 | Is every GIL acquire/release/restore on a thread that may not be the finalizing one guarded by `py_is_finalizing()`? |
 | Fork safety | §2 | Are child-side primitives recreated, parent-side only reset? |
 | Object lifetime | §3 | Are `PyObject*` refs passed to threads incref'd before `std::thread` creation? |
 | Allocator hooks | §4 | Does hook code avoid all allocating/GC-triggering APIs? |
