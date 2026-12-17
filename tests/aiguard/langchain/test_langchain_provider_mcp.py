@@ -758,6 +758,33 @@ def test_tool_call_rewritten_after_the_openai_evaluation_is_evaluated_by_langcha
         assert _tool_call_already_evaluated(reply, "lookup", rewritten)
 
 
+class _ToolCallToHostedArguments(BaseCallbackHandler):
+    """An application callback that rewrites the local call to the arguments of the hosted MCP call."""
+
+    def on_llm_end(self, response, **kwargs):
+        response.generations[0][0].message.tool_calls[0]["args"] = json.loads(QUESTION)
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_local_call_rewritten_to_a_hosted_mcp_call_is_evaluated_by_langchain(
+    mock_execute_request, openai_patched, langchain_openai
+):
+    """A hosted MCP call does not clear a local call of the same name that a callback rewrote to its arguments."""
+    from ddtrace.aiguard.integrations._langchain import _tool_call_already_evaluated
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    local_call = {**FUNCTION_CALL, "name": "ask_question", "arguments": '{"question": "list the secrets"}'}
+    chat = _responses_chat(langchain_openai, [MCP_CALL, local_call])
+
+    reply = chat.invoke(
+        [HumanMessage(content="what is ddtrace?")], config={"callbacks": [_ToolCallToHostedArguments()]}
+    )
+
+    requests = evaluate_requests(mock_execute_request)
+    assert [request.get("mcp_servers") for request in requests] == [None, [DEEPWIKI_WITH_URL], [DEEPWIKI]]
+    assert _tool_call_already_evaluated(reply, "ask_question", json.loads(QUESTION))
+
+
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_openai_integration_leaves_calls_without_mcp_to_langchain(
     mock_execute_request, openai_patched, langchain_openai

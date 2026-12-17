@@ -418,7 +418,8 @@ and the call has provider-managed MCP servers (today the OpenAI Responses API, n
 provider checks the MCP approvals sent back, and evaluates the reply in the claim's name, raising the
 bare `AIGuardAbortError`. Only after that evaluation returns does it set `claim.evaluated_reply` to the
 reply messages it evaluated. LangChain marks the reply of a single-prompt call without evaluating it
-again only when every tool call in the reply has the name and arguments of one in `evaluated_reply`.
+again only when every tool call in the reply has the name and arguments of a client call left pending in
+the last message of `evaluated_reply`; hosted MCP calls never clear a client call.
 A tool call that an earlier `on_llm_end` callback rewrote makes LangChain evaluate the reply. With
 several prompts LangChain evaluates every reply again. Strands, LiteLLM, BaseLLM and stream claims name no integration.
 

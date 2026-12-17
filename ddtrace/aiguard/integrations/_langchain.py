@@ -1210,10 +1210,11 @@ def _reply_evaluated_by_provider(scope: _CallScope, generations: Sequence[Any]) 
     reply = scope.claim.evaluated_reply if scope.claim is not None and len(scope.requests) == 1 else None
     if not reply:
         return False
+    # Only the client calls the reply leaves pending: a hosted MCP call with the same fingerprint did not clear them.
     evaluated = {
         _tool_call_fingerprint(call.get("function", {}).get("name"), call.get("function", {}).get("arguments"))
-        for message in reply
-        for call in message.get("tool_calls") or ()
+        for call in reply[-1].get("tool_calls") or ()
+        if not call.get("mcp")
     }
     return all(
         fingerprint in evaluated
