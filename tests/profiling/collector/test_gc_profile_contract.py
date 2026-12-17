@@ -90,7 +90,7 @@ def test_gc_time_profile_contract() -> None:
         if frame.filename != "gc":
             continue
         event: Optional[str] = pprof_utils.get_str_label(profile, sample, "gc event")
-        # gc.config is push_gctime(0, 0); classify it before the nonzero value filter.
+        # gc.config is push_gc_time(0, 0); classify it before the nonzero value filter.
         if frame.function_name == "gc.config":
             # Carrier for dropped-pause labels; no explicit-collect tally on this branch.
             assert event is None, sample
