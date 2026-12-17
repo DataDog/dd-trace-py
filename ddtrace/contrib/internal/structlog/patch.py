@@ -12,8 +12,7 @@ from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils import set_argument_value
 
 
-# Config._add is shared with other integrations and is not typed yet.
-config._add(  # type: ignore[no-untyped-call]
+config._add(
     "structlog",
     dict(),
 )
