@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import is_dataclass
+import functools
 import json
 import re
 from types import ModuleType
@@ -130,6 +133,26 @@ def resolve_llmobs_git_metadata() -> tuple[str, str]:
         except Exception:
             log.debug("git fallback: extract_repository_url failed", exc_info=True)
     return repository_url, commit_sha
+
+
+# True while offline experiment evaluators run: they run after the experiment span has closed.
+IN_OFFLINE_EXPERIMENT_EVALUATION: ContextVar[bool] = ContextVar("llmobs_offline_experiment_evaluation", default=False)
+
+_R = TypeVar("_R")
+
+
+def offline_experiment_evaluation(fn: Callable[..., Awaitable[_R]]) -> Callable[..., Awaitable[_R]]:
+    """Mark everything ``fn`` runs, including its tasks and threads, as part of an offline experiment."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> _R:
+        token = IN_OFFLINE_EXPERIMENT_EVALUATION.set(True)
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            IN_OFFLINE_EXPERIMENT_EVALUATION.reset(token)
+
+    return wrapper
 
 
 def get_asyncio() -> ModuleType:
@@ -813,6 +836,8 @@ def _annotate_llmobs_span_data(
     dd_scope: Optional[str] = None,
     dd_sample_rate: Optional[str] = None,
     dd_sampling_decision: Optional[str] = None,
+    dd_ab_base_model: Optional[str] = None,
+    dd_ab_error: Optional[str] = None,
 ) -> None:
     """Annotate llmobs data on span meta_struct field.
 
@@ -932,6 +957,11 @@ def _annotate_llmobs_span_data(
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.SAMPLE_RATE] = dd_sample_rate
         if dd_sampling_decision is not None:
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.SAMPLING_DECISION] = dd_sampling_decision
+        if dd_ab_base_model is not None:
+            # Preserve the request's model string even if its type overrides __str__.
+            llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_BASE_MODEL] = str.__str__(dd_ab_base_model)
+        if dd_ab_error is not None:
+            llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_ERROR] = str(dd_ab_error)
     except Exception as e:
         log.warning("Error auto-annotating llmobs data: %s", e)
     finally:

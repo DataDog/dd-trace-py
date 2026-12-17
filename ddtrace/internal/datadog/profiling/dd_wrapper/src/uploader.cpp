@@ -3,7 +3,6 @@
 #include "code_provenance.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_state.hpp"
-#include "profiler_stats.hpp"
 
 #include <fstream>  // ofstream
 #include <sstream>  // ostringstream
@@ -15,12 +14,12 @@ using namespace Datadog;
 Datadog::Uploader::Uploader(std::string_view _output_filename,
                             ddog_prof_ProfileExporter _ddog_exporter,
                             ddog_prof_EncodedProfile _encoded_profile,
-                            Datadog::ProfilerStats _stats,
+                            std::string _internal_metadata_json,
                             std::string_view _process_tags)
   : output_filename{ _output_filename }
   , ddog_exporter{ _ddog_exporter }
   , encoded_profile{ _encoded_profile }
-  , profiler_stats{ _stats }
+  , internal_metadata_json{ std::move(_internal_metadata_json) }
   , process_tags{ _process_tags }
 {
     // Increment the upload sequence number every time we build an uploader.
@@ -46,7 +45,7 @@ Datadog::Uploader::~Uploader()
 }
 
 bool
-Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string_view internal_metadata_json)
+Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded)
 {
     // Write the profile to a file using the following format for filename:
     // <output_filename>.<process_id>.<sequence_number>
@@ -69,6 +68,8 @@ Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string
         return false;
     }
     out.write(reinterpret_cast<const char*>(bytes_res.ok.ptr), static_cast<std::streamsize>(bytes_res.ok.len));
+    // Close before checking: a buffered write can fail only when close() flushes it, e.g. on a full disk.
+    out.close();
     if (out.fail()) {
         std::cerr << "Error writing to output file " << pprof_filename << std::endl;
         return false;
@@ -77,6 +78,7 @@ Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string
     const std::string internal_metadata_filename = base_filename + ".internal_metadata.json";
     std::ofstream out_internal_metadata(internal_metadata_filename);
     out_internal_metadata << internal_metadata_json;
+    out_internal_metadata.close();
     if (out_internal_metadata.fail()) {
         std::cerr << "Error writing to internal metadata file " << internal_metadata_filename << std::endl;
         return false;
@@ -87,6 +89,7 @@ Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string
         const std::string info_filename = base_filename + ".info.json";
         std::ofstream out_info(info_filename);
         out_info << info_json;
+        out_info.close();
         if (out_info.fail()) {
             std::cerr << "Error writing to info file " << info_filename << std::endl;
             return false;
@@ -96,11 +99,11 @@ Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string
     return true;
 }
 
-bool
+UploadResult
 Datadog::Uploader::upload_unlocked()
 {
     if (!output_filename.empty()) {
-        return export_to_file(encoded_profile, profiler_stats.get_internal_metadata_json());
+        return export_to_file(encoded_profile) ? UploadResult::Ok : UploadResult::ExportFailed;
     }
 
     std::vector<ddog_prof_Exporter_File> to_compress_files;
@@ -115,7 +118,6 @@ Datadog::Uploader::upload_unlocked()
         });
     }
 
-    auto internal_metadata_json = profiler_stats.get_internal_metadata_json();
     auto internal_metadata_json_slice = to_slice(internal_metadata_json);
 
     ddog_CharSlice process_tags_slice;
@@ -147,7 +149,7 @@ Datadog::Uploader::upload_unlocked()
         std::cerr << "Error initializing runtime: " << err_to_msg(&init_runtime_res.err, "Error initializing runtime")
                   << std::endl;
         ddog_Error_drop(&init_runtime_res.err);
-        return false;
+        return UploadResult::ExportFailed;
     }
 
     // Before starting a new upload, we need to cancel the current one (if it exists).
@@ -174,13 +176,15 @@ Datadog::Uploader::upload_unlocked()
                                                 optional_info_json_ptr,
                                                 &new_cancel_clone_for_request);
 
-    bool ret = true;
+    auto ret = UploadResult::Ok;
     if (res.tag == DDOG_PROF_RESULT_HTTP_STATUS_ERR_HTTP_STATUS) { // NOLINT (cppcoreguidelines-pro-type-union-access)
         auto err = res.err;                                        // NOLINT (cppcoreguidelines-pro-type-union-access)
         errmsg = err_to_msg(&err, "Error uploading");
         std::cerr << errmsg << std::endl;
         ddog_Error_drop(&err);
-        ret = false;
+        ret = UploadResult::ExportFailed;
+    } else if (res.ok.code < 200 || res.ok.code >= 300) { // NOLINT (cppcoreguidelines-pro-type-union-access)
+        ret = UploadResult::ExportRejected;
     }
     ddog_CancellationToken_drop(&new_cancel_clone_for_request);
     ddog_prof_Exporter_drop(&ddog_exporter);

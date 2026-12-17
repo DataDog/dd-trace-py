@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from collections import abc
+from reprlib import recursive_repr
 from typing import Any
 from typing import Optional
 from typing import Union
@@ -192,6 +193,37 @@ def _is_tainted_struct(obj):
     return hasattr(obj, "_origins")
 
 
+def _source_name_for_key(key: object, origin: OriginType) -> str:
+    """Return a non-empty UTF-8 source name for key, falling back to origin."""
+    # Native PyObjectToString reads a NUL-terminated UTF-8 C string and rejects
+    # empty results; fast-path common ASCII str keys without encoding.
+    if type(key) is str and key and key[0] != "\x00" and key.isascii():
+        return key
+    # Check real C types before calling unbound builtin methods to avoid subclass
+    # overrides and __class__-spoofing proxies (e.g. SimpleLazyObject).
+    key_type = type(key)
+    if issubclass(key_type, OriginType) and isinstance(key, OriginType):
+        return origin_to_str(key)
+    if issubclass(key_type, str) and isinstance(key, str):
+        name = str.__str__(key)
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            name = ""
+    elif issubclass(key_type, bytes) and isinstance(key, bytes):
+        name = bytes.decode(key, "utf-8", errors="ignore")
+    elif issubclass(key_type, bytearray) and isinstance(key, bytearray):
+        name = bytearray.decode(key, "utf-8", errors="ignore")
+    elif issubclass(key_type, int) and isinstance(key, int):
+        try:
+            name = str(key) if key_type is bool else int.__repr__(key)
+        except ValueError:  # exceeds sys.int_max_str_digits
+            name = ""
+    else:
+        name = ""
+    return name if name and name[0] != "\x00" else origin_to_str(origin)
+
+
 class LazyTaintList:
     """
     Encapsulate a list to lazily taint all content on any depth
@@ -201,7 +233,7 @@ class LazyTaintList:
     def __init__(self, original_list, origins=(0, 0), override_pyobject_tainted=False, source_name="[]"):
         self._obj: object = original_list._obj if _is_tainted_struct(original_list) else original_list
         self._origins = origins
-        self._origin_value = origins[1]
+        self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
         self._source_name = source_name
 
@@ -372,8 +404,15 @@ class LazyTaintList:
     def reverse(self, *args):
         return self._obj.reverse(*args)
 
-    def sort(self, *args):
-        return self._obj.sort(*args)
+    def sort(self, *args, **kwargs):
+        key = kwargs.get("key")
+        if callable(key):
+
+            def tainted_key(value):
+                return key(self._taint(value))
+
+            kwargs["key"] = tainted_key
+        return self._obj.sort(*args, **kwargs)
 
     # psycopg2 support
     def __conform__(self, proto):
@@ -387,11 +426,46 @@ class LazyTaintList:
         return value
 
 
+class _LazyTaintKeysView(abc.KeysView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.keys())!r})"
+
+    def __reversed__(self):
+        return reversed(self._mapping)
+
+
+class _LazyTaintItemsView(abc.ItemsView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.items())!r})"
+
+    def __contains__(self, item):
+        if not isinstance(item, tuple) or len(item) != 2:
+            return False
+        key, _ = item
+        return key in self._mapping and super().__contains__(item)
+
+    def __reversed__(self):
+        for k in reversed(self._mapping):
+            yield (k, self._mapping[k])
+
+
+class _LazyTaintValuesView(abc.ValuesView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.values())!r})"
+
+    def __reversed__(self):
+        for k in reversed(self._mapping):
+            yield self._mapping[k]
+
+
 class LazyTaintDict:
     def __init__(self, original_dict, origins=(0, 0), override_pyobject_tainted=False):
         from ddtrace.appsec._iast._taint_tracking import OriginType
 
-        self._obj: object = original_dict
+        self._obj: abc.Mapping[object, object] = original_dict
         self._origins = origins
         self._origin_key = origins[0] if origins[0] else OriginType.PARAMETER_NAME
         self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
@@ -402,12 +476,13 @@ class LazyTaintDict:
             origin = self._origin_value
         if value:
             if isinstance(value, IAST.TEXT_TYPES):
-                if _should_taint(value, key, origin, self._override_pyobject_tainted):
+                source_name = _source_name_for_key(key, origin)
+                if _should_taint(value, source_name, origin, self._override_pyobject_tainted):
                     try:
                         # TODO: migrate this part to shift ranges instead of creating a new one
                         value = taint_pyobject(
                             pyobject=value,
-                            source_name=key,
+                            source_name=source_name,
                             source_value=value,
                             source_origin=origin,
                         )
@@ -422,7 +497,7 @@ class LazyTaintDict:
                     value,
                     origins=self._origins,
                     override_pyobject_tainted=self._override_pyobject_tainted,
-                    source_name=key,
+                    source_name=_source_name_for_key(key, origin),
                 )
         return value
 
@@ -461,7 +536,8 @@ class LazyTaintDict:
         return self
 
     def __iter__(self):
-        return iter(self.keys())
+        for k in self._obj.keys():
+            yield self._taint(k, k, self._origin_key)
 
     def __le__(self, other):
         if _is_tainted_struct(other):
@@ -494,8 +570,7 @@ class LazyTaintDict:
         return repr(self._obj)
 
     def __reversed__(self):
-        # keys() is a generator, which reversed() cannot consume.
-        return reversed(list(self.keys()))
+        return reversed(list(self))
 
     def __ror__(self, other):
         return LazyTaintDict(
@@ -533,19 +608,24 @@ class LazyTaintDict:
         return self._taint(res, key)
 
     def items(self):
-        for k in self.keys():
-            yield (k, self[k])
+        return _LazyTaintItemsView(self)
 
     def keys(self):
-        for k in self._obj.keys():
-            yield self._taint(k, k, self._origin_key)
+        return _LazyTaintKeysView(self)
 
-    def pop(self, *args):
-        return self._taint(self._obj.pop(*args), "pop")
+    def pop(self, key, /, *args):
+        if len(args) == 1:
+            observer = object()
+            value = self._obj.pop(key, observer)
+            if value is observer:
+                return args[0]
+        else:
+            value = self._obj.pop(key, *args)
+        return self._taint(value, key)
 
     def popitem(self):
         k, v = self._obj.popitem()
-        return self._taint(k, k), self._taint(v, k)
+        return self._taint(k, k, self._origin_key), self._taint(v, k)
 
     def remove(self, *args):
         return self._obj.remove(*args)
@@ -557,8 +637,7 @@ class LazyTaintDict:
         self._obj.update(*args, **kargs)
 
     def values(self):
-        for _, v in self.items():
-            yield v
+        return _LazyTaintValuesView(self)
 
     # Django Query Dict support
     def getlist(self, key, default=None):

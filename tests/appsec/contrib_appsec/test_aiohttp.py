@@ -33,7 +33,6 @@ from ddtrace.appsec._common_module_patches import patch_common_modules
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._contrib.aiohttp import _multipart as aiohttp_multipart
 from ddtrace.appsec._contrib.aiohttp import _utils as aiohttp_utils
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.contrib.internal.aiohttp.middlewares import _restore_request_body
 from ddtrace.ext import http
 from ddtrace.internal import core
@@ -43,6 +42,7 @@ from tests.appsec.contrib_appsec import utils
 from tests.appsec.contrib_appsec.aiohttp_app.app import _STORED_RESPONSES
 from tests.appsec.contrib_appsec.aiohttp_app.app import get_app
 from tests.appsec.contrib_appsec.api10_server import API10_RESPONSE_BODY
+from tests.appsec.utils import get_triggers
 from tests.utils import override_global_config
 from tests.utils import scoped_tracer
 

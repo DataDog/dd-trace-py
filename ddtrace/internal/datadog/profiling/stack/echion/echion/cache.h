@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <functional>
 #include <list>
 #include <memory>
@@ -11,20 +12,25 @@
 
 #include <echion/errors.h>
 
-#define CACHE_MAX_ENTRIES 2048
-
+// Least recently used cache owning its values. A reference returned by lookup() or get_or_insert() stays valid
+// until a later get_or_insert() evicts the entry. A capacity of 0 is treated as 1.
 template<typename K, typename V>
 class LRUCache
 {
   public:
     LRUCache(size_t capacity)
-      : capacity(capacity)
+      : capacity(std::max<size_t>(capacity, 1))
     {
     }
 
     Result<std::reference_wrapper<V>> lookup(const K& k);
 
-    void store(const K& k, std::unique_ptr<V> v);
+    // Returns the cached entry for k and marks it most recently used. Inserts v only if k is missing, evicting the
+    // least recently used entry if the cache is full; otherwise v is discarded. Callers must use the returned
+    // reference, since v may have been discarded. The reference stays valid until a later get_or_insert() evicts
+    // the entry. v must not be built using this cache: inserting it may evict entries whose references callers
+    // still hold.
+    [[nodiscard]] V& get_or_insert(const K& k, std::unique_ptr<V> v);
 
     void clear()
     {
@@ -35,7 +41,7 @@ class LRUCache
     void postfork_child()
     {
         // At fork, the sampling thread may have been modifying the list
-        // mid-operation (e.g., splice in lookup, emplace in store). Traversing
+        // mid-operation (e.g., splice in lookup, emplace in get_or_insert). Traversing
         // the list to free nodes (as std::list::clear does) can crash on corrupted
         // pointers. Use placement new to construct fresh empty containers,
         // abandoning the old data (intentional one-time leak).
@@ -50,9 +56,14 @@ class LRUCache
 };
 
 template<typename K, typename V>
-void
-LRUCache<K, V>::store(const K& k, std::unique_ptr<V> v)
+V&
+LRUCache<K, V>::get_or_insert(const K& k, std::unique_ptr<V> v)
 {
+    if (auto itr = index.find(k); itr != index.end()) {
+        items.splice(items.begin(), items, itr->second);
+        return *itr->second->second;
+    }
+
     // Check if cache is full
     if (items.size() >= capacity) {
         index.erase(items.back().first);
@@ -64,6 +75,8 @@ LRUCache<K, V>::store(const K& k, std::unique_ptr<V> v)
 
     // Insert in the map
     index[k] = items.begin();
+
+    return *items.front().second;
 }
 
 template<typename K, typename V>

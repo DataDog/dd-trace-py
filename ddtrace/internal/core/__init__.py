@@ -122,7 +122,9 @@ after the ``with`` block exits. For example::
         return future
 """
 
+from collections.abc import Generator
 from collections.abc import Mapping
+import contextlib
 import contextvars
 import logging
 import types
@@ -297,6 +299,22 @@ class ExecutionContext(Generic[ContextEventType_co]):
             current = current._parent
         return default
 
+    def find_item_with_event(self, data_key: str, default: Optional[Any] = None) -> Any:
+        """Find the nearest non-None value in context data or event attributes.
+
+        At each context, local data takes precedence over the event, followed by the parent.
+        Unlike find_item(), None values do not stop the search.
+        """
+        current: Optional[ExecutionContext[Event]] = self
+        while current is not None:
+            value = current._data.get(data_key)
+            if value is None:
+                value = getattr(current._event, data_key, None)
+            if value is not None:
+                return value
+            current = current._parent
+        return default
+
     def get_item(self, data_key: str, default: Optional[Any] = None) -> Any:
         """Get an item from the local context only, without traversing up the context tree."""
         return self._data.get(data_key, default)
@@ -413,6 +431,23 @@ def context_with_event(
     )
 
 
+@contextlib.contextmanager
+def activate_context(ctx: ExecutionContext[Event]) -> Generator[ExecutionContext[Event], None, None]:
+    """Make an already-started context current without dispatching its started or ended events.
+
+    Use this to run code for a context from outside its lifecycle, for example when a deferred
+    callback fires while another request's context is current.
+    """
+    token = _CURRENT_CONTEXT.set(ctx)
+    try:
+        yield ctx
+    finally:
+        try:
+            _CURRENT_CONTEXT.reset(token)
+        except (ValueError, LookupError):
+            log.debug("Encountered error resetting context after activate_context for %s", ctx)
+
+
 def add_suppress_exception(exc_type: type[BaseException]) -> None:
     _CURRENT_CONTEXT.get().add_suppress_exception(exc_type)
 
@@ -420,6 +455,11 @@ def add_suppress_exception(exc_type: type[BaseException]) -> None:
 def find_item(data_key: str, default: Optional[Any] = None) -> Any:
     """Find an item by its key, traversing up the context tree."""
     return _CURRENT_CONTEXT.get().find_item(data_key, default=default)
+
+
+def find_item_with_event(data_key: str, default: Optional[Any] = None) -> Any:
+    """Find the nearest non-None context data value or event attribute, preferring local data."""
+    return _CURRENT_CONTEXT.get().find_item_with_event(data_key, default=default)
 
 
 def get_item(data_key: str, default: Optional[Any] = None) -> Any:

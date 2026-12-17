@@ -2,7 +2,7 @@
 Generic dbapi tracing code.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from collections.abc import Mapping
 from contextlib import contextmanager
 from typing import Any
@@ -13,11 +13,11 @@ from typing import cast
 import wrapt
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import ArgumentError
@@ -126,7 +126,7 @@ class TracedCursor(wrapt.ObjectProxy):
         dbm_propagator: Any,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
-    ) -> Iterator[tuple[tuple[Any, ...], dict[str, Any]]]:
+    ) -> Generator[tuple[tuple[Any, ...], dict[str, Any]], None, None]:
         """Share query preparation and result publication around sync and async driver calls."""
         with core.context_with_event(
             DatabaseOperationEvent(
@@ -143,7 +143,9 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
             if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
-                prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                prepare = DatabaseQueryPrepareEvent(
+                    context=ctx, args=args, kwargs=kwargs, integration_config=self._self_config
+                )
                 core.dispatch_event(prepare)
                 args, kwargs = prepare.args, prepare.kwargs
 

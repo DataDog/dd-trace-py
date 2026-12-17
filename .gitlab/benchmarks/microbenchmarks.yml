@@ -21,7 +21,7 @@ stages:
 
 variables:
   MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-152974475
-  PACKAGE_IMAGE: registry.ddbuild.io/images/mirror/pypa/manylinux2014_x86_64:2025-04-12-5990e2d
+  PACKAGE_IMAGE: registry.ddbuild.io/dd-trace-py:v160797555-863049e-manylinux2014_x86_64
   # Known flaky benchmarks
   # See https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/7223313012/Flaky+Benchmarks+Monitoring for more details.
   FLAKY_BENCHMARKS_REGEX: "^packagespackageforrootmodulemapping-cache_off$"
@@ -51,10 +51,6 @@ build-benchmark-ci-images:
   timeout: 30m
   dependencies: [ "baseline:build", "candidate" ]
   script: |
-    if [[ -n "$CI_JOB_TOKEN" ]];
-    then
-      git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
-    fi
     export PATH="$PATH:${CI_PROJECT_DIR}/.gitlab/benchmarks/steps"
 
     for SCENARIO in $(echo "$SCENARIOS" | tr -s '[:space:]' ' ');
@@ -204,7 +200,7 @@ candidate:
   tags: [ "arch:amd64" ]
   needs:
     - pipeline: $PARENT_PIPELINE_ID
-      job: "build linux: [amd64, cp312-cp312, v133965508-8f84bce-manylinux2014_x86_64]"
+      job: "build linux: [amd64, cp312-cp312, v160797555-863049e-manylinux2014_x86_64]"
       artifacts: true
   script: |
     mkdir -p candidate-wheel
@@ -232,10 +228,6 @@ candidate:
   allow_failure: true
   before_script: |
     export REPORTS_DIR="$(pwd)/reports/" && (mkdir "${REPORTS_DIR}" || :)
-    if [[ -n "$CI_JOB_TOKEN" ]];
-    then
-      git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
-    fi
     export PATH="$PATH:${CI_PROJECT_DIR}/.gitlab/benchmarks/steps"
   variables:
     UPSTREAM_PROJECT_ID: $CI_PROJECT_ID # The ID of the current project. This ID is unique across all projects on the GitLab instance.
