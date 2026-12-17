@@ -569,9 +569,13 @@ def _restart_profiler(
         configs is not None and _configs_set_profilers(configs) and not any(wanted.values()) and _GC_TIME_FROM_ENV
     )
     _apply_collectors(wanted, suppress_gc_bootstrap=suppress_gc_bootstrap)
-    if suppress_gc_bootstrap and gc_was_running:
-        # Bootstrap already ran; withdrawal must restart GC-only rather than only clearing suppress.
+    if suppress_gc_bootstrap and gc_was_running and not had_rc_collectors:
+        # Local GC-only was running; withdrawal must restart it rather than only clearing suppress.
         _GC_RESUME_ON_WITHDRAWAL = True
+    elif suppress_gc_bootstrap and had_rc_collectors and not already_pending_resume:
+        # RC-started profiler (GC may only be a side-effect of the env opt-in). Do not invent a
+        # local restore — withdrawing all-off must not leave GC running alone afterward.
+        _GC_RESUME_ON_WITHDRAWAL = False
     elif any(wanted.values()) and gc_was_running and not had_rc_collectors:
         # RC is adding collectors over a local GC-only profiler; remember to restore GC-only on withdraw.
         _GC_RESUME_ON_WITHDRAWAL = True

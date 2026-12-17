@@ -1341,6 +1341,52 @@ def test_restart_profiler_withdraw_rc_started_profiler_stops_side_effect_gc(
     assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
 
 
+def test_restart_profiler_all_off_after_rc_start_does_not_arm_gc_resume(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
+) -> None:
+    # RC starts CPU (side-effect GC), then a higher-priority all-off. Resume must stay false so
+    # withdrawing all-off does not leave GC running alone.
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_RESUME_ON_WITHDRAWAL", False)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+
+    remoteconfig._restart_profiler(
+        _collectors(stack=True),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {"cpuTime": True})],
+    )
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+    created_profilers.clear()
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors(stack=True))
+    remoteconfig._restart_profiler(
+        _collectors(),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, profilers_off)],
+    )
+    assert created_profilers == []
+    assert remoteconfig._GC_BOOTSTRAP_SUPPRESSED is True
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+
+    # Withdraw all-off: suppress clears, but GC must not restart alone.
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+    remoteconfig._restart_profiler(
+        _collectors(),
+        remoteconfig._settings_from_env(),
+        configs=[_profiling_content({"env": ENV}, {})],
+    )
+    assert created_profilers == []
+    assert lifecycle.current_profiler() is None
+    assert remoteconfig._GC_RESUME_ON_WITHDRAWAL is False
+
+
 def test_restart_profiler_keeps_resume_flag_when_manual_profiler_blocks(
     monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], tracer_identity: None
 ) -> None:
