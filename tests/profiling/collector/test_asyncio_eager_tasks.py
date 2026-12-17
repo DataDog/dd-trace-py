@@ -127,7 +127,7 @@ def test_asyncio_eager_task_first_step_is_sampled_once() -> None:
     err=None,
 )
 def test_asyncio_eager_task_step_edges_are_sampled_once() -> None:
-    """Sample a tick once even when an eager step starts or ends while the sampler reads the thread."""
+    """Sample a tick once, with its whole stack, even when an eager step starts or ends while the sampler reads it."""
     import asyncio
     from collections import Counter
     import os
@@ -154,9 +154,13 @@ def test_asyncio_eager_task_step_edges_are_sampled_once() -> None:
         finally:
             loop.set_task_factory(None)
 
+    # main is suspended, so the sampler must stitch it in from the task graph.
+    async def main() -> None:
+        await asyncio.create_task(creator())
+
     p = profiler.Profiler()
     p.start()
-    asyncio.run(creator())
+    asyncio.run(main())
     p.stop()
 
     profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
@@ -172,6 +176,19 @@ def test_asyncio_eager_task_step_edges_are_sampled_once() -> None:
         for sample in samples
     )
     assert set(samples_per_tick.values()) == {1}, {tick: n for tick, n in samples_per_tick.items() if n > 1}
+    # Each task sample must hold eager_child, creator and main once, even when a step ends mid-sample. Samples without
+    # a task name are plain thread samples. A step that ends while the thread stack is copied can tear the copy, so
+    # allow two broken samples.
+    task_samples = [sample for sample in samples if pprof_utils.get_str_label(profile, sample, "task name") is not None]
+    assert task_samples
+    broken = []
+    for sample in task_samples:
+        names = [
+            pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
+        ]
+        if any(names.count(name) != 1 for name in ("eager_child", "creator", "main")):
+            broken.append(names)
+    assert len(broken) <= 2, (len(broken), len(samples), broken)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
@@ -240,6 +257,79 @@ def test_asyncio_recursive_eager_tasks_are_sampled_as_the_innermost() -> None:
             pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
         )
         assert names["worker"] == depth + 1 and names["creator"] == 1, names
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
+@pytest.mark.subprocess(
+    env={
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_asyncio_eager_task_deep",
+        "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+        "DD_PROFILING_MAX_FRAMES": "2048",
+    },
+    err=None,
+)
+def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task() -> None:
+    """Stitch in the task awaiting the creator when the thread stack is too deep to read down to the creator."""
+    import asyncio
+    import os
+    import sys
+    import time
+
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    sys.setrecursionlimit(4000)
+    task_ids: list[int] = []
+
+    # Deep enough that the thread stack read stops between the eager child and the creator.
+    def below_grandchild(depth: int) -> None:
+        if depth:
+            below_grandchild(depth - 1)
+            return
+        deadline = time.thread_time_ns() + 400_000_000
+        while time.thread_time_ns() < deadline:
+            pass
+
+    async def eager_grandchild() -> None:
+        task_ids.append(id(asyncio.current_task()))
+        below_grandchild(2000)
+
+    async def eager_child() -> None:
+        await asyncio.create_task(eager_grandchild())
+
+    def above_creator(depth: int) -> "asyncio.Task[None]":
+        if depth:
+            return above_creator(depth - 1)
+        return asyncio.create_task(eager_child())
+
+    async def creator() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_task_factory(asyncio.eager_task_factory)  # type: ignore[attr-defined]
+        try:
+            await above_creator(80)
+        finally:
+            loop.set_task_factory(None)
+
+    async def main() -> None:
+        await asyncio.create_task(creator())
+
+    p = profiler.Profiler()
+    p.start()
+    asyncio.run(main())
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    samples = [
+        sample for sample in wall_samples if pprof_utils.get_num_label(profile, sample, "task id") == task_ids[0]
+    ]
+
+    assert samples
+    for sample in samples:
+        names = {
+            pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
+        }
+        assert "main" in names, len(sample.location_id)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")

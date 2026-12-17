@@ -25,6 +25,7 @@ struct StackCaptureContext
     FrameStack stack;
     std::optional<UnwindResult> unwind_result;
     size_t max_frames = 2;
+    std::vector<PyObject*> frame_addrs{};
 };
 
 PyObject*
@@ -35,8 +36,8 @@ capture_stack(PyObject* capsule, PyObject* Py_UNUSED(args))
         return nullptr;
     }
 
-    auto unwind_result =
-      unwind_python_stack(*context->echion, PyThreadState_Get(), context->stack, context->max_frames);
+    auto unwind_result = unwind_python_stack(
+      *context->echion, PyThreadState_Get(), context->stack, context->max_frames, &context->frame_addrs);
     if (!unwind_result) {
         PyErr_SetString(PyExc_RuntimeError, "failed to unwind test stack");
         return nullptr;
@@ -624,6 +625,68 @@ except StopIteration:
     Py_DECREF(capture);
     Py_DECREF(capsule);
 }
+
+#if PY_VERSION_HEX >= 0x030b0000
+TEST(StackUnwind, RecordsFrameAddressesInStackOrder)
+{
+    if (!Py_IsInitialized()) {
+        Py_Initialize();
+    }
+    _set_pid(getpid());
+
+    EchionSampler echion;
+    StackCaptureContext context{ &echion, {}, std::nullopt, MAX_STACK_UNWIND_SAFETY_LIMIT };
+    // Left over from an earlier stack, which the unwind must drop.
+    context.frame_addrs.push_back(nullptr);
+    PyObject* capsule = PyCapsule_New(&context, STACK_CAPTURE_CONTEXT, nullptr);
+    ASSERT_NE(capsule, nullptr);
+
+    static PyMethodDef capture_method = {
+        "capture_stack",
+        capture_stack,
+        METH_NOARGS,
+        nullptr,
+    };
+    PyObject* capture = PyCFunction_NewEx(&capture_method, capsule, nullptr);
+    ASSERT_NE(capture, nullptr);
+
+    PyObject* globals = PyDict_New();
+    ASSERT_NE(globals, nullptr);
+    ASSERT_EQ(PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins()), 0);
+    ASSERT_EQ(PyDict_SetItemString(globals, "capture_stack", capture), 0);
+
+    // The recorded address of a coroutine frame must be the gi_iframe address that task unwinding reads.
+    PyObject* result = PyRun_String(R"(
+async def running():
+    capture_stack()
+coro = running()
+try:
+    coro.send(None)
+except StopIteration:
+    pass
+)",
+                                    Py_file_input,
+                                    globals,
+                                    globals);
+    if (result == nullptr) {
+        PyErr_Print();
+    }
+    ASSERT_NE(result, nullptr);
+    PyObject* coro = PyDict_GetItemString(globals, "coro");
+    ASSERT_NE(coro, nullptr);
+    ASSERT_EQ(context.stack.size(), 2);
+    ASSERT_EQ(context.frame_addrs.size(), context.stack.size());
+    EXPECT_EQ(context.frame_addrs[0],
+              reinterpret_cast<PyObject*>(reinterpret_cast<char*>(coro) + offsetof(PyGenObject, gi_iframe)));
+    EXPECT_NE(context.frame_addrs[1], nullptr);
+    EXPECT_NE(context.frame_addrs[1], context.frame_addrs[0]);
+
+    Py_DECREF(result);
+    Py_DECREF(globals);
+    Py_DECREF(capture);
+    Py_DECREF(capsule);
+}
+#endif
 
 TEST(StackUnwind, ChainEndingAtSuspendedCoroutineReportsGeneratorFrame)
 {

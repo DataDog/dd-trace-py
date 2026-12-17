@@ -45,6 +45,8 @@ class ThreadInfo
     uintptr_t thread_id;
     unsigned long native_id;
     FrameStack python_stack;
+    // Address of each frame in python_stack, in the same order. Only recorded for asyncio threads on Python 3.12+.
+    std::vector<PyObject*> python_stack_frame_addrs;
     UnwindResult python_stack_unwind_result = UnwindResult::Unknown();
     std::vector<std::unique_ptr<StackInfo>> current_tasks;
     std::vector<std::unique_ptr<StackInfo>> current_greenlets;
