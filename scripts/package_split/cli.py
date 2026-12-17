@@ -150,6 +150,7 @@ def _api_surface_command(args: argparse.Namespace) -> int:
     root, source_paths, import_roots, raw_source_paths = _inventory_inputs(args)
 
     zones = None
+    data: dict = {}
     # An explicit --zones path must exist; only the default is optional.
     zones_path = Path(args.zones) if args.zones else root / "scripts" / "import-analysis" / "layers.json"
     if args.zones:
@@ -161,14 +162,19 @@ def _api_surface_command(args: argparse.Namespace) -> int:
         data = json.loads(zones_path.read_text(encoding="utf-8"))
         zones = data.get("zones")
     elif zones_path.is_file():
-        zones = json.loads(zones_path.read_text(encoding="utf-8")).get("zones")
+        data = json.loads(zones_path.read_text(encoding="utf-8"))
+        zones = data.get("zones")
     if zones_path.is_file():
         if not isinstance(zones, dict):
             raise ValueError("%s has no 'zones' mapping" % zones_path)
         if not all(isinstance(prefix, str) and isinstance(zone, str) for prefix, zone in zones.items()):
             raise ValueError("%s zones must map strings to strings" % zones_path)
+    # Exact single-module classifications, which win over the zones prefixes; "//" holds a comment.
+    module_zones = {name: zone for name, zone in data.get("module_zones", {}).items() if name != "//"}
+    if not all(isinstance(zone, str) for zone in module_zones.values()):
+        raise ValueError("%s module_zones must map strings to strings" % zones_path)
 
-    report = analyze_api_surfaces(root, source_paths, import_roots, zones)
+    report = analyze_api_surfaces(root, source_paths, import_roots, zones, module_zones)
 
     suggestions = bundling_suggestions(report)
     output_dir = Path(args.output) / "api-surface" / _scope_dir(raw_source_paths)
