@@ -12,7 +12,7 @@ from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal.core.events.database import DatabaseQueryAdapter
+from ddtrace.internal.database import DatabaseQueryAdapter
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env

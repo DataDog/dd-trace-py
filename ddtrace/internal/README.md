@@ -102,7 +102,7 @@ import side effects. See [product activation](#product-activation) for registrat
 
 ### Database event contracts
 
-Shared query events, `DatabaseResultEvent`, `DatabaseOperationBaseEvent` and `DatabaseQueryAdapter` live in
+Shared query events, `DatabaseResultEvent` and `DatabaseOperationBaseEvent` live in
 `ddtrace.internal.core.events.database`. Tracing owns `DatabaseOperationEvent` in `ddtrace._trace.events`,
 which extends `DatabaseOperationBaseEvent`.
 Import contracts directly from their owning modules.
@@ -112,8 +112,8 @@ Database integrations emit `DatabaseOperationEvent` through `core.context_with_e
 connection and result metadata. DB-API cursor subclasses override
 `_get_post_execute_result(context)` to add result metadata such as driver query IDs.
 
-`ddtrace.internal.core.events.database` holds event classes, `DatabaseQueryAdapter` and its default injector;
-dispatch helpers live with their callers.
+`ddtrace.internal.core.events.database` holds only event classes; dispatch helpers live with their callers.
+`DatabaseQueryAdapter` and its default injector are not events, so they live in `ddtrace.internal.database`.
 Declare driver query handling with a `DatabaseQueryAdapter` in the integration config (`_query_adapter`).
 Integrations do not activate DBM: tracing activates it once for all database integrations when propagation is
 enabled, and DBM owns comment rendering and propagation policy. Integrations must work without it.

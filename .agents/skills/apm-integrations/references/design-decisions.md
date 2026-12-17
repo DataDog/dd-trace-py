@@ -65,6 +65,7 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 | `ddtrace/internal/core/__init__.py` | Core API (context_with_data, context_with_event) |
 | `ddtrace/internal/core/events/__init__.py` | Event + event_field() primitives |
 | `ddtrace/internal/core/events/database.py` | Shared database event contracts |
+| `ddtrace/internal/database.py` | `DatabaseQueryAdapter` declared by database integrations |
 | `tests/*/suitespec.yml` | Test environment matrix |
 | `scripts/run-tests` | Test execution interface |
 
