@@ -19,6 +19,7 @@ from ddtrace._trace._span_link import SpanLink
 from ddtrace.contrib.internal.openai import _live
 from ddtrace.llmobs._integrations import openai_live
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import get_llmobs_context
 from ddtrace.trace import Context
 
 
@@ -327,7 +328,7 @@ def test_live_observer_retains_parent_and_restores_receivers_context(
     with openai_llmobs.workflow(name="receiver") as receiver:
         for _ in range(5):
             connection.recv()
-        assert openai_llmobs._instance._llmobs_context_provider.active() is receiver
+        assert get_llmobs_context() is receiver
         connection.close()
     captured = spans(test_spans)
     root = next(span for span in captured if span.resource == "gpt live audio turn")
@@ -552,7 +553,7 @@ def test_live_reconnect_keeps_owner_routing_and_parent(
         with openai_llmobs.workflow(name="receiver") as receiver:
             assert connection._reconnect(OSError("wire failure"))
             consume_live_session(connection)
-            assert openai_llmobs._instance._llmobs_context_provider.active() is receiver
+            assert get_llmobs_context() is receiver
             connection.close()
     calls = live_enqueues(openai_llmobs._instance._llmobs_span_writer)
     assert len(calls) == 8
@@ -588,7 +589,7 @@ async def test_live_async_reconnect_keeps_owner_routing_and_parent(
             await connection.session.input_audio.append(audio=b64())
             for _ in range(5):
                 await connection.recv()
-            assert openai_llmobs._instance._llmobs_context_provider.active() is receiver
+            assert get_llmobs_context() is receiver
             await connection.close()
     calls = live_enqueues(openai_llmobs._instance._llmobs_span_writer)
     assert len(calls) == 8

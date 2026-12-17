@@ -36,7 +36,7 @@ def _assert_distributed_trace(test_spans, expected_tool_name):
     assert len(client_spans) >= 1 and len(server_spans) >= 1
     assert client_spans[0].trace_id == server_spans[0].trace_id
 
-    # LLMObs has its own context propagation independent of APM (LLMObsContextProvider);
+    # LLMObs has its own context propagation independent of APM (the LLMObs execution key);
     # assert the LLMObs trace_id matches and the server tool span's LLMObs parent_id points
     # at the client tool span so an LLMObs-only propagation regression cannot pass.
     client_meta = _get_llmobs_data_metastruct(client_spans[0])

@@ -140,3 +140,6 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 Event contracts shared across integrations and products, such as the database events, go in
 `ddtrace/internal/core/events/`. Integration-specific events go in `ddtrace/contrib/_events/`, and
 tracing subclasses that add span fields go in `ddtrace/_trace/`.
+
+Tracing contexts use core current-value functions and Product members, with
+separate ContextVars per product. See docs/contributing-architecture.rst.

@@ -29,6 +29,7 @@ from ddtrace.llmobs._model_ab import resolve as resolve_module
 from ddtrace.llmobs._model_ab import resolve_subject
 from ddtrace.llmobs._model_ab.eligibility import check_eligibility
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import activate_llmobs_context
 from ddtrace.llmobs._utils import get_llmobs_tags
 from tests.llmobs._model_ab_utils import ML_APP
 from tests.llmobs._model_ab_utils import ORIGINAL
@@ -643,7 +644,7 @@ class TestAssignmentStability:
         def call(name, workflow):
             # A thread the application started with the live workflow as its parent, for APM and LLMObs.
             llmobs._instance.tracer.context_provider.activate(workflow)
-            llmobs._instance._llmobs_context_provider.activate(workflow)
+            activate_llmobs_context(workflow)
             each = CapturedRequests()
             openai_chat(each, model=ORIGINAL)
             sent[name] = each.models

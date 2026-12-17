@@ -37,6 +37,8 @@ from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import AwsSdkBedrockRu
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime_utils import SonicState
 from ddtrace.llmobs._routing import RoutingTarget
 from ddtrace.llmobs._routing import get_routing_context
+from ddtrace.llmobs._utils import activate_llmobs_context
+from ddtrace.llmobs._utils import get_llmobs_context
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 from ddtrace.llmobs._writer import LLMObsSpanWriter
 from ddtrace.trace import Context
@@ -129,10 +131,10 @@ async def test_patched_sdk_emits_real_llmobs_tree(monkeypatch, llmobs, tracer, p
             )
             assert isinstance(stream, DuplexProxy)
             # Receiver callbacks may run without the caller's active LLMObs context.
-            provider = LLMObs._instance._llmobs_context_provider
-            saved_context = provider.active()
-            provider.activate(None)
-            stack.callback(provider.activate, saved_context)
+
+            saved_context = get_llmobs_context()
+            activate_llmobs_context(None)
+            stack.callback(activate_llmobs_context, saved_context)
             await stream.input_stream.send(
                 event(
                     "contentStart",
@@ -279,7 +281,7 @@ def speech_state(input_configuration=INPUT):
         AwsSdkBedrockRuntimeIntegration(config.aws_sdk_bedrock_runtime),
         MODEL,
         Context(),
-        LLMObs._instance._llmobs_context_provider,
+        True,
     )
     state.sent(
         "contentStart",
@@ -458,7 +460,7 @@ def test_serialized_capture_turn_contract(monkeypatch, llmobs, capture_name, tur
         AwsSdkBedrockRuntimeIntegration(config.aws_sdk_bedrock_runtime),
         MODEL,
         Context(),
-        LLMObs._instance._llmobs_context_provider,
+        True,
     )
     now = [1_000_000_000]
     monkeypatch.setattr(sonic_module.time, "time_ns", lambda: now[0])
@@ -616,10 +618,9 @@ async def test_caller_snapshot_survives_export_and_restores_receiver(monkeypatch
         assert caller._get_struct_tag(LLMOBS_STRUCT.KEY) is None
         caller_event = next(call.args[0] for call in llmobs.enqueue.call_args_list if call.args[0]["name"] == "caller")
         with LLMObs.workflow(name="receiver", agent_service="tenant-b") as receiver:
-            provider = LLMObs._instance._llmobs_context_provider
             _, output = await stream.await_output()
             assert [item async for item in output] == events
-            assert provider.active() is receiver
+            assert get_llmobs_context() is receiver
             with LLMObs.task(name="after"):
                 pass
         await stream.close()
@@ -662,7 +663,7 @@ async def test_unparented_stream_does_not_adopt_or_displace_receiver(monkeypatch
         with LLMObs.workflow(name="receiver", agent_service="receiver-app") as receiver:
             _, output = await stream.await_output()
             assert [item async for item in output] == events
-            assert LLMObs._instance._llmobs_context_provider.active() is receiver
+            assert get_llmobs_context() is receiver
         await stream.close()
     root = next(
         call.args[0] for call in llmobs.enqueue.call_args_list if call.args[0]["name"] == "nova sonic audio turn"
@@ -695,18 +696,18 @@ async def test_propagated_caller_snapshot_is_independent(monkeypatch, llmobs, tr
             "x-datadog-tags": ",".join(f"{key}={value}" for key, value in context._meta.items()),
         }
     )
-    provider = LLMObs._instance._llmobs_context_provider
-    propagated_context = provider.active()
+
+    propagated_context = get_llmobs_context()
     async with AsyncBedrockRuntimeClient() as client:
         with tracer.trace("local-request"):
             stream = await client.invoke_model_with_bidirectional_stream(
                 InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
             )
         propagated_context._meta.clear()
-        provider.activate(None)
+        activate_llmobs_context(None)
         _, output = await stream.await_output()
         assert [item async for item in output] == events
-        assert provider.active() is None
+        assert get_llmobs_context() is None
         await stream.close()
     emitted = [call.args[0] for call in llmobs.enqueue.call_args_list]
     root = next(span for span in emitted if span["name"] == "nova sonic audio turn")
@@ -861,7 +862,7 @@ async def test_open_stream_keeps_context_across_llmobs_restart(monkeypatch, llmo
                 InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
             )
         caller_event = next(c.args[0] for c in llmobs.enqueue.call_args_list if c.args[0]["name"] == "caller")
-        old_provider = LLMObs._instance._llmobs_context_provider
+        old_service = LLMObs._instance
         _, output = await stream.await_output()
         if started:
             assert await output.receive() is events[0]
@@ -870,12 +871,12 @@ async def test_open_stream_keeps_context_across_llmobs_restart(monkeypatch, llmo
         writer = LLMObs._instance._llmobs_span_writer
         writer.stop()
         monkeypatch.setattr(writer, "enqueue", MagicMock())
-        provider = LLMObs._instance._llmobs_context_provider
-        assert provider is not old_provider
+
+        assert LLMObs._instance is not old_service
         with LLMObs.workflow(name="receiver", agent_service="receiver-app") as receiver:
-            assert old_provider.active() is provider.active() is receiver
+            assert get_llmobs_context() is receiver
             assert [item async for item in output] == events[int(started) :]
-            assert provider.active() is receiver
+            assert get_llmobs_context() is receiver
         await stream.close()
     payloads = [call.args[0] for call in writer.enqueue.call_args_list]
     root = next(s for s in payloads if s["name"] == "nova sonic audio turn")
@@ -926,7 +927,7 @@ def test_audio_placeholder_requires_observed_unrepresented_audio(monkeypatch, ll
         AwsSdkBedrockRuntimeIntegration(config.aws_sdk_bedrock_runtime),
         MODEL,
         Context(),
-        LLMObs._instance._llmobs_context_provider,
+        True,
     )
     input_audio = kind == "input" or kind.endswith("-input")
     output_audio = kind == "output" or kind.endswith("-output")
@@ -1052,7 +1053,7 @@ async def test_deferred_turn_preserves_caller_routing(
                 assert await output.receive() is None
                 await stream.close()
                 assert get_routing_context() is receiver_routing
-                assert LLMObs._instance._llmobs_context_provider.active() is receiver
+                assert get_llmobs_context() is receiver
                 with LLMObs.task(name="after"):
                     pass
             assert get_routing_context() is receiver_routing
