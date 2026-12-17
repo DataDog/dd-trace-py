@@ -725,10 +725,14 @@ TEST(GCPauseCoreTest, CallbackAndDrainRace)
     // collections however the threads are scheduled.
     constexpr int checkpoints = 8;
     constexpr int collections_per_checkpoint = collections / checkpoints;
+    // Long enough for Valgrind. A drain that never completes then fails the test instead of
+    // hanging it until the ctest timeout.
+    constexpr auto checkpoint_timeout = std::chrono::seconds(60);
     auto tracker = installed_tracker(0);
     std::atomic<bool> draining{ false };
     std::atomic<bool> done{ false };
     std::atomic<int> drains_during_collections{ 0 };
+    std::atomic<bool> checkpoint_timed_out{ false };
 
     std::uint64_t reported = 0;
     auto take = [&reported](const Tracker::Drain& drained) {
@@ -746,9 +750,14 @@ TEST(GCPauseCoreTest, CallbackAndDrainRace)
         FakeClock clock;
         FakeContext context;
         for (int i = 0; i < collections; ++i) {
-            if (i > 0 && i % collections_per_checkpoint == 0) {
+            if (i > 0 && i % collections_per_checkpoint == 0 && !checkpoint_timed_out.load()) {
                 const int seen = drains_during_collections.load();
+                const auto deadline = std::chrono::steady_clock::now() + checkpoint_timeout;
                 while (drains_during_collections.load() == seen) {
+                    if (std::chrono::steady_clock::now() > deadline) {
+                        checkpoint_timed_out.store(true);
+                        break;
+                    }
                     let_other_thread_run();
                 }
             }
@@ -773,10 +782,10 @@ TEST(GCPauseCoreTest, CallbackAndDrainRace)
 #endif
     }
     collector.join();
+    EXPECT_FALSE(checkpoint_timed_out.load()) << "no drain completed at a checkpoint";
 
     Tracker::Drain last(*tracker);
     ASSERT_TRUE(last.acquired());
     take(last);
     EXPECT_EQ(reported, static_cast<std::uint64_t>(collections));
-    EXPECT_GE(drains_during_collections.load(), checkpoints - 1);
 }
