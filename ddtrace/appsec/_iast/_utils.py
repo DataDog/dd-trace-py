@@ -1,6 +1,8 @@
-from typing import Any
+from typing import Optional
 from typing import Sequence
 
+from ddtrace.appsec._iast._report_types import Source
+from ddtrace.appsec._iast._report_types import SourceOrigin
 from ddtrace.internal.settings.asm import config as asm_config
 
 
@@ -13,17 +15,17 @@ class _SourceIndex:
 
     __slots__ = ("_sources", "_by_exact", "_by_origin_name")
 
-    def __init__(self, sources: Sequence[Any]) -> None:
+    def __init__(self, sources: Sequence[Source]) -> None:
         self._sources = sources
-        by_exact: dict[tuple[Any, Any, Any], int] = {}
-        by_origin_name: dict[tuple[Any, Any], int] = {}
+        by_exact: dict[tuple[SourceOrigin, str, Optional[str]], int] = {}
+        by_origin_name: dict[tuple[SourceOrigin, str], int] = {}
         for idx, src in enumerate(sources):
             by_exact.setdefault((src.origin, src.name, src.value), idx)
             by_origin_name.setdefault((src.origin, src.name), idx)
         self._by_exact = by_exact
         self._by_origin_name = by_origin_name
 
-    def find(self, source: Any) -> int:
+    def find(self, source: Source) -> int:
         idx = self._by_exact.get((source.origin, source.name, source.value), -1)
         if idx != -1:
             return idx
