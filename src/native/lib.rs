@@ -2,6 +2,8 @@
 mod crashtracker;
 #[cfg(feature = "profiling")]
 pub use datadog_profiling_ffi::*;
+mod boundary;
+mod command;
 mod config;
 mod context;
 mod context_provider;
@@ -89,6 +91,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     rand::register_rand(m)?;
     process_metrics::register_process_metrics(m)?;
     packages::register_packages(m)?;
+    command::register_command(m)?;
     m.add_function(wrap_pyfunction!(ddtrace_utils::flatten_key_value, m)?)?;
     m.add_function(wrap_pyfunction!(ddtrace_utils::is_sequence, m)?)?;
     m.add_wrapped(pyo3::wrap_pymodule!(config::config_module))?;

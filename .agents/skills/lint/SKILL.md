@@ -53,12 +53,12 @@ on recorded diagnostics that no longer occur. When you fix a recorded diagnostic
 baseline with `scripts/lint ty --update-baseline`; never use that command to accept a new
 diagnostic.
 
-After changing annotations, run `typing` and `ty`, and check for new PEP 484 type comments. Use inline
-annotations for new types; existing type comments may stay, and `# type: ignore` is allowed.
-See `scripts/check_type_comments.py` for the exact diff-based policy and exceptions.
+After changing annotations, run `typing` and `ty`, and check for PEP 484 type comments. Use inline
+annotations; `# type: ignore` is allowed. See `scripts/check_type_comments.py` for the exact
+policy and exceptions.
 
 ```bash
-scripts/lint type-comments-check --base-ref origin/main
+scripts/lint type-comments-check [<edited-python-file> ...]
 scripts/lint fmt-snapshots <edited-snapshot-file-or-directory>
 scripts/lint security -r <affected-python-directory>
 ```

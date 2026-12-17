@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes memory growth with gevent when finished greenlets are joined with ``join``, ``joinall``,
+    ``wait`` or ``iwait``. In that case, the stack profiler could also leave the stacks of the greenlets
+    that joined them out of profiles.
