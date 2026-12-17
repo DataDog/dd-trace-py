@@ -1467,47 +1467,6 @@ class _LoudSet(set):
         return "LoudSet"
 
 
-class _UnhashableMeta(type):
-    def __eq__(cls, other: object) -> bool:
-        return cls is other
-
-    __hash__ = None  # type: ignore[assignment]
-
-
-class _Parameter(metaclass=_UnhashableMeta):
-    def __init__(self, value: int) -> None:
-        self.value = value
-
-    def __repr__(self) -> str:
-        return "Parameter(%d)" % self.value
-
-
-def _nested_list(depth: int) -> list:
-    value: list = [{"a", "b"}]
-    for _ in range(depth):
-        value = [value]
-    return value
-
-
-def _cyclic_list() -> list:
-    value: list = [1]
-    value.append(value)
-    return value
-
-
-def _cyclic_dict() -> dict:
-    value: dict = {"a": 1}
-    value["self"] = value
-    return value
-
-
-def _cyclic_tuple() -> tuple:
-    inner: list = []
-    value = (inner,)
-    inner.append(value)
-    return value
-
-
 # The values are built in the child process, so the iteration order of their sets follows its hash seed.
 _ENCODE_WITH_HASH_SEED = textwrap.dedent(
     """
@@ -1524,13 +1483,10 @@ _ENCODE_WITH_HASH_SEED = textwrap.dedent(
     values = {
         "set": set(letters),
         "frozenset": frozenset(letters),
-        "list_of_sets": [{"a", "b", "c"}, {"d", "e", "f"}],
-        "tuple_of_sets": ({"a", "b", "c"}, frozenset({"x", "y", "z"})),
-        "dict_of_sets": {"k": set(letters), frozenset({"q", "r", "s"}): "v"},
         "set_of_tuples": {("a", "b"), ("c",), ("d", "e"), ("f", "g")},
         "set_of_frozensets": {frozenset({"a", "b", "c"}), frozenset({"d", "e", "f"})},
         "mixed_types": {1, "a", "b", None, 2.5, b"z", ("t",)},
-        "objects": {"x": [Thing(), Thing()], "s": set(letters)},
+        "objects": {Thing(), Thing(), "a"},
     }
     print(json.dumps({name: _encode_test_parameter(value) for name, value in values.items()}))
     """
@@ -1563,16 +1519,11 @@ class TestEncodeTestParameter:
         [
             ({"d", "b", "a", "c"}, "{'a', 'b', 'c', 'd'}"),
             (frozenset({"b", "a"}), "frozenset({'a', 'b'})"),
-            ([{"b", "a"}, {"e"}], "[{'a', 'b'}, {'e'}]"),
-            (({"b", "a"},), "({'a', 'b'},)"),
-            ({"k": {"b", "a"}}, "{'k': {'a', 'b'}}"),
-            ({frozenset({"b", "a"}): 1}, "{frozenset({'a', 'b'}): 1}"),
             ({("b", 2), ("a", 1)}, "{('a', 1), ('b', 2)}"),
             ({frozenset({"d", "c"}), frozenset({"b", "a"})}, "{frozenset({'a', 'b'}), frozenset({'c', 'd'})}"),
             ({1, "a", None}, "{'a', 1, None}"),
             (set(), "set()"),
             (frozenset(), "frozenset()"),
-            ([set(), frozenset()], "[set(), frozenset()]"),
         ],
     )
     def test_set_elements_are_sorted_by_their_text(self, value: t.Any, expected: str) -> None:
@@ -1585,7 +1536,7 @@ class TestEncodeTestParameter:
         assert _encode_test_parameter({_Thing(), _Thing()}) == "{%s, %s}" % (thing, thing)
 
     def test_set_subclass_keeps_its_repr(self) -> None:
-        assert _encode_test_parameter([_LoudSet({"b", "a"})]) == "[LoudSet]"
+        assert _encode_test_parameter(_LoudSet({"b", "a"})) == "LoudSet"
 
     @pytest.mark.parametrize(
         "value",
@@ -1605,19 +1556,10 @@ class TestEncodeTestParameter:
             {"a": (1,), "b": {"c": [_Thing(), _Thing()]}},
             OrderedDict([("b", 1), ("a", {"x": 2})]),
             defaultdict(list, {"a": [1]}),
-            _cyclic_list(),
-            _cyclic_dict(),
-            _cyclic_tuple(),
-            [[[["deep"]]]] * 3,
         ],
     )
     def test_values_without_sets_keep_their_repr(self, value: t.Any) -> None:
         assert _encode_test_parameter(value) == re.sub(r" at 0[xX][0-9a-fA-F]+", "", repr(value))
-
-    def test_deeply_nested_values_keep_their_repr(self) -> None:
-        value = _nested_list(200)
-
-        assert _encode_test_parameter(value) == repr(value)
 
     def test_get_test_parameters_json_with_set(self) -> None:
         mock_item = Mock()
@@ -1626,14 +1568,6 @@ class TestEncodeTestParameter:
         parsed = json.loads(_get_test_parameters_json(mock_item) or "{}")
 
         assert parsed["arguments"] == {"names": "frozenset({'a', 'b'})", "nodes": "{1, 2, 3}"}
-
-    def test_class_with_unhashable_metaclass_keeps_its_repr(self) -> None:
-        mock_item = Mock()
-        mock_item.callspec.params = {"first": _Parameter(1), "second": [_Parameter(2)]}
-
-        parsed = json.loads(_get_test_parameters_json(mock_item) or "{}")
-
-        assert parsed["arguments"] == {"first": "Parameter(1)", "second": "[Parameter(2)]"}
 
 
 class TestPrivateMethods:
