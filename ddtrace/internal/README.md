@@ -181,17 +181,13 @@ completes at header preparation to release request state sooner.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
 Its `register_subscribers()` helper activates every declared bundle. Product startup
-calls this helper directly. Normal `ddtrace` initialization activates the remaining
+calls this helper directly. `ddtrace` initialization, normal or deferred, activates the
 bundles at the end of the subscriber package itself, which loads together with contrib.
 Registering there avoids registering against partially initialized subscriber bases
 and preserves lightweight bare tracer imports, without installing an import hook.
-The subscriber package also explicitly activates `MANUAL_SUBSCRIBER_BUNDLES` for
-manual instrumentation, including when global tracer creation is deferred; the
-remaining bundles then await product startup. Span exception recording is part of this
-bundle, so adapters can report failures without depending on product startup or an
-integration-specific import hook. Repeated manual activation restores both request
-lifecycle and exception listeners after a reset. Web request activation retains its
-existing product-startup timing. Listeners remain
+Manual instrumentation therefore does not depend on product startup: span exception
+recording and web request spans are available as soon as contrib loads. Repeated
+activation restores request lifecycle and exception listeners after a reset. Listeners remain
 available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
 without enabling tracing. Repeated activation restores reset listeners without duplicating spans.
 All subscribers require explicit registration. Integrations emit events without
