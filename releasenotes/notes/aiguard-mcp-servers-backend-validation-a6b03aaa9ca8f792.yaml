@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes evaluations failing when an MCP server has a URL other than a valid http or https URL,
+    a blank name, or a stdio command with a control character. The tool calls of such a server are now
+    evaluated as ordinary tool calls.
