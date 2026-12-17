@@ -1074,10 +1074,10 @@ class LinkTracker:
         lookup based on the tool_name and tool_arg.
         """
         formatted_tool_arg = format_tool_call_arguments(tool_arg)
-        tool_id = tool_id or self._lookup_tool_id.get((tool_name, formatted_tool_arg))
-        if not tool_id:
-            return
-        tool_call = self._tool_calls.get(tool_id)
+        with self._lock:
+            # Resolved together, so an eviction in between can't hand back a newer call under the same id.
+            tool_id = tool_id or self._lookup_tool_id.get((tool_name, formatted_tool_arg))
+            tool_call = self._tool_calls.get(tool_id) if tool_id else None
         if not tool_call:
             return
         add_span_link(
@@ -1098,7 +1098,8 @@ class LinkTracker:
             # The call may have been evicted meanwhile and a newer call registered under the same key,
             # possibly with the same tool id (ReAct derives ids from the tool name and input).
             lookup_key = (tool_name, formatted_tool_arg)
-            if self._tool_calls.get(tool_id) is tool_call and self._lookup_tool_id.get(lookup_key) == tool_id:
+            tracked_id = tool_call.tool_id
+            if self._tool_calls.get(tracked_id) is tool_call and self._lookup_tool_id.get(lookup_key) == tracked_id:
                 self._lookup_tool_id.pop(lookup_key, None)
 
     def on_tool_call_output_used(self, tool_id: str, llm_span: _LLMObsSpan) -> None:

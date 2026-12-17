@@ -1029,3 +1029,38 @@ def test_link_tracker_tool_call_keeps_lookup_of_newer_call_with_reused_tool_id(t
 
     assert tracker._tool_calls["call_reused"].llm_span_context == _llm_span_context(3)
     assert tracker._lookup_tool_id == {("search", args): "call_reused"}
+
+
+def test_link_tracker_tool_call_resolves_lookup_and_call_together(tracer, monkeypatch):
+    """An eviction between resolving the tool id and its call must not hand back a newer call under the same id."""
+    monkeypatch.setattr("ddtrace.llmobs._utils._MAX_TRACKED_TOOL_CALLS", 1)
+    tracker = LinkTracker()
+    args = '{"q":"x"}'
+    tracker.on_llm_tool_choice("call_reused", "search", args, _llm_span_context(1))
+
+    def evict_and_reregister():
+        tracker.on_llm_tool_choice("call_other", "other", "{}", _llm_span_context(2))
+        tracker.on_llm_tool_choice("call_reused", "search", args, _llm_span_context(3))
+
+    other_thread = threading.Thread(target=evict_and_reregister)
+    main_thread = threading.current_thread()
+
+    class _InterleavingLookup(dict):
+        def get(self, key, default=None):
+            tool_id = super().get(key, default)
+            if threading.current_thread() is main_thread and other_thread.ident is None:
+                # Another request evicts the call and registers an identical one right after the id is read.
+                other_thread.start()
+                other_thread.join(timeout=0.5)
+            return tool_id
+
+    tracker._lookup_tool_id = _InterleavingLookup(tracker._lookup_tool_id)
+    with tracer.trace("tool") as tool_span:
+        tracker.on_tool_call("search", args, "function", tool_span)
+        tool_links = get_llmobs_span_links(tool_span)
+    other_thread.join(timeout=10)
+
+    assert not other_thread.is_alive()
+    assert [link["span_id"] for link in tool_links] == ["1"]
+    assert tracker._tool_calls["call_reused"].llm_span_context == _llm_span_context(3)
+    assert tracker._tool_calls["call_reused"].tool_span_context is None
