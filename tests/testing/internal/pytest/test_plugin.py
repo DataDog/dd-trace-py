@@ -1467,6 +1467,21 @@ class _LoudSet(set):
         return "LoudSet"
 
 
+class _UnhashableMeta(type):
+    def __eq__(cls, other: object) -> bool:
+        return cls is other
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _Parameter(metaclass=_UnhashableMeta):
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __repr__(self) -> str:
+        return "Parameter(%d)" % self.value
+
+
 def _nested_list(depth: int) -> list:
     value: list = [{"a", "b"}]
     for _ in range(depth):
@@ -1611,6 +1626,14 @@ class TestEncodeTestParameter:
         parsed = json.loads(_get_test_parameters_json(mock_item) or "{}")
 
         assert parsed["arguments"] == {"names": "frozenset({'a', 'b'})", "nodes": "{1, 2, 3}"}
+
+    def test_class_with_unhashable_metaclass_keeps_its_repr(self) -> None:
+        mock_item = Mock()
+        mock_item.callspec.params = {"first": _Parameter(1), "second": [_Parameter(2)]}
+
+        parsed = json.loads(_get_test_parameters_json(mock_item) or "{}")
+
+        assert parsed["arguments"] == {"first": "Parameter(1)", "second": "[Parameter(2)]"}
 
 
 class TestPrivateMethods:

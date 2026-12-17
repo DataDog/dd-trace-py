@@ -117,7 +117,9 @@ def _canonical_repr(value: t.Any, active: set[int], depth: int) -> str:
     gives it. Only exact built-in containers are rebuilt, because subclasses can override __repr__.
     """
     kind = type(value)
-    if kind not in _RECURSIVE_REPR or depth >= _MAX_CANONICAL_REPR_DEPTH:
+    # Compare by identity: a membership test would hash the class, which fails for a metaclass that defines
+    # __eq__ without __hash__.
+    if all(kind is not container for container in _RECURSIVE_REPR) or depth >= _MAX_CANONICAL_REPR_DEPTH:
         return repr(value)
     if id(value) in active:
         return _RECURSIVE_REPR[kind]
