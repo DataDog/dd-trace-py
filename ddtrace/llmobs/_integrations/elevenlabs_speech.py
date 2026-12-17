@@ -5,8 +5,6 @@ from typing import Any
 from typing import Optional
 from typing import Union
 
-from typing_extensions import TypeGuard
-
 from ddtrace.llmobs._constants import AUDIO_FALLBACK_MARKER
 from ddtrace.llmobs._integration_api import is_enabled
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
@@ -15,6 +13,12 @@ from ddtrace.llmobs._integrations.audio_utils import g711_to_pcm16
 from ddtrace.llmobs._integrations.audio_utils import pcm16_to_wav
 from ddtrace.llmobs.types import AudioPart
 from ddtrace.llmobs.types import Message
+
+
+try:
+    from typing import TypeGuard
+except ImportError:
+    from typing_extensions import TypeGuard  # Python < 3.10
 
 
 # Leave room for the WAV header before base64 encoding.
