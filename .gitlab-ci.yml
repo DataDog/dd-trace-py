@@ -353,9 +353,8 @@ apm-sdks-benchmarks:
 
 # Speedlab profiling: dedicated bare-metal benchmarks measuring the CPU
 # overhead of ddtrace's profiler on the synthetic workload app. Provisions an
-# m7i.metal-24xl instance with pinned CPUs and SMT off. The included job is
-# manual by default; override needs so it waits for the wheel upload, and
-# rules so it auto-runs on main and releases.
+# m7i.metal-24xl instance with pinned CPUs and SMT off.
+# Auto-runs when profiling source files change; manual otherwise.
 speedlab-python-synthetic-profiling:
   needs:
     - job: "upload manylinux2014_x86_64"
@@ -373,12 +372,93 @@ speedlab-python-synthetic-profiling:
         if [ "$CI_COMMIT_BRANCH" != "$BASE_BRANCH" ]; then
           git fetch origin "$BASE_BRANCH"
           MERGE_BASE=$(git merge-base "origin/${BASE_BRANCH}" HEAD)
-          export SPEEDLAB_BASELINE="commit:${MERGE_BASE}"
-          echo "Baseline set to merge base with ${BASE_BRANCH}: ${MERGE_BASE}"
+          # Try commit SHA first (available when the merge base is a main commit
+          # whose "upload all" wrote the unsuffixed index). Fall back to the
+          # pipeline ID (PR branches only write pipeline-keyed indexes due to
+          # macos-wheel-smoke.yml overriding "upload all"). Fail if no wheels
+          # can be found for the merge base.
+          CURL_RETRY="--retry 5 --retry-delay 2 --retry-connrefused"
+          S3_BASE="https://dd-trace-py-builds.s3.amazonaws.com"
+          if curl -sf ${CURL_RETRY} --head "${S3_BASE}/${MERGE_BASE}/index.html" > /dev/null 2>&1; then
+            export SPEEDLAB_BASELINE="commit:${MERGE_BASE}"
+            echo "Baseline set to merge base commit with ${BASE_BRANCH}: ${MERGE_BASE}"
+          else
+            # Look up pipelines for the merge base commit via GitLab API.
+            # Iterate newest-first: a canceled or failed pipeline may not have
+            # uploaded wheels, but an earlier one might.
+            GITLAB_API="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}"
+            echo "Looking up pipelines for merge base ${MERGE_BASE}..."
+            PIPELINE_IDS=$(curl -sf ${CURL_RETRY} --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+              "${GITLAB_API}/pipelines?sha=${MERGE_BASE}&per_page=10&sort=desc&order_by=id" \
+              | python3 -c "import sys,json; [print(p['id']) for p in json.load(sys.stdin)]" 2>/dev/null || true)
+            echo "Pipelines found: ${PIPELINE_IDS:-none}"
+            BASELINE_FOUND=""
+            for PIPELINE_ID in $PIPELINE_IDS; do
+              # Main commits have unsuffixed index.html; PR branches only have
+              # the suffixed index (macos-wheel-smoke overrides "upload all").
+              # Speedlab's resolver accepts pipeline:<id>@manylinux2014_x86_64
+              # for the suffixed variant.
+              if curl -sf ${CURL_RETRY} --head "${S3_BASE}/${PIPELINE_ID}/index.html" > /dev/null 2>&1; then
+                export SPEEDLAB_BASELINE="pipeline:${PIPELINE_ID}"
+                echo "Baseline set to merge base pipeline with ${BASE_BRANCH}: pipeline:${PIPELINE_ID} (commit ${MERGE_BASE})"
+                BASELINE_FOUND=1
+                break
+              elif curl -sf ${CURL_RETRY} --head "${S3_BASE}/${PIPELINE_ID}/index-manylinux2014_x86_64.html" > /dev/null 2>&1; then
+                export SPEEDLAB_BASELINE="pipeline:${PIPELINE_ID}@manylinux2014_x86_64"
+                echo "Baseline set to merge base pipeline with ${BASE_BRANCH}: pipeline:${PIPELINE_ID}@manylinux2014_x86_64 (commit ${MERGE_BASE})"
+                BASELINE_FOUND=1
+                break
+              fi
+              echo "Pipeline ${PIPELINE_ID} has no wheels on S3, trying next..."
+            done
+            # Also check the commit-keyed suffixed index (upload manylinux2014_x86_64
+            # always writes <commit-sha>/index-manylinux2014_x86_64.html).
+            if [ -z "$BASELINE_FOUND" ] && curl -sf ${CURL_RETRY} --head "${S3_BASE}/${MERGE_BASE}/index-manylinux2014_x86_64.html" > /dev/null 2>&1; then
+              export SPEEDLAB_BASELINE="commit:${MERGE_BASE}@manylinux2014_x86_64"
+              echo "Baseline set to merge base commit (suffixed) with ${BASE_BRANCH}: commit:${MERGE_BASE}@manylinux2014_x86_64"
+              BASELINE_FOUND=1
+            fi
+            if [ -z "$BASELINE_FOUND" ]; then
+              echo "ERROR: Merge base ${MERGE_BASE} has no wheels on S3 (tried commit and ${PIPELINE_IDS:-no} pipelines)" >&2
+              exit 1
+            fi
+          fi
         fi
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
+    # Auto-run on main pushes when profiling files changed (previous-commit
+    # comparison; no compare_to needed since main is not a new branch).
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"
+      changes:
+        - ddtrace/profiling/**/*
+        - ddtrace/internal/datadog/profiling/**/*
+        - ddtrace/internal/profiling/**/*
+      when: on_success
+      allow_failure: true
+    # Auto-run on non-main pushes when profiling files changed. compare_to
+    # prevents new-branch pipelines from always evaluating changes as true.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH != "main"
+      changes:
+        paths:
+          - ddtrace/profiling/**/*
+          - ddtrace/internal/datadog/profiling/**/*
+          - ddtrace/internal/profiling/**/*
+        compare_to: refs/heads/main
+      when: on_success
+      allow_failure: true
+    # Otherwise, manual.
+    - when: manual
+      allow_failure: true
+
+# Override the included PR comment job so the root definition takes priority
+# over macos-wheel-smoke.yml's `when: never`. On non-main branches it runs
+# automatically after the benchmark; on main it stays manual.
+speedlab-python-synthetic-profiling-pr-comment:
+  rules:
+    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
+      when: on_success
+      allow_failure: true
     - when: manual
       allow_failure: true
 
