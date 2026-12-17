@@ -49,11 +49,11 @@ class AppSecWebFrameworkSubscriber(Subscriber):
     )
 
     @classmethod
-    def on_event(cls, notification: InspectionEvent) -> None:
+    def on_event(cls, event_instance: InspectionEvent) -> None:
         if not asm_config._asm_enabled:
             return
-        if isinstance(notification, WebFrameworkBlockResponseEvent):
-            block = notification.block
+        if isinstance(event_instance, WebFrameworkBlockResponseEvent):
+            block = event_instance.block
             if block.type == "none":
                 body = b""
                 headers = {"Content-Type": "text/plain; charset=utf-8", "Location": block.location}
@@ -61,7 +61,7 @@ class AppSecWebFrameworkSubscriber(Subscriber):
                 body = _get_blocked_template(block.content_type, block.block_id).encode("utf-8")
                 headers = {"Content-Type": block.content_type}
             headers["Content-Length"] = str(len(body))
-            notification.response = (block.status_code, headers, body)
+            event_instance.response = (block.status_code, headers, body)
             if asm.get_active_asm_context() is not None:
                 asm.set_waf_address(SPAN_DATA_NAMES.RESPONSE_STATUS, str(block.status_code))
                 asm.set_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, headers)
@@ -70,9 +70,9 @@ class AppSecWebFrameworkSubscriber(Subscriber):
         environment = asm.get_active_asm_context()
         if environment is None:
             return
-        event = notification.request_event
+        event = event_instance.request_event
         addresses: tuple[tuple[str, Any], ...]
-        if isinstance(notification, WebFrameworkRequestInspectEvent):
+        if isinstance(event_instance, WebFrameworkRequestInspectEvent):
             previous_block = environment.block_callable
             environment.web_framework_adapter_depth += 1
 
@@ -80,12 +80,12 @@ class AppSecWebFrameworkSubscriber(Subscriber):
                 environment.block_callable = previous_block
                 environment.web_framework_adapter_depth -= 1
 
-            notification.cleanup_callbacks.append(restore_adapter_state)
+            event_instance.cleanup_callbacks.append(restore_adapter_state)
             asm.set_block_request_callable(_block_request)
             # An empty result means a configured client IP header was missing or invalid; like
             # AppSecSpanProcessor, keep that rejection instead of falling back to the peer address.
             client_ip = _get_request_header_client_ip(
-                event.request_headers, notification.peer_ip, event.headers_case_sensitive
+                event.request_headers, event_instance.peer_ip, event.headers_case_sensitive
             )
             asm.asm_request_context_set(client_ip, event.request_headers, event.headers_case_sensitive)
             request_url = event.request_url
@@ -97,8 +97,8 @@ class AppSecWebFrameworkSubscriber(Subscriber):
                 (SPAN_DATA_NAMES.REQUEST_METHOD, event.request_method),
                 (SPAN_DATA_NAMES.REQUEST_ROUTE, event.request_route),
                 (SPAN_DATA_NAMES.REQUEST_QUERY, parse_qs(event.query or "", keep_blank_values=True)),
-                (SPAN_DATA_NAMES.REQUEST_COOKIES, notification.cookies),
-                (SPAN_DATA_NAMES.REQUEST_PATH_PARAMS, notification.path_params),
+                (SPAN_DATA_NAMES.REQUEST_COOKIES, event_instance.cookies),
+                (SPAN_DATA_NAMES.REQUEST_PATH_PARAMS, event_instance.path_params),
             )
         else:
             if environment.web_framework_adapter_depth > 1:
