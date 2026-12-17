@@ -143,19 +143,19 @@ def _snapshot_handles(col: GCCollector, window: Optional[gc_pause.Window]) -> li
     return handles
 
 
-def test_drained_pause_records_pause_gctime() -> None:
+def test_drained_pause_records_pause_gc_time() -> None:
     handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((1, 0, 0), (1000, 0, 0)))
 
     assert len(handles) == 1
     pause_handle: mock.MagicMock = handles[0]
-    pause_handle.push_gctime.assert_called_once_with(1000, 1)
+    pause_handle.push_gc_time.assert_called_once_with(1000, 1)
     pause_handle.push_walltime.assert_not_called()
     pause_handle.push_frame.assert_called_once_with("gc.collect[gen=0]", "gc", 0, 0)
     pause_handle.flush_sample.assert_called_once()
     pause_handle.push_alloc.assert_not_called()
 
 
-def test_snapshot_gctime_equals_total_pause_ns() -> None:
+def test_snapshot_gc_time_equals_total_pause_ns() -> None:
     """Emitted gc-time must be the window sum, and gc-samples the pause count."""
     total_ns: int = 1_000_000
     pause_count: int = 5
@@ -163,8 +163,8 @@ def test_snapshot_gctime_equals_total_pause_ns() -> None:
     handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((0, 0, pause_count), (0, 0, total_ns)))
 
     pause_handle: mock.MagicMock = handles[0]
-    gctime_calls: list[tuple[int, int]] = [c.args for c in pause_handle.push_gctime.call_args_list]
-    assert gctime_calls == [(total_ns, 1), (0, pause_count - 1)]
+    gc_time_calls: list[tuple[int, int]] = [c.args for c in pause_handle.push_gc_time.call_args_list]
+    assert gc_time_calls == [(total_ns, 1), (0, pause_count - 1)]
     pause_handle.push_frame.assert_called_once_with("gc.collect[gen=2]", "gc", 0, 2)
     pause_handle.push_walltime.assert_not_called()
 

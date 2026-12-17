@@ -616,13 +616,13 @@ Datadog::Sample::push_gpu_flops(int64_t size, int64_t count)
 }
 
 bool
-Datadog::Sample::push_gctime(int64_t gctime, int64_t count)
+Datadog::Sample::push_gc_time(int64_t gc_time, int64_t count)
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     // Same multiply as push_walltime: callers that already summed a window
     // must pass count=1 or the total is applied `count` times.
     if (0U != (type_mask & SampleType::GC)) {
-        values[ProfilerState::get().profile_state.val().gc_time] += gctime * count;
+        values[ProfilerState::get().profile_state.val().gc_time] += gc_time * count;
         values[ProfilerState::get().profile_state.val().gc_count] += count;
         return true;
     }

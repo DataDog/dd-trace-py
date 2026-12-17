@@ -52,7 +52,7 @@ cdef extern from "sample.hpp" namespace "Datadog":
         bint push_gpu_gputime(int64_t time, int64_t count)
         bint push_gpu_memory(int64_t size, int64_t count)
         bint push_gpu_flops(int64_t flops, int64_t count)
-        bint push_gctime(int64_t gctime, int64_t count)
+        bint push_gc_time(int64_t gc_time, int64_t count)
         bint push_lock_name(string_view lock_name)
         bint push_threadinfo(int64_t thread_id, int64_t thread_native_id, string_view thread_name)
         bint push_task_id(uint64_t task_id)
@@ -494,9 +494,9 @@ cdef class SampleHandle:
         if self.ptr is not NULL:
             self.ptr.push_gpu_flops(clamp_to_int64_unsigned(value), clamp_to_int64_unsigned(count))
 
-    def push_gctime(self, value: int, count: int) -> None:
+    def push_gc_time(self, value: int, count: int) -> None:
         if self.ptr is not NULL:
-            self.ptr.push_gctime(clamp_to_int64_unsigned(value), clamp_to_int64_unsigned(count))
+            self.ptr.push_gc_time(clamp_to_int64_unsigned(value), clamp_to_int64_unsigned(count))
 
     def push_lock_name(self, lock_name: StringType) -> None:
         if self.ptr is not NULL:
