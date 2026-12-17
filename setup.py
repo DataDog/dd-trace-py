@@ -586,6 +586,25 @@ _WHEEL_EXCLUDED_EXTENSIONS = frozenset(
 )
 
 
+def _remove_extracted_extensions(package_dir: Path) -> None:
+    """Remove obsolete binaries that would shadow the native-package bridges."""
+    modules = (
+        "internal/native/_native",
+        "internal/native/_threads",
+        "internal/native/_msgpack",
+        "internal/datadog/profiling/ddup/_ddup",
+        "internal/datadog/profiling/stack/_stack",
+        "internal/datadog/profiling/gc_pause/_gc_pause",
+        "profiling/collector/_memalloc",
+        "internal/datadog/profiling/libdd_wrapper",
+    )
+    for module in modules:
+        stem = package_dir / module
+        for path in stem.parent.glob(f"{stem.name}.*"):
+            if path.suffix in {".so", ".pyd", ".dylib", ".dll"} and (path.is_file() or path.is_symlink()):
+                path.unlink()
+
+
 class LibraryDownloader(BuildPyCommand):
     # Opt out of bundling libddwaf, for distribution packagers that must build
     # from source and package libddwaf separately. See docs/build_system.rst.
@@ -605,6 +624,10 @@ class LibraryDownloader(BuildPyCommand):
         global IS_EDITABLE
         if self.editable_mode:
             IS_EDITABLE = True
+
+        _remove_extracted_extensions(DDTRACE_DIR)
+        if self.build_lib:
+            _remove_extracted_extensions(Path(self.build_lib) / "ddtrace")
 
         # Skip wiping native extensions when incremental builds are enabled.
         # The skip checks in build_extension / build_extension_cmake rely on the
@@ -717,6 +740,9 @@ class CleanLibraries(CleanCommand):
             shutil.rmtree(build_dir, True)
 
     def run(self) -> None:
+        for target_dir in (HERE / "src" / "native").glob("target*"):
+            if target_dir.is_dir():
+                shutil.rmtree(target_dir, True)
         CleanLibraries.remove_artifacts()
         CleanLibraries.remove_build_dir()
         if self.all:
@@ -811,6 +837,9 @@ class CustomBuildExt(build_ext):
     INCREMENTAL = os.getenv("DD_CMAKE_INCREMENTAL_BUILD", "1").lower() in ("1", "yes", "on", "true")
 
     def run(self) -> None:
+        _remove_extracted_extensions(DDTRACE_DIR)
+        if self.build_lib:
+            _remove_extracted_extensions(Path(self.build_lib) / "ddtrace")
         self.suffix = sysconfig.get_config_var("EXT_SUFFIX")
 
         if BUILD_NATIVE_HEAP_GOTTER and CURRENT_OS == "Linux" and is_64_bit_python():

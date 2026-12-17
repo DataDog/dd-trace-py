@@ -330,6 +330,52 @@ def test_child_rolls_back_missing_bundled_extension(test_venv, mock_telemetry_fo
     assert "reason:missing_native_dependency" in point["tags"]
 
 
+@pytest.mark.parametrize("failure", ["native-import", "bootstrap", "bootstrap-app-flags"])
+def test_child_rolls_back_import_and_bootstrap_failures(test_venv, tmp_path, failure):
+    python, artifact, env, venv_dir = test_venv()
+    artifact = shutil.copytree(artifact, tmp_path / "failing_child")
+    bundle = next((artifact / "ddtrace_pkgs").iterdir())
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "sitecustomize.py").write_text(
+        'import os\nos.environ["APP_SITECUSTOMIZE"] = os.environ.get("APP_SITECUSTOMIZE", "") + "ran"\n'
+    )
+    env = _injection_env(env, artifact, override=False, force=True)
+    if failure == "native-import":
+        target = _bundled_extension(bundle / "_ddtrace_native")
+        replacement = "unloadable native library"
+    else:
+        target = bundle / "ddtrace" / "bootstrap" / "sitecustomize.py"
+        replacement = "raise RuntimeError('bootstrap failure')\n"
+        if failure == "bootstrap-app-flags":
+            replacement = (
+                "import os\n"
+                "os.environ['DD_TRACE_SAFE_INSTRUMENTATION_ENABLED'] = 'app-value'\n"
+                "os.environ['_DD_PY_SSI_INJECT'] = 'app-value'\n" + replacement
+            )
+    child_setup = f"from pathlib import Path\nPath({str(target)!r}).write_text({replacement!r})"
+    if failure == "native-import":
+        child_setup = f"from pathlib import Path\nPath({str(target)!r}).unlink()\n" + child_setup
+    child_path = os.pathsep.join(map(str, (artifact, app_dir, bundle)))
+    child_setup += f"\nos.environ['PYTHONPATH'] = {child_path!r}"
+
+    parent, child, grandchild = _run_app(python, env, venv_dir, child_setup=child_setup, run_grandchild=True)
+
+    assert parent["injected"] == "1"
+    assert parent["app_sitecustomize"] is None
+    assert child["app_sitecustomize"] == "ran"
+    assert grandchild["app_sitecustomize"] == "ranran"
+    for state in (child, grandchild):
+        assert state["injected"] == ("app-value" if failure == "bootstrap-app-flags" else "0")
+        assert state["safe_instrumentation"] == ("app-value" if failure == "bootstrap-app-flags" else "false")
+        assert state["continuation"] is None
+        assert state["python_path"] == str(app_dir)
+        assert str(artifact) not in state["sys_path"]
+        assert str(bundle) not in state["sys_path"]
+        assert str(bundle / "ddtrace" / "bootstrap") not in state["sys_path"]
+        assert not state["native_finder_installed"]
+
+
 @pytest.mark.parametrize(
     "scenario,override",
     [

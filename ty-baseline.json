@@ -3535,6 +3535,14 @@
         "lineCount": 1
       }
     ],
+    "ddtrace/contrib/internal/sqlalchemy/engine.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 12,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ],
     "ddtrace/contrib/internal/sqlite3/patch.py": [
       {
         "rule": "no-matching-overload",

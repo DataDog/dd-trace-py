@@ -336,7 +336,8 @@ core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
 
 Preserve `allow_raise=True` where provider-compatible `Exception` subclasses must propagate.
 `AIGuardAbortError` itself derives from `BaseException` and propagates regardless of that flag;
-see `ddtrace/internal/core/event_hub.py` and `src/native/event_hub.rs`.
+see `ddtrace/internal/core/event_hub.py` and the native producer
+`packages/ddtrace-native/native/event_hub.rs`.
 
 **Consumer side** — `_listener.py` registers listeners with `core.on(...)`:
 

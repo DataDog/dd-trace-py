@@ -93,7 +93,7 @@ class EngineTracer:
         )
         set_service_and_source(
             span,
-            self.service or "",  # An unset schema service inherits from the tracer.
+            self.service,
             {"_default_service": self.vendor, "integration_name": config.sqlalchemy.integration_name},
         )
         span._set_attribute(COMPONENT, config.sqlalchemy.integration_name)

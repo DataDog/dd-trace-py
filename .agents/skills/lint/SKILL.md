@@ -40,7 +40,6 @@ their own selection logic; inspect the diff afterward rather than assuming every
 | Python handling user input, credentials, or sensitive operations | `security` |
 | New test files / suitespec | `suitespec-check`, `suitespec-duplicates` |
 | Microbenchmark scenarios or thresholds | `slo-ownership` |
-| Profiling native coverage | `profiling-native-check` |
 | Environment-variable registry | `supported-config-check` |
 | Log messages | `error-log-check` |
 | Regexes in `ddtrace/` | `regex-linearity` |

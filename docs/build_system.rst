@@ -8,8 +8,11 @@ Native Pre-Dependencies
 
 ``ddtrace`` builds its Cython and C/C++ extensions locally and installs the
 tracer's Rust extension and the native profiler from ``ddtrace-native``.
-Rust and Cargo are required only for the opt-in ``native_heap_gotter`` build or
-for installing tools such as ``sccache`` using Cargo.
+When a matching native wheel is available, Rust and Cargo are required only for
+the opt-in ``native_heap_gotter`` build or for installing tools such as ``sccache``.
+Installing ``ddtrace-native`` from source, including with ``--no-binary``, still
+requires its Rust and native build toolchain. Consumer build flags such as
+``DD_COMPILE_MODE`` do not change an already-built native wheel.
 
 For C++, requirements vary by system, but you’ll need a C++ compiler and `cmake`. Install them as follows:
 
@@ -96,7 +99,7 @@ Using `sccache` to Speed Up Builds
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If you frequently rebuild native extensions or deploy to multiple containers, consider using `sccache` to accelerate compilation.
-`sccache` caches compilation results, reducing build times. Install it using `cargo`, which you should have if you followed the Rust installation steps earlier:
+`sccache` caches compilation results, reducing build times. Install Rust and Cargo first if needed, then install `sccache`:
 
 .. code-block:: bash
 

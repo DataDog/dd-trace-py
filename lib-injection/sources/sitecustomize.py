@@ -76,6 +76,7 @@ CONTINUATION_ENV = "_DD_PY_SSI_CONTINUATION"
 CONTINUATION = os.environ.get(CONTINUATION_ENV)
 CONTINUATION_PATHS = set()
 INJECTION_FLAGS = (("DD_TRACE_SAFE_INSTRUMENTATION_ENABLED", "true"), ("_DD_PY_SSI_INJECT", "1"))
+_original_injection_flags = {}
 
 
 def get_oci_ddtrace_version():
@@ -590,6 +591,7 @@ def _inject():
         _log("sys.path %s" % sys.path, level="debug")
         # Enable safe instrumentation and identify the instrumentation source before importing ddtrace.
         original_flags = [os.environ.get(key) for key, _ in INJECTION_FLAGS]
+        _original_injection_flags.update(zip((key for key, _ in INJECTION_FLAGS), original_flags))
         for key, injected_value in INJECTION_FLAGS:
             os.environ[key] = injected_value
         try:
@@ -602,7 +604,8 @@ def _inject():
                 sys.meta_path.remove(native_finder)
 
         except BaseException as e:
-            os.environ["_DD_PY_SSI_INJECT"] = "0"
+            if CONTINUATION is None:
+                os.environ["_DD_PY_SSI_INJECT"] = "0"
             _log("failed to load ddtrace module: %s" % e, level="error")
             TELEMETRY_DATA.append(
                 create_count_metric(
@@ -623,6 +626,8 @@ def _inject():
                 bootstrap_dir = os.path.join(os.path.abspath(os.path.dirname(ddtrace.__file__)), BOOTSTRAP_MARKER)
                 if bootstrap_dir not in sys.path:
                     sys.path.insert(0, bootstrap_dir)
+                    if CONTINUATION is not None:
+                        CONTINUATION_PATHS.add(bootstrap_dir)
 
                 import ddtrace.bootstrap.sitecustomize
 
@@ -702,6 +707,13 @@ try:
         )
     finally:
         if CONTINUATION_PATHS and RESULT != "success":
+            for key, injected_value in INJECTION_FLAGS:
+                if key in _original_injection_flags and os.environ.get(key) == injected_value:
+                    original = _original_injection_flags[key]
+                    if original is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = original
             sys.path[:] = [entry for entry in sys.path if entry not in CONTINUATION_PATHS]
             if os.environ.get("PYTHONPATH"):
                 python_path = [
@@ -721,8 +733,9 @@ except Exception:
 
 # A descendant used to enter through ddtrace's bootstrap, which chains to the
 # user's sitecustomize. Preserve that handoff when SSI rejects its own bootstrap.
-if CONTINUATION is not None and SCRIPT_DIR in sys.path:
-    sys.path.remove(SCRIPT_DIR)
+if CONTINUATION is not None and RESULT != "success":
+    if SCRIPT_DIR in sys.path:
+        sys.path.remove(SCRIPT_DIR)
     injection_sitecustomize = sys.modules.pop("sitecustomize", None)
     try:
         __import__("sitecustomize")
