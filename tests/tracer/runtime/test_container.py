@@ -383,7 +383,7 @@ def _key_errors_raised(func):
     return raised
 
 
-def test_update_headers_external_env_unset_raises_no_key_error(monkeypatch, clear_external_env_cache):
+def test_update_headers_external_env_unset_raises_no_key_error(clear_external_env_cache, monkeypatch):
     monkeypatch.delenv("DD_EXTERNAL_ENV", raising=False)
     headers = {}
     # The first call reads and caches the variable.
@@ -393,7 +393,7 @@ def test_update_headers_external_env_unset_raises_no_key_error(monkeypatch, clea
     assert "Datadog-External-Env" not in headers
 
 
-def test_update_headers_external_env_set(monkeypatch, clear_external_env_cache):
+def test_update_headers_external_env_set(clear_external_env_cache, monkeypatch):
     monkeypatch.setenv("DD_EXTERNAL_ENV", "it-false,cn-app,pu-1234")
     headers = {}
     update_headers(headers)
