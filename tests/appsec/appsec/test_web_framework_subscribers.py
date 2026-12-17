@@ -13,7 +13,6 @@ from ddtrace.appsec import _asm_request_context as asm
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._contrib.web_framework.subscribers import AppSecWebFrameworkSubscriber
 from ddtrace.appsec._utils import Block_config
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.contrib._events.web_framework import WebFrameworkBlockResponseEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestInspectEvent
@@ -28,6 +27,7 @@ from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import Block_config as BlockConfigProtocol
 from tests.appsec import rules
 from tests.appsec.utils import asm_context
+from tests.appsec.utils import get_triggers
 from tests.appsec.utils import is_blocked
 
 

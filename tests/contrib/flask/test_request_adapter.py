@@ -15,7 +15,6 @@ import pytest
 from werkzeug.datastructures import Headers
 from werkzeug.exceptions import NotFound
 
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.contrib._events.web_framework import WebFrameworkBlockResponseEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestInspectEvent
@@ -27,6 +26,7 @@ from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
+from tests.appsec.utils import get_triggers
 from tests.utils import override_global_config
 
 
