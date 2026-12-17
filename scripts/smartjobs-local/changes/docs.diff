@@ -1,0 +1,10 @@
+diff --git a/README.md b/README.md
+index 64da18a..d797e6d 100644
+--- a/README.md
++++ b/README.md
+@@ -26,3 +26,5 @@ For information about the bug/security fix and maintenance policy, see the [vers
+ [api docs]: https://ddtrace.readthedocs.io/
+ [visualization docs]: https://docs.datadoghq.com/tracing/visualization/
+ [versioning docs]: https://github.com/DataDog/dd-trace-py/blob/main/docs/versioning.rst#release-support
++
++<!-- A docs edit for the local TIA demo. -->

@@ -1,0 +1,10 @@
+diff --git a/tests/contrib/anyio/test_anyio.py b/tests/contrib/anyio/test_anyio.py
+index 2ceb7ad..cc14a98 100644
+--- a/tests/contrib/anyio/test_anyio.py
++++ b/tests/contrib/anyio/test_anyio.py
+@@ -68,3 +68,5 @@ def test_run_sync_publishes_worker_context(clean_patch, monkeypatch, backend, pa
+     anyio.run(exercise, backend=backend)
+ 
+     assert switches == ["caller", None]
++
++# A test-file edit for the local TIA demo.

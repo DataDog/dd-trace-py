@@ -1,0 +1,10 @@
+diff --git a/ddtrace/contrib/internal/anyio/patch.py b/ddtrace/contrib/internal/anyio/patch.py
+index 7a5f815..6f28553 100644
+--- a/ddtrace/contrib/internal/anyio/patch.py
++++ b/ddtrace/contrib/internal/anyio/patch.py
+@@ -119,3 +119,5 @@ def _patch_when_listeners_change() -> None:
+ 
+ 
+ core.on(PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED, _patch_when_listeners_change)
++
++# A source edit for the local TIA demo.

@@ -1,0 +1,21 @@
+{
+    "data": {
+        "type": "ci_app_tracers_test_service_settings",
+        "id": "offline-local",
+        "attributes": {
+            "code_coverage": true,
+            "tests_skipping": true,
+            "require_git": false,
+            "itr_enabled": true,
+            "flaky_test_retries_enabled": false,
+            "known_tests_enabled": false,
+            "early_flake_detection": {
+                "enabled": false
+            },
+            "test_management": {
+                "enabled": false
+            },
+            "impacted_tests_enabled": false
+        }
+    }
+}

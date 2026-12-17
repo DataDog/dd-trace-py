@@ -1,0 +1,24 @@
+smartjob:
+  detect: false
+  wheel:
+    index: "https://dd-trace-py-builds.s3.amazonaws.com/{commit}/index-manylinux2014.html"
+    replaces: [ddtrace, ddtrace_commands]
+  pytest: "pytest -n 1"
+  keep_coverage: true
+  counter: fixed
+  run_deadline: 20m
+  tia: local
+  service: dd-trace-py
+jobs:
+  - name: anyio
+    # The CI lock of contrib::anyio, named by its environment hash, taken as is without detection.
+    manual_lock: true
+    smartjob:
+      nodes: 2
+    pytest:
+      test_paths: [tests/contrib/anyio]
+      # It reports to the CI's testagent service, which Smart Jobs can't start in Colima's filesystem copies.
+      args: [--deselect, "tests/contrib/anyio/test_anyio_patch.py::TestAnyIOPatch::test_and_emit_get_version"]
+    python:
+      install: "CI wheel and the contrib::anyio CI lock"
+      lock: tests/requirements_locks/c329b7cacd37.txt

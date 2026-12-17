@@ -1,0 +1,45 @@
+smartjob:
+  detect: false
+  pytest: "pytest -n 1"
+  keep_coverage: true
+  counter: fixed
+  run_deadline: 50m
+  tia: local
+  service: dd-trace-py
+jobs:
+  - name: anyio
+    # The CI lock of contrib::anyio, named by its environment hash, taken as is without detection.
+    manual_lock: true
+    smartjob:
+      nodes: 2
+    pytest:
+      test_paths: [tests/contrib/anyio]
+      # It reports to the CI's testagent service, which Smart Jobs can't start in Colima's filesystem copies.
+      args: [--deselect, "tests/contrib/anyio/test_anyio_patch.py::TestAnyIOPatch::test_and_emit_get_version"]
+    python:
+      # dd-trace-py built from the checkout, so that the tracer's coverage sees ddtrace/ in the workspace.
+      install: "-e ."
+      editable: "-e ."
+      lock: tests/requirements_locks/c329b7cacd37.txt
+      # pyproject.toml's build requirements, which uv's --no-build-isolation takes from the venv, and
+      # its dependencies at Python 3.12, which the editable install, --no-deps, doesn't install.
+      requirements:
+        - cython
+        - "cmake>=3.24.2,<3.28"
+        - "setuptools-rust<2"
+        - "patchelf>=0.17.0.0"
+        - setuptools
+        - "bytecode>=0.15.1,<1"
+        - "ddtrace-internal==0.4.1"
+        - "envier~=0.6.1"
+        - "opentelemetry-api>=1,<2"
+        - "wrapt>=1,!=2.2.0,<3"
+      build_env: "PATH=/work/venv/bin:$PATH DD_FAST_BUILD=1 DD_BUILD_PARALLEL=2"
+      # As the CI job's `export PYTHONPATH="$CI_PROJECT_DIR"`, whose subprocesses import tests: Smart Jobs
+      # sets PYTHONPATH itself, so the checkout goes on the venv's path through a .pth file.
+      after_install: " && echo /work/dd-trace-py > /work/venv/lib/python3.12/site-packages/ddtp-checkout.pth"
+    env:
+      variables:
+        DD_REMOTE_CONFIGURATION_ENABLED: "false"
+        DD_TRACE_STARTUP_LOGS: "false"
+        DD_INSTRUMENTATION_TELEMETRY_ENABLED: "false"
