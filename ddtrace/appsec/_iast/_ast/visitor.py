@@ -185,7 +185,7 @@ if is_at_least_py(3, 12) or os.name == "nt":
 
 
 class AstVisitor(ast.NodeTransformer):
-    _current_function_name: Optional[str]
+    _current_function_name: Optional[str] = None
 
     def __init__(
         self,
@@ -243,6 +243,7 @@ class AstVisitor(ast.NodeTransformer):
         # This will be enabled when we find a module and function where we avoid doing
         # replacements and enabled again on all the others
         self.replacements_disabled_for_functiondef = False
+        self._current_function_name = None
 
         self.codetype = CODE_TYPE_FIRST_PARTY
         if "ast/tests/fixtures" in self.filename:
