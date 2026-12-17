@@ -137,7 +137,7 @@ validate_release_note_scopes() {
                 }
             }
             /^[[:space:]]*#/ { next }
-            /^[[:space:]]*prelude:[[:space:]]*[>|][-+]?[[:space:]]*(#.*)?$/ {
+            /^[[:space:]]*prelude:[[:space:]]*[>|]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/ {
                 in_block = 1
                 header_indent = leading_spaces($0)
                 block_indent = -1
@@ -152,7 +152,7 @@ validate_release_note_scopes() {
                 block_indent = header_indent + 1
                 next
             }
-            /^[[:space:]]*-[[:space:]]*[>|][-+]?[[:space:]]*(#.*)?$/ {
+            /^[[:space:]]*-[[:space:]]*[>|]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/ {
                 in_block = 1
                 header_indent = leading_spaces($0)
                 block_indent = -1
