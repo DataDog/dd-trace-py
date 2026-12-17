@@ -180,10 +180,13 @@ class Sampler
     void track_greenlet(uintptr_t greenlet_id, TaskName name, PyObject* frame);
     void untrack_greenlet(uintptr_t greenlet_id);
     void link_greenlets(uintptr_t child, uintptr_t parent);
-    void record_greenlet_switch(uintptr_t origin_id,
+    // Records the switch. With wait_for_lock = false, returns false without waiting if greenlet_info_map_lock is busy.
+    // On that path the caller holds the GIL, so keep the locked section short and free of Python API calls.
+    bool record_greenlet_switch(uintptr_t origin_id,
                                 PyObject* origin_frame,
                                 uintptr_t target_id,
-                                PyObject* target_frame);
+                                PyObject* target_frame,
+                                bool wait_for_lock = true);
     void set_uvloop_mode(uintptr_t thread_id, bool value);
 
     // The Python side dynamically adjusts the sampling rate based on overhead, so we need to be able to update our
