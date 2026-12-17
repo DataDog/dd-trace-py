@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Database Monitoring: An invalid ``DD_DBM_PROPAGATION_MODE`` value now logs a warning and disables
+    Database Monitoring propagation instead of preventing database integrations from being patched.

@@ -925,3 +925,27 @@ def test_tracing_activates_dbm_from_its_config(dbm_state, mode, activated):
     with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
         register_subscribers(())
     assert register.called is activated
+
+
+def test_patching_rereads_dbm_settings_set_in_code(dbm_state, monkeypatch):
+    from ddtrace._trace import _registration
+    from ddtrace.internal.settings import _database_monitoring as dbm_settings
+
+    monkeypatch.delenv("DD_DBM_PROPAGATION_MODE", raising=False)
+    monkeypatch.setattr(dbm_settings, "_last_env_values", dbm_settings._env_values())
+    monkeypatch.setattr(dbm_state.dbm_config, "inject_sql_basehash", False)
+    dbm_state.dbm_config.propagation_mode = "disabled"
+    with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
+        _registration.register_subscribers(())
+        assert not register.called
+
+        # The application enables DBM in code after tracing started, then an integration is patched.
+        monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "full")
+        core.dispatch("integration.patched", ("pymysql",))
+        assert dbm_state.dbm_config.propagation_mode == "full"
+        assert register.called
+
+        # Without an environment change, a value set directly on the config is kept.
+        dbm_state.dbm_config.propagation_mode = "service"
+        core.dispatch("integration.patched", ("psycopg",))
+        assert dbm_state.dbm_config.propagation_mode == "service"

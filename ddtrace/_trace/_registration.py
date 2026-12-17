@@ -2,9 +2,11 @@
 
 import sys
 
+from ddtrace.internal import core
 from ddtrace.internal.core.subscriber import SubscriberBundle
 from ddtrace.internal.settings._database_monitoring import DBM_INJECTION_MODES
 from ddtrace.internal.settings._database_monitoring import dbm_config
+from ddtrace.internal.settings._database_monitoring import refresh_dbm_config
 
 
 WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
@@ -62,9 +64,9 @@ RAY_SUBSCRIBERS = SubscriberBundle(
 )
 
 
-# Database Monitoring comments every database integration's queries, so tracing activates it once, from DBM's own
-# config, rather than each integration doing so. Like the other tracing bundles, DBM stays activated for the life of
-# the process; unpatching does not remove it.
+# Database Monitoring comments every database integration's queries, so tracing activates it from DBM's own config,
+# at startup and whenever an integration is patched, rather than each integration doing so. Like the other tracing
+# bundles, DBM stays activated for the life of the process; unpatching does not remove it.
 DATABASE_MONITORING_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace.propagation._database_monitoring",
     subscribers=("DatabaseMonitoringSubscriber",),
@@ -93,13 +95,23 @@ MANUAL_SUBSCRIBER_BUNDLES = (
 subscriber_bundles = (WEB_FRAMEWORK_SUBSCRIBERS, *MANUAL_SUBSCRIBER_BUNDLES)
 
 
+def _activate_dbm_if_enabled() -> None:
+    if dbm_config.propagation_mode in DBM_INJECTION_MODES:
+        DATABASE_MONITORING_SUBSCRIBERS.register()
+
+
+def _on_integration_patched(integration_name: str) -> None:
+    refresh_dbm_config()
+    _activate_dbm_if_enabled()
+
+
 def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bundles) -> None:
     """Activate tracing listeners for manual initialization and product startup."""
     for bundle in bundles:
         bundle.register()
 
-    if dbm_config.propagation_mode in DBM_INJECTION_MODES:
-        DATABASE_MONITORING_SUBSCRIBERS.register()
+    _activate_dbm_if_enabled()
+    core.on("integration.patched", _on_integration_patched)
 
     # Restore SDK-dependent listeners only after the patch module finishes loading.
     # Modules appear in sys.modules before their SDK imports and configuration complete.

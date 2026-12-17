@@ -36,6 +36,23 @@ def test_propagation_mode_configuration():
     warning.assert_called_once()
 
 
+def test_refresh_rereads_every_setting_from_the_environment(monkeypatch):
+    config = _database_monitoring.dbm_config
+    monkeypatch.setattr(config, "propagation_mode", config.propagation_mode)
+    monkeypatch.setattr(config, "inject_sql_basehash", config.inject_sql_basehash)
+    monkeypatch.setattr(_database_monitoring, "_last_env_values", _database_monitoring._env_values())
+
+    monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "service")
+    monkeypatch.setenv("DD_DBM_INJECT_SQL_BASEHASH", "true")
+    _database_monitoring.refresh_dbm_config()
+
+    fresh = _database_monitoring.DatabaseMonitoringConfig()
+    for name, _ in _database_monitoring.DatabaseMonitoringConfig.items():
+        assert getattr(config, name) == getattr(fresh, name), name
+    assert config.propagation_mode == "service"
+    assert config.inject_sql_basehash is True
+
+
 @pytest.mark.subprocess(env=dict(DD_DBM_PROPAGATION_MODE="disabled"))
 def test_get_dbm_comment_disabled_mode():
     from ddtrace.propagation import _database_monitoring

@@ -1,5 +1,10 @@
+from typing import Optional
+
+from envier.env import EnvVariable
+
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._core import DDConfig
+from ddtrace.internal.settings.env import dd_environ
 
 
 log = get_logger(__name__)
@@ -35,4 +40,29 @@ class DatabaseMonitoringConfig(DDConfig):
     )
 
 
+def _env_values() -> tuple[Optional[str], ...]:
+    return tuple(
+        dd_environ.get(item.full_name) for _, item in DatabaseMonitoringConfig.items() if isinstance(item, EnvVariable)
+    )
+
+
 dbm_config = DatabaseMonitoringConfig()
+_last_env_values = _env_values()
+
+
+def refresh_dbm_config() -> None:
+    """Re-read the DBM settings if their environment variables changed since they were last read.
+
+    Applications may set these variables in code until a database integration is patched. The settings are updated in
+    place because other modules hold a reference to dbm_config, and values set directly on dbm_config are kept unless
+    the environment changes.
+    """
+    global _last_env_values
+
+    values = _env_values()
+    if values == _last_env_values:
+        return
+    _last_env_values = values
+    fresh = DatabaseMonitoringConfig()
+    for name, _ in DatabaseMonitoringConfig.items():
+        setattr(dbm_config, name, getattr(fresh, name))

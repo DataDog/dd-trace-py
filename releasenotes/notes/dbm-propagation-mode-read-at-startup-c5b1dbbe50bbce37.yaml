@@ -1,8 +1,0 @@
----
-upgrade:
-  - |
-    Database Monitoring: ``DD_DBM_PROPAGATION_MODE`` is now read when ddtrace starts. Set it in the
-    environment or in stable configuration before the application starts; setting it later in
-    application code, for example before ``ddtrace.patch()``, no longer enables Database Monitoring
-    propagation. An invalid value now logs a warning and disables propagation instead of preventing
-    database integrations from being patched.

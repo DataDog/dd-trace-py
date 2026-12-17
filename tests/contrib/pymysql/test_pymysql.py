@@ -504,6 +504,33 @@ unpatch()
     assert status == 0, (out, err)
 
 
+@pytest.mark.subprocess()
+def test_dbm_mode_set_in_code_before_patch():
+    import os
+    from unittest.mock import Mock
+
+    import pymysql
+
+    import ddtrace
+    from ddtrace._trace._registration import register_subscribers
+
+    # Tracing has started and read DBM's settings before the application enables DBM in code.
+    register_subscribers()
+    os.environ["DD_DBM_PROPAGATION_MODE"] = "full"
+
+    raw = Mock()
+    raw.host = "localhost"
+    raw.port = 3306
+    raw.user = "user"
+    raw.db = "db"
+    raw.cursor.return_value.rowcount = 1
+    pymysql.connect = Mock(return_value=raw)
+    ddtrace.patch(pymysql=True)
+    pymysql.connect().cursor().execute("SELECT 1")
+    query = raw.cursor.return_value.execute.call_args.args[0]
+    assert query.startswith("/*") and query.endswith("*/ SELECT 1"), query
+
+
 @pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": "full"})
 def test_manual_patch_gets_dbm_from_tracing_activation():
     from unittest.mock import Mock
