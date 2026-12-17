@@ -655,17 +655,6 @@ untrack_greenlet(PyObject* Py_UNUSED(m), PyObject* args)
     if (!PyArg_ParseTuple(args, "l", &greenlet_id))
         return nullptr;
 
-#if PY_VERSION_HEX >= 0x030d0000
-    const bool finalizing = Py_IsFinalizing();
-#else
-    const bool finalizing = _Py_IsFinalizing();
-#endif
-    // Once finalization has started, a thread that releases the GIL cannot take it back. The process is
-    // exiting, so skip the untrack: a leftover entry for a finished greenlet is harmless.
-    if (finalizing) {
-        Py_RETURN_NONE;
-    }
-
     Py_BEGIN_ALLOW_THREADS;
     Sampler::get().untrack_greenlet(greenlet_id);
     Py_END_ALLOW_THREADS;
