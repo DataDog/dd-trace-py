@@ -116,9 +116,7 @@ def _install_thread_hook(name: str, after: typing.Callable[[ddtrace_threading.Th
 
 
 def _is_ddtrace_periodic_thread(thread_id: int) -> bool:
-    # ddtrace's periodic threads are native, so threading.current_thread() on one (e.g. from logging) creates a
-    # _DummyThread, which the thread hook would register. Skip it so the thread's idle time stays out of wall time
-    # profiles. A periodic thread is in periodic_threads before its target runs.
+    # threading.current_thread() on a periodic thread, e.g. from logging, registers a _DummyThread for it.
     return thread_id in periodic_threads
 
 
