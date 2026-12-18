@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    wsgi: Fixes an issue where file responses (such as static files or Flask
+    ``send_file``) return an empty body on WSGI servers such as Waitress.
+other:
+  - |
+    wsgi: Enables ``sendfile`` delivery and explicit file closing for traced file
+    responses on WSGI servers such as Gunicorn.

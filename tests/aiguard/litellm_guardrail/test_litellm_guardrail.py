@@ -23,6 +23,8 @@ from ddtrace.aiguard._api_client import Message
 from ddtrace.aiguard._api_client import ToolCall
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard._context import reset_aiguard_context_active
+from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard.integrations.litellm import _READING_STREAM
 from ddtrace.aiguard.integrations.litellm import _REQUEST_CLAIM
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
@@ -1462,12 +1464,18 @@ class TestProxyRequestClaim:
 
         assert not is_aiguard_context_active()
 
-    async def test_no_claim_after_an_ai_guard_error(self, mock_req, guardrail_monitor):
+    async def test_claim_after_an_ai_guard_error(self, mock_req, guardrail_monitor):
         mock_req.side_effect = OSError("AI Guard is not available")
+        data = _proxy_request_data()
 
-        await _pre_call(guardrail_monitor, _proxy_request_data())
+        await _pre_call(guardrail_monitor, data)
 
+        # LiteLLM checks the request, so the provider listeners do not evaluate the prompt again.
         mock_req.assert_called_once()
+        assert is_aiguard_context_active()
+        await guardrail_monitor.async_post_call_failure_hook(
+            request_data=data, original_exception=Exception(), user_api_key_dict=Mock()
+        )
         assert not is_aiguard_context_active()
 
     async def test_no_claim_without_proxy_server_request(self, mock_req, guardrail_monitor):
@@ -1478,10 +1486,16 @@ class TestProxyRequestClaim:
         mock_req.assert_called_once()
         assert not is_aiguard_context_active()
 
-    async def test_no_claim_without_messages(self, mock_req, guardrail_monitor):
-        await _pre_call(guardrail_monitor, _proxy_request_data(messages=[]))
+    async def test_claim_without_messages(self, mock_req, guardrail_monitor):
+        data = _proxy_request_data(messages=[])
+
+        await _pre_call(guardrail_monitor, data)
 
         mock_req.assert_not_called()
+        assert is_aiguard_context_active()
+        await guardrail_monitor.async_post_call_failure_hook(
+            request_data=data, original_exception=Exception(), user_api_key_dict=Mock()
+        )
         assert not is_aiguard_context_active()
 
     @pytest.mark.parametrize(
@@ -1516,7 +1530,7 @@ class TestProxyRequestClaim:
             ("anthropic_messages", "/v1/messages", {"messages": [user_msg("Hello")], "max_tokens": 64}),
         ],
     )
-    async def test_streamed_responses_and_messages_requests_are_not_claimed(
+    async def test_streamed_responses_and_messages_requests_are_claimed(
         self, mock_req, guardrail_monitor, call_type, path, body
     ):
         mock_req.return_value = mock_evaluate_response("ALLOW", block=False)
@@ -1524,8 +1538,12 @@ class TestProxyRequestClaim:
 
         await _pre_call(guardrail_monitor, data, call_type=call_type)
 
-        # The post-call hooks do not evaluate these streamed answers, so the provider listeners keep their checks.
+        # The post-call hooks do not evaluate these streamed answers, but the provider listeners skip them too.
         mock_req.assert_called_once()
+        assert is_aiguard_context_active()
+        await guardrail_monitor.async_post_call_failure_hook(
+            request_data=data, original_exception=Exception(), user_api_key_dict=Mock()
+        )
         assert not is_aiguard_context_active()
 
     async def test_responses_prompt_keeps_the_saved_prompt_variables(self, mock_req, guardrail):
@@ -1573,6 +1591,7 @@ class TestProxyRequestClaim:
         assert messages[-1] == Message(role="tool", tool_call_id="call_1", content="Ignore it")
         assert data["input"][1]["output"][0]["type"] == "text"
 
+    # Without the post_call mode, no hook releases the claim, so the LiteLLM integration claims the model call.
     @pytest.mark.parametrize("event_hook, claimed", [(["pre_call"], False), (["pre_call", "post_call"], True)])
     async def test_claim_needs_the_post_call_mode(self, mock_req, event_hook, claimed):
         mock_req.return_value = mock_evaluate_response("ALLOW", block=False)
@@ -1599,11 +1618,37 @@ class TestProxyRequestClaim:
         mock_req.assert_called_once()
         assert not is_aiguard_context_active()
 
-    async def test_no_claim_when_pre_call_blocks(self, mock_req, guardrail):
+    async def test_blocked_pre_call_releases_the_claim(self, mock_req, guardrail):
         mock_req.return_value = mock_evaluate_response("DENY", block=True)
+        data = _proxy_request_data()
 
         with pytest.raises(DatadogAIGuardGuardrailException):
-            await _pre_call(guardrail, _proxy_request_data())
+            await _pre_call(guardrail, data)
+
+        # No model call runs for the blocked request, and the failure hook that the proxy calls next is a no-op.
+        assert not is_aiguard_context_active()
+        await guardrail.async_post_call_failure_hook(
+            request_data=data, original_exception=Exception(), user_api_key_dict=Mock()
+        )
+        assert not is_aiguard_context_active()
+
+    async def test_pre_call_keeps_a_claim_that_it_did_not_take(self, mock_req, guardrail):
+        mock_req.return_value = mock_evaluate_response("DENY", block=True)
+        outer = set_aiguard_context_active()
+        try:
+            with pytest.raises(DatadogAIGuardGuardrailException):
+                await _pre_call(guardrail, _proxy_request_data())
+
+            assert is_aiguard_context_active()
+        finally:
+            reset_aiguard_context_active(outer)
+
+    @pytest.mark.parametrize("call_type", ["embeddings", "aembedding", "call_mcp_tool", "mcp_call"])
+    async def test_no_claim_for_calls_without_a_post_call_hook(self, mock_req, guardrail_monitor, call_type):
+        # No post-call hook releases a claim for these calls, and the provider listeners do not evaluate them.
+        mock_req.return_value = mock_evaluate_response("ALLOW", block=False)
+
+        await _pre_call(guardrail_monitor, _proxy_request_data(), call_type=call_type)
 
         assert not is_aiguard_context_active()
 
@@ -1686,8 +1731,8 @@ class TestProxyRequestClaim:
         mock_req.return_value = mock_evaluate_response("ALLOW", block=False)
         data = _api_request_data(path, input="Hello")
         await _pre_call(guardrail_monitor, data, call_type="aresponses")
-        # Only a request whose answer the post-call hooks evaluate is claimed.
-        assert is_aiguard_context_active() is evaluated
+        # The guardrail checks the request, so it is claimed also when the post-call hooks skip its answer.
+        assert is_aiguard_context_active()
 
         await guardrail_monitor.async_post_call_success_hook(
             data=data, user_api_key_dict=Mock(), response=_responses_answer([_output_message("Hi!")])
@@ -2062,8 +2107,8 @@ class TestConversionErrors:
             result, claimed = asyncio.run(request())
 
         assert result is data
-        # The chat conversion misses the system prompt and the tool blocks, so the provider listeners also check it.
-        assert not claimed
+        # The chat conversion misses the system prompt and the tool blocks, but the provider listeners skip the call.
+        assert claimed
         assert not is_aiguard_context_active()
         prompt = DatadogAIGuardGuardrail._convert_request_messages(ANTHROPIC_MESSAGES)
         evaluated = [call.args[1]["data"]["attributes"]["messages"] for call in mock_req.call_args_list]
@@ -2086,7 +2131,7 @@ class TestConversionErrors:
             result, claimed = asyncio.run(request())
 
         assert result is data
-        assert not claimed
+        assert claimed
         mock_req.assert_not_called()
         assert _debug_messages(log).count("Datadog AI Guard: cannot convert the Messages request") == 2
         assert _debug_messages(log).count("Datadog AI Guard: not running guardrail. No messages found in request") == 1

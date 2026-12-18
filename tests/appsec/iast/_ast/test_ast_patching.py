@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import ast
 from ast import unparse
 import logging
 import os
@@ -11,6 +12,7 @@ import pytest
 from ddtrace.appsec._iast._ast import iastpatch
 from ddtrace.appsec._iast._ast.ast_patching import astpatch_module
 from ddtrace.appsec._iast._ast.ast_patching import visit_ast
+from ddtrace.appsec._iast._ast.visitor import AstVisitor
 from ddtrace.appsec._iast._constants import IAST
 from ddtrace.internal.utils.formats import asbool
 from tests.utils import override_env
@@ -741,3 +743,10 @@ def test_ddtrace_run_finder_imports_during_startup(tmp_path, python_process, mon
         ),
         ddtrace_run=True,
     ).check_returncode()
+
+
+def test_excluded_module_patched_with_fresh_visitor():
+    visitor = AstVisitor()
+    visitor.update_location(filename="/app/compiler.py", module_name="sqlalchemy.sql.compiler")
+    visitor.visit_Module(ast.parse('NAME = "a-b".replace("-", "_")\n'))
+    assert visitor.ast_modified

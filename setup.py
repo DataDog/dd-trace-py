@@ -1108,9 +1108,9 @@ class CustomBuildExt(build_ext):
         wrapper_name = f"libdd_wrapper{self.suffix}"
         wrapper_library = wrapper_output_dir / wrapper_name
 
-        # Check if we need to build libdd_wrapper by checking if sources are newer
+        # Rebuild libdd_wrapper on --force; otherwise only if its sources are newer
         should_build = True
-        if wrapper_library.exists():
+        if wrapper_library.exists() and not self.force:
             wrapper_mtime = wrapper_library.stat().st_mtime
 
             # Check dd_wrapper source files

@@ -16,7 +16,7 @@ from ddtrace.contrib.internal.stream_handler import StreamHandler
 from ddtrace.contrib.internal.trace_utils import int_service
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT as COMPONENT_TAG
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.openai import openai_construct_completion_from_streamed_chunks
