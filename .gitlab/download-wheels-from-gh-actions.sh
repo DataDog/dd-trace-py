@@ -9,16 +9,10 @@ RUN_ID=$(wait_for_run_id)
 mkdir pywheels
 cd pywheels
 
-if [[ $(gh run view $RUN_ID --repo "$GH_REPO" --json status --jq .status) != "completed" ]]; then
-  echo "Waiting for workflow to finish"
-
-  # Give time to the job to finish
-  sleep 300 # 5 minutes
-fi
-
 # gh run watch returns at once for a completed run. The conclusion check is the
 # only check that fails this job when the workflow run failed.
-gh_retry run watch $RUN_ID --interval 60 --repo "$GH_REPO"
+echo "Waiting for workflow to finish"
+gh_retry run watch $RUN_ID --interval 30 --repo "$GH_REPO"
 if [[ $(gh_retry run view $RUN_ID --repo "$GH_REPO" --json conclusion --jq .conclusion) != "success" ]]; then
   echo "GitHub workflow run $RUN_ID did not succeed"
   exit 1

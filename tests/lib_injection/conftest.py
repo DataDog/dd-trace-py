@@ -114,17 +114,72 @@ def ddtrace_injection_artifact():
         shutil.rmtree(session_tmpdir, ignore_errors=True)
 
 
+def _venv_env(venv_dir):
+    return {
+        **os.environ,
+        "VIRTUAL_ENV": venv_dir,
+        "PATH": os.path.join(venv_dir, "bin") + os.pathsep + os.environ.get("PATH", ""),
+        "PYTHONPATH": "",
+    }
+
+
+def _pip_install(python_executable, pip_cache_dir, packages, env):
+    # Use the suite's pinned pip instead of the version bundled by the target interpreter.
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "--python",
+            python_executable,
+            "install",
+            "--cache-dir",
+            pip_cache_dir,
+            *packages,
+        ],
+        timeout=300,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+@pytest.fixture(scope="session")
+def _base_test_venv():
+    """Session-scoped template venv pre-populated with core ddtrace dependencies.
+
+    Each test clones this directory instead of re-running python -m venv and
+    re-installing DDTRACE_CORE_DEPENDENCIES over the network on every test case.
+    """
+    session_tmpdir = tempfile.mkdtemp(prefix="dd_base_test_venv_")
+    base_venv_dir = os.path.join(session_tmpdir, "venv")
+    pip_cache_dir = os.path.join(session_tmpdir, "pip-cache")
+
+    try:
+        subprocess.check_call([sys.executable, "-m", "venv", "--without-pip", base_venv_dir], timeout=60)
+        base_python = os.path.join(base_venv_dir, "bin", "python")
+
+        if DDTRACE_CORE_DEPENDENCIES:
+            _pip_install(base_python, pip_cache_dir, DDTRACE_CORE_DEPENDENCIES, _venv_env(base_venv_dir))
+
+        yield base_venv_dir, pip_cache_dir
+    finally:
+        shutil.rmtree(session_tmpdir, ignore_errors=True)
+
+
 @pytest.fixture(scope="function")
-def test_venv(ddtrace_injection_artifact):
+def test_venv(ddtrace_injection_artifact, _base_test_venv):
     """
     Function-scoped fixture factory to create a clean venv for a test case,
-    install core ddtrace dependencies not already supplied by the injection artifact,
-    install any other specified packages,
-    and provide access to the prepared injection artifact.
+    cloned from the session-scoped base venv with core ddtrace dependencies
+    not already supplied by the injection artifact, install any other specified
+    packages, and provide access to the prepared injection artifact.
     Yields a factory function that takes `packages_to_install` dict.
-    The factory function returns: (path_to_python_executable, path_to_prepared_sources_dir, base_env)
+    The factory function returns: (path_to_python_executable, path_to_prepared_sources_dir, base_env, venv_dir)
     """
     prepared_sources_dir = ddtrace_injection_artifact
+    base_venv_dir, pip_cache_dir = _base_test_venv
     venvs_to_clean = []
 
     def _create_test_venv(packages_to_install=None):
@@ -132,39 +187,9 @@ def test_venv(ddtrace_injection_artifact):
         venvs_to_clean.append(venv_dir)
 
         try:
-            subprocess.check_call([sys.executable, "-m", "venv", venv_dir], timeout=60)
+            shutil.copytree(base_venv_dir, venv_dir, symlinks=True, dirs_exist_ok=True)
             python_executable = os.path.join(venv_dir, "bin", "python")
-            pip_executable = os.path.join(venv_dir, "bin", "pip")
-
-            # Use the suite's pinned pip instead of the version bundled by the target interpreter.
-            pip_install_cmd = [
-                sys.executable,
-                "-m",
-                "pip",
-                "--python",
-                python_executable,
-                "install",
-                "--no-cache-dir",
-            ]
-
-            # Construct the base environment needed to run things in this venv
-            base_env = {
-                **os.environ,
-                "VIRTUAL_ENV": venv_dir,
-                "PATH": os.path.dirname(pip_executable) + os.pathsep + os.environ.get("PATH", ""),
-                "PYTHONPATH": "",
-            }
-
-            if DDTRACE_CORE_DEPENDENCIES:
-                core_install_cmd = pip_install_cmd + DDTRACE_CORE_DEPENDENCIES
-                subprocess.run(
-                    core_install_cmd,
-                    timeout=300,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                    env=base_env,
-                )
+            base_env = _venv_env(venv_dir)
 
             # Install test-specific packages
             if packages_to_install:
@@ -177,15 +202,7 @@ def test_venv(ddtrace_injection_artifact):
                         install_specs.append("legacy-cgi")
 
                 if install_specs:
-                    test_install_cmd = pip_install_cmd + install_specs
-                    subprocess.run(
-                        test_install_cmd,
-                        timeout=300,
-                        check=True,
-                        capture_output=True,
-                        text=True,
-                        env=base_env,
-                    )
+                    _pip_install(python_executable, pip_cache_dir, install_specs, base_env)
 
             return python_executable, prepared_sources_dir, base_env, venv_dir
 
