@@ -116,6 +116,7 @@ cdef tuple _current_thread():
     thread = threading._active.get(thread_id)
     if thread is not None:
         return thread_id, getattr(thread, "native_id", 0) or 0, thread.name or str(thread_id)
+
     # Only threads that threading does not know pay for the get_native_id() system call.
     return thread_id, _thread.get_native_id(), get_thread_name(thread_id) or str(thread_id)
 
