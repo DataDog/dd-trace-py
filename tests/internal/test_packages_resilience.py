@@ -1068,6 +1068,37 @@ def test_path_finder_subclasses_scan_each_distribution_once(
     assert _p.get_version_for_package("on-path") == "1.0"
 
 
+def test_wrapped_path_finder_scan_keeps_its_distributions(
+    tmp_path: Path, reset_packages_caches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finder that wraps the standard scan to add distributions is a custom finder. On
+    Python 3.9 the wrapper forwards __func__ to the classmethod it wraps, so it must not pass
+    for the standard scan.
+    """
+    import importlib.metadata as importlib_metadata
+
+    import wrapt
+
+    from ddtrace.internal import packages as _p
+
+    site = _site_with_dist(tmp_path / "site", "on-path", "on_path")
+    extra = _write_dist_info(tmp_path / "custom", "from-wrapper", "1.0")
+
+    def add_extra(wrapped, instance, args, kwargs):
+        return [*wrapped(*args, **kwargs), importlib_metadata.PathDistribution(extra)]
+
+    class WrappingFinder(PathFinder):
+        pass
+
+    finder = WrappingFinder()
+    finder.find_distributions = wrapt.FunctionWrapper(PathFinder.find_distributions, add_extra)
+    monkeypatch.setattr(sys, "path", [str(site)])
+    monkeypatch.setattr(sys, "meta_path", [finder, PathFinder])
+
+    assert _p._meta_path_layout() == (finder, None)
+    assert "from-wrapper" in {r[0] for r in _p._installed_distributions()}
+
+
 def test_finders_without_distribution_discovery_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     from ddtrace.internal import packages as _p
 

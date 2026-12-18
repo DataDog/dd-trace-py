@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 import sysconfig
+from types import MethodType
 from types import ModuleType
 import typing as t
 
@@ -497,7 +498,9 @@ def _scans_sys_path(finder: t.Any) -> bool:
 
 
 def _unbound(method: t.Any) -> t.Any:
-    return getattr(method, "__func__", method)
+    # Only a real bound method: a wrapper such as wrapt's forwards __func__ to the method it
+    # wraps, and would otherwise pass for the standard scan it customizes.
+    return method.__func__ if type(method) is MethodType else method
 
 
 def _meta_path_layout() -> tuple[t.Any, ...]:
