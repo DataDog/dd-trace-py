@@ -14,7 +14,7 @@ WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
 )
 SPAN_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
-    subscribers=("TracingSubscriber",),
+    subscribers=("TracingSubscriber", "SpanContextTagExclusionSubscriber", "SpanContextSnapshotSubscriber"),
 )
 HTTP_CLIENT_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.http_client",

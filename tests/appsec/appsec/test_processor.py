@@ -1229,3 +1229,30 @@ def test_rasp_bypassed_when_subcontext_unavailable(mock_run):
             )
         assert res is None
         mock_run.assert_not_called()
+
+
+def test_ddwaf_lock_factories():
+    from ddtrace.internal import forksafe
+    from ddtrace.internal import threads
+
+    builder_locks, ctx_locks = [], []
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        waf = DDWaf(
+            rule_set.read(),
+            b"",
+            b"",
+            lock_factory=lambda: ctx_locks.append(threads.Lock()) or ctx_locks[-1],
+            builder_lock_factory=lambda: builder_locks.append(forksafe.Lock()) or builder_locks[-1],
+        )
+    ctx = waf._at_request_start()
+    assert ctx is not None
+    subctx = waf.new_subcontext(ctx)
+    assert subctx is not None
+    assert waf._builder_lock is builder_locks[0]
+    assert (ctx._lock, subctx._lock) == (ctx_locks[0], ctx_locks[1])
+
+    processor = AppSecSpanProcessor()
+    processor.delayed_init()
+    assert isinstance(processor._ddwaf, DDWaf)
+    assert processor._ddwaf._lock_factory is threads.Lock
+    assert isinstance(processor._ddwaf._builder_lock, forksafe.ResetObject)
