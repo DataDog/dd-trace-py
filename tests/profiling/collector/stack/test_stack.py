@@ -880,6 +880,58 @@ def test_thread_running_before_start_is_unregistered() -> None:
         pytest.xfail(f"registered {registered} time(s), unregistered {unregistered} time(s)")
 
 
+@pytest.mark.subprocess
+def test_dummy_thread_of_periodic_thread_is_not_registered() -> None:
+    import threading
+    from unittest.mock import patch
+
+    from ddtrace.internal import threads as ddtrace_threads
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+
+    ddup.config(env="test", service="test_dummy_thread_of_periodic_thread_is_not_registered", version="my_version")
+    ddup.start()
+
+    release = threading.Event()
+    periodic_threads: list[ddtrace_threads.Thread] = []
+
+    def start_periodic_thread_with_dummy() -> int:
+        has_dummy = threading.Event()
+        idents: list[int] = []
+
+        def target() -> None:
+            # Like the exception collector or logging on a periodic thread.
+            idents.append(threading.current_thread().ident or 0)
+            has_dummy.set()
+            release.wait(5)
+
+        thread = ddtrace_threads.Thread(target)
+        periodic_threads.append(thread)
+        thread.start()
+        assert has_dummy.wait(5)
+        assert isinstance(threading._active[idents[0]], threading._DummyThread)  # type: ignore[attr-defined]
+        return idents[0]
+
+    with patch("ddtrace.internal.datadog.profiling.stack.register_thread") as register_thread:
+        try:
+            # A _DummyThread that exists when the profiler starts, and one created while it runs.
+            before_ident = start_periodic_thread_with_dummy()
+            with stack.StackCollector():
+                during_ident = start_periodic_thread_with_dummy()
+                app_thread = threading.Thread(target=lambda: None)
+                app_thread.start()
+                app_thread.join()
+        finally:
+            release.set()
+            for thread in periodic_threads:
+                thread.join(5)
+
+    registered = [c.args[0] for c in register_thread.call_args_list]
+    assert before_ident not in registered
+    assert during_ident not in registered
+    assert app_thread.ident in registered
+
+
 def test_push_non_web_span(tmp_path: Path, tracer: Tracer) -> None:
     tracer._endpoint_call_counter_span_processor.enable()
 

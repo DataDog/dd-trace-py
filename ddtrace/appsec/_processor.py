@@ -31,6 +31,8 @@ from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
+from ddtrace.internal import threads
 from ddtrace.internal._unpatched import unpatched_open as open  # noqa: A004
 from ddtrace.internal.inferred_spans import is_inferred_span
 from ddtrace.internal.logger import get_logger
@@ -127,7 +129,11 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         try:
             if self._rules is not None and isinstance(self._ddwaf, _DDWafNotInitialized):
                 ddwaf = DDWaf(
-                    self._rules, self.obfuscation_parameter_key_regexp, self.obfuscation_parameter_value_regexp
+                    self._rules,
+                    self.obfuscation_parameter_key_regexp,
+                    self.obfuscation_parameter_value_regexp,
+                    lock_factory=threads.Lock,
+                    builder_lock_factory=forksafe.Lock,
                 )
                 self._ddwaf = ddwaf
         except Exception:

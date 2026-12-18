@@ -1,0 +1,4 @@
+---
+upgrade:
+  - |
+    internal: Installing ``ddtrace`` now installs ``ddtrace-native`` for the native tracing and profiling extensions. Applications do not need to change how they use tracing or profiling.
