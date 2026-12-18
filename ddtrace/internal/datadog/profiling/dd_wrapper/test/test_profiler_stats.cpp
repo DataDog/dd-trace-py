@@ -9,6 +9,7 @@
 using Counter = Datadog::ProfilerStats::Counter;
 using Flag = Datadog::ProfilerStats::Flag;
 using Gauge = Datadog::ProfilerStats::Gauge;
+using ProcessCounter = Datadog::ProcessStats::Counter;
 using ProcessFlag = Datadog::ProcessStats::Flag;
 using ProcessValue = Datadog::ProcessStats::Value;
 
@@ -43,24 +44,26 @@ std::map<std::string, std::string>
 fresh_fields()
 {
     std::map<std::string, std::string> fields = {
-        { "serialize_failed_count", "0" },
         { "memalloc_walk_ns", "0" },
         { "frame_truncation", "{}" },
     };
     for (const auto& info : Datadog::ProfilerStats::counter_info) {
         fields[std::string(info.name)] = "0";
     }
+    for (const auto& info : Datadog::ProcessStats::counter_info) {
+        fields[std::string(info.name)] = "0";
+    }
     return fields;
 }
 
 // Takes the stats of a profile that serialized the way UploaderBuilder::build does: collects the pending
-// counts and moves the stats out, leaving fresh stats, then builds the JSON with the serialize failures.
+// counts and moves the stats out, leaving fresh stats, then builds the JSON with the ProcessStats counts it takes.
 std::string
 take_json(Datadog::ProfilerStats& stats, Datadog::ProcessStats& process_stats)
 {
     stats.collect_pending();
     const Datadog::ProfilerStats taken = std::exchange(stats, Datadog::ProfilerStats{});
-    return taken.internal_metadata_json(process_stats, process_stats.take_serialize_failures());
+    return taken.internal_metadata_json(process_stats, process_stats.take_counters());
 }
 
 void
@@ -104,9 +107,9 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.add(Counter::sample_count);
     stats.add(Counter::sample_count, 10);
     stats.add(Counter::sampling_event_count, 12);
-    for (int i = 0; i < 7; ++i) {
-        process_stats.record_serialize_failure();
-    }
+    process_stats.add(ProcessCounter::sampler_stop_timeout_count);
+    process_stats.add(ProcessCounter::sampler_stop_timeout_count, 2);
+    process_stats.add(ProcessCounter::serialize_failed_count, 7);
     stats.set(Gauge::asyncio_interpreter_tasks_head_offset, 105);
     stats.set(Gauge::asyncio_thread_tasks_head_offset, 106);
     stats.set(Gauge::greenlet_count, 107);
@@ -125,6 +128,7 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     process_stats.set(ProcessFlag::fast_copy_memory_enabled, true);
     process_stats.set(ProcessFlag::fast_copy_memory_syscall_fallback, false);
     process_stats.set(ProcessFlag::fast_copy_memory_user_disabled, false);
+    process_stats.set(ProcessFlag::stack_sampler_stopped, false);
     stats.set_asyncio_loop_tracked(true);
 
     const std::map<std::string, std::string> expected = {
@@ -136,6 +140,7 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
         { "sample_capture_cpu_time_us", "18" },
         { "sample_count", "11" },
         { "sampling_event_count", "12" },
+        { "sampler_stop_timeout_count", "3" },
         { "serialize_failed_count", "7" },
         { "asyncio_interpreter_tasks_head_offset", "105" },
         { "asyncio_thread_tasks_head_offset", "106" },
@@ -153,6 +158,7 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
         { "fast_copy_memory_enabled", "true" },
         { "fast_copy_memory_syscall_fallback", "false" },
         { "fast_copy_memory_user_disabled", "false" },
+        { "stack_sampler_stopped", "false" },
         { "asyncio_loop_tracked", "true" },
         { "memalloc_walk_ns", "0" },
         { "frame_truncation", "{}" },
@@ -242,40 +248,52 @@ TEST_F(ProfilerStatsTest, LockFreeCountAddedAfterMoveOutLandsInNextProfile)
     EXPECT_EQ(parse_fields(take_json(stats, process_stats)).at("intern_failed_count"), "2");
 }
 
-// UploaderBuilder::build records a failed serialize and discards that profile's stats. The
-// next profile that serializes reports the failures once; a forked child does not report the parent's.
-TEST_F(ProfilerStatsTest, SerializeFailuresReportedOnceByNextProfile)
+// UploaderBuilder::build counts a failed serialize and discards that profile's stats; Sampler::stop() counts a
+// timeout. The next profile that serializes reports each count once; a forked child does not report the parent's.
+TEST_F(ProfilerStatsTest, ProcessCountersReportedOnceByNextProfile)
 {
     Datadog::ProcessStats process_stats;
     process_stats.set(ProcessValue::sampling_interval_us, 10000);
     process_stats.set(ProcessFlag::fast_copy_memory_capable, true);
     Datadog::ProfilerStats stats;
-    process_stats.record_serialize_failure();
-    process_stats.record_serialize_failure();
+    for (const auto& info : Datadog::ProcessStats::counter_info) {
+        process_stats.add(info.id);
+        process_stats.add(info.id);
+    }
     stats.reset_state();
-    EXPECT_EQ(parse_fields(take_json(stats, process_stats)).at("serialize_failed_count"), "2");
-    EXPECT_EQ(parse_fields(take_json(stats, process_stats)).at("serialize_failed_count"), "0");
+    const auto fields = parse_fields(take_json(stats, process_stats));
+    const auto next_fields = parse_fields(take_json(stats, process_stats));
+    for (const auto& info : Datadog::ProcessStats::counter_info) {
+        EXPECT_EQ(fields.at(std::string(info.name)), "2") << info.name;
+        EXPECT_EQ(next_fields.at(std::string(info.name)), "0") << info.name;
+        process_stats.add(info.id);
+    }
 
-    process_stats.record_serialize_failure();
     process_stats.postfork_child();
     const auto child_fields = parse_fields(take_json(stats, process_stats));
-    EXPECT_EQ(child_fields.at("serialize_failed_count"), "0");
+    for (const auto& info : Datadog::ProcessStats::counter_info) {
+        EXPECT_EQ(child_fields.at(std::string(info.name)), "0") << info.name;
+    }
     EXPECT_EQ(child_fields.at("sampling_interval_us"), "10000");
     EXPECT_EQ(child_fields.at("fast_copy_memory_capable"), "true");
 }
 
 // UploaderBuilder::build reads the stats of a profile that failed to serialize, for telemetry, before
-// it drops them; the serialize failures stay for the next profile that serializes to report.
+// it drops them; the ProcessStats counts stay for the next profile that serializes to report.
 TEST_F(ProfilerStatsTest, InternalMetadataJsonTakesNothing)
 {
     Datadog::ProcessStats process_stats;
-    process_stats.record_serialize_failure();
+    for (const auto& info : Datadog::ProcessStats::counter_info) {
+        process_stats.add(info.id);
+    }
     Datadog::ProfilerStats stats;
     stats.add(Counter::sample_count, 3);
     const auto fields = parse_fields(stats.internal_metadata_json(process_stats, std::nullopt));
     EXPECT_EQ(fields.at("sample_count"), "3");
-    EXPECT_EQ(fields.count("serialize_failed_count"), 0u);
     const auto taken_fields = parse_fields(take_json(stats, process_stats));
     EXPECT_EQ(taken_fields.at("sample_count"), "3");
-    EXPECT_EQ(taken_fields.at("serialize_failed_count"), "1");
+    for (const auto& info : Datadog::ProcessStats::counter_info) {
+        EXPECT_EQ(fields.count(std::string(info.name)), 0u) << info.name;
+        EXPECT_EQ(taken_fields.at(std::string(info.name)), "1") << info.name;
+    }
 }

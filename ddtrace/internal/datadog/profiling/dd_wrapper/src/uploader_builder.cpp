@@ -221,7 +221,7 @@ Datadog::UploaderBuilder::build()
         } catch (const std::bad_alloc&) {
             state.last_upload_stats_json.clear();
         }
-        state.process_stats.record_serialize_failure();
+        state.process_stats.add(Datadog::ProcessStats::Counter::serialize_failed_count);
         auto err = encoded.err;
         std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
         ddog_Error_drop(&err);
@@ -229,13 +229,13 @@ Datadog::UploaderBuilder::build()
         return UploaderBuildError{ UploaderBuildError::Kind::Serialize, std::move(errmsg) };
     }
 
-    // If allocation fails, upload without internal metadata or telemetry; the serialize failures taken for
+    // If allocation fails, upload without internal metadata or telemetry; the ProcessStats counts taken for
     // this profile are then lost. "{}" fits in the small-string buffer, so it does not allocate; an empty
     // string would fail libdatadog's JSON parse.
     std::string internal_metadata_json;
     try {
         internal_metadata_json =
-          taken_stats.internal_metadata_json(state.process_stats, state.process_stats.take_serialize_failures());
+          taken_stats.internal_metadata_json(state.process_stats, state.process_stats.take_counters());
     } catch (const std::bad_alloc&) {
         internal_metadata_json = "{}";
     }

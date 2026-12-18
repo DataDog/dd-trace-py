@@ -174,21 +174,33 @@ Datadog::ProcessStats::get(Flag flag) const
 }
 
 void
-Datadog::ProcessStats::record_serialize_failure()
+Datadog::ProcessStats::add(Counter counter, size_t count)
 {
-    serialize_failed_count.fetch_add(1, std::memory_order_relaxed);
+    counters[static_cast<size_t>(counter)].fetch_add(count, std::memory_order_relaxed);
 }
 
 size_t
-Datadog::ProcessStats::take_serialize_failures()
+Datadog::ProcessStats::take(Counter counter)
 {
-    return serialize_failed_count.exchange(0, std::memory_order_relaxed);
+    return counters[static_cast<size_t>(counter)].exchange(0, std::memory_order_relaxed);
+}
+
+Datadog::ProcessStats::Counts
+Datadog::ProcessStats::take_counters()
+{
+    Counts counts{};
+    for (size_t i = 0; i < counts.size(); ++i) {
+        counts[i] = take(counter_info[i].id);
+    }
+    return counts;
 }
 
 void
 Datadog::ProcessStats::postfork_child()
 {
-    serialize_failed_count.store(0, std::memory_order_relaxed);
+    for (auto& counter : counters) {
+        counter.store(0, std::memory_order_relaxed);
+    }
 }
 
 void
@@ -306,7 +318,7 @@ Datadog::ProfilerStats::get_frame_stats() const
 
 std::string
 Datadog::ProfilerStats::internal_metadata_json(const ProcessStats& process_stats,
-                                               std::optional<size_t> serialize_failed_count) const
+                                               const std::optional<ProcessStats::Counts>& process_counts) const
 {
     std::string internal_metadata_json;
 
@@ -315,7 +327,11 @@ Datadog::ProfilerStats::internal_metadata_json(const ProcessStats& process_stats
     for (size_t i = 0; i < counters.size(); ++i) {
         append_field(internal_metadata_json, counter_info[i].name, counters[i]);
     }
-    append_field(internal_metadata_json, "serialize_failed_count", serialize_failed_count);
+    if (process_counts.has_value()) {
+        for (size_t i = 0; i < process_counts->size(); ++i) {
+            append_field(internal_metadata_json, ProcessStats::counter_info[i].name, (*process_counts)[i]);
+        }
+    }
 
     for (size_t i = 0; i < gauges.size(); ++i) {
         append_field(internal_metadata_json, gauge_info[i].name, gauges[i]);

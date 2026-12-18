@@ -85,15 +85,41 @@ struct FrameStats
 /*
 ProcessStats holds statistics that describe the process state, reported
 with every profile. ProfilerState owns the process's instance, so taking or resetting the
-ProfilerStats of a profile leaves them as they are. A forked child keeps the parent's interval and
-flags, but not its serialize failures, which the parent reports (see postfork_child).
+ProfilerStats of a profile leaves them as they are. A forked child keeps the parent's values and
+flags, but not its counts, which the parent reports (see postfork_child).
 
-Lock-free: the stack sampler sets them and the uploader reads them. Each value is read and written on
+Lock-free: any thread sets them and the uploader reads them. Each value is read and written on
 its own.
 */
 class ProcessStats
 {
   public:
+    // Totals since the last profile that serialized: add() counts from any thread, UploaderBuilder::build()
+    // takes them for the profile that serialized, and the JSON always includes them in the uploaded profile.
+    // One X(name) per Counter.
+#define DD_PROCESS_STATS_COUNTERS(X)                                                                                   \
+    /* Sampler::stop() calls that timed out before the sampling thread exited. Process-wide so the count survives      \
+       the ddup.reset() of a profiler restart. */                                                                      \
+    X(sampler_stop_timeout_count)                                                                                      \
+    /* Profiles dropped because they failed to serialize */                                                            \
+    X(serialize_failed_count)
+#define DD_PROCESS_STATS_ENUMERATOR(name) name,
+    enum class Counter : std::uint8_t
+    {
+        DD_PROCESS_STATS_COUNTERS(DD_PROCESS_STATS_ENUMERATOR) Length_
+    };
+#undef DD_PROCESS_STATS_ENUMERATOR
+    struct CounterInfo
+    {
+        Counter id;
+        std::string_view name;
+    };
+#define DD_PROCESS_STATS_COUNTER_INFO(name) CounterInfo{ Counter::name, #name },
+    static constexpr std::array counter_info{ DD_PROCESS_STATS_COUNTERS(DD_PROCESS_STATS_COUNTER_INFO) };
+#undef DD_PROCESS_STATS_COUNTER_INFO
+#undef DD_PROCESS_STATS_COUNTERS
+    static_assert(names_sorted(counter_info), "Counter entries must be in alphabetical order");
+
     // Latest values: set() overwrites and the JSON includes them only once set. One X(name) per Value.
 #define DD_PROCESS_STATS_VALUES(X)                                                                                     \
     /* Latest sampling interval in microseconds, as set at start or by adaptive sampling */                            \
@@ -129,7 +155,11 @@ class ProcessStats
     /* Sticky: fell back to syscall copy (init failure, foreign handler, etc.) */                                      \
     X(fast_copy_memory_syscall_fallback)                                                                               \
     /* User opted out of fast copy (env var or set_fast_copy(false)); static per process */                            \
-    X(fast_copy_memory_user_disabled)
+    X(fast_copy_memory_user_disabled)                                                                                  \
+    /* The stack sampling thread exited on an error or could not start (no safe memory copy, thread creation           \
+       failed, or the previous thread was still running), including when restarting after a fork. Cleared when         \
+       it starts. */                                                                                                   \
+    X(stack_sampler_stopped)
 #define DD_PROCESS_STATS_ENUMERATOR(name) name,
     enum class Flag : std::uint8_t
     {
@@ -150,16 +180,19 @@ class ProcessStats
     void set(Flag flag, bool value);
     std::optional<bool> get(Flag flag) const;
 
-    // Counts a profile dropped because it failed to serialize.
-    void record_serialize_failure();
-    // Returns the profiles dropped since the last call, for the next profile that serializes to report.
-    size_t take_serialize_failures();
+    void add(Counter counter, size_t count = 1);
+    // Returns the count added since the last call, for the next profile that serializes to report.
+    size_t take(Counter counter);
+    // Counts indexed by Counter.
+    using Counts = std::array<size_t, counter_info.size()>;
+    // Takes every counter, as take() does.
+    Counts take_counters();
 
-    // In the child after a fork, drops the parent's serialize failures, which the parent reports.
+    // In the child after a fork, drops the parent's counts, which the parent reports.
     void postfork_child();
 
   private:
-    std::atomic<size_t> serialize_failed_count{ 0 };
+    std::array<std::atomic<size_t>, counter_info.size()> counters{};
 
     // 0 means unset, because Sampler::set_interval clamps to at least g_min_sampling_period_us.
     static constexpr size_t value_unset = 0;
@@ -358,10 +391,10 @@ class ProfilerStats
     const FrameStats& get_frame_stats() const;
 
     // Returns the JSON of these stats and process_stats, for the libdatadog payload and the telemetry of a
-    // profile. serialize_failed_count is left out when unset: only an uploaded profile reports serialize
-    // failures. Call collect_pending() first to include the pending lock-free counts.
+    // profile. The ProcessStats counters are left out when process_counts is unset: only an uploaded profile
+    // reports them. Call collect_pending() first to include the pending lock-free counts.
     std::string internal_metadata_json(const ProcessStats& process_stats,
-                                       std::optional<size_t> serialize_failed_count) const;
+                                       const std::optional<ProcessStats::Counts>& process_counts) const;
 
     void reset_state();
 };

@@ -56,6 +56,13 @@ Datadog::update_fast_copy_process_flags()
     process_stats.set(ProcessStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
     process_stats.set(ProcessStats::Flag::fast_copy_memory_enabled, fast_copy_active);
     process_stats.set(ProcessStats::Flag::fast_copy_memory_desired, fast_copy_desired);
+#if defined PL_LINUX
+    // Without a safe copy method the collector gives up before calling start(), so record the stop here.
+    // Only a successful start() clears the flag.
+    if (failed_safe_copy) {
+        process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
+    }
+#endif
 }
 
 // Helper class for spawning a std::thread with control over its default stack size
@@ -498,6 +505,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
                     // mark_fast_copy_syscall_fallback() snapshotted enabled while still
                     // active; we break before the end-of-cycle update, so reseed here.
                     update_fast_copy_process_flags();
+                    ProfilerState::get().process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
                     sampler_active_.store(false);
                     break;
                 }
@@ -573,6 +581,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
 
             // Mark the sampler inactive so a subsequent fork does not restart this
             // sampler that has stopped due to an error (see prefork).
+            ProfilerState::get().process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
             sampler_active_.store(false);
 
             // Stop the sampling loop.
@@ -907,8 +916,10 @@ Sampler::start()
     static std::once_flag once;
     std::call_once(once, [this]() { this->one_time_setup(); });
 
+    auto& process_stats = ProfilerState::get().process_stats;
 #if defined PL_LINUX
     if (failed_safe_copy) {
+        process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
         sampler_active_.store(false);
         return false;
     }
@@ -923,6 +934,10 @@ Sampler::start()
         std::cerr << "ddtrace stack profiler: not starting the sampling thread because the previous one is still "
                      "running."
                   << std::endl;
+        // A start() while sampling is still active leaves the flag as it is.
+        if (!sampler_active_.load()) {
+            process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
+        }
         return false;
     }
 
@@ -933,6 +948,8 @@ Sampler::start()
     }
 
     sampler_active_.store(true);
+    // Cleared before the launch, so that a thread that exits on an error right away leaves the flag set.
+    process_stats.set(ProcessStats::Flag::stack_sampler_stopped, false);
 
     // Launch the sampling thread.
     // Thread lifetime is bounded by the value of the sequence number.  When it is changed from the value the thread was
@@ -947,6 +964,7 @@ Sampler::start()
     const size_t stack_size = (stack_sz.rlim_cur == RLIM_INFINITY) ? 8ULL * 1024 * 1024 : stack_sz.rlim_cur;
     auto thread_id = create_thread_with_stack(stack_size, this, ++thread_seq_num);
     if (thread_id == 0) {
+        process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
         sampler_active_.store(false);
         thread_running.store(false);
         return false;
@@ -958,6 +976,7 @@ Sampler::start()
         std::thread t(&Sampler::sampling_thread, this, ++thread_seq_num);
         t.detach();
     } catch (const std::exception& e) {
+        process_stats.set(ProcessStats::Flag::stack_sampler_stopped, true);
         sampler_active_.store(false);
         thread_running.store(false);
         return false;
@@ -988,6 +1007,7 @@ Sampler::stop()
     constexpr auto timeout = std::chrono::seconds(3);
     bool exited = thread_exit_cv.wait_for(lock, timeout, [this]() { return !thread_running.load(); });
     if (!exited) {
+        ProfilerState::get().process_stats.add(ProcessStats::Counter::sampler_stop_timeout_count);
         std::cerr << "ddtrace stack profiler: the sampling thread did not stop within " << timeout.count()
                   << " seconds; it will exit after its current sampling cycle." << std::endl;
     }
