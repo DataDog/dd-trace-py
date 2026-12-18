@@ -4,6 +4,7 @@ import typing
 from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.datadog.profiling import stack
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._threads import periodic_threads
 from ddtrace.internal.settings.profiling import config
 
 from . import _lock
@@ -114,8 +115,13 @@ def _install_thread_hook(name: str, after: typing.Callable[[ddtrace_threading.Th
     setattr(Thread, name, hook)
 
 
+def _is_ddtrace_periodic_thread(thread_id: int) -> bool:
+    # threading.current_thread() on a periodic thread, e.g. from logging, registers a _DummyThread for it.
+    return thread_id in periodic_threads
+
+
 def _register_thread(thread: ddtrace_threading.Thread) -> None:
-    if thread.ident is not None and thread.native_id is not None:
+    if thread.ident is not None and thread.native_id is not None and not _is_ddtrace_periodic_thread(thread.ident):
         # CPython calls _set_native_id before setting the started event, so an exception here
         # would make Thread.start block forever.
         try:
@@ -146,7 +152,8 @@ def init_stack() -> None:
 
         # Instrument any living threads
         for thread_id, thread in ddtrace_threading._active.items():  # type: ignore[attr-defined]
-            stack.register_thread(thread_id, get_thread_native_id(thread_id), thread.name)
+            if not _is_ddtrace_periodic_thread(thread_id):
+                stack.register_thread(thread_id, get_thread_native_id(thread_id), thread.name)
 
         # Import _faulthandler to ensure faulthandler.enable wrapper is initialised.
         # This reinstalls our SIGSEGV handler when faulthandler overwrites it.

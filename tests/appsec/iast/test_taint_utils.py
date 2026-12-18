@@ -221,6 +221,55 @@ def test_lazy_taint_in_place_operators(iast_context_defaults):
     assert is_pyobject_tainted(tainted_dict["second"])
 
 
+def test_lazy_taint_proxy_operations(iast_context_defaults):
+    origins = (OriginType.PARAMETER_NAME, OriginType.PARAMETER)
+
+    class _Index:
+        def __init__(self, value: int) -> None:
+            self._value = value
+
+        def __index__(self) -> int:
+            return self._value
+
+    backing = ["".join(("a", "")), "".join(("b", "")), "".join(("a", ""))]
+    first = LazyTaintList(backing, origins=origins)
+    rewrapped = LazyTaintList(first, origins=origins)
+    assert rewrapped._obj is backing
+
+    other = LazyTaintList(["a", "b", "c"], origins=origins)
+    assert first == rewrapped
+    assert not (first != rewrapped)
+    assert first != other
+    assert first < other
+    assert first <= rewrapped
+    assert other > first
+    assert other >= first
+
+    assert first[_Index(1)] == "b"
+    assert first.count("a") == 2
+    assert first.index("a", _Index(1), _Index(3)) == 2
+
+    first += LazyTaintList(["".join(("d", ""))], origins=origins)
+    assert first[-1] == "d"
+    assert is_pyobject_tainted(first[-1])
+
+    dict_a = LazyTaintDict({"first": "".join(("one", ""))}, origins=origins)
+    dict_b = LazyTaintDict({"first": "one"}, origins=origins)
+    dict_c = LazyTaintDict({"second": "".join(("two", ""))}, origins=origins)
+    assert dict_a == dict_b
+    assert dict_a != dict_c
+    dict_a |= dict_c
+    assert dict_a == {"first": "one", "second": "two"}
+
+    default_val = dict_a.setdefault("third", "".join(("three", "")))
+    assert default_val == "three"
+    assert is_pyobject_tainted(default_val)
+
+    plain = LazyTaintDict.fromkeys(["k1", "k2"], "v")
+    assert type(plain) is dict
+    assert plain == {"k1": "v", "k2": "v"}
+
+
 def test_lazy_taint_dict_reversed(iast_context_defaults):
     tainted_dict = LazyTaintDict(
         {"first": "".join(("value", "")), "second": "".join(("other", ""))},
