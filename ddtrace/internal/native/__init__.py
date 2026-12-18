@@ -35,6 +35,7 @@ from ._native import SymDBSender as SymDBSender
 from ._native import TelemetryWorker as TelemetryWorker
 from ._native import TimedOutError as TimedOutError
 from ._native import TraceBuffer as TraceBuffer
+from ._native import TraceBufferV1 as TraceBufferV1
 from ._native import TraceExporter as TraceExporter
 from ._native import TraceExporterBuilder as TraceExporterBuilder
 from ._native import config as config

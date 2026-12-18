@@ -8,6 +8,7 @@ use pyo3::types::PyString;
 use pyo3::Python;
 use std::collections::HashMap;
 
+use libdd_trace_model::ORIGIN_KEY;
 use libdd_trace_utils::span::v04::{
     AttributeAnyValue, AttributeArrayValue, Span, SpanEvent, SpanLink,
 };
@@ -16,10 +17,6 @@ use libdd_trace_utils::span::SpanText as _;
 use super::attributes::AttributeValue;
 use super::SpanData;
 use crate::py_string::{PyBackedString, PyTraceData};
-
-/// Wire key for the trace-level origin tag. Mirrors `_ORIGIN_KEY` in
-/// `ddtrace/internal/constants.py`.
-const ORIGIN_KEY: &str = "_dd.origin";
 
 /// Mirror `MAX_SPAN_META_VALUE_LEN` and `TRUNCATED_SPAN_ATTRIBUTE_LEN` in
 /// `ddtrace/_trace/_limits.py`. This module caps every oversized user-tag field to keep wire-format
@@ -44,7 +41,7 @@ const MAX_EXACT_F64_INT: u64 = 1 << 53;
 /// The oversized branch allocates a `PyString` to hold text that is already Rust-owned. Holding it
 /// as a Rust string instead needs a third state on `PyBackedString::storage`, which every reader of
 /// every span field would then have to discriminate. Truncation is rare, so the allocation stays.
-fn wire_str(py: Python<'_>, s: PyBackedString) -> PyBackedString {
+pub(crate) fn wire_str(py: Python<'_>, s: PyBackedString) -> PyBackedString {
     if s.len() <= MAX_SPAN_META_VALUE_LEN || s.chars().count() <= MAX_SPAN_META_VALUE_LEN {
         return s;
     }

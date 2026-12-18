@@ -13,6 +13,7 @@ from typing import Callable
 from typing import Optional
 from typing import Protocol
 from typing import TextIO
+from typing import Union
 from typing import cast
 from urllib.parse import urlparse as _urlparse
 
@@ -73,6 +74,9 @@ from .writer_client import WRITER_CLIENTS
 from .writer_client import AgentWriterClientV4
 from .writer_client import WriterClientBase
 
+
+# Either native buffer class: the v0.4 `TraceBuffer` or its v1 twin `TraceBufferV1`.
+NativeBuffer = Union[native.TraceBuffer, native.TraceBufferV1]
 
 if TYPE_CHECKING:  # pragma: no cover
     from ddtrace.internal.http import HTTPConnection  # noqa:F401
@@ -1608,6 +1612,8 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
     owns the byte bounds, the flush cadence and the drop policy, and a libdatadog worker performs the
     send. There is no periodic thread and no Python-side flush scheduling.
 
+    When `v1_spans` is on, the NativeTraceBuffer sends incoming spans in the v1 wire format.
+
     This class owns configuration and lifecycle only. Every span goes straight through to the native
     buffer. The one exception is `_dd.tracer_kr`: the backend needs it on the wire, and libdatadog
     does not stamp it. This writer counts accepted and dropped traces itself and computes the keep
@@ -1631,6 +1637,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         otlp_endpoint: Optional[str] = None,
         otlp_metrics_endpoint: Optional[str] = None,
         resource_attributes: Optional[dict[str, str]] = None,
+        v1_spans: bool = False,
     ) -> None:
         self.intake_url = intake_url
         self._api_version = _resolve_api_version(api_version)
@@ -1658,6 +1665,9 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         # In sync mode every write blocks until libdatadog has exported the batch. Serverless hosts
         # freeze or kill the process between requests, so a trace left buffered there is lost.
         self._sync_mode = sync_mode
+        # Whether the buffer holds each trace as a v1 chunk rather than v0.4 wire spans.
+        # Stored for the rebuilds, which construct a fresh buffer from this writer's settings.
+        self._v1_spans = v1_spans
         # A forked child inherits a buffer whose worker libdatadog has already dropped. Comparing pids
         # is what tells the child apart from a reconfiguration of this process.
         self._pid = os.getpid()
@@ -1688,7 +1698,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         # can run stop() on the thread that is building the buffer.
         self._buffer_build_lock = forksafe.RLock()
         self._building_buffer = False
-        self._buffer_value: Optional[native.TraceBuffer] = None
+        self._buffer_value: Optional[NativeBuffer] = None
         # Native workers must not be rebuilt while the child fork hooks run: process managers like
         # Celery close inherited file descriptors after the hooks return. A writer built in a child
         # hook builds its buffer on first use instead, see _buffer.
@@ -1696,16 +1706,16 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
             self._install_buffer()
 
     @property
-    def _buffer(self) -> "native.TraceBuffer":
+    def _buffer(self) -> NativeBuffer:
         if (buffer := self._usable_buffer()) is None:
             raise RuntimeError("the native trace buffer is not available")
         return buffer
 
     @_buffer.setter
-    def _buffer(self, buffer: "native.TraceBuffer") -> None:
+    def _buffer(self, buffer: NativeBuffer) -> None:
         self._buffer_value = buffer
 
-    def _usable_buffer(self) -> "Optional[native.TraceBuffer]":
+    def _usable_buffer(self) -> Optional[NativeBuffer]:
         """Return the buffer, building it if this writer was built in a child fork hook.
 
         Return None while the child fork hooks run, once the writer is stopped without a buffer, and
@@ -1737,7 +1747,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
                     self._discard_buffer(buffer)
             return self._buffer_value
 
-    def _create_buffer(self) -> "native.TraceBuffer":
+    def _create_buffer(self) -> NativeBuffer:
         shared_worker = telemetry_writer._get_shared_worker() if config._telemetry_enabled else None
         builder = _build_exporter_builder(
             intake_url=self.intake_url,
@@ -1750,9 +1760,15 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
             otlp_metrics_endpoint=self._otlp_metrics_endpoint,
             telemetry_shared_worker_active=shared_worker is not None,
         )
+        if self._v1_spans:
+            # The v1 chunks bypass the exporter's byte-decode input, but the builder still validates
+            # the pair, and libdatadog only negotiates the v1 endpoint when the output format is
+            # v1: pin the input to v0.4, the only compatible one.
+            builder.set_input_format("v0.4").set_output_format("v1")
         interval = config._trace_writer_interval_seconds
         timeout = agent_config.trace_agent_timeout_seconds
-        buffer = native.TraceBuffer(
+        buffer_cls = native.TraceBufferV1 if self._v1_spans else native.TraceBuffer
+        buffer = buffer_cls(
             builder,
             get_native_runtime(),
             max_buffered_bytes=config._trace_writer_buffer_size,
@@ -1788,7 +1804,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         except Exception:  # nosec B110 - destructors must not raise
             pass
 
-    def _install_buffer(self) -> "Optional[native.TraceBuffer]":
+    def _install_buffer(self) -> Optional[NativeBuffer]:
         """Build a buffer and make it the current one. Return the buffer it replaces."""
         buffer = self._create_buffer()
         with self._buffer_lock:
@@ -2022,7 +2038,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
             # workers running.
             _safelog(log.warning, "failed to shut down the native trace buffer", exc_info=True)
 
-    def _discard_buffer(self, buffer: "native.TraceBuffer") -> None:
+    def _discard_buffer(self, buffer: NativeBuffer) -> None:
         """Shut down a buffer this writer no longer uses.
 
         libdatadog reclaims the buffer's worker on shutdown only, so a replaced buffer that is merely
@@ -2078,6 +2094,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
             otlp_endpoint=self._otlp_endpoint,
             otlp_metrics_endpoint=self._otlp_metrics_endpoint,
             resource_attributes=self._resource_attributes,
+            v1_spans=self._v1_spans,
         )
         # Build the replacement first: a failure there leaves this writer usable.
         # The caller installs the replacement after this method returns. Spans that finish in
@@ -2264,6 +2281,7 @@ def _create_trace_writer(
             otlp_endpoint=otlp_endpoint,
             otlp_metrics_endpoint=otlp_metrics_endpoint,
             resource_attributes=resource_attributes,
+            v1_spans=config._trace_native_buffer_v1_spans,
         )
 
     return NativeWriter(

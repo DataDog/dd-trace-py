@@ -737,7 +737,7 @@ class TraceExporterBuilder:
     def set_output_format(self, output_format: str) -> TraceExporterBuilder:
         """
         Set the output format for the trace data.
-        :param output_format: The format to use for output traces (supported values are "v0.4" and "v0.5").
+        :param output_format: The format to use for output traces (supported values are "v0.4", "v0.5" and "v1").
         :raises ValueError: If output_format is not a supported value.
         """
         ...
@@ -906,7 +906,7 @@ class TraceExporterBuilder:
         """
         ...
 
-class TraceBuffer:
+class _TraceBuffer:
     """Buffer finished trace chunks and export them from a libdatadog worker."""
 
     def __init__(
@@ -960,6 +960,12 @@ class TraceBuffer:
     def take_agent_response(self) -> Optional[str]:
         """Return and clear the body of the most recent changed agent response."""
         ...
+
+class TraceBuffer(_TraceBuffer):
+    """Buffer the v0.4 wire spans of each finished trace."""
+
+class TraceBufferV1(_TraceBuffer):
+    """Buffer each finished trace as a v1 chunk. The builder must carry the v1 output format."""
 
 class AgentResponse:
     """Sampling-rate response from the Datadog agent after a successful trace export."""
