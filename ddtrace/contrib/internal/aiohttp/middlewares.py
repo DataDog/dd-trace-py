@@ -177,7 +177,7 @@ async def trace_middleware(
             trace_query_string = config._http.trace_query_string
 
         # Create a new context based on the propagated information.
-        ctx = core.context_with_event(
+        with core.context_with_event(
             WebFrameworkRequestEvent(
                 http_operation="aiohttp.request",
                 component=config.aiohttp.integration_name,
@@ -196,9 +196,7 @@ async def trace_middleware(
                 tag_request_on_start=True,
             ),
             dispatch_end_event=False,
-        )
-        ctx.set_item("blocking_supported", True)
-        with ctx:
+        ) as ctx:
             req_span = find_span_on_context(ctx)
 
             # Clones copy request state shallowly, so response preparation can find every middleware owner.
@@ -217,6 +215,7 @@ async def trace_middleware(
                 )
 
             try:
+                ctx.set_item("blocking_supported", True)
                 try:
                     response = await _handle_request(ctx, request, handler)
                 except BaseException as exc:
@@ -224,6 +223,7 @@ async def trace_middleware(
                         raise
                     response = _blocked_response(ctx, request, blocking.block_config)
                 finally:
+                    ctx.set_item("blocking_supported", False)
                     core.dispatch("aiohttp.request.end", (ctx, (None, None, None)))
                 # An earlier preparation callback may fail before on_prepare records the response.
                 if not ctx._end_event_dispatched and ctx.get_item("aiohttp.response") is None:

@@ -9,13 +9,14 @@
     "type": "web",
     "meta": {
       "_dd.appsec.event_rules.version": "rules_good",
+      "_dd.appsec.normalized_route": "/checkuser/{user_id}",
       "_dd.appsec.rc_products": "[] u:0 r:2",
       "_dd.appsec.user.collection_mode": "sdk",
       "_dd.appsec.waf.version": "2.2.1",
       "_dd.base_service": "",
       "_dd.origin": "appsec",
       "_dd.p.dm": "-5",
-      "_dd.p.tid": "6b25170000000000",
+      "_dd.p.tid": "6b252a2700000000",
       "_dd.p.ts": "02",
       "_dd.runtime_family": "python",
       "_dd.sdk.otlp_export": "false",
@@ -28,8 +29,8 @@
       "flask.endpoint": "checkuser",
       "flask.url_rule": "/checkuser/<user_id>",
       "flask.version": "2.3.3",
+      "flask.view_args.user_id": "123456",
       "http.client_ip": "127.0.0.1",
-      "http.endpoint": "/checkuser/{param:int}",
       "http.method": "GET",
       "http.request.headers.accept": "*/*",
       "http.request.headers.accept-encoding": "gzip, deflate",
@@ -37,12 +38,13 @@
       "http.request.headers.user-agent": "python-requests/2.33.1",
       "http.response.headers.content-length": "225",
       "http.response.headers.content-type": "application/json",
+      "http.route": "/checkuser/<user_id>",
       "http.status_code": "403",
       "http.url": "http://0.0.0.0:8000/checkuser/123456",
       "http.useragent": "python-requests/2.33.1",
       "language": "python",
       "network.client.ip": "127.0.0.1",
-      "runtime-id": "c8d377f05eb04c49803ec0271dd42cd5",
+      "runtime-id": "0a8fa271cd5441e08cd22574c8e22c90",
       "span.kind": "server",
       "usr.id": "123456"
     },
@@ -50,15 +52,15 @@
       "_dd.appsec.enabled": 1.0,
       "_dd.appsec.event_rules.error_count": 0.0,
       "_dd.appsec.event_rules.loaded": 8.0,
-      "_dd.appsec.waf.duration": 90.89099999999999,
-      "_dd.appsec.waf.duration_ext": 444.58801858127117,
+      "_dd.appsec.waf.duration": 66.539,
+      "_dd.appsec.waf.duration_ext": 512.7422045916319,
       "_dd.measured": 1.0,
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 2.0,
-      "process_id": 20.0
+      "process_id": 19.0
     },
-    "duration": 5503952,
+    "duration": 5774316,
     "meta_struct": {
       "appsec": {
         "triggers": [
@@ -90,13 +92,13 @@
                 ]
               }
             ],
-            "security_response_id": "2b2909c5-bfa7-4fbd-1bbb-1dec813f7809",
-            "span_id": 5462842883250290731
+            "security_response_id": "b93f59eb-6afe-4aba-1b36-944b4a2ebb57",
+            "span_id": 9540272456928327592
           }
         ]
       }
     },
-    "start": 1797592832142243887
+    "start": 1797597735372776072
   },
      {
        "name": "flask.application",
@@ -114,8 +116,8 @@
          "flask.view_args.user_id": "123456",
          "http.client_ip": "127.0.0.1"
        },
-       "duration": 4221348,
-       "start": 1797592832142902371
+       "duration": 4301143,
+       "start": 1797597735373435981
      },
         {
           "name": "flask.preprocess_request",
@@ -129,8 +131,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 56077,
-          "start": 1797592832143301916
+          "duration": 54752,
+          "start": 1797597735373918488
         },
         {
           "name": "flask.dispatch_request",
@@ -145,11 +147,11 @@
             "_dd.svc_src": "flask",
             "component": "flask",
             "error.message": "Request blocked (status_code=403)",
-            "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/patch.py\", line 612, in _patched_request\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/657dcd855d2b/lib/python3.12/site-packages/flask/app.py\", line 1469, in dispatch_request\n    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 65, in patch_func\n    return _wrap_call(\n           ^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 64, in checkuser\n    block_request_if_user_blocked(user_id)\n  File \"/home/bits/project/ddtrace/appsec/_trace_utils.py\", line 376, in block_request_if_user_blocked\n    _asm_request_context.block_request()\n  File \"/home/bits/project/ddtrace/appsec/_asm_request_context.py\", line 698, in block_request\n    raise BlockingException(block_config)\nddtrace.internal._exceptions.BlockingException: Request blocked (status_code=403)\n",
+            "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/patch.py\", line 612, in _patched_request\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/657dcd855d2b/lib/python3.12/site-packages/flask/app.py\", line 1469, in dispatch_request\n    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 65, in patch_func\n    return _wrap_call(\n           ^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 64, in checkuser\n    block_request_if_user_blocked(user_id)\n  File \"/home/bits/project/ddtrace/appsec/_trace_utils.py\", line 376, in block_request_if_user_blocked\n    _asm_request_context.block_request()\n  File \"/home/bits/project/ddtrace/appsec/_asm_request_context.py\", line 691, in block_request\n    raise BlockingException(block_config)\nddtrace.internal._exceptions.BlockingException: Request blocked (status_code=403)\n",
             "error.type": "ddtrace.internal._exceptions.BlockingException"
           },
-          "duration": 3263334,
-          "start": 1797592832143433595
+          "duration": 3236335,
+          "start": 1797597735374071868
         },
            {
              "name": "tests.contrib.flask.app.checkuser",
@@ -164,11 +166,11 @@
                "_dd.svc_src": "flask",
                "component": "flask",
                "error.message": "Request blocked (status_code=403)",
-               "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 64, in checkuser\n    block_request_if_user_blocked(user_id)\n  File \"/home/bits/project/ddtrace/appsec/_trace_utils.py\", line 376, in block_request_if_user_blocked\n    _asm_request_context.block_request()\n  File \"/home/bits/project/ddtrace/appsec/_asm_request_context.py\", line 698, in block_request\n    raise BlockingException(block_config)\nddtrace.internal._exceptions.BlockingException: Request blocked (status_code=403)\n",
+               "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 64, in checkuser\n    block_request_if_user_blocked(user_id)\n  File \"/home/bits/project/ddtrace/appsec/_trace_utils.py\", line 376, in block_request_if_user_blocked\n    _asm_request_context.block_request()\n  File \"/home/bits/project/ddtrace/appsec/_asm_request_context.py\", line 691, in block_request\n    raise BlockingException(block_config)\nddtrace.internal._exceptions.BlockingException: Request blocked (status_code=403)\n",
                "error.type": "ddtrace.internal._exceptions.BlockingException"
              },
-             "duration": 1846356,
-             "start": 1797592832143514366
+             "duration": 1821385,
+             "start": 1797597735374155788
            },
         {
           "name": "flask.do_teardown_request",
@@ -182,8 +184,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 63563,
-          "start": 1797592832146796277
+          "duration": 66914,
+          "start": 1797597735377405449
         },
         {
           "name": "flask.do_teardown_appcontext",
@@ -197,8 +199,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 39994,
-          "start": 1797592832146946552
+          "duration": 38589,
+          "start": 1797597735377536139
         },
      {
        "name": "flask.response",
@@ -212,6 +214,6 @@
          "_dd.svc_src": "flask",
          "component": "flask"
        },
-       "duration": 535669,
-       "start": 1797592832147169432
+       "duration": 724220,
+       "start": 1797597735377785475
      }]]

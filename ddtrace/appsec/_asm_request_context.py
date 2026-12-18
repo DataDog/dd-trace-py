@@ -165,8 +165,6 @@ class ASM_Environment:
         self.waf_info: Optional[Callable[[], DDWaf_info]] = None
         self.waf_addresses: dict[str, Any] = {}
         self.waf_callable: Optional[WafCallable] = waf_callable
-        # For integrations that don't catch BlockingException
-        self.blocking_supported: bool = False
         self.telemetry: Telemetry_result = Telemetry_result()
         self.addresses_sent: set[str] = set()
         self.waf_triggers: list[WafEvent] = []
@@ -439,15 +437,12 @@ def set_blocked(blocked: Block_config) -> None:
     env.blocked = blocked
 
 
-def resolve_block_config(block: Union[dict[str, Any], Block_config, None] = None) -> Block_config:
-    if isinstance(block, Block_config):
-        _ctype_from_headers(block)
-        return block
-    if isinstance(block, dict):
-        resolved = Block_config(**block)
-        _ctype_from_headers(resolved)
-        return resolved
-    return get_blocked() or Block_config()
+def resolve_block_config(block: Optional[Block_config] = None) -> Block_config:
+    resolved = block if block is not None else (get_blocked() or Block_config())
+    _ctype_from_headers(resolved)
+    if _get_asm_context() is not None and not is_blocked():
+        set_blocked(resolved)
+    return resolved
 
 
 def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> None:
@@ -681,16 +676,14 @@ def get_headers_case_sensitive() -> bool:
 
 def set_blocking_supported(supported: bool = True) -> None:
     # For integrations that don't catch BlockingException
-    if asm_config._asm_enabled:
-        env = get_active_asm_context()
-        if env is not None:
-            env.blocking_supported = supported
+    core.set_item("blocking_supported", supported)
 
 
 def block_request() -> None:
     """Block the current request by raising BlockingException when supported."""
     env = get_active_asm_context()
-    if env is not None and env.blocking_supported:
+    # For integrations that don't catch BlockingException
+    if env is not None and core.find_item("blocking_supported"):
         block_config = env.blocked
         if block_config is None:
             block_config = Block_config()
@@ -711,12 +704,10 @@ def asm_request_context_set(
     remote_ip: Optional[str] = None,
     headers: Any = None,
     headers_case_sensitive: bool = False,
-    blocking_supported: bool = False,
 ) -> None:
     set_ip(remote_ip)
     set_headers(headers)
     set_headers_case_sensitive(headers_case_sensitive)
-    set_blocking_supported(blocking_supported)
 
 
 def set_waf_telemetry_results(
@@ -810,7 +801,6 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
             core.get_item("remote_addr"),
             headers,
             headers_case_sensitive,
-            bool(core.get_item("blocking_supported")),
         )
 
 

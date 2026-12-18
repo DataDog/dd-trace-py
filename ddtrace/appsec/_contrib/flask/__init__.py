@@ -5,7 +5,6 @@ import json
 from typing import Any
 from typing import Callable
 from typing import Optional
-from typing import Union
 
 from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import _on_context_ended
@@ -18,6 +17,7 @@ from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._asm_request_context import is_blocked
 from ddtrace.appsec._asm_request_context import resolve_block_config
 from ddtrace.appsec._asm_request_context import set_waf_address
+from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._utils import Block_config
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.trace_utils_base import _get_request_header_user_agent
@@ -181,7 +181,7 @@ def _on_block_decided(callback: Callable[[], Any]) -> None:
 def _wsgi_make_block_content(
     ctx: ExecutionContext[Event],
     construct_url: Callable[[MutableMapping[str, str]], str],
-    block_config: Union[dict[str, Any], Block_config, None] = None,
+    block_config: Optional[Block_config] = None,
 ) -> tuple[int, list[tuple[str, str]], bytes]:
     middleware = ctx.get_item("middleware")
     req_span = ctx.get_item("req_span")
@@ -218,6 +218,8 @@ def _wsgi_make_block_content(
         req_span._set_attribute(key, value)
     name_blocked_request_span(req_span, method)
     resp_headers.append(("Content-Length", str(len(content))))
+    set_waf_address(SPAN_DATA_NAMES.RESPONSE_STATUS, str(status))
+    set_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, resp_headers)
     return status, resp_headers, content
 
 

@@ -1,6 +1,7 @@
 from types import FunctionType
 from types import ModuleType
 from typing import Any
+from typing import Optional
 from typing import cast
 
 # This module should only be imported after django is imported
@@ -78,7 +79,6 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
         integration_config=config_django,
         distributed_headers=request_headers,
         activate_distributed_headers=True,
-        blocking_supported=True,
     ) as ctx:
         if otel_resource is not None:
             record_initial_instrumentation_resource(span_from_context(ctx), otel_resource)
@@ -94,18 +94,19 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
         response = None
         blocked = False
 
-        def blocked_response(block_config: Block_config):
+        def blocked_response(block_config: Optional[Block_config]):
             nonlocal blocked
             blocked = True
-            if block_config.type == "none":
+            if block_config is not None and block_config.type == "none":
                 response = HttpResponse("", status=block_config.status_code)
                 if block_config.location:
                     response["location"] = block_config.location
             else:
-                content = http_utils._get_blocked_template(block_config.content_type, block_config.block_id)
-                response = HttpResponse(
-                    content, content_type=block_config.content_type, status=block_config.status_code
-                )
+                content_type = block_config.content_type if block_config is not None else "application/json"
+                block_id = block_config.block_id if block_config is not None else "default"
+                status_code = block_config.status_code if block_config is not None else 403
+                content = http_utils._get_blocked_template(content_type, block_id)
+                response = HttpResponse(content, content_type=content_type, status=status_code)
                 response.content = content
                 response["Content-Length"] = len(content.encode())
             utils._after_request_tags(span_from_context(ctx), request, response)
@@ -129,6 +130,7 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
                 if block_config := get_blocked():
                     response = blocked_response(block_config)
                 else:
+                    ctx.set_item("blocking_supported", True)
                     try:
                         response = func(*args, **kwargs)
                     except BlockingException as e:
@@ -140,6 +142,8 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
                             response = blocked_response(blocking_exc.block_config)
                             return response
                         raise
+                    finally:
+                        ctx.set_item("blocking_supported", False)
 
                     if block_config := get_blocked():
                         response = blocked_response(block_config)

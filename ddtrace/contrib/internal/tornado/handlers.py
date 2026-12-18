@@ -46,7 +46,6 @@ async def execute(func, handler, args, kwargs):
             activate_distributed_headers=True,
             distributed_headers_config_override=distributed_tracing,
             headers_case_sensitive=True,
-            blocking_supported=True,
         ) as ctx:
             req_span = span_from_context(ctx)
             request = handler.request
@@ -92,6 +91,7 @@ async def execute(func, handler, args, kwargs):
             dispatch_res = core.dispatch_with_results("tornado.start_request", ("tornado", handler)).tornado_future
             if dispatch_res and dispatch_res.value is not None:
                 return await dispatch_res.value
+            ctx.set_item("blocking_supported", True)
             try:
                 return await func(*args, **kwargs)
             except BlockingException as b:
@@ -110,6 +110,8 @@ async def execute(func, handler, args, kwargs):
                         return await dispatch_res.value
                 else:
                     raise
+            finally:
+                ctx.set_item("blocking_supported", False)
 
 
 # Regex group prefixes that mark a group as non-capturing (kept verbatim in the route).

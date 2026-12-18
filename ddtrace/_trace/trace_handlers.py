@@ -345,10 +345,14 @@ def _on_traced_request_context_started_flask(ctx):
     flask_request = ctx.get_item("flask_request")
     _set_flask_request_tags(flask_request, current_span, flask_config)
     # The active span here is flask.application. Also update the outer request
-    # span before start_response so timed-out workers keep the route resource.
+    # span before start_response so timed-out workers and blocked requests keep
+    # the route, normalized route, and view_args tags.
     req_span = ctx.find_item("req_span")
     if req_span is not None and req_span is not current_span:
-        _set_flask_request_route_tags(flask_request, req_span, flask_config)
+        _set_flask_request_tags(flask_request, req_span, flask_config)
+        url_rule = req_span.get_tag(FLASK_URL_RULE)
+        if url_rule:
+            trace_utils.set_http_meta(req_span, flask_config, route=url_rule)
     request_span = _start_span(ctx)
     request_span._ignore_exception(ctx.get_item("ignored_exception_type"))
 

@@ -47,6 +47,8 @@ def test_iast_source_suppression_does_not_import_iast():
 
 
 def test_context_set_and_reset():
+    from ddtrace.internal import core
+
     with asm_context(
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
@@ -57,8 +59,7 @@ def test_context_set_and_reset():
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
-        env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.blocking_supported
+        assert core.find_item("blocking_supported")
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}
     assert _asm_request_context.get_active_asm_context() is None
@@ -98,7 +99,9 @@ def test_block_request_supported_raises_default_block_config():
         assert exc_info.value.block_config is not None
         assert exc_info.value.block_config.status_code == 403
         assert exc_info.value.args[0] is exc_info.value.block_config
+        assert str(exc_info.value) == "Request blocked (status_code=403)"
     assert _asm_request_context.get_active_asm_context() is None
+    assert str(BlockingException()) == "Request blocked"
 
 
 def test_block_request_supported_preserves_existing_block_config():
@@ -111,6 +114,42 @@ def test_block_request_supported_preserves_existing_block_config():
         with pytest.raises(BlockingException) as exc_info:
             _asm_request_context.block_request()
         assert exc_info.value.block_config is existing
+
+
+def test_block_request_works_with_inherited_asm_context():
+    from ddtrace.internal import core
+
+    # Outer WEB span opens ASM_Environment without blocking_supported; inner framework context arms it.
+    with asm_context(config=config_asm, blocking_supported=False):
+        assert _asm_request_context.block_request() is None
+        with core.context_with_data("inner.framework", blocking_supported=True):
+            with pytest.raises(BlockingException) as exc_info:
+                _asm_request_context.block_request()
+            assert exc_info.value.block_config is not None
+            assert exc_info.value.block_config.status_code == 403
+        # Automatically reverts when the inner context exits.
+        assert _asm_request_context.block_request() is None
+
+
+def test_resolve_block_config_negotiates_html_and_marks_blocked():
+    from ddtrace.appsec._utils import Block_config
+
+    # Outside ASM context, returns a default JSON Block_config.
+    outside = _asm_request_context.resolve_block_config(None)
+    assert outside.status_code == 403
+    assert outside.content_type == "application/json"
+
+    with asm_context(headers={"Accept": "text/html"}, config=config_asm):
+        fallback = _asm_request_context.resolve_block_config(None)
+        assert fallback.content_type == "text/html"
+        assert _asm_request_context.get_blocked() is fallback
+
+    with asm_context(headers={"Accept": "text/html"}, config=config_asm):
+        explicit = Block_config(type="json", status_code=451)
+        resolved = _asm_request_context.resolve_block_config(explicit)
+        assert resolved is explicit
+        assert resolved.content_type == "application/json"
+        assert _asm_request_context.get_blocked() is explicit
 
 
 def test_set_get_headers_case_sensitive():
@@ -159,6 +198,8 @@ def test_use_html_accept_weights(accept, expected):
 
 
 def test_asm_request_context_manager():
+    from ddtrace.internal import core
+
     with asm_context(
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
@@ -169,8 +210,7 @@ def test_asm_request_context_manager():
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
-        env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.blocking_supported
+        assert core.find_item("blocking_supported")
 
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}

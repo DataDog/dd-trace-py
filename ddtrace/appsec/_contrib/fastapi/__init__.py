@@ -4,7 +4,6 @@ from collections.abc import Mapping
 import json
 from typing import Any
 from typing import Optional
-from typing import Union
 
 from ddtrace.appsec._asm_request_context import _call_waf
 from ddtrace.appsec._asm_request_context import _call_waf_first
@@ -86,7 +85,7 @@ async def _on_asgi_request_parse_body(receive: _ASGIReceive, headers: Mapping[st
 def _asgi_make_block_content(
     ctx: ExecutionContext[Event],
     url: str,
-    block_config: Union[dict[str, Any], Block_config, None] = None,
+    block_config: Optional[Block_config] = None,
 ) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
     middleware = ctx.get_item("middleware")
     req_span = ctx.get_item("req_span")

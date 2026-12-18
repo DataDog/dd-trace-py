@@ -27,6 +27,7 @@ from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.utils import Block_config
 from ddtrace.internal.utils import get_blocked
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
@@ -272,7 +273,6 @@ class TraceMiddleware:
                 scope=scope,
                 integration_config=self.integration_config,
                 is_subapp=is_subapp,
-                blocking_supported=True,
             ) as ctx,
             span_from_context(ctx) as span,
         ):
@@ -479,6 +479,9 @@ class TraceMiddleware:
                 blocked = get_blocked()
                 if blocked:
                     raise BlockingException(blocked)
+                if message.get("type") == "http.response.start":
+                    # Once response headers are forwarded, replacement blocking is no longer legal.
+                    ctx.set_item("blocking_supported", False)
                 try:
                     return await send(message)
                 finally:
@@ -499,7 +502,7 @@ class TraceMiddleware:
                         # traceback and exception message is available
                         _finish_request_span(scope, span)
 
-            blocked_config: Any = None
+            blocked_config: Optional[Block_config] = None
 
             async def wrapped_blocked_send(message: Mapping[str, Any]):
                 result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
@@ -529,6 +532,8 @@ class TraceMiddleware:
                         _finish_request_span(scope, span)
 
             wrapped_recv = wrapped_receive if scope["type"] == "websocket" else receive
+            if scope["type"] == "http":
+                ctx.set_item("blocking_supported", True)
             try:
                 if not is_subapp:
                     core.dispatch("asgi.start_request", ("asgi",))
@@ -550,6 +555,7 @@ class TraceMiddleware:
                 span.set_exc_info(*sys.exc_info())
                 raise
             finally:
+                ctx.set_item("blocking_supported", False)
                 core.dispatch("web.request.final_tags", (span,))
                 # If resource_paths was never populated (e.g. CORSMiddleware short-circuited
                 # before traced_handler ran), let framework integrations resolve a route
