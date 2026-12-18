@@ -113,6 +113,56 @@ def test_split_packages_are_not_user_code():
     assert not is_user_code(str(path))
 
 
+def _install_test_distribution(monkeypatch, tmp_path, name):
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = tmp_path / "sdk_code.py"
+    module.touch()
+    dist_info = tmp_path / f"{name.replace('-', '_')}-1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+    (dist_info / "RECORD").write_text(f"{module.name},,\n")
+    return module
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["ddtrace-native", "ddtrace-native-serverless", "ddtrace-internal", "ddtrace-coverage", "ddtrace-testing"],
+)
+def test_sdk_split_distributions_are_not_user_code(packages, monkeypatch, tmp_path, name):
+    module = _install_test_distribution(monkeypatch, tmp_path, name)
+
+    assert packages.filename_to_package(module) == packages.Distribution(name, "1.0")
+    assert not packages.is_user_code(module)
+    assert not packages.is_user_code(str(module))
+
+
+def test_product_can_declare_its_own_distribution(packages, monkeypatch, tmp_path):
+    from ddtrace.internal import _package_ownership
+
+    module = _install_test_distribution(monkeypatch, tmp_path, "example-sdk-component")
+    monkeypatch.setattr(_package_ownership, "_owned_distributions", frozenset())
+    assert packages.is_user_code(str(module))
+
+    _package_ownership.set_owned_distributions(("Example..SDK_Component",))
+
+    assert not packages.is_user_code(str(module))
+    assert not packages.is_user_code(module)
+    assert not packages.is_third_party(module)
+
+    _package_ownership.set_owned_distributions(())
+
+    assert packages.is_user_code(str(module))
+
+
+@pytest.mark.subprocess(env={"DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false", "_DD_GLOBAL_TRACER_INIT": "false"})
+def test_ownership_declaration_does_not_load_package_discovery():
+    import sys
+
+    import ddtrace  # noqa: F401
+
+    assert "ddtrace.internal.packages" not in sys.modules
+
+
 @pytest.mark.subprocess(
     env={
         "DD_THIRD_PARTY_DETECTION_INCLUDES": "myfancypackage,myotherfancypackage",

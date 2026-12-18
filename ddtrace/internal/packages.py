@@ -8,7 +8,6 @@ import inspect
 import logging
 import os
 from pathlib import Path
-import re
 import sys
 import sysconfig
 from types import ModuleType
@@ -16,6 +15,8 @@ import typing as t
 
 from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi
+from ddtrace.internal._package_ownership import get_owned_distributions
+from ddtrace.internal._package_ownership import normalize_distribution_name
 from ddtrace.internal.logger import logger_name
 from ddtrace.internal.module import origin
 from ddtrace.internal.native import list_distributions
@@ -199,16 +200,6 @@ def _root_module(path: Path, resolved: Path) -> str:
     raise ValueError(msg)
 
 
-def _normalized_dist_name(name: str) -> str:
-    """Normalize a distribution name for comparison (PEP 503-ish).
-
-    .dist-info / .egg-info directories escape the project name (dashes
-    become underscores), so fold "-", "_" and "." to a single form and
-    lowercase before comparing (google-cloud-storage == google_cloud_storage).
-    """
-    return name.replace("-", "_").replace(".", "_").lower()
-
-
 @cached(maxsize=256)
 def _shipped_distributions(directory: Path) -> frozenset[str]:
     """Normalized names of the distributions whose metadata directory ships.
@@ -221,7 +212,7 @@ def _shipped_distributions(directory: Path) -> frozenset[str]:
         return frozenset(
             # {name}-{version}.dist-info / {name}.egg-info: the name part
             # (escaped, so it never contains a dash) precedes the first dash.
-            _normalized_dist_name(child.name[: -len(child.suffix)].split("-", 1)[0])
+            normalize_distribution_name(child.name[: -len(child.suffix)].split("-", 1)[0])
             for child in directory.iterdir()
             if child.suffix in (".dist-info", ".egg-info")
         )
@@ -252,7 +243,7 @@ def _root_ships_distribution(directory: Path, dist_name: str) -> bool:
     ``*.dist-info`` / ``*.egg-info`` is present) from an unrelated directory
     that merely happens to carry some other distribution's metadata.
     """
-    return _normalized_dist_name(dist_name) in _shipped_distributions(directory)
+    return normalize_distribution_name(dist_name) in _shipped_distributions(directory)
 
 
 def _install_root_owner(path: Path, mapping: dict[str, Distribution]) -> t.Optional[Distribution]:
@@ -700,9 +691,6 @@ def _meta_path_segments(layout: tuple[t.Any, ...], warn: _WarnBadDist) -> list[t
     return segments
 
 
-_NAME_SEPARATORS = re.compile(r"[-_.]+")
-
-
 def _entry_index(entry: str) -> t.Optional[dict[str, list[str]]]:
     """The metadata directories under entry by normalized name; None if it could not be listed."""
     mtime = _mtime(entry)
@@ -735,8 +723,7 @@ def _distribution_candidates(name: str) -> t.Iterator[tuple[t.Any, t.Callable[[]
     reading it does. Only custom finders go through importlib.metadata, which
     they need anyway.
     """
-    # importlib's Prepared.normalize, with the underscores of the native listing.
-    normalized = _NAME_SEPARATORS.sub("_", name).lower()
+    normalized = normalize_distribution_name(name)
     for finder in _meta_path_layout():
         if finder is None:
             for entry in _sys_path_entries():
@@ -928,17 +915,40 @@ def is_user_code(path) -> bool:
     raise NotImplementedError(f"Unsupported type {type(path)}")
 
 
+def _is_user_code_path(path: Path, owned_distributions: frozenset[str]) -> bool:
+    if is_stdlib(path):
+        return False
+
+    package = filename_to_package(path)
+    if package is None:
+        return True
+
+    if package.name in _third_party_packages():
+        return False
+
+    if normalize_distribution_name(package.name) not in owned_distributions:
+        return True
+
+    # A package name match alone can also match an application package in another root.
+    root = deepest_containing_root(path.resolve(), resolve_sys_path())
+    return root is None or not _root_ships_distribution(root[0], package.name)
+
+
 @is_user_code.register
 def _(path: Path) -> bool:
-    return not (is_stdlib(path) or is_third_party(path))
+    return _is_user_code_path(path, get_owned_distributions())
 
 
-# DEV: Creating Path objects on Python < 3.11 is expensive
-@is_user_code.register(str)
+@is_user_code.register
+def _(path: str) -> bool:
+    return _is_user_code_str(path, get_owned_distributions())
+
+
+# Creating Path objects on Python < 3.11 is expensive. Key by the declaration so a new
+# product declaration does not reuse a classification from before it was set.
 @cached(maxsize=1024)
-def _is_user_code_str(path: str) -> bool:
-    _path = Path(path)
-    return not (is_stdlib(_path) or is_third_party(_path))
+def _is_user_code_str(path: str, owned_distributions: frozenset[str]) -> bool:
+    return _is_user_code_path(Path(path), owned_distributions)
 
 
 @cached(maxsize=256)

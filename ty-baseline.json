@@ -3317,14 +3317,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/sqlalchemy/engine.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 24,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/sqlite3/patch.py": [
       {
         "rule": "no-matching-overload",
@@ -5176,14 +5168,6 @@
         "rule": "missing-attribute",
         "startColumn": 48,
         "endColumn": 68,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/packages.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 8,
-        "endColumn": 26,
         "lineCount": 1
       }
     ],
