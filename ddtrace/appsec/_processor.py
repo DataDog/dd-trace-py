@@ -136,6 +136,13 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                     builder_lock_factory=forksafe.Lock,
                 )
                 self._ddwaf = ddwaf
+                if not ddwaf.initialized or ddwaf.info.failed:
+                    log.debug(
+                        "DDWAF.__init__: invalid rules\nloaded:%s\nfailed:%s\nerrors:%s\n",
+                        ddwaf.info.loaded,
+                        ddwaf.info.failed,
+                        ddwaf.info.errors,
+                    )
         except Exception:
             # Partial of DDAS-0005-00
             log.warning("[DDAS-0005-00] WAF initialization failed", exc_info=True)
@@ -245,6 +252,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             waf_callable = functools.partial(self._waf_action, entry_span, ctx)
             rc_products = ctx.rc_products
         else:
+            log.debug("DDWaf._at_request_start: failure to create the context.")
             waf_callable = None
             rc_products = ""
         _asm_request_context.start_context(waf_callable, span, rc_products)
@@ -357,6 +365,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                 _asm_request_context.reset_sqli_no_match()
         _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
         if waf_results.return_code < 0:
+            log.debug("run DDWAF error: %d\ninput %s\nerror %s", waf_results.return_code, data, self._ddwaf.info.errors)
             error_tag = APPSEC.RASP_ERROR if rule_type else APPSEC.WAF_ERROR
             previous = entry_span._get_str_attribute(error_tag)
             if previous is None:

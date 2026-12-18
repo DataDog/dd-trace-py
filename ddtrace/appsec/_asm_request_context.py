@@ -340,8 +340,13 @@ def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]
         if holder is not None:
             if holder.subctx is None:
                 holder.subctx = ddwaf.new_subcontext(ctx)
+                if holder.subctx is None:
+                    logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
             return holder.subctx
-    return ddwaf.new_subcontext(ctx)
+    subctx = ddwaf.new_subcontext(ctx)
+    if subctx is None:
+        logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
+    return subctx
 
 
 def get_framework() -> str:
