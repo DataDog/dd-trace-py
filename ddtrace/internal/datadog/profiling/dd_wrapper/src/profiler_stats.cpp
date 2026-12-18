@@ -113,6 +113,8 @@ Datadog::frame_collector_name(FrameCollector collector)
             return "alloc";
         case FrameCollector::heap:
             return "heap";
+        case FrameCollector::stack:
+            return "stack";
         default:
             return "unknown";
     }

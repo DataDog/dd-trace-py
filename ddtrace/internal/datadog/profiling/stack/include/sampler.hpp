@@ -120,10 +120,18 @@ class Sampler
     std::vector<ThreadCandidate> thread_candidates;
     void adapt_sampling_interval();
 
+    // Thread counts of one sampling cycle, recorded by the caller with the other end-of-cycle stats.
+    struct CycleThreadCounts
+    {
+        size_t found = 0;       // threads found, before the max_threads_per_sample cap
+        size_t cap_skipped = 0; // threads left out by the cap
+        size_t sampled = 0;     // threads sampled successfully
+        size_t failed = 0;      // threads whose sample() returned an error
+    };
+
     // Captures one sampling cycle across all threads (or a reservoir-sampled subset thereof
-    // when max_threads_per_sample is set). Returns the number of threads sampled successfully;
-    // the caller records it with the other end-of-cycle stats.
-    size_t capture_samples(microsecond_t wall_time_us);
+    // when max_threads_per_sample is set).
+    CycleThreadCounts capture_samples(microsecond_t wall_time_us);
 
     // Rolling window for p_stable: ring buffer of process_delta values (us CPU per adapt window).
     // p_stable is the p-th percentile of this buffer, giving a stable estimate of app CPU usage

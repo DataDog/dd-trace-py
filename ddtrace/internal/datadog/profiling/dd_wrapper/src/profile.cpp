@@ -191,6 +191,7 @@ Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns, c
     const std::lock_guard<std::mutex> lock(profile_mtx);
     auto res = ddog_prof_Profile_add2(&cur_profile, sample, endtime_ns);
     if (status_is_error(res)) {
+        cur_profiler_stats.add(ProfilerStats::Counter::sample_add_failed_count);
         if (!already_warned) {
             already_warned = true;
             std::cerr << res.err << std::endl;

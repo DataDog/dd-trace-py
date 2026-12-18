@@ -42,9 +42,10 @@ ThreadInfo::unwind(EchionSampler& echion, PyThreadState* tstate, microsecond_t w
     python_stack_unwind_result = *frame_unwind_result;
 
     if (asyncio_loop) {
-        // unwind_tasks returns a [[nodiscard]] Result<void>.
-        // We cast it to void to ignore failures.
-        (void)unwind_tasks(echion, tstate, wall_time_us);
+        // A failed task unwind does not fail the thread sample: the thread stack is still rendered.
+        if (!unwind_tasks(echion, tstate, wall_time_us)) {
+            echion.add_asyncio_task_unwind_failed();
+        }
     } else {
         // We make the assumption that gevent and asyncio are not mixed
         // together to keep the logic here simple. We can always revisit this
@@ -398,6 +399,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             }
         }
         leaf_tasks.erase(leaf_tasks.begin() + static_cast<std::ptrdiff_t>(n_selected), leaf_tasks.end());
+        echion.add_task_cap_skipped_count(n_total - n_selected);
     }
 
     // Per-task wall-time scaling. Slot 0 keeps the unscaled thread wall time and the remaining

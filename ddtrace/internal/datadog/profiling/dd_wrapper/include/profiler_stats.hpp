@@ -24,12 +24,13 @@ names_sorted(const Table& table)
     return true;
 }
 
-// Memory collector sample kinds whose stack truncation we track. The order
+// Sample kinds whose stack truncation we track. The order
 // matches the names returned by frame_collector_name() and the Python telemetry code.
 enum class FrameCollector : std::uint8_t
 {
     alloc = 0,
     heap,
+    stack,
     count_,
 };
 
@@ -192,6 +193,8 @@ class ProfilerStats
     // Totals for the current profile: add() accumulates, reset_state() zeroes, and the JSON
     // always includes them. One X(name, lock_free) per Counter (see CounterInfo::lock_free).
 #define DD_PROFILER_STATS_COUNTERS(X)                                                                                  \
+    /* Asyncio task unwinds that failed; the thread was then sampled without its tasks */                              \
+    X(asyncio_task_unwind_failed_count, false)                                                                         \
     /* copy_memory errors. Lock-free: copy_memory runs without the profile lock. */                                    \
     X(copy_memory_error_count, true)                                                                                   \
     /* Frames left out of a sample because interning the name or function failed. Lock-free: the skip can happen       \
@@ -204,13 +207,21 @@ class ProfilerStats
     X(interpreter_walk_limit_count, true)                                                                              \
     /* Interpreters skipped because they were still being initialised */                                               \
     X(interpreter_walk_uninitialised_count, true)                                                                      \
+    /* Samples dropped because adding them to the profile failed */                                                    \
+    X(sample_add_failed_count, false)                                                                                  \
     /* CPU time (in microseconds) spent by the sampler thread capturing samples */                                     \
     X(sample_capture_cpu_time_us, false)                                                                               \
     /* Threads sampled successfully, summed over sampling cycles. A thread counts once per cycle even when it          \
        pushes one sample per asyncio task or greenlet. */                                                              \
     X(sample_count, false)                                                                                             \
     /* Sampling events (one per collection cycle) */                                                                   \
-    X(sampling_event_count, false)
+    X(sampling_event_count, false)                                                                                     \
+    /* Asyncio leaf tasks and greenlets left out of a thread's samples by the max_tasks cap */                         \
+    X(task_cap_skipped_count, false)                                                                                   \
+    /* Threads left out of a sampling cycle by the max_threads cap */                                                  \
+    X(thread_cap_skipped_count, false)                                                                                 \
+    /* Threads whose sampling failed, for example because their CPU time or stack could not be read */                 \
+    X(thread_sample_failed_count, false)
     enum class Counter : std::uint8_t
     {
         DD_PROFILER_STATS_COUNTERS(DD_PROFILER_STATS_ENUMERATOR) Length_
@@ -248,7 +259,9 @@ class ProfilerStats
        lifetime) */                                                                                                    \
     X(heap_tracker_failed_drops)                                                                                       \
     /* Entries in the echion StringTable */                                                                            \
-    X(string_table_count)
+    X(string_table_count)                                                                                              \
+    /* Threads found by the latest sampling cycle, before the max_threads cap */                                       \
+    X(thread_count)
     enum class Gauge : std::uint8_t
     {
         DD_PROFILER_STATS_GAUGES(DD_PROFILER_STATS_ENUMERATOR) Length_
@@ -304,7 +317,7 @@ class ProfilerStats
     // cycle during the current profile period (see set_asyncio_task_count).
     std::optional<size_t> asyncio_task_count;
 
-    // Stack truncation counters for alloc and heap samples, plus the time memalloc spent walking stacks.
+    // Stack truncation counters for alloc, heap and stack samples, plus the time memalloc spent walking stacks.
     // Nested JSON and per-collector recording, so it stays a named field rather than a table row.
     FrameStats frame_stats{};
 

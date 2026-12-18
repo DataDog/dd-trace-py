@@ -342,7 +342,7 @@ StackRenderer::render_stack_end()
         return;
     }
 
-    sample->flush_sample();
+    sample->flush_sample(FrameCollector::stack);
     sample.reset();
 }
 

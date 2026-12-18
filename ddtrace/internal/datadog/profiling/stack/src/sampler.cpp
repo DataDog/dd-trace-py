@@ -271,11 +271,11 @@ Sampler::adapt_sampling_interval()
     sampler_thread_count = new_sampler_thread_count;
 }
 
-size_t
+Sampler::CycleThreadCounts
 Sampler::capture_samples(const microsecond_t wall_time_us)
 {
     auto* const runtime = &_PyRuntime;
-    size_t sampled_thread_count = 0;
+    CycleThreadCounts counts;
 
     interpreter_candidates.clear();
     const bool all_interpreter_data_captured =
@@ -284,7 +284,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
     // This lock-free snapshot can race with code destruction during the sampling cycle. In that case, the current
     // cycle may use stale frame metadata; the next cycle observes the generation change and clears the cache.
     if (!echion->validate_code_object_generations(interpreter_candidates, all_interpreter_data_captured)) {
-        return sampled_thread_count;
+        return counts;
     }
 #else
     (void)all_interpreter_data_captured;
@@ -299,8 +299,11 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
             for_each_thread(*echion, interp, [&](PyThreadState* tstate, ThreadInfo& thread) {
                 auto gc_frame_scope = echion->use_gc_frame(gc_frame);
                 auto success = thread.sample(*echion, tstate, wall_time_us);
+                counts.found++;
                 if (success) {
-                    sampled_thread_count++;
+                    counts.sampled++;
+                } else {
+                    counts.failed++;
                 }
             });
         }
@@ -334,6 +337,8 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
             }
             sample_count = max_threads_per_sample;
         }
+        counts.found = thread_candidates.size();
+        counts.cap_skipped = thread_candidates.size() - sample_count;
 
         // Apply inverse-probability weighting: each sampled thread represents n/k threads,
         // so scale wall_time_us up to preserve correct absolute wall-time totals.
@@ -380,12 +385,14 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
             auto gc_frame_scope = echion->use_gc_frame(thread_candidates[i].gc_frame);
             auto success = it->second->sample(*echion, &thread_candidates[i].tstate, effective_wall_time_us);
             if (success) {
-                sampled_thread_count++;
+                counts.sampled++;
+            } else {
+                counts.failed++;
             }
         }
     }
 
-    return sampled_thread_count;
+    return counts;
 }
 
 void
@@ -508,7 +515,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
         echion->reset_cycle_counts();
 
         try {
-            const size_t sampled_thread_count = capture_samples(wall_time_us);
+            const CycleThreadCounts thread_counts = capture_samples(wall_time_us);
 
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).
@@ -538,8 +545,14 @@ Sampler::sampling_thread(const uint64_t seq_num)
             {
                 auto borrow = Sample::profile_borrow();
 
-                borrow.stats().add(ProfilerStats::Counter::sample_count, sampled_thread_count);
+                borrow.stats().add(ProfilerStats::Counter::sample_count, thread_counts.sampled);
                 borrow.stats().add(ProfilerStats::Counter::sampling_event_count);
+                borrow.stats().add(ProfilerStats::Counter::thread_sample_failed_count, thread_counts.failed);
+                borrow.stats().add(ProfilerStats::Counter::thread_cap_skipped_count, thread_counts.cap_skipped);
+                borrow.stats().set(ProfilerStats::Gauge::thread_count, thread_counts.found);
+                borrow.stats().add(ProfilerStats::Counter::task_cap_skipped_count, echion->task_cap_skipped_count());
+                borrow.stats().add(ProfilerStats::Counter::asyncio_task_unwind_failed_count,
+                                   echion->asyncio_task_unwind_failed_count());
                 borrow.stats().set(ProfilerStats::Gauge::string_table_count, echion->string_table().size());
                 borrow.stats().set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
                 borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());

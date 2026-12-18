@@ -172,6 +172,7 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
     for (const GreenletInfo* greenlet : off_cpu_leaves) {
         snapshot_leaf(*greenlet);
     }
+    echion.add_task_cap_skipped_count(snapshots.n_leaves - snapshots.selected.size());
 
     return snapshots;
 }

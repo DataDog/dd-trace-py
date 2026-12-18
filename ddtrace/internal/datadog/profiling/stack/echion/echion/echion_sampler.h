@@ -88,6 +88,10 @@ class EchionSampler
     // needed.
     bool asyncio_loop_tracked_ = false;
     size_t asyncio_task_count_ = 0;
+    // Failed asyncio task unwinds, and leaf tasks and greenlets left out by max_tasks_per_sample_, in the current
+    // sampling cycle. Only accessed from the sampling thread, like the asyncio counts above.
+    size_t asyncio_task_unwind_failed_count_ = 0;
+    size_t task_cap_skipped_count_ = 0;
 
     // Maximum number of frames to collect for plain thread stacks.
     size_t stack_max_frames_ = g_default_max_nframes;
@@ -271,11 +275,17 @@ class EchionSampler
     {
         asyncio_loop_tracked_ = false;
         asyncio_task_count_ = 0;
+        asyncio_task_unwind_failed_count_ = 0;
+        task_cap_skipped_count_ = 0;
     }
     void mark_asyncio_loop_tracked() { asyncio_loop_tracked_ = true; }
     bool asyncio_loop_tracked() const { return asyncio_loop_tracked_; }
     void add_asyncio_task_count(size_t count) { asyncio_task_count_ += count; }
     size_t asyncio_task_count() const { return asyncio_task_count_; }
+    void add_asyncio_task_unwind_failed() { ++asyncio_task_unwind_failed_count_; }
+    size_t asyncio_task_unwind_failed_count() const { return asyncio_task_unwind_failed_count_; }
+    void add_task_cap_skipped_count(size_t count) { task_cap_skipped_count_ += count; }
+    size_t task_cap_skipped_count() const { return task_cap_skipped_count_; }
 
     void set_max_frames(size_t max_frames) { stack_max_frames_ = std::max<size_t>(max_frames, 1); }
     [[nodiscard]] size_t stack_max_frames() const { return stack_max_frames_; }
@@ -372,6 +382,8 @@ class EchionSampler
         uvloop_boundary_frame_.reset();
         asyncio_loop_tracked_ = false;
         asyncio_task_count_ = 0;
+        asyncio_task_unwind_failed_count_ = 0;
+        task_cap_skipped_count_ = 0;
         rng_ = std::minstd_rand{ std::random_device{}() };
 
         new (&seen_frames_scratch_) std::unordered_set<PyObject*>();
