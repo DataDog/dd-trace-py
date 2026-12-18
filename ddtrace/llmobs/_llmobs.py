@@ -3487,7 +3487,8 @@ class LLMObs(Service):
                       manifest, on agent spans only. All keys are optional; unreportable values are
                       dropped, not raised, and an unset value leaves what an earlier annotation
                       declared in place.
-        :param intent: The intent the agent gave for an MCP server tool call, for example from a tool argument.
+        :param intent: The intent the agent gave for a tool call, for example from a tool argument. Use it only on
+                       tool spans, usually MCP server tool calls.
         """
         error = None
         try:
