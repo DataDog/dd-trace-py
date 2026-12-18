@@ -11,6 +11,8 @@ class AI_GUARD(metaclass=Constant_Class):
     ACTION_TAG: str = TAG + ".action"
     REASON_TAG: str = TAG + ".reason"
     TARGET_TAG: str = TAG + ".target"
+    # The endpoint of the request: evaluate or policy, the values of REQUEST_TYPE_EVALUATE and REQUEST_TYPE_POLICY.
+    REQUESTS_TYPE: str = TAG + ".type"
     DIRECTION_TAG: str = TAG + ".direction"
     SOURCE_TAG: str = TAG + ".source"
     INTEGRATION_TAG: str = TAG + ".integration"
@@ -60,6 +62,10 @@ class AI_GUARD(metaclass=Constant_Class):
     REQUESTS_METRIC: Literal["requests"] = "requests"
     TRUNCATED_METRIC: Literal["truncated"] = "truncated"
     ERROR_METRIC: Literal["error"] = "error"
+
+    # Values of the "type" tag on the requests metric: which endpoint the request went to.
+    REQUEST_TYPE_EVALUATE: Literal["evaluate"] = "evaluate"
+    REQUEST_TYPE_POLICY: Literal["policy"] = "policy"
 
     # Values of the "type" tag on the error metric.
     ERROR_CLIENT: Literal["client_error"] = "client_error"
