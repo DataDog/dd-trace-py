@@ -42,7 +42,6 @@ from ddtrace.internal.safety import _isinstance
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.dynamic_instrumentation import config as di_config
 from ddtrace.internal.settings.symbol_db import config as symdb_config
-from ddtrace.internal.utils.cache import cached
 from ddtrace.internal.utils.formats import get_test_session_token
 from ddtrace.internal.utils.http import FormData
 from ddtrace.internal.utils.http import multipart
@@ -162,20 +161,20 @@ def module_name(obj: t.Any) -> str:
     return module
 
 
-@cached()
-def is_user_module(name: str) -> t.Optional[bool]:
-    try:
-        path = origin(sys.modules[name])
-    except KeyError:
-        return None
-    return packages.is_user_code(path) if path is not None else None
+_user_modules: dict[str, tuple[ModuleType, t.Optional[bool]]] = {}
 
 
 def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
     try:
-        return t.cast(t.Optional[bool], is_user_module(module_name(obj)))
-    except AttributeError:
+        name = module_name(obj)
+        module = sys.modules[name]
+    except (AttributeError, KeyError):
         return None
+    entry = _user_modules.get(name)
+    if entry is None or entry[0] is not module:
+        path = origin(module)
+        entry = _user_modules[name] = (module, packages.is_user_code(path) if path is not None else None)
+    return entry[1]
 
 
 def is_exactly(obj: t.Any, types: tuple[type, ...]) -> bool:

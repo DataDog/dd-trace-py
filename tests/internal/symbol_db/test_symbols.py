@@ -77,6 +77,23 @@ def test_get_fields_from_slots(slots, expected):
     assert get_fields(Foo) == expected
 
 
+def test_is_from_user_code_follows_module_rebinding():
+    from ddtrace.internal.symbol_db.symbols import is_from_user_code
+
+    name = "symdb_rebound_module"
+    cls = type("C", (), {"__module__": name})
+    first, second = ModuleType(name), ModuleType(name)
+    first.__file__, second.__file__ = "first.py", "second.py"
+
+    with (
+        mock.patch.dict(sys.modules, {name: first}),
+        mock.patch("ddtrace.internal.packages.is_user_code", side_effect=lambda p: p.name == "second.py"),
+    ):
+        assert is_from_user_code(cls) is False
+        sys.modules[name] = second
+        assert is_from_user_code(cls) is True
+
+
 def test_get_fields_does_not_compare_slots_type():
     class Meta(type):
         def __eq__(cls, other):
