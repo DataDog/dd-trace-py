@@ -1334,18 +1334,10 @@ def test_first_sampling_gap_is_random(tmp_path: Path) -> None:
     assert sampled_value_errors >= 10, f"Only {sampled_value_errors} of 80 collectors sampled their first exception"
 
 
-@pytest.mark.xfail(
-    sys.version_info < (3, 13),
-    strict=True,
-    raises=(),
-    reason="_exception.pyx calls threading.current_thread(), which adds a _DummyThread to threading._active for a "
-    "thread not started by threading, and CPython before 3.13 never removes it",
-)
 @pytest.mark.subprocess(out=None, err=None)
 def test_exception_on_raw_thread_leaves_no_dummy_thread() -> None:
     import _thread
     import os
-    import sys
     import tempfile
     import threading
     import time
@@ -1396,6 +1388,4 @@ def test_exception_on_raw_thread_leaves_no_dummy_thread() -> None:
     while len(threading._active) > active_before and time.monotonic() < deadline:  # type: ignore[attr-defined]
         time.sleep(0.01)
     leaked = len(threading._active) - active_before  # type: ignore[attr-defined]
-    if sys.version_info < (3, 13) and leaked > 0:
-        pytest.xfail(f"{leaked} _DummyThread objects left in threading._active by {n_threads} exited threads")
     assert leaked == 0, f"{leaked} entries left in threading._active by {n_threads} exited threads"
