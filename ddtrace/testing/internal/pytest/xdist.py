@@ -14,6 +14,7 @@ from ddtrace.testing.internal.api_client import is_ddtrace_gitlab_ci
 from ddtrace.testing.internal.constants import DD_GIT_PULL_REQUEST_BASE_BRANCH_SHA
 from ddtrace.testing.internal.constants import DD_TEST_OPTIMIZATION_MANIFEST_FILE
 from ddtrace.testing.internal.constants import XDIST_MANIFEST_DIR_PREFIX
+from ddtrace.testing.internal.constants import XDIST_SKIPPABLE_TESTS_FALLBACK
 from ddtrace.testing.internal.git import GitTag
 from ddtrace.testing.internal.manifest import write_manifest_cache
 from ddtrace.testing.internal.offline_mode import get_offline_mode
@@ -76,19 +77,20 @@ def generate_xdist_manifest(
         and skippable_error in configuration_errors
         and is_ddtrace_gitlab_ci(session_manager.env_tags)
     ):
-        # Workers should run the full suite if the controller's lookup failed, even in online mode.
-        key = "_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"
+        # Workers should run the full suite without repeating a failed controller lookup, even in online mode.
+        key = XDIST_SKIPPABLE_TESTS_FALLBACK
+        owner = str(os.getpid())
         previous = os.environ.get(key)
 
-        def restore_skipping_flag() -> None:
-            if os.environ.get(key) == "1":
+        def restore_lookup_flag() -> None:
+            if os.environ.get(key) == owner:
                 if previous is None:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = previous
 
-        add_cleanup(restore_skipping_flag)
-        os.environ[key] = "1"
+        add_cleanup(restore_lookup_flag)
+        os.environ[key] = owner
         # When the other data is complete, publish the controller's empty skip list to avoid worker retries.
         configuration_errors.remove(skippable_error)
 

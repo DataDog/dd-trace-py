@@ -416,19 +416,30 @@ def _git_commit(project_dir: Path, message: str = "test commit") -> None:
 
 
 class TestXdistManifestMode:
+    @pytest.mark.parametrize("cacheable", [True, False])
     def test_skippable_lookup_failure_runs_full_suite_on_workers(
-        self, mock_server: MockCIVisibilityServer, test_project: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        mock_server: MockCIVisibilityServer,
+        test_project: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        cacheable: bool,
     ) -> None:
         assert mock_server.server is not None
         settings = _settings_attributes()
         settings["itr_enabled"] = True
         settings["tests_skipping"] = True
+        settings["known_tests_enabled"] = not cacheable
         mock_server.server.settings_attributes = settings  # type: ignore[attr-defined]
 
         skippable_path = "/api/v2/ci/tests/skippable"
         original_post = _MockCIVisibilityHandler.do_POST
 
         def post(handler: _MockCIVisibilityHandler) -> None:
+            if not cacheable and handler.path == "/api/v2/ci/libraries/tests":
+                # A separate configuration error keeps the worker manifest from being published.
+                handler._read_body()
+                handler._send_json({}, status=400)
+                return
             if handler.path != skippable_path:
                 original_post(handler)
                 return
@@ -455,7 +466,7 @@ class TestXdistManifestMode:
             )
 
         monkeypatch.setattr(_MockCIVisibilityHandler, "do_POST", post)
-        (test_project / "test_a.py").write_text("def test_one():\n    assert True\n\ndef test_two():\n    assert True\n")
+        (test_project / "test_a.py").write_text("def test_one():\n    pass\n\ndef test_two():\n    pass\n")
         _git_commit(test_project)
         env = _make_env(
             mock_server.url,
@@ -468,6 +479,7 @@ class TestXdistManifestMode:
         statuses = {event["content"]["meta"]["test.name"]: event["content"]["meta"]["test.status"] for event in events}
         assert statuses == {"test_one": "pass", "test_two": "pass"}
         assert mock_server.count_requests(skippable_path) == 1
+        assert mock_server.count_requests("/api/v2/libraries/tests/services/setting") == (1 if cacheable else 3)
 
     def test_controller_generates_manifest_workers_avoid_backend_fanout(
         self, mock_server: MockCIVisibilityServer, test_project: Path

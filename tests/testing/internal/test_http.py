@@ -1230,7 +1230,6 @@ class TestRequestTimeout:
         assert mock_http_client.call_args.kwargs["timeout_ms"] == 3500
         assert [c.kwargs["timeout_ms"] for c in mock_http_client.return_value.post.call_args_list] == [3500, 10000]
 
-
     @patch("ddtrace.testing.internal.http.HTTPClient")
     def test_response_arriving_after_deadline_is_discarded(
         self, mock_http_client: Mock, monkeypatch: pytest.MonkeyPatch

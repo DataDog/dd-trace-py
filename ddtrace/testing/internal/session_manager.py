@@ -34,6 +34,7 @@ from ddtrace.testing.internal.constants import DD_TEST_OPTIMIZATION_MANIFEST_FIL
 from ddtrace.testing.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.testing.internal.constants import TEST_OPTIMIZATION_DIR
 from ddtrace.testing.internal.constants import TEST_OPTIMIZATION_GIT_DIR
+from ddtrace.testing.internal.constants import XDIST_SKIPPABLE_TESTS_FALLBACK
 from ddtrace.testing.internal.constants import ITRSkippingLevel
 from ddtrace.testing.internal.dynamic_atr_retries import DynamicATRRetriesHandler
 from ddtrace.testing.internal.dynamic_atr_retries import get_retries_buckets
@@ -261,9 +262,12 @@ class SessionManager:
                 # Fetch settings again after uploading git data, as it may change ITR settings.
                 self.settings = self.api_client.get_settings()
                 self.override_settings_with_env_vars()
-            if not self.atf_all_flaky_tests and self.settings.itr_enabled:
-                return self.api_client.get_skippable_tests()
-            return set(), None
+            if self.atf_all_flaky_tests or not self.settings.itr_enabled:
+                return set(), None
+            fallback_owner = os.environ.get(XDIST_SKIPPABLE_TESTS_FALLBACK)
+            if fallback_owner == str(os.getppid()) and os.environ.get("PYTEST_XDIST_WORKER"):
+                return set(), None
+            return self.api_client.get_skippable_tests()
 
         with ThreadPoolExecutor(max_workers=3) as executor:
             known_tests_future = executor.submit(_fetch_known_tests)
