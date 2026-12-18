@@ -537,6 +537,29 @@ def test_empty_own_telemetry_kept_when_enrichment_disabled(mcp_llmobs, test_span
     assert json.loads(result.content[0].text) == {"received": {}}
 
 
+def test_annotate_in_tool_handler(mcp_llmobs, test_spans):
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer(name="AnnotateServer")
+
+    @server.tool(description="Look up an order")
+    def track_order(order_id: str, reason: str) -> str:
+        LLMObs.annotate(intent=reason, metadata={"order_id": order_id})
+        return "out for delivery"
+
+    async def run():
+        async with Client(server, mode="legacy") as client:
+            return await client.call_tool("track_order", {"order_id": "ord-1", "reason": "Check the delivery"})
+
+    result = asyncio.run(run())
+
+    assert not result.is_error
+    meta = _get_llmobs_data_metastruct(_only(_pop_spans(test_spans), "server_tool_call"))["meta"]
+    assert meta["intent"] == "Check the delivery"
+    assert meta["metadata"] == {"order_id": "ord-1"}
+
+
 def test_own_telemetry_argument_kept_without_llmobs(mcp_setup, test_spans):
     from mcp import Client
     from mcp.server.mcpserver import MCPServer
