@@ -128,6 +128,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/claude_agent_sdk/
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: claude_agent_sdk
           python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
@@ -175,6 +177,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/google_genai
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: google_genai
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
@@ -199,6 +203,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/vertexai
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         # Oldest supported SDK (google-cloud-aiplatform 1.71.1), held by the existing locks.
         # A fresh lock picks a newer google-cloud-aiplatform instead.
@@ -227,6 +233,8 @@ suites:
       KUBERNETES_MEMORY_LIMIT: '8Gi'
     matrix:
       command: pytest {cmdargs} tests/contrib/llama_index
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: llama_index
           python: ['3.10', '3.11', '3.12', '3.13']
@@ -254,6 +262,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest -v {cmdargs} tests/contrib/langchain
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: langchain
           python: ['3.9', '3.10', '3.11', '3.12']
@@ -275,6 +285,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/litellm
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: litellm
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.15']
@@ -294,6 +306,10 @@ suites:
     paths:
       - '@bootstrap'
       - '@llmobs'
+      # The model A/B tests drive the real feature-flag provider and the real openai patch point,
+      # so a change to either must re-run this suite.
+      - '@openfeature'
+      - '@openai'
       - tests/llmobs/*
       - tests/cassettes/anthropic/*
       - tests/cassettes/azure_openai/*
@@ -308,6 +324,8 @@ suites:
     venvs_per_job: 4
     matrix:
       command: pytest -n auto --dist=worksteal {cmdargs} tests/llmobs
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: llmobs
           python: ['3.9']
@@ -351,6 +369,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/mistralai
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: mistralai
           python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
@@ -455,7 +475,7 @@ suites:
           dependencies: [pytest-asyncio, langgraph, langchain_openai, langchain_core, langchain, 'ormsgpack>=1.11.0']
   crewai:
     # Python versions follow crewai's requires-python: 0.102 supports <3.13 and 1.x <3.14.
-    venvs_per_job: 3
+    venvs_per_job: 2
     retry: 2
     paths:
       - '@bootstrap'
@@ -467,6 +487,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/crewai
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: crewai
           python: ['3.10', '3.11', '3.12']
@@ -530,6 +552,8 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/pydantic_ai
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: pydantic_ai
           python: ['3.9']
@@ -580,6 +604,7 @@ suites:
         # vLLM 0.27 samples with FlashInfer, which JIT-compiles a kernel with nvcc.
         # The CI image has no CUDA toolkit, so use the PyTorch sampler.
         VLLM_USE_FLASHINFER_SAMPLER: '0'
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and every cell here
         # runs Python 3.10+ and resolves pytest 9.2. pytest-asyncio 1.3 is the first release that

@@ -67,7 +67,7 @@ class TestSignalCollector(SignalCollector):
 
     def push(self, signal):
         self.signal_state_counter.update({signal.state: 1})
-        super().push(signal)
+        return super().push(signal)
 
     def _enqueue(self, snapshot):
         self.test_queue.append(snapshot)

@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sized
 import functools
 import sys
 from types import TracebackType
@@ -8,6 +9,7 @@ from typing import Any
 from typing import Callable
 from typing import Optional
 from typing import Protocol
+from typing import cast
 from urllib import parse
 
 from ddtrace import config
@@ -110,8 +112,19 @@ class _TracedIterableSpan(Protocol):
     ) -> None: ...
 
 
+_TRACED_ITERABLE_SLOTS = (
+    "__wrapped__",
+    "_wrapped_iterator",
+    "_self_span",
+    "_self_parent_span",
+    "_self_span_finished",
+    "_self_closed",
+    "_self_iterable",
+)
+
+
 class _TracedIterable:
-    __slots__ = ("__wrapped__", "_wrapped_iterator", "_self_span", "_self_parent_span", "_self_span_finished")
+    __slots__ = _TRACED_ITERABLE_SLOTS
 
     def __init__(
         self,
@@ -120,11 +133,18 @@ class _TracedIterable:
         parent_span: _TracedIterableSpan,
         wrapped_is_iterator: bool = False,
     ) -> None:
-        self._wrapped_iterator: Iterator[Any] = iter(wrapped)
-        self.__wrapped__ = wrapped if wrapped_is_iterator else self._wrapped_iterator
-        self._self_span = span
-        self._self_parent_span = parent_span
-        self._self_span_finished = False
+        # PERF: set slots directly; __setattr__ forwards other names to the wrapped object.
+        _set = object.__setattr__
+        iterator: Iterator[Any] = iter(wrapped)
+        _set(self, "_wrapped_iterator", iterator)
+        _set(self, "__wrapped__", wrapped if wrapped_is_iterator else iterator)
+        _set(self, "_self_span", span)
+        _set(self, "_self_parent_span", parent_span)
+        _set(self, "_self_span_finished", False)
+        _set(self, "_self_closed", False)
+        # PEP 3333 requires calling close() on the iterable the application returned,
+        # which differs from the iterator when its __iter__ returns a new object.
+        _set(self, "_self_iterable", wrapped)
 
     def __iter__(self) -> "_TracedIterable":
         return self
@@ -139,17 +159,40 @@ class _TracedIterable:
             self._self_span.set_exc_info(*sys.exc_info())
             self._finish_spans()
             raise
+        except BaseException:
+            # Shutdown signals such as GreenletExit, SystemExit and KeyboardInterrupt
+            # end the response without marking it as an error.
+            self._finish_spans()
+            raise
 
     def close(self) -> None:
-        if (close := getattr(self.__wrapped__, "close", None)) is not None:
-            close()
-        self._finish_spans()
+        if self._self_closed:
+            return
+        object.__setattr__(self, "_self_closed", True)
+        try:
+            # Look up close() only now: an iterable may add it once streaming starts.
+            iterable = self._self_iterable
+            close = getattr(iterable, "close", None)
+            # The iterator is closed only when the iterable has no close(). The iterable's
+            # close() may already close it, and closing a generator forwards to any source
+            # it delegates to, so closing both could reach that source twice.
+            if close is None and (iterator := self._wrapped_iterator) is not iterable:
+                close = getattr(iterator, "close", None)
+            if close is not None:
+                close()
+        except Exception:
+            # As in __next__, only exceptions mark the response as an error.
+            if not self._self_span_finished:
+                self._self_span.set_exc_info(*sys.exc_info())
+            raise
+        finally:
+            self._finish_spans()
 
     def _finish_spans(self) -> None:
         if not self._self_span_finished:
             self._self_span.finish()
             self._self_parent_span.finish()
-            self._self_span_finished = True
+            object.__setattr__(self, "_self_span_finished", True)
 
     @property  # type: ignore[misc]
     def __class__(self) -> type[Any]:
@@ -162,16 +205,28 @@ class _TracedIterable:
         return getattr(self.__wrapped__, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in self.__slots__:
+        if name in _TRACED_ITERABLE_SLOTS:
             object.__setattr__(self, name, value)
         else:
             setattr(self.__wrapped__, name, value)
 
     def __delattr__(self, name: str) -> None:
-        if name in self.__slots__:
+        if name in _TRACED_ITERABLE_SLOTS:
             object.__delattr__(self, name)
         else:
             delattr(self.__wrapped__, name)
+
+
+class _TracedSizedIterable(_TracedIterable):
+    """Forwards __len__/__bool__ for sized wsgi.file_wrapper responses so other iterables keep hiding __len__."""
+
+    __slots__ = ()
+
+    def __len__(self) -> int:
+        return len(cast(Sized, self.__wrapped__))
+
+    def __bool__(self) -> bool:
+        return bool(self.__wrapped__)
 
 
 def _get_parameters_for_new_span_directly_from_context(ctx: core.ExecutionContext) -> dict[str, Any]:
@@ -499,12 +554,7 @@ def _on_app_exception(ctx):
     req_span.finish()
 
 
-def _on_request_complete(
-    ctx: core.ExecutionContext, closing_iterable: Iterable[Any], app_is_iterator: bool
-) -> _TracedIterable:
-    middleware = ctx.get_item("middleware")
-    req_span = ctx.get_item("req_span")
-    # start flask.response span. This span will be finished after iter(result) is closed.
+def _start_wsgi_response_span(middleware: Any, req_span: Span) -> Span:
     # start_span(child_of=...) is used to ensure correct parenting.
     resp_span = tracer.start_span(
         (
@@ -515,17 +565,59 @@ def _on_request_complete(
         child_of=req_span,
         activate=True,
     )
-
     resp_span._set_attribute(COMPONENT, middleware._config.integration_name)
+    return resp_span
+
+
+def _on_request_disconnected(ctx: core.ExecutionContext) -> None:
+    # The server closed the connection, so there is no response to modify or report as an error.
+    req_span = ctx.get_item("req_span")
+    _start_wsgi_response_span(ctx.get_item("middleware"), req_span).finish()
+    req_span.finish()
+
+
+def _on_request_complete(
+    ctx: core.ExecutionContext, closing_iterable: Iterable[Any], app_is_iterator: bool
+) -> _TracedIterable:
+    middleware = ctx.get_item("middleware")
+    req_span = ctx.get_item("req_span")
+    # start flask.response span. This span will be finished after iter(result) is closed.
+    resp_span = _start_wsgi_response_span(middleware, req_span)
 
     modifier = (
         middleware._response_call_modifier
         if hasattr(middleware, "_response_call_modifier")
         else middleware._response_span_modifier
     )
-    modifier(resp_span, closing_iterable)
-
-    return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
+    try:
+        modifier(resp_span, closing_iterable)
+        environ = ctx.get_item("environ")
+        file_wrapper = environ.get("wsgi.file_wrapper") if isinstance(environ, Mapping) else None
+        is_file_wrapper = isinstance(file_wrapper, type) and isinstance(closing_iterable, file_wrapper)
+        if is_file_wrapper and callable(getattr(type(closing_iterable), "__len__", None)):
+            return _TracedSizedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=True)
+        return _TracedIterable(
+            closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator or is_file_wrapper
+        )
+    except BaseException as exc:
+        # No iterable will finish the spans, so a failure while building it is reported on both.
+        # The traceback comes from sys.exc_info(): an exception may override __traceback__.
+        exc_tb = sys.exc_info()[2]
+        resp_span.set_exc_info(type(exc), exc, exc_tb)
+        resp_span.finish()
+        req_span.set_exc_info(type(exc), exc, exc_tb)
+        req_span.finish()
+        # The server never receives an iterable to close, so close the application's response here.
+        # Looking up close() runs application code too, so it is guarded with the call to keep
+        # the original setup failure.
+        try:
+            if (close := getattr(closing_iterable, "close", None)) is not None:
+                close()
+        except Exception:
+            log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+        # The middleware re-raises only this failure; other listener errors stay contained.
+        ctx.set_item("wsgi.response_setup_exception", exc)
+        raise
 
 
 def _on_response_prepared(resp_span, response):
@@ -1777,6 +1869,7 @@ def listen():
     core.on("wsgi.app.success", _on_app_success)
     core.on("wsgi.app.exception", _on_app_exception)
     core.on("wsgi.request.complete", _on_request_complete, "traced_iterable")
+    core.on("wsgi.request.disconnected", _on_request_disconnected)
     core.on("wsgi.response.prepared", _on_response_prepared)
     core.on("flask.start_response.pre", _on_start_response_pre)
     core.on("flask.request_call_modifier", _on_request_span_modifier)

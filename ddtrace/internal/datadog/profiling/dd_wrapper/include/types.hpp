@@ -16,7 +16,10 @@ enum SampleType : std::uint16_t
     GPUTime = 1 << 7,
     GPUMemory = 1 << 8,
     GPUFlops = 1 << 9,
-    // Opt-in: registered only when DD_PROFILING_GC_TIME_ENABLED=true (not in All).
+    // All is the classic default set (what type_mask starts as). GC is
+    // opt-in and left out of All so turning the profiler on does not
+    // enable GC samples by itself. Known is All | GC so a mask can keep
+    // the GC bit after clamping — & All would strip it.
     GC = 1 << 10,
     All = CPU | Wall | Exception | LockAcquire | LockRelease | Allocation | Heap | GPUTime | GPUMemory | GPUFlops,
     Known = All | GC

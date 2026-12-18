@@ -35,9 +35,9 @@ class GCCollector(collector.Collector):
     entry. snapshot() drains it once per profile flush interval and emits samples.
 
     Data emitted:
-    - GC time samples (push_gctime) attributed to synthetic gc.collect[gen=N]
+    - GC time samples (push_gc_time) attributed to synthetic gc.collect[gen=N]
       frames. These appear as libdatadog gc-time / gc-samples (GC Time view).
-      The window sum is pushed with count=1 (push_gctime multiplies ns*count,
+      The window sum is pushed with count=1 (push_gc_time multiplies ns*count,
       same as walltime), then remaining pause counts are added with zero
       duration so gc-samples matches the pause count.
     - A gc.config snapshot sample per flush carrying the interval's explicit
@@ -81,7 +81,7 @@ class GCCollector(collector.Collector):
         # _service_lock, and the profiler runs one GCCollector at a time. start() begins
         # an empty window, and the profiler's last flush drains before its collectors stop.
         gc_pause.start(None)
-        LOG.debug("GCCollector started")
+        LOG.debug("[profiling] GCCollector started")
 
     def _stop_service(self) -> None:
         self._patch_active = False
@@ -92,7 +92,7 @@ class GCCollector(collector.Collector):
         if installed is not None and gc.collect is installed:
             gc.collect = self._orig_collect
             self._installed_collect = None
-        LOG.debug("GCCollector stopped")
+        LOG.debug("[profiling] GCCollector stopped")
 
     def _make_collect_wrapper(self) -> Callable[..., int]:
         patched_collect: Callable[..., int] = self._patched_collect
@@ -128,6 +128,7 @@ class GCCollector(collector.Collector):
     def snapshot(self) -> None:  # type: ignore[override]
         if not gc_pause.is_available:
             return
+
         # None while another snapshot() is draining. Nothing is lost: the next call gets these pauses.
         window: Optional[gc_pause.Window] = gc_pause.drain()
         if window is None:
@@ -146,23 +147,23 @@ class GCCollector(collector.Collector):
             n: int = window.pause_count[gen]
             if n == 0:
                 continue
+
             pause_handle: ddup.SampleHandle = ddup.SampleHandle()
-            # pause_total_ns is already the window sum; push_gctime multiplies
+            # pause_total_ns is already the window sum; push_gc_time multiplies
             # ns*count (same contract as push_walltime), so pass count=1 for
             # the duration, then add the remaining pause counts with zero
             # duration so gc-samples matches n.
-            pause_handle.push_gctime(window.pause_total_ns[gen], 1)
+            pause_handle.push_gc_time(window.pause_total_ns[gen], 1)
             if n > 1:
-                pause_handle.push_gctime(0, n - 1)
+                pause_handle.push_gc_time(0, n - 1)
             pause_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
-            pause_handle.push_monotonic_ns(time.monotonic_ns())
             pause_handle.flush_sample()
 
         config_handle: ddup.SampleHandle = ddup.SampleHandle()
         # Native GC samples carry both gc-time and gc-samples. An explicit
         # gc.collect() has no pause duration of its own here, so add only its
         # event count to gc-samples.
-        config_handle.push_gctime(0, explicit)
+        config_handle.push_gc_time(0, explicit)
         config_handle.push_frame(_GC_CONFIG_FRAME, _GC_FILE, 0, 0)
         config_handle.push_monotonic_ns(time.monotonic_ns())
         config_handle.flush_sample()
@@ -174,7 +175,7 @@ class GCCollector(collector.Collector):
             stats: list[dict[str, int]] = gc.get_stats()
             total_collections: int = sum(int(s.get("collections", 0)) for s in stats)
             LOG.debug(
-                "GCCollector snapshot: enabled=%s thresholds=%s freeze=%d total_collections=%d "
+                "[profiling] GCCollector snapshot: enabled=%s thresholds=%s freeze=%d total_collections=%d "
                 "explicit_collect=%d skipped=%d",
                 enabled,
                 thresholds,

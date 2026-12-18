@@ -1,5 +1,8 @@
 from collections.abc import Iterator
+import io
 import os
+from typing import Any
+from typing import Optional
 from unittest import mock
 
 import pytest
@@ -8,6 +11,7 @@ from webtest import TestApp
 
 from ddtrace import config
 from ddtrace._trace.trace_handlers import _TracedIterable
+from ddtrace._trace.trace_handlers import _TracedSizedIterable
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
@@ -593,6 +597,712 @@ def test_wsgi_traced_iterable_finishes_spans_on_error(mocker: MockerFixture) -> 
     assert span.finished
     assert parent_span.finished
     assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+
+def _spans() -> tuple[Span, Span]:
+    parent_span = Span("wsgi.request")
+    span = Span("wsgi.response", trace_id=parent_span.trace_id, parent_id=parent_span.span_id)
+    return span, parent_span
+
+
+def _environ(**extra: Any) -> dict[str, Any]:
+    environ: dict[str, Any] = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+    }
+    environ.update(extra)
+    return environ
+
+
+def test_wsgi_traced_iterable_closes_returned_iterable() -> None:
+    close_calls: list[str] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            try:
+                yield b"one"
+                yield b"two"
+            finally:
+                close_calls.append("iterator")
+
+        def close(self) -> None:
+            close_calls.append("response")
+
+    span, parent_span = _spans()
+    iterable = _TracedIterable(Response(), span, parent_span)
+    assert next(iterable) == b"one"
+    iterable.close()
+    iterable.close()
+
+    # PEP 3333: the server's close() must reach the object the application returned.
+    # The iterator is left to the response, which may close it itself.
+    assert close_calls == ["response"]
+    assert span.finished and parent_span.finished
+    assert span.error == 0
+
+
+def test_wsgi_traced_iterable_closes_hook_added_while_streaming() -> None:
+    closed: list[None] = []
+
+    class Response:
+        def __iter__(self) -> "Response":
+            return self
+
+        def __next__(self) -> bytes:
+            # Acquire a resource on the first pull and add its cleanup hook only then.
+            self.close = lambda: closed.append(None)
+            return b"one"
+
+    span, parent_span = _spans()
+    iterable = _TracedIterable(Response(), span, parent_span, wrapped_is_iterator=True)
+    assert next(iterable) == b"one"
+    iterable.close()
+
+    assert closed == [None]
+    assert span.finished and parent_span.finished
+
+
+def test_wsgi_traced_iterable_closes_generator_source_once() -> None:
+    class Source:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one", b"two"])
+
+        def __iter__(self) -> "Source":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+            if self.closes > 1:
+                raise RuntimeError("source closed twice")
+
+    class Response:
+        def __init__(self) -> None:
+            self.source = Source()
+
+        def __iter__(self) -> Iterator[bytes]:
+            # Closing this generator forwards close() to the source.
+            yield from self.source
+
+        def close(self) -> None:
+            self.source.close()
+
+    response = Response()
+    span, parent_span = _spans()
+    iterable = _TracedIterable(response, span, parent_span)
+    assert next(iterable) == b"one"
+    iterable.close()
+
+    assert response.source.closes == 1
+    assert span.finished and parent_span.finished
+    assert span.error == 0
+
+
+def test_wsgi_traced_iterable_closes_delegated_iterator_once() -> None:
+    class Iterator_:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one"])
+
+        def __iter__(self) -> "Iterator_":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+            if self.closes > 1:
+                raise RuntimeError("iterator closed twice")
+
+    class Response:
+        def __init__(self) -> None:
+            self.iterator = Iterator_()
+
+        def __iter__(self) -> Iterator_:
+            return self.iterator
+
+        def close(self) -> None:
+            # Closing the response closes its iterator, as many WSGI responses do.
+            self.iterator.close()
+
+    response = Response()
+    span, parent_span = _spans()
+    iterable = _TracedIterable(response, span, parent_span)
+    assert list(iterable) == [b"one"]
+    iterable.close()
+
+    assert response.iterator.closes == 1
+    assert span.error == 0
+
+
+def test_wsgi_traced_iterable_closes_iterator_when_iterable_has_no_close() -> None:
+    class Iterator_:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one", b"two"])
+
+        def __iter__(self) -> "Iterator_":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+
+    class Response:
+        def __init__(self) -> None:
+            self.iterator = Iterator_()
+
+        def __iter__(self) -> Iterator_:
+            return self.iterator
+
+    response = Response()
+    span, parent_span = _spans()
+    iterable = _TracedIterable(response, span, parent_span)
+    assert next(iterable) == b"one"
+    # An early close is the iterator's only cleanup hook when the iterable has no close().
+    iterable.close()
+    assert response.iterator.closes == 1
+    assert span.finished and parent_span.finished
+
+
+def test_wsgi_traced_iterable_close_can_reenter(mocker: MockerFixture) -> None:
+    closed: list[None] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            return iter([b"one"])
+
+        def close(self) -> None:
+            closed.append(None)
+            iterable.close()
+
+    span, parent_span = _spans()
+    finish = mocker.spy(Span, "finish")
+    iterable = _TracedIterable(Response(), span, parent_span, wrapped_is_iterator=True)
+    iterable.close()
+    iterable.close()
+    assert closed == [None]
+    assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+
+@pytest.mark.parametrize("phase", ["iterator", "response_modifier"])
+def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, phase: str) -> None:
+    class Failure(BaseException):
+        pass
+
+    failure = RuntimeError("response setup failed") if phase == "iterator" else Failure("response setup failed")
+    roots: list[Span] = []
+    responses: list[Span] = []
+    finished: list[str] = []
+    closed: list[None] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            raise failure
+
+        def close(self) -> None:
+            closed.append(None)
+
+    class Middleware(DDWSGIMiddleware):
+        def _response_span_modifier(self, span: Span, response: Any) -> None:
+            responses.append(span)
+            span._on_finish_callbacks.append(lambda _: finished.append("response"))
+            if phase == "response_modifier":
+                raise failure
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    def modifier(span: Span, environ: dict[str, Any]) -> None:
+        roots.append(span)
+        span._on_finish_callbacks.append(lambda _: finished.append("request"))
+
+    middleware = Middleware(app, span_modifier=modifier)
+    with pytest.raises(type(failure)) as raised:
+        middleware(_environ(), lambda *args: None)
+    assert raised.value is failure
+    assert roots[0].error == 1
+    assert responses[0].error == 1
+    assert finished == ["response", "request"]
+    # The server never receives the response, so the middleware closes it.
+    assert closed == [None]
+    spans = test_spans.pop()
+    assert sorted(span.name for span in spans) == [
+        "wsgi.application",
+        "wsgi.request",
+        "wsgi.response",
+        "wsgi.start_response",
+    ]
+    assert all(span.finished for span in spans)
+
+
+def test_wsgi_response_setup_error_survives_failing_close_lookup(tracer: Any, test_spans: Any) -> None:
+    failure = RuntimeError("response setup failed")
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            raise failure
+
+        @property
+        def close(self) -> Any:
+            raise RuntimeError("close lookup failed")
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    with pytest.raises(RuntimeError) as raised:
+        DDWSGIMiddleware(app)(_environ(), lambda *args: None)
+    # The server sees the setup failure, not the error from looking up close().
+    assert raised.value is failure
+    spans = {span.name: span for span in test_spans.pop()}
+    assert set(spans) == {"wsgi.application", "wsgi.request", "wsgi.response", "wsgi.start_response"}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.request"].error == 1
+    assert spans["wsgi.response"].error == 1
+    assert spans["wsgi.application"].error == 0
+
+
+def test_wsgi_response_setup_error_survives_failing_traceback_lookup(tracer: Any, test_spans: Any) -> None:
+    class Failure(Exception):
+        @property  # type: ignore[override]
+        def __traceback__(self) -> Any:
+            raise RuntimeError("traceback lookup failed")
+
+    failure = Failure("response setup failed")
+    closed: list[None] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            raise failure
+
+        def close(self) -> None:
+            closed.append(None)
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    with pytest.raises(Failure) as raised:
+        DDWSGIMiddleware(app)(_environ(), lambda *args: None)
+    # Cleanup and reporting still run, and the server sees the setup failure.
+    assert raised.value is failure
+    assert closed == [None]
+    spans = {span.name: span for span in test_spans.pop()}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.request"].error == 1
+    assert spans["wsgi.response"].error == 1
+
+
+def test_wsgi_disconnect_skips_failing_response_modifier(tracer: Any, test_spans: Any) -> None:
+    disconnect = StopIteration()
+    modified: list[Any] = []
+
+    class Middleware(DDWSGIMiddleware):
+        def _response_span_modifier(self, span: Span, response: Any) -> None:
+            modified.append(response)
+            raise RuntimeError("modifier failed")
+
+    def app(environ: dict[str, Any], start_response: Any) -> Any:
+        # Servers such as Gunicorn raise StopIteration from the application when the client disconnects.
+        raise disconnect
+
+    with pytest.raises(StopIteration) as raised:
+        Middleware(app)(_environ(), lambda *args: None)
+    # The disconnect reaches the server unchanged, and there is no response to modify.
+    assert raised.value is disconnect
+    assert modified == []
+    spans = {span.name: span for span in test_spans.pop()}
+    assert set(spans) == {"wsgi.application", "wsgi.request", "wsgi.response"}
+    for span in spans.values():
+        assert span.finished
+        assert span.error == 0
+
+
+class _GreenletExit(BaseException):
+    """Stands in for gevent's GreenletExit, which derives from BaseException."""
+
+
+@pytest.mark.parametrize("phase", ["iteration", "close"])
+@pytest.mark.parametrize(
+    "failure,is_error",
+    [
+        (_GreenletExit(), False),
+        (SystemExit(0), False),
+        (KeyboardInterrupt(), False),
+        (RuntimeError("stream failed"), True),
+    ],
+)
+def test_wsgi_streaming_terminal_failures_mark_only_exceptions(
+    tracer: Any, test_spans: Any, phase: str, failure: BaseException, is_error: bool
+) -> None:
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            yield b"one"
+            if phase == "iteration":
+                raise failure
+            yield b"two"
+
+        def close(self) -> None:
+            if phase == "close":
+                raise failure
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    response: Any = DDWSGIMiddleware(app)(_environ(), lambda *args: None)
+    assert next(response) == b"one"
+    # Close before exhaustion so a close() failure is the response's terminal event.
+    with pytest.raises(type(failure)):
+        if phase == "iteration":
+            next(response)
+        else:
+            response.close()
+    response.close()
+
+    spans = {span.name: span for span in test_spans.pop()}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.response"].error == int(is_error)
+    if is_error:
+        assert spans["wsgi.response"].get_tag(ERROR_TYPE) == "builtins.RuntimeError"
+        assert spans["wsgi.response"].get_tag(ERROR_MSG) == "stream failed"
+    # Streaming failures belong to the response span only.
+    assert spans["wsgi.request"].error == 0
+
+
+class _SizedFileWrapper:
+    """Minimal stand-in for waitress.buffers.ReadOnlyFileBasedBuffer."""
+
+    def __init__(self, filelike: io.BytesIO, block_size: int = 8192) -> None:
+        self.file = filelike
+        self.block_size = block_size
+        self.remain = 0
+        self.closed = False
+        self.custom_attribute = "forwarded"
+
+    def prepare(self, size: Optional[int] = None) -> int:
+        pos = self.file.tell()
+        self.file.seek(0, io.SEEK_END)
+        end = self.file.tell()
+        self.file.seek(pos)
+        fsize = end - pos
+        self.remain = fsize if size is None else min(fsize, size)
+        return self.remain
+
+    def __len__(self) -> int:
+        return self.remain
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get(self, numbytes: int = -1) -> bytes:
+        pos = self.file.tell()
+        data = self.file.read(self.remain if numbytes < 0 else min(numbytes, self.remain))
+        self.file.seek(pos)
+        return data
+
+    def skip(self, numbytes: int) -> None:
+        self.file.seek(numbytes, io.SEEK_CUR)
+        self.remain -= numbytes
+
+    def __iter__(self) -> "_SizedFileWrapper":
+        return self
+
+    def __next__(self) -> bytes:
+        chunk = self.file.read(self.block_size)
+        if not chunk:
+            raise StopIteration
+        return chunk
+
+    def close(self) -> None:
+        self.file.close()
+        self.remain = 0
+        self.closed = True
+
+
+class _NonIteratorSizedFileWrapper:
+    """Sized wsgi.file_wrapper whose __iter__ returns a separate generator."""
+
+    def __init__(self, filelike: io.BytesIO, block_size: int = 4) -> None:
+        self.file = filelike
+        self.block_size = block_size
+        self.closed = False
+
+    def __len__(self) -> int:
+        return len(self.file.getvalue())
+
+    def __iter__(self) -> Iterator[bytes]:
+        while chunk := self.file.read(self.block_size):
+            yield chunk
+
+    def close(self) -> None:
+        self.file.close()
+        self.closed = True
+
+
+class _UnsizedFileWrapper:
+    def __init__(self, filelike: io.BytesIO, block_size: int = 8192) -> None:
+        self.file = filelike
+        self.block_size = block_size
+        self.closed = False
+
+    def __iter__(self) -> "_UnsizedFileWrapper":
+        return self
+
+    def __next__(self) -> bytes:
+        chunk = self.file.read(self.block_size)
+        if not chunk:
+            raise StopIteration
+        return chunk
+
+    def close(self) -> None:
+        self.file.close()
+        self.closed = True
+
+
+class _GetItemFileWrapper:
+    """Minimal stand-in for gunicorn.http.wsgi.FileWrapper.
+
+    Implements sequence-protocol __getitem__ (no __iter__) and binds close() on
+    the instance, so iter(wrapper) returns a separate seq_iterator without close.
+    """
+
+    def __init__(self, filelike: io.BytesIO, blksize: int = 4) -> None:
+        self.filelike = filelike
+        self.blksize = blksize
+        if hasattr(filelike, "close"):
+            self.close = filelike.close
+
+    def __getitem__(self, key: int) -> bytes:
+        data = self.filelike.read(self.blksize)
+        if data:
+            return data
+        raise IndexError
+
+
+class _DisabledLenFileWrapper(_SizedFileWrapper):
+    __len__ = None  # type: ignore[assignment]
+
+
+def _make_wsgi_environ(extra: Optional[dict] = None) -> dict:
+    environ = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/file",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+        "wsgi.input": io.BytesIO(),
+    }
+    if extra:
+        environ.update(extra)
+    return environ
+
+
+def test_wsgi_traced_sized_iterable_forwards_len_bool_and_finishes_spans(mocker: MockerFixture) -> None:
+    wrapped = _SizedFileWrapper(io.BytesIO(b"hello"))
+    parent_span = Span("wsgi.request")
+    span = Span("wsgi.response", trace_id=parent_span.trace_id, parent_id=parent_span.span_id)
+    finish = mocker.spy(Span, "finish")
+    iterable = _TracedSizedIterable(wrapped, span, parent_span, wrapped_is_iterator=True)
+
+    with pytest.raises(AttributeError):
+        object.__getattribute__(iterable, "__dict__")
+    assert iterable.__wrapped__ is wrapped
+    assert iterable.__class__ is _SizedFileWrapper
+    assert isinstance(iterable, _SizedFileWrapper)
+    # Waitress FileBasedBuffer.__bool__ is True even when len() == 0.
+    assert len(iterable) == 0
+    assert iterable.__len__() == 0
+    assert bool(iterable) is True
+
+    assert iterable.prepare(5) == 5
+    assert len(iterable) == 5
+    assert iterable.__len__() == 5
+    assert iterable.custom_attribute == "forwarded"
+    iterable.custom_attribute = "updated"
+    assert wrapped.custom_attribute == "updated"
+    del iterable.custom_attribute
+    assert not hasattr(wrapped, "custom_attribute")
+
+    assert list(iterable) == [b"hello"]
+    assert span.finished
+    assert parent_span.finished
+    assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+    iterable.close()
+    assert wrapped.closed
+    assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+
+def test_wsgi_middleware_preserves_sized_file_wrapper_len(test_spans) -> None:
+    payload = b"x" * 100
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Length", str(len(payload)))])
+        return environ["wsgi.file_wrapper"](io.BytesIO(payload))
+
+    environ = _make_wsgi_environ({"wsgi.file_wrapper": _SizedFileWrapper})
+    result = DDWSGIMiddleware(app)(environ, lambda status, headers, exc_info=None: None)
+    try:
+        assert type(result) is _TracedSizedIterable
+        assert isinstance(result, _SizedFileWrapper)
+        assert result.prepare(len(payload)) == len(payload)
+        assert bool(result) is True
+        assert len(result) == len(payload)
+        assert result.__len__() == len(payload)
+        assert result.get(len(payload)) == payload
+        result.skip(len(payload))
+        assert len(result) == 0
+    finally:
+        result.close()
+
+    span_names = {s.name for s in test_spans.get_spans()}
+    assert {"wsgi.request", "wsgi.application", "wsgi.response"}.issubset(span_names)
+
+    # Nested middleware preserves sized file_wrapper detection and len().
+    nested_environ = _make_wsgi_environ({"wsgi.file_wrapper": _SizedFileWrapper})
+    nested_result = DDWSGIMiddleware(DDWSGIMiddleware(app))(nested_environ, lambda status, headers, exc_info=None: None)
+    try:
+        assert type(nested_result) is _TracedSizedIterable
+        assert isinstance(nested_result, _SizedFileWrapper)
+        assert nested_result.prepare(len(payload)) == len(payload)
+        assert len(nested_result) == len(payload)
+        assert nested_result.__len__() == len(payload)
+    finally:
+        nested_result.close()
+
+
+def test_wsgi_middleware_preserves_non_iterator_file_wrapper(tracer) -> None:
+    payload = b"abcdefgh"
+    created: list[_NonIteratorSizedFileWrapper] = []
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Length", str(len(payload)))])
+        wrapper = environ["wsgi.file_wrapper"](io.BytesIO(payload))
+        created.append(wrapper)
+        return wrapper
+
+    environ = _make_wsgi_environ({"wsgi.file_wrapper": _NonIteratorSizedFileWrapper})
+    result = DDWSGIMiddleware(app)(environ, lambda status, headers, exc_info=None: None)
+    try:
+        assert type(result) is _TracedSizedIterable
+        assert isinstance(result, _NonIteratorSizedFileWrapper)
+        assert len(result) == len(payload)
+        assert b"".join(result) == payload
+    finally:
+        result.close()
+
+    assert created[0].closed
+
+
+def test_wsgi_middleware_preserves_getitem_file_wrapper(test_spans) -> None:
+    payload = b"abcdefgh"
+    opened_files: list[io.BytesIO] = []
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Length", str(len(payload)))])
+        buf = io.BytesIO(payload)
+        opened_files.append(buf)
+        return environ["wsgi.file_wrapper"](buf)
+
+    # Fast path (e.g. Gunicorn sendfile): isinstance() succeeds, filelike is forwarded, close() closes the file.
+    result = DDWSGIMiddleware(app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _GetItemFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert isinstance(result, _GetItemFileWrapper)
+        assert not hasattr(result, "__len__")
+        assert result.filelike is opened_files[0]
+        assert not opened_files[0].closed
+    finally:
+        result.close()
+
+    assert opened_files[0].closed
+    span_names = {s.name for s in test_spans.get_spans()}
+    assert {"wsgi.request", "wsgi.application", "wsgi.response"}.issubset(span_names)
+
+    # Fallback iteration path still streams all chunks and closes the underlying file.
+    iter_result = DDWSGIMiddleware(app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _GetItemFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert isinstance(iter_result, _GetItemFileWrapper)
+        assert b"".join(iter_result) == payload
+    finally:
+        iter_result.close()
+
+    assert opened_files[1].closed
+
+
+def test_wsgi_middleware_hides_len_for_non_file_wrapper_responses(tracer) -> None:
+    def list_app(environ, start_response):
+        start_response("200 OK", [])
+        return [b"hello"]
+
+    def unsized_app(environ, start_response):
+        start_response("200 OK", [])
+        return environ["wsgi.file_wrapper"](io.BytesIO(b"hello"))
+
+    # Ordinary list response must not expose __len__ even when a sized file_wrapper is configured.
+    result = DDWSGIMiddleware(list_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _SizedFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert not hasattr(result, "__len__")
+        assert b"".join(result) == b"hello"
+    finally:
+        result.close()
+
+    # Unsized file_wrapper stays wrapped in _TracedIterable without __len__.
+    result = DDWSGIMiddleware(unsized_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _UnsizedFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert isinstance(result, _UnsizedFileWrapper)
+        assert not hasattr(result, "__len__")
+        assert b"".join(result) == b"hello"
+    finally:
+        result.close()
+
+    # file_wrapper that explicitly disables __len__ stays without __len__.
+    result = DDWSGIMiddleware(unsized_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _DisabledLenFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert not hasattr(result, "__len__")
+    finally:
+        result.close()
+
+    # Non-type callable wsgi.file_wrapper (e.g. a factory function) must not raise TypeError.
+    result = DDWSGIMiddleware(unsized_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": lambda f, block_size=8192: _SizedFileWrapper(f, block_size)}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert not hasattr(result, "__len__")
+    finally:
+        result.close()
 
 
 @pytest.mark.parametrize(

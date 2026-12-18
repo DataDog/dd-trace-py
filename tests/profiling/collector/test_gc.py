@@ -47,7 +47,28 @@ def gc_disabled() -> Iterator[None]:
             gc.enable()
 
 
-def test_start_installs_and_stop_removes_hooks() -> None:
+@pytest.fixture(autouse=True)
+def _isolate_pause_tracker() -> Iterator[None]:
+    """Clear the sticky GC pause callback between tests.
+
+    stop() leaves the callback registered but inert. Without cleanup, a later
+    test that expects an empty gc.callbacks list fails under randomized order.
+    """
+
+    def reset() -> None:
+        _gc_pause.stop()
+        for callback in _pause_callbacks():
+            gc.callbacks.remove(callback)
+        _gc_pause.drain()
+
+    reset()
+    try:
+        yield
+    finally:
+        reset()
+
+
+def test_start_installs_and_stop_deactivates_hooks() -> None:
     monitor: GCPauseMonitor = gc_pause_monitor()
     orig: Callable[..., int] = gc.collect
     col: GCCollector = GCCollector()
@@ -63,7 +84,8 @@ def test_start_installs_and_stop_removes_hooks() -> None:
         assert gc.collect is not orig
     finally:
         col.stop()
-    assert _pause_callbacks() == []
+    # stop() leaves the native callback registered but inert.
+    assert _pause_callbacks() == callbacks
     assert _gc_pause._state()["installed"] == 0
     assert gc.collect is orig
     # A restart reuses the callback instead of adding a second one.
@@ -72,7 +94,7 @@ def test_start_installs_and_stop_removes_hooks() -> None:
         assert _pause_callbacks() == callbacks
     finally:
         col.stop()
-    assert _pause_callbacks() == []
+    assert _pause_callbacks() == callbacks
     assert gc_collector._reset_after_fork in forksafe._registry_child_wrappers
 
 
@@ -140,7 +162,7 @@ def test_explicit_collects_counted_on_config_sample() -> None:
         # The gc.config sample comes last and carries the window's explicit calls in gc-samples.
         config_handle: mock.MagicMock = _snapshot_handles(col, _window())[-1]
         config_handle.push_frame.assert_called_once_with("gc.config", "gc", 0, 0)
-        config_handle.push_gctime.assert_called_once_with(0, 2)
+        config_handle.push_gc_time.assert_called_once_with(0, 2)
         config_handle.flush_sample.assert_called_once()
         assert col._explicit_count == 0
     finally:
@@ -172,18 +194,18 @@ def _snapshot_handles(col: GCCollector, window: Optional[gc_pause.Window]) -> li
     return handles
 
 
-def test_drained_pause_records_pause_gctime() -> None:
+def test_drained_pause_records_pause_gc_time() -> None:
     handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((1, 0, 0), (1000, 0, 0)))
 
     assert len(handles) == 2
     pause_handle: mock.MagicMock = handles[0]
-    pause_handle.push_gctime.assert_called_once_with(1000, 1)
+    pause_handle.push_gc_time.assert_called_once_with(1000, 1)
     pause_handle.push_walltime.assert_not_called()
     pause_handle.push_frame.assert_called_once_with("gc.collect[gen=0]", "gc", 0, 0)
     pause_handle.flush_sample.assert_called_once()
     pause_handle.push_alloc.assert_not_called()
     config_handle: mock.MagicMock = handles[1]
-    config_handle.push_gctime.assert_called_once_with(0, 0)
+    config_handle.push_gc_time.assert_called_once_with(0, 0)
     config_handle.push_walltime.assert_not_called()
     config_handle.push_frame.assert_called_once_with("gc.config", "gc", 0, 0)
 
@@ -205,10 +227,10 @@ def test_lock_held_skips_the_count_instead_of_waiting() -> None:
         col._lock.release()
 
     assert len(handles) == 2
-    handles[0].push_gctime.assert_called_once_with(1000, 1)
-    handles[1].push_gctime.assert_called_once_with(0, 0)
+    handles[0].push_gc_time.assert_called_once_with(1000, 1)
+    handles[1].push_gc_time.assert_called_once_with(0, 0)
     # The count the busy lock kept goes out with the next snapshot.
-    _snapshot_handles(col, _window())[-1].push_gctime.assert_called_once_with(0, 1)
+    _snapshot_handles(col, _window())[-1].push_gc_time.assert_called_once_with(0, 1)
     assert col._explicit_count == 0
 
 
@@ -240,7 +262,7 @@ def test_patch_active_set_before_collect_replacement() -> None:
         gc.collect = orig
 
 
-def test_snapshot_gctime_equals_total_pause_ns() -> None:
+def test_snapshot_gc_time_equals_total_pause_ns() -> None:
     """Emitted gc-time must be the window sum, and gc-samples the pause count."""
     total_ns: int = 1_000_000
     pause_count: int = 5
@@ -248,8 +270,8 @@ def test_snapshot_gctime_equals_total_pause_ns() -> None:
     handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((0, 0, pause_count), (0, 0, total_ns)))
 
     pause_handle: mock.MagicMock = handles[0]
-    gctime_calls: list[tuple[int, int]] = [c.args for c in pause_handle.push_gctime.call_args_list]
-    assert gctime_calls == [(total_ns, 1), (0, pause_count - 1)]
+    gc_time_calls: list[tuple[int, int]] = [c.args for c in pause_handle.push_gc_time.call_args_list]
+    assert gc_time_calls == [(total_ns, 1), (0, pause_count - 1)]
     pause_handle.push_frame.assert_called_once_with("gc.collect[gen=2]", "gc", 0, 2)
     pause_handle.push_walltime.assert_not_called()
 
@@ -367,6 +389,87 @@ def test_enable_gc_collector_via_env() -> None:
     from ddtrace.profiling.collector import gc as gc_collector
 
     assert any(isinstance(col, gc_collector.GCCollector) for col in profiler.Profiler()._profiler._collectors)
+
+
+def test_rejected_gc_sample_types_clear_tag_and_settings() -> None:
+    """Rejected GC columns must not leave profiler_config advertising gctime while settings say off."""
+    import json
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.settings.profiling import config as profiling_config
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import gc as gc_mod
+
+    settings_payloads: list[str] = []
+
+    def _capture_settings(payload: str) -> None:
+        settings_payloads.append(payload)
+
+    with (
+        mock.patch.object(profiling_config.gc_time, "enabled", True),
+        mock.patch.object(ddup, "config_sample_type", return_value=False) as mock_add_type,
+        mock.patch.object(ddup, "config") as mock_config,
+        mock.patch.object(ddup, "start"),
+        mock.patch.object(ddup, "set_profiler_settings_json", side_effect=_capture_settings),
+    ):
+        inst: profiler._ProfilerInstance = profiler._ProfilerInstance(
+            _gc_collector_enabled=True,
+            endpoint_collection_enabled=False,
+            _stack_collector_enabled=False,
+            _lock_collector_enabled=False,
+            _memory_collector_enabled=False,
+            _exception_profiling_enabled=False,
+        )
+        assert any(isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
+        inst._start_exporter()
+
+    mock_add_type.assert_called_once_with(ddup.SAMPLE_TYPE_GC)
+    assert mock_config.call_count == 2  # provisional tag, then rewrite without gctime
+    assert inst._gc_collector_enabled is False
+    assert all(not isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
+    assert "gctime" not in str(inst.tags.get("profiler_config", "")).split("_")
+    assert settings_payloads, "expected set_profiler_settings_json"
+    settings: dict[str, Any] = json.loads(settings_payloads[0])["profiler"]["settings"]
+    assert settings["gc_time.enabled"] is False
+
+
+def test_suppressed_gc_still_reserves_sample_types() -> None:
+    """Env GC opt-in must reserve schema columns even when this instance suppresses the collector."""
+    import json
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.settings.profiling import config as profiling_config
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import gc as gc_mod
+
+    settings_payloads: list[str] = []
+
+    def _capture_settings(payload: str) -> None:
+        settings_payloads.append(payload)
+
+    with (
+        mock.patch.object(profiling_config.gc_time, "enabled", True),
+        mock.patch.object(ddup, "config_sample_type", return_value=True) as mock_add_type,
+        mock.patch.object(ddup, "config"),
+        mock.patch.object(ddup, "start"),
+        mock.patch.object(ddup, "set_profiler_settings_json", side_effect=_capture_settings),
+    ):
+        inst: profiler._ProfilerInstance = profiler._ProfilerInstance(
+            _gc_collector_enabled=False,
+            endpoint_collection_enabled=False,
+            _stack_collector_enabled=False,
+            _lock_collector_enabled=False,
+            _memory_collector_enabled=False,
+            _exception_profiling_enabled=False,
+        )
+        assert all(not isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
+        inst._start_exporter()
+
+    mock_add_type.assert_called_once_with(ddup.SAMPLE_TYPE_GC)
+    assert "gctime" not in str(inst.tags.get("profiler_config", "")).split("_")
+    assert settings_payloads, "expected set_profiler_settings_json"
+    settings: dict[str, Any] = json.loads(settings_payloads[0])["profiler"]["settings"]
+    assert settings["gc_time.enabled"] is False
 
 
 @pytest.mark.subprocess(err=None)

@@ -66,6 +66,9 @@ pub struct SpanData {
     /// values. The agent spec types the field `map<string, bytes>`, so this never holds a Python
     /// object: it cannot form a reference cycle and needs no GC traversal.
     pub(crate) meta_struct: Vec<(PyBackedString, Bytes)>,
+    /// Ephemeral per-span ctx-item store: dict[str, Any].
+    /// In-memory only (never serialized); allocated lazily on first write and dies with the span.
+    pub(crate) ctx_store: Option<Py<PyDict>>,
     /// The parent `Span` (a `SpanData` subclass), or `None` for a root span.
     /// Set from Python during span creation; read natively by the context
     /// provider when walking the ancestor chain in `_update_active`.
@@ -98,6 +101,29 @@ impl SpanData {
     pub fn set_trace_id_native(&mut self, id: u128) {
         self.trace_id = id;
         self._trace_id_py = None;
+    }
+
+    fn get_or_init_ctx_store(slf: &Bound<'_, Self>) -> PyResult<Py<PyDict>> {
+        let py = slf.py();
+        if let Some(dict) = slf.try_borrow()?.ctx_store.as_ref() {
+            return Ok(dict.clone_ref(py));
+        }
+        // Allocate outside any SpanData borrow: PyDict_New can trigger cyclic GC
+        // (gc.callbacks / __del__ / weakref callbacks) that re-enter this span.
+        let new_dict = PyDict::new(py).unbind();
+        let (dict, unused) = {
+            let mut span = slf.try_borrow_mut()?;
+            match &span.ctx_store {
+                Some(existing) => (existing.clone_ref(py), Some(new_dict)),
+                None => {
+                    let cloned = new_dict.clone_ref(py);
+                    span.ctx_store = Some(new_dict);
+                    (cloned, None)
+                }
+            }
+        };
+        drop(unused);
+        Ok(dict)
     }
 }
 
@@ -1088,10 +1114,11 @@ impl SpanData {
     }
     // meta_struct methods
     //
-    // The names differ from the `_set_struct_tag` family on the Python `Span`: that family holds the
-    // live, mutable dicts, and these hold their encoded form.
+    // meta_struct maps a key to bytes the product has already encoded, as the agent spec defines
+    // it. The `_set_struct_tag` family on the Python `Span` holds live, mutable dicts instead and
+    // is transitional: the writers encode those dicts into these methods.
 
-    fn _set_encoded_struct_tag(&mut self, key: &str, value: &Bound<'_, PyBytes>) {
+    fn _set_meta_struct(&mut self, key: &str, value: &Bound<'_, PyBytes>) {
         let encoded = Bytes::from_owned_bytes(value.as_bytes().to_vec());
         match self.meta_struct.iter_mut().find(|(k, _)| k.as_ref() == key) {
             Some((_, slot)) => *slot = encoded,
@@ -1101,15 +1128,25 @@ impl SpanData {
         }
     }
 
-    fn _get_encoded_struct_tag<'py>(
-        &self,
-        py: Python<'py>,
-        key: &str,
-    ) -> Option<Bound<'py, PyBytes>> {
+    fn _get_meta_struct<'py>(&self, py: Python<'py>, key: &str) -> Option<Bound<'py, PyBytes>> {
         self.meta_struct
             .iter()
             .find(|(k, _)| k.as_ref() == key)
             .map(|(_, v)| PyBytes::new(py, v.as_ref()))
+    }
+
+    fn _remove_meta_struct<'py>(
+        &mut self,
+        py: Python<'py>,
+        key: &str,
+    ) -> Option<Bound<'py, PyBytes>> {
+        let index = self
+            .meta_struct
+            .iter()
+            .position(|(k, _)| k.as_ref() == key)?;
+        // `remove` rather than `swap_remove`: the encoders write the entries in insertion order.
+        let (_, value) = self.meta_struct.remove(index);
+        Some(PyBytes::new(py, value.as_ref()))
     }
 
     /// Encode the live struct tags into this span, which the writer calls before it hands the span
@@ -1120,19 +1157,48 @@ impl SpanData {
     /// Return the struct tags the Python encoders write. A native span holds only encoded tags; the
     /// Python `Span` overrides it to add the encoding of its live dicts.
     fn _packed_struct_tags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        self._get_encoded_struct_tags(py)
+        self._get_meta_structs(py)
     }
 
-    fn _has_encoded_struct_tags(&self) -> bool {
+    fn _has_meta_structs(&self) -> bool {
         !self.meta_struct.is_empty()
     }
 
-    fn _get_encoded_struct_tags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    fn _get_meta_structs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         for (k, v) in &self.meta_struct {
             out.set_item(k.as_ref(), PyBytes::new(py, v.as_ref()))?;
         }
         Ok(out)
+    }
+
+    // --- Ephemeral per-span ctx-item store (in-memory only, never serialized) ---
+
+    fn _set_ctx_item(
+        slf: &Bound<'_, Self>,
+        key: &Bound<'_, PyAny>,
+        val: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        // Release the SpanData borrow before mutating the dict: replacing an existing value can
+        // run `__del__` (or a custom key's `__hash__`/`__eq__`) and re-enter this span.
+        let dict = Self::get_or_init_ctx_store(slf)?;
+        dict.bind(py).set_item(key, val)
+    }
+
+    fn _get_ctx_item<'py>(
+        slf: &Bound<'py, Self>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let py = slf.py();
+        let dict = {
+            let span = slf.try_borrow()?;
+            span.ctx_store.as_ref().map(|d| d.clone_ref(py))
+        };
+        match dict {
+            None => Ok(None),
+            Some(dict) => dict.bind(py).get_item(key),
+        }
     }
     // --- Span links ---
 
@@ -1261,6 +1327,9 @@ impl SpanData {
         if let Some(o) = &self._trace_id_py {
             visit.call(o)?;
         }
+        if let Some(d) = &self.ctx_store {
+            visit.call(d)?;
+        }
         // Span relationships close span -> ancestor cycles; `_parent_context`
         // can reach back to the span through the Context. All must be visited
         // so the cyclic GC can collect a finished trace.
@@ -1295,7 +1364,7 @@ impl SpanData {
             v.traverse(&visit)?;
         }
         // meta_struct values are encoded bytes with no Python references. The keys visit nothing
-        // today either, because `_set_encoded_struct_tag` copies them into Rust strings. They are
+        // today either, because `_set_meta_struct` copies them into Rust strings. They are
         // visited anyway, like every other `PyBackedString`, so that the GC stays correct if the
         // setter ever keeps the caller's `str` instead of copying it.
         for (k, _) in self.meta_struct.iter() {

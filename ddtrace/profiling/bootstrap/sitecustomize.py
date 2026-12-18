@@ -24,6 +24,8 @@ def start_profiler() -> None:
     with lifecycle.lock:
         lifecycle.stop_profiler()
 
+        gc_enabled: bool = bool(profiling_config.gc_time.enabled)
+
         # The Profiler can be enabled but all Collectors disabled.
         # A profiler without collectors would still upload empty profiles.
         if not any(
@@ -32,7 +34,7 @@ def start_profiler() -> None:
                 profiling_config.memory.enabled,
                 profiling_config.lock.enabled,
                 profiling_config.exception.enabled,
-                profiling_config.gc_time.enabled,
+                gc_enabled,
                 profiling_config.pytorch.enabled,
                 # Native heap does not use a collector, but is also started by the
                 # Profiler object, so for the time being we include it here.
@@ -42,8 +44,8 @@ def start_profiler() -> None:
             LOG.debug("[profiling] No collector is enabled, not starting the profiler")
             return
 
-        # Export the profiler so we can introspect it if needed
-        new_profiler = profiler.Profiler()
+        # Pass GC explicitly so the instance matches the env opt-in used above.
+        new_profiler = profiler.Profiler(_gc_collector_enabled=gc_enabled)
         lifecycle.set_profiler(new_profiler)
         new_profiler.start()
 

@@ -17,6 +17,7 @@ import pytest
 import ddtrace
 from ddtrace.constants import AUTO_KEEP
 from ddtrace.ext import ci
+from ddtrace.ext.git import _GIT_LONG_TIMEOUT
 from ddtrace.ext.git import _build_git_packfiles_with_details
 from ddtrace.ext.git import _GitSubprocessDetails
 import ddtrace.ext.test_visibility.api as ext_api
@@ -1307,6 +1308,7 @@ def test_unshallow_repository_local_head():
                     "origin",
                     "myfakesha",
                     cwd="/path/to/repo",
+                    timeout=_GIT_LONG_TIMEOUT,
                 )
 
 
@@ -1336,6 +1338,7 @@ def test_unshallow_repository_upstream():
                         "origin",
                         "myupstreamsha",
                         cwd="/path/to/repo",
+                        timeout=_GIT_LONG_TIMEOUT,
                     )
 
 
@@ -1365,6 +1368,7 @@ def test_unshallow_repository_full():
                         "--no-tags",
                         "origin",
                         cwd="/path/to/repo",
+                        timeout=_GIT_LONG_TIMEOUT,
                     )
 
 
