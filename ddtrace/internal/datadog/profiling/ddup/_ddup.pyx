@@ -82,9 +82,6 @@ cdef extern from "sample_manager.hpp" namespace "Datadog":
         void set_sample_pool_capacity(size_t capacity)
 
         @staticmethod
-        bint add_type(unsigned int type)
-
-        @staticmethod
         Sample* start_sample()
 
         @staticmethod
@@ -360,15 +357,6 @@ def config(
 
     if timeout is not None:
         UploaderBuilder.set_max_timeout_ms(clamp_to_uint64_unsigned(timeout))
-
-
-# Must match Datadog::SampleType::GC in dd_wrapper/include/types.hpp.
-SAMPLE_TYPE_GC: int = 1 << 10
-
-
-def config_sample_type(sample_type: int) -> bool:
-    # False when the exporter schema is already fixed without this type.
-    return bool(SampleManager.add_type(sample_type))
 
 
 def start() -> None:
