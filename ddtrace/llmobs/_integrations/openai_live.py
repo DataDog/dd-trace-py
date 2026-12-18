@@ -22,6 +22,9 @@ from ddtrace.internal.forksafe import RLock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import Context
+from ddtrace.llmobs._constants import LLMOBS_TRACE_ID_HEX_CTX_KEY
+from ddtrace.llmobs._constants import PROPAGATED_LLMOBS_TRACE_ID_KEY
+from ddtrace.llmobs._constants import PROPAGATED_ML_APP_KEY
 from ddtrace.llmobs._context import _DD_LLMOBS_CONTEXTVAR
 from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
@@ -29,11 +32,16 @@ from ddtrace.llmobs._integrations.audio_utils import format_audio_part_with_guar
 from ddtrace.llmobs._integrations.audio_utils import g711_to_pcm16
 from ddtrace.llmobs._integrations.audio_utils import g711_variant
 from ddtrace.llmobs._integrations.audio_utils import pcm16_to_wav
+from ddtrace.llmobs._integrations.openai_live_delegation import Delegation
+from ddtrace.llmobs._integrations.openai_live_delegation import DelegationTracker
+from ddtrace.llmobs._integrations.openai_live_delegation import tool_result_id
 from ddtrace.llmobs._routing import _ROUTING_CONTEXTVAR
 from ddtrace.llmobs._routing import RoutingContextType
 from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
+from ddtrace.llmobs._utils import _normalize_wire_trace_id_to_hex
 from ddtrace.llmobs._utils import get_llmobs_trace_id
+from ddtrace.llmobs.types import _SpanLink
 
 
 RATE = 24000
@@ -457,11 +465,17 @@ def _copy_context(context: Optional[Context]) -> Optional[Context]:
     return snapshot_context
 
 
-@dataclass(frozen=True)
+@dataclass
 class LiveCaptureContext:
     parent: Optional[Context]
     apm_parent: Optional[Context]
     routing: Optional[RoutingContextType]
+    parent_link: Optional[_SpanLink] = None
+    ml_app: Optional[str] = None
+    lock: Any = field(default_factory=RLock)
+    pid: int = field(default_factory=getpid)
+    generation: int = 0
+    delegations: Optional[DelegationTracker] = None
 
 
 class OpenAILiveObserver:
@@ -480,17 +494,49 @@ class OpenAILiveObserver:
         service = getattr(get_llmobs_service(), "_instance", None)
         self._tracer = getattr(service, "tracer", None)
         if capture_context is None:
-            parent = service._current_trace_context() if service is not None else None
+            parent_context = service._current_trace_context() if service is not None else None
             context = self._tracer.current_trace_context() if self._tracer is not None else None
+            parent_link: Optional[_SpanLink] = None
+            ml_app = None
+            if parent_context is not None:
+                trace_id = parent_context._meta.get(LLMOBS_TRACE_ID_HEX_CTX_KEY) or _normalize_wire_trace_id_to_hex(
+                    parent_context._meta.get(PROPAGATED_LLMOBS_TRACE_ID_KEY)
+                )
+                if trace_id and parent_context.span_id:
+                    parent_link = _SpanLink(
+                        trace_id=trace_id,
+                        span_id=str(parent_context.span_id),
+                        attributes={"from": "output", "to": "input"},
+                    )
+                ml_app = parent_context._meta.get(PROPAGATED_ML_APP_KEY)
             capture_context = LiveCaptureContext(
-                _copy_context(parent), _copy_context(context), deepcopy(get_routing_context())
+                _copy_context(parent_context),
+                _copy_context(context),
+                deepcopy(get_routing_context()),
+                parent_link,
+                ml_app,
+            )
+        if getpid() != capture_context.pid:
+            # A child process needs its own tracker and lock.
+            capture_context = LiveCaptureContext(
+                capture_context.parent,
+                capture_context.apm_parent,
+                capture_context.routing,
+                capture_context.parent_link,
+                capture_context.ml_app,
             )
         self.capture_context = capture_context
+        self._lock = capture_context.lock
+        with self._lock:
+            capture_context.generation += 1
+            self._generation = capture_context.generation
+        self._backend_model = ""
+        self._unconfirmed_results: dict[str, float] = {}
+        self._llmobs_service = service
         self._parent = _copy_context(capture_context.parent)
         self._apm_parent = _copy_context(capture_context.apm_parent)
         self._routing = deepcopy(capture_context.routing)
         self._pid = getpid()
-        self._lock = RLock()
         self._state = LiveSegmenter()
         self._epoch_ns = time.time_ns()
         self._started_mono = time.monotonic()
@@ -518,7 +564,17 @@ class OpenAILiveObserver:
     def finish_session(self) -> None:
         self._observe({"type": "_dd.transport_closed"}, False)
 
+    def _configure_backend(self, session: dict[str, Any]) -> None:
+        delegation = session.get("delegation")
+        if isinstance(delegation, dict):
+            responses = delegation.get("responses")
+            if isinstance(responses, dict):
+                backend_model = responses.get("model")
+                if isinstance(backend_model, str) and len(backend_model) <= 256:
+                    self._backend_model = backend_model
+
     def _configure(self, session: dict[str, Any]) -> None:
+        self._configure_backend(session)
         model = session.get("model")
         if isinstance(model, str):
             self._model = model
@@ -585,6 +641,7 @@ class OpenAILiveObserver:
         if getpid() != self._pid:
             return
         ready: list[tuple[LiveTurn, dict[str, Any]]] = []
+        backend_ready: list[tuple[DelegationTracker, Delegation]] = []
         with self._lock:
             if getpid() != self._pid or self._closed:
                 return
@@ -610,6 +667,8 @@ class OpenAILiveObserver:
                         self._epoch_ns = time.time_ns()
                         self._started_mono = time.monotonic()
                         now_ms = 0
+                elif not outgoing and kind == "session.updated":
+                    self._configure_backend(event.get("session") or {})
                 elif outgoing and kind == "session.input_audio.append":
                     self._audio("user", event.get("audio", ""), now_ms)
                 elif not outgoing and kind == "session.output_audio.delta":
@@ -631,6 +690,25 @@ class OpenAILiveObserver:
                 elif not outgoing and kind == "error":
                     self._error_code = str((event.get("error") or {}).get("code", "unknown"))[:200]
                 terminal = kind in ("session.closed", "_dd.transport_closed") and not outgoing
+                # Only the current socket owns the tracker. A retired socket may close after reconnect.
+                if self._generation == self.capture_context.generation and (
+                    terminal
+                    or kind
+                    in (
+                        "session.started",
+                        "session.delegation.created",
+                        "response.event",
+                        "response.item.create",
+                        "error",
+                    )
+                ):
+                    try:
+                        if self._delegation_enabled():
+                            self._observe_delegation(event, kind, outgoing, now_ms, terminal, backend_ready)
+                        elif self.capture_context.delegations is not None:
+                            self.capture_context.delegations.finish(interrupted=True)
+                    except Exception:
+                        log.debug("Error observing OpenAI Live delegation", exc_info=True)
                 if terminal:
                     self._close_reason = str(event.get("reason") or "transport_closed")[:200]
                     self._flush_remainders()
@@ -660,11 +738,148 @@ class OpenAILiveObserver:
                 self._capture_gaps += 1
                 log.debug("Error capturing Live event", exc_info=True)
         # Span processors and user callbacks run outside the session lock.
+        # Emit the final voice window first so delegations can link to it.
         for turn, metadata in ready:
             try:
                 self._emit(turn, metadata)
             except Exception:
                 log.debug("Error emitting Live audio turn", exc_info=True)
+
+        for tracker, record in backend_ready:
+            try:
+                with self._lock:
+                    link = tracker.handoff_link(record)
+                self._emit_delegation(tracker.session_id, record, link)
+            except Exception:
+                log.debug("Error emitting OpenAI Live delegation", exc_info=True)
+
+    def _delegation_enabled(self) -> bool:
+        return (
+            self._llmobs_service is not None
+            and bool(getattr(self._integration, "llmobs_enabled", False))
+            and getattr(get_llmobs_service(), "_instance", None) is self._llmobs_service
+        )
+
+    def _observe_delegation(
+        self,
+        event: dict[str, Any],
+        kind: Any,
+        outgoing: bool,
+        now_ms: int,
+        terminal: bool,
+        ready: list[tuple[DelegationTracker, Delegation]],
+    ) -> None:
+        tracker = self.capture_context.delegations
+        if not outgoing and kind == "session.started":
+            session = event.get("session")
+            session_id = session.get("id") if isinstance(session, dict) else None
+            if isinstance(session_id, str) and 0 < len(session_id) <= 256:
+                if tracker is None or tracker.session_id != session_id:
+                    if tracker is not None:
+                        ready.extend((tracker, record) for record in tracker.finish(interrupted=True))
+                    tracker = DelegationTracker(
+                        session_id,
+                        self._epoch_ns if now_ms == 0 else None,
+                        self._epoch_ns + now_ms * 1_000_000,
+                        self._started_mono + now_ms / 1_000,
+                    )
+                    self.capture_context.delegations = tracker
+                else:
+                    tracker.resume()
+                    for call_id, observed in self._unconfirmed_results.items():
+                        tracker.tool_result_sent(call_id, tracker.observation_ns(observed))
+            self._unconfirmed_results.clear()
+        if tracker is None:
+            return
+        if terminal:
+            interrupted = kind != "session.closed" or event.get("reason") in ("connection_lost", "expired")
+            ready.extend((tracker, record) for record in tracker.finish(interrupted=interrupted))
+        elif not self._confirmed and outgoing and kind == "response.item.create":
+            # The SDK may flush a tool result before session.started on the new
+            # socket. Save only its identity until the provider confirms continuity.
+            if (call_id := tool_result_id(event)) and tracker.tracks_tool_call(call_id):
+                self._unconfirmed_results.setdefault(call_id, time.monotonic())
+        elif self._confirmed and tracker.session_id == self._session_id and isinstance(kind, str):
+            tracker.observe(event, kind, outgoing, tracker.observation_ns(time.monotonic()), self._backend_model)
+
+    def _emit_delegation(self, session_id: str, record: Delegation, link: Optional[_SpanLink]) -> None:
+        if not self._delegation_enabled():
+            return
+        responses = list(record.responses.values())
+        last = max(responses, key=lambda response: response.end_ns, default=None)
+        metadata: dict[str, Any] = {
+            "delegation_id": record.id,
+            "delegation_target": "responses",
+            "response_count": len(responses),
+            "completed_responses": sum(response.status == "completed" for response in responses),
+            "failed_responses": sum(response.status == "failed" for response in responses),
+            "tool_count": len(record.tools),
+            "pending_tool_results": record.waiting_for_tools,
+            "partial": record.partial,
+            "timing_basis": "sdk_transport",
+        }
+        if record.offset_ms is not None:
+            metadata["delegation_offset_ms"] = record.offset_ms
+        if record.first_backend_ns is not None:
+            metadata["first_backend_event_ms"] = (record.first_backend_ns - record.start_ns) / 1_000_000
+        if record.last_terminal_ns is not None:
+            metadata["last_response_end_ms"] = (record.last_terminal_ns - record.start_ns) / 1_000_000
+        if record.error_code:
+            metadata["error_code"] = record.error_code
+        if record.truncated:
+            metadata["collection_limit"] = "delegation_capture_budget"
+        if last is not None:
+            metadata["last_response_status"] = last.status
+            if last.model:
+                metadata["backend_model"] = last.model
+                metadata["backend_model_source"] = "response"
+        if "backend_model" not in metadata and record.configured_model:
+            metadata["backend_model"] = record.configured_model
+            metadata["backend_model_source"] = "session"
+        if record.tools:
+            metadata["tools"] = list(record.tools.values())
+        links = [link] if link else []
+        if self.capture_context.parent_link is not None:
+            links.append(self.capture_context.parent_link)
+        items: list[dict[str, Any]] = [
+            {
+                "name": "OpenAI Live delegation",
+                "kind": "workflow",
+                "start_ns": record.start_ns,
+                "duration": record.end_ns - record.start_ns,
+                "metadata": metadata,
+                "span_links": links or None,
+                "error": bool(record.error_code) or (last is not None and last.status == "failed"),
+            }
+        ]
+        for response in responses:
+            response_meta: dict[str, Any] = {
+                "delegation_id": record.id,
+                "response_id": response.id,
+                "response_status": response.status,
+                "partial": not response.terminal,
+                "timing_basis": "sdk_transport",
+            }
+            if response.error_code:
+                response_meta["error_code"] = response.error_code
+            if response.finish_reason:
+                response_meta["finish_reason"] = response.finish_reason
+            if response.text_truncated:
+                response_meta["collection_limit"] = "response_output_budget"
+            items.append(
+                {
+                    "name": "OpenAI.createResponse",
+                    "kind": "llm",
+                    "start_ns": response.start_ns,
+                    "duration": response.end_ns - response.start_ns,
+                    "metadata": response_meta,
+                    "metrics": response.metrics,
+                    "model_name": response.model or None,
+                    "output_messages": [{"role": "assistant", "content": response.output}] if response.output else None,
+                    "error": response.status == "failed",
+                }
+            )
+        self._emit_items(items, session_id)
 
     def _emit(self, turn: LiveTurn, observation: dict[str, Any]) -> None:
         if getpid() != self._pid or not self._integration.llmobs_enabled:
@@ -673,7 +888,26 @@ class OpenAILiveObserver:
         model = observation.pop("model")
         trace = turn.fixture(session_id, observation.pop("epoch_ns"))
         metadata = {**trace["metadata"], **observation}
-        token = _DD_LLMOBS_CONTEXTVAR.set(self._parent)
+        items = trace["spans"]
+        for item in items:
+            item["metadata"] = metadata
+            item["model_name"] = model if item["kind"] == "llm" else None
+        root = self._emit_items(items, session_id, voice=True)
+        if root is not None:
+            trace_id, span_id = root
+            with self._lock:
+                tracker = self.capture_context.delegations
+                if tracker is not None and tracker.session_id == session_id:
+                    tracker.record_window(
+                        items[0]["start_ns"], items[0]["start_ns"] + items[0]["duration"], trace_id, span_id
+                    )
+
+    def _emit_items(
+        self, items: list[dict[str, Any]], session_id: str, voice: bool = False
+    ) -> Optional[tuple[str, str]]:
+        if getpid() != self._pid or not self._integration.llmobs_enabled:
+            return None
+        token = _DD_LLMOBS_CONTEXTVAR.set(self._parent if voice else None)
         routing_token = _ROUTING_CONTEXTVAR.set(self._routing)
         previous = self._tracer.context_provider.active() if self._tracer is not None else None
         handles: list[tuple[Any, dict[str, Any]]] = []
@@ -681,9 +915,9 @@ class OpenAILiveObserver:
         try:
             if self._tracer is not None:
                 self._tracer.context_provider.activate(self._apm_parent)
-            for item in trace["spans"]:
+            for item in items:
                 span = self._integration.trace(
-                    "createLiveResponse" if item["kind"] == "llm" else item["name"],
+                    item["name"].removeprefix("OpenAI."),
                     submit_to_llmobs=True,
                     activate=False,
                     instance=SimpleNamespace(_client=self._client),
@@ -691,6 +925,8 @@ class OpenAILiveObserver:
                 )
                 handles.append((span, item))
                 span.start_ns = item["start_ns"]
+                if item.get("error"):
+                    span.error = 1
                 parent_id: Optional[str] = str(root.span_id) if root is not None else None
                 trace_id: Optional[str] = get_llmobs_trace_id(root) if root is not None else None
                 _annotate_llmobs_span_data(
@@ -700,8 +936,11 @@ class OpenAILiveObserver:
                     session_id=session_id,
                     parent_id=parent_id,
                     trace_id=trace_id,
-                    metadata=metadata,
-                    model_name=model if item["kind"] == "llm" else None,
+                    metadata=item["metadata"],
+                    metrics=item.get("metrics"),
+                    span_links=item.get("span_links"),
+                    ml_app=self.capture_context.ml_app if not voice else None,
+                    model_name=item.get("model_name"),
                     model_provider="openai" if item["kind"] == "llm" else None,
                     input_messages=item.get("input_messages"),
                     output_messages=item.get("output_messages"),
@@ -710,11 +949,22 @@ class OpenAILiveObserver:
                 )
                 if root is None:
                     root = span
+                    if not voice:
+                        _DD_LLMOBS_CONTEXTVAR.set(root)
+            if voice and root is not None:
+                root_trace_id = get_llmobs_trace_id(root)
+                if root_trace_id is not None:
+                    return root_trace_id, str(root.span_id)
+            return None
         finally:
             try:
                 for span, item in reversed(handles):
                     try:
-                        span.finish(finish_time=(item["start_ns"] + item["duration"]) / 1e9)
+                        end_ns = item["start_ns"] + item["duration"]
+                        if voice:
+                            span.finish(finish_time=end_ns / 1e9)
+                        else:
+                            span._finish_ns(end_ns)
                     except Exception:
                         log.debug("Error finishing Live span", exc_info=True)
             finally:
