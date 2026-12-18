@@ -186,6 +186,13 @@ def _docker_context_name(env: dict[str, str]) -> str | None:
     return None
 
 
+def _is_socket(path: Path) -> bool:
+    try:
+        return path.is_socket()
+    except OSError:
+        return False
+
+
 def _resolve_docker_host(env: dict[str, str]) -> str | None:
     """Return a Colima DOCKER_HOST on macOS when unset and no default daemon socket is connectable."""
     if platform.system() != "Darwin" or env.get("DOCKER_HOST"):
@@ -196,8 +203,10 @@ def _resolve_docker_host(env: dict[str, str]) -> str | None:
     if ctx and (ctx == "colima" or ctx.startswith("colima-")):
         profile = "default" if ctx == "colima" else ctx[len("colima-") :]
         ctx_sock = colima_dir / profile / "docker.sock"
-        if ctx_sock.exists():
-            return f"unix://{ctx_sock}"
+        return f"unix://{ctx_sock}" if _is_socket(ctx_sock) else None
+
+    if env.get("DOCKER_CONTEXT") or ctx not in (None, "default", "desktop-linux"):
+        return None
 
     default_sockets = (
         Path("/var/run/docker.sock"),
@@ -215,7 +224,7 @@ def _resolve_docker_host(env: dict[str, str]) -> str | None:
 
     chosen = next((sock for sock in candidates if _socket_connectable(sock)), None)
     if chosen is None and ctx in (None, "default"):
-        chosen = next((sock for sock in candidates if sock.exists()), None)
+        chosen = next((sock for sock in candidates if _is_socket(sock)), None)
     return f"unix://{chosen}" if chosen is not None else None
 
 

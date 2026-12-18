@@ -76,6 +76,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${DOCKER_HOST:-}" ] && [ "${DD_TEST_POD
         [ -S "$1" ] && curl --unix-socket "$1" -sf --max-time 1 http://localhost/_ping >/dev/null 2>&1
     }
     _ddtest_ctx="$(docker context show 2>/dev/null || true)"
+    _ddtest_scan_colima=0
     case "$_ddtest_ctx" in
         colima)
             if [ -S "$HOME/.colima/default/docker.sock" ]; then
@@ -88,8 +89,13 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${DOCKER_HOST:-}" ] && [ "${DD_TEST_POD
                 export DOCKER_HOST="unix://$HOME/.colima/${_ddtest_profile}/docker.sock"
             fi
             ;;
+        ""|default|desktop-linux)
+            if [ -z "${DOCKER_CONTEXT:-}" ]; then
+                _ddtest_scan_colima=1
+            fi
+            ;;
     esac
-    if [ -z "${DOCKER_HOST:-}" ]; then
+    if [ -z "${DOCKER_HOST:-}" ] && [ "$_ddtest_scan_colima" -eq 1 ]; then
         _ddtest_default_live=0
         for _ddtest_sock in \
             /var/run/docker.sock \
@@ -102,19 +108,30 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${DOCKER_HOST:-}" ] && [ "${DD_TEST_POD
         done
         if [ "$_ddtest_default_live" -eq 0 ]; then
             _ddtest_chosen=""
-            for _ddtest_sock in "$HOME/.colima/default/docker.sock" "$HOME/.colima"/*/docker.sock; do
-                if _ddtest_sock_live "$_ddtest_sock"; then
-                    _ddtest_chosen="$_ddtest_sock"
-                    break
-                fi
-            done
-            if [ -z "$_ddtest_chosen" ] && { [ -z "$_ddtest_ctx" ] || [ "$_ddtest_ctx" = "default" ]; }; then
-                for _ddtest_sock in "$HOME/.colima/default/docker.sock" "$HOME/.colima"/*/docker.sock; do
-                    if [ -S "$_ddtest_sock" ]; then
+            _ddtest_default_colima="$HOME/.colima/default/docker.sock"
+            if _ddtest_sock_live "$_ddtest_default_colima"; then
+                _ddtest_chosen="$_ddtest_default_colima"
+            else
+                for _ddtest_sock in "$HOME/.colima"/*/docker.sock; do
+                    [ "$_ddtest_sock" = "$_ddtest_default_colima" ] && continue
+                    if _ddtest_sock_live "$_ddtest_sock"; then
                         _ddtest_chosen="$_ddtest_sock"
                         break
                     fi
                 done
+            fi
+            if [ -z "$_ddtest_chosen" ] && { [ -z "$_ddtest_ctx" ] || [ "$_ddtest_ctx" = "default" ]; }; then
+                if [ -S "$_ddtest_default_colima" ]; then
+                    _ddtest_chosen="$_ddtest_default_colima"
+                else
+                    for _ddtest_sock in "$HOME/.colima"/*/docker.sock; do
+                        [ "$_ddtest_sock" = "$_ddtest_default_colima" ] && continue
+                        if [ -S "$_ddtest_sock" ]; then
+                            _ddtest_chosen="$_ddtest_sock"
+                            break
+                        fi
+                    done
+                fi
             fi
             if [ -n "$_ddtest_chosen" ]; then
                 export DOCKER_HOST="unix://$_ddtest_chosen"

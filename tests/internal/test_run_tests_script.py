@@ -138,7 +138,6 @@ def test_resolve_docker_host_noop_on_linux(run_tests_mod, monkeypatch):
 def test_resolve_docker_host_detects_colima_on_macos(run_tests_mod, monkeypatch, tmp_path):
     colima_sock = tmp_path / ".colima" / "default" / "docker.sock"
     colima_sock.parent.mkdir(parents=True)
-    colima_sock.touch()
 
     monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
@@ -151,7 +150,6 @@ def test_resolve_docker_host_detects_colima_on_macos(run_tests_mod, monkeypatch,
 def test_resolve_docker_host_does_not_hijack_live_default_socket(run_tests_mod, monkeypatch, tmp_path):
     colima_sock = tmp_path / ".colima" / "default" / "docker.sock"
     colima_sock.parent.mkdir(parents=True)
-    colima_sock.touch()
 
     monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
@@ -164,14 +162,59 @@ def test_resolve_docker_host_does_not_hijack_live_default_socket(run_tests_mod, 
 def test_resolve_docker_host_honors_named_colima_context(run_tests_mod, monkeypatch, tmp_path):
     profile_sock = tmp_path / ".colima" / "work" / "docker.sock"
     profile_sock.parent.mkdir(parents=True)
-    profile_sock.touch()
 
     monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "colima-work")
-    monkeypatch.setattr(run_tests_mod, "_socket_connectable", lambda path: True)
+    monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path == profile_sock)
 
     assert run_tests_mod._resolve_docker_host({}) == f"unix://{profile_sock}"
+
+
+def test_resolve_docker_host_does_not_fallback_when_named_colima_profile_is_stopped(
+    run_tests_mod, monkeypatch, tmp_path
+):
+    default_sock = tmp_path / ".colima" / "default" / "docker.sock"
+    default_sock.parent.mkdir(parents=True)
+
+    monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "colima-work")
+    monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path == default_sock)
+    monkeypatch.setattr(run_tests_mod, "_socket_connectable", lambda path: path == default_sock)
+
+    assert run_tests_mod._resolve_docker_host({}) is None
+
+
+def test_resolve_docker_host_does_not_hijack_non_colima_context(run_tests_mod, monkeypatch, tmp_path):
+    default_sock = tmp_path / ".colima" / "default" / "docker.sock"
+    default_sock.parent.mkdir(parents=True)
+
+    monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(run_tests_mod, "_socket_connectable", lambda path: path == default_sock)
+
+    monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "rancher-desktop")
+    assert run_tests_mod._resolve_docker_host({}) is None
+
+    monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "default")
+    assert run_tests_mod._resolve_docker_host({"DOCKER_CONTEXT": "remote-ssh"}) is None
+
+
+def test_resolve_docker_host_rejects_regular_file_and_falls_back_to_stale_socket(run_tests_mod, monkeypatch, tmp_path):
+    colima_sock = tmp_path / ".colima" / "default" / "docker.sock"
+    colima_sock.parent.mkdir(parents=True)
+    colima_sock.touch()
+
+    monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "default")
+    monkeypatch.setattr(run_tests_mod, "_socket_connectable", lambda path: False)
+
+    assert run_tests_mod._resolve_docker_host({}) is None
+
+    monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path == colima_sock)
+    assert run_tests_mod._resolve_docker_host({}) == f"unix://{colima_sock}"
 
 
 def test_subprocess_env_injects_resolved_docker_host_once(run_tests_mod, monkeypatch):
@@ -191,6 +234,26 @@ def test_subprocess_env_injects_resolved_docker_host_once(run_tests_mod, monkeyp
     assert first["DOCKER_HOST"] == "unix:///Users/dev/.colima/default/docker.sock"
     assert second["DOCKER_HOST"] == "unix:///Users/dev/.colima/default/docker.sock"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "env_vars",
+    [
+        {"GITLAB_CI": "true"},
+        {"DD_TEST_PODMAN_COMPAT": "1"},
+        {"DOCKER_HOST": "unix:///preset/docker.sock"},
+    ],
+)
+def test_subprocess_env_skips_resolution_in_ci_podman_or_preset_host(run_tests_mod, monkeypatch, env_vars):
+    monkeypatch.setattr(run_tests_mod.os, "environ", dict(env_vars))
+    resolve_mock = mock.Mock(return_value="unix:///should/not/be/used.sock")
+    monkeypatch.setattr(run_tests_mod, "_resolve_docker_host", resolve_mock)
+
+    instance = run_tests_mod.TestRunner()
+    result = instance._subprocess_env()
+
+    resolve_mock.assert_not_called()
+    assert result == env_vars
 
 
 class TestConfigureCIITREnvironment:
