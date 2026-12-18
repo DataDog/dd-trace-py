@@ -70,6 +70,59 @@ if [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
     export COMPOSE_PROJECT_NAME="ddtracepy-${PATH_HASH}"
 fi
 
+# Auto-detect Colima Docker socket on macOS when DOCKER_HOST is unset and no default daemon socket is reachable.
+if [ "$(uname -s)" = "Darwin" ] && [ -z "${DOCKER_HOST:-}" ] && [ "${DD_TEST_PODMAN_COMPAT:-0}" != "1" ]; then
+    _ddtest_sock_live() {
+        [ -S "$1" ] && curl --unix-socket "$1" -sf --max-time 1 http://localhost/_ping >/dev/null 2>&1
+    }
+    _ddtest_ctx="$(docker context show 2>/dev/null || true)"
+    case "$_ddtest_ctx" in
+        colima)
+            if [ -S "$HOME/.colima/default/docker.sock" ]; then
+                export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"
+            fi
+            ;;
+        colima-*)
+            _ddtest_profile="${_ddtest_ctx#colima-}"
+            if [ -S "$HOME/.colima/${_ddtest_profile}/docker.sock" ]; then
+                export DOCKER_HOST="unix://$HOME/.colima/${_ddtest_profile}/docker.sock"
+            fi
+            ;;
+    esac
+    if [ -z "${DOCKER_HOST:-}" ]; then
+        _ddtest_default_live=0
+        for _ddtest_sock in \
+            /var/run/docker.sock \
+            "$HOME/.orbstack/run/docker.sock" \
+            "$HOME/.docker/run/docker.sock"; do
+            if _ddtest_sock_live "$_ddtest_sock"; then
+                _ddtest_default_live=1
+                break
+            fi
+        done
+        if [ "$_ddtest_default_live" -eq 0 ]; then
+            _ddtest_chosen=""
+            for _ddtest_sock in "$HOME/.colima/default/docker.sock" "$HOME/.colima"/*/docker.sock; do
+                if _ddtest_sock_live "$_ddtest_sock"; then
+                    _ddtest_chosen="$_ddtest_sock"
+                    break
+                fi
+            done
+            if [ -z "$_ddtest_chosen" ] && { [ -z "$_ddtest_ctx" ] || [ "$_ddtest_ctx" = "default" ]; }; then
+                for _ddtest_sock in "$HOME/.colima/default/docker.sock" "$HOME/.colima"/*/docker.sock; do
+                    if [ -S "$_ddtest_sock" ]; then
+                        _ddtest_chosen="$_ddtest_sock"
+                        break
+                    fi
+                done
+            fi
+            if [ -n "$_ddtest_chosen" ]; then
+                export DOCKER_HOST="unix://$_ddtest_chosen"
+            fi
+        fi
+    fi
+fi
+
 if [ "${DD_TEST_PODMAN_COMPAT:-0}" = "1" ]; then
     COMPOSE_FILES=("-f" "$PROJECT_ROOT/docker-compose.base.yml")
     COMPOSE_FILES+=("-f" "$PROJECT_ROOT/docker-compose.podman.yml")
