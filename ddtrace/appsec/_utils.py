@@ -1,9 +1,7 @@
 # this module must not load any other unsafe appsec module directly
 
 import collections
-import contextlib
 import functools
-import json
 import logging
 import sys
 import typing
@@ -18,7 +16,6 @@ from ddtrace.appsec._constants import APPSEC
 from ddtrace.contrib.internal.trace_utils_base import _get_header_value_case_insensitive
 from ddtrace.internal._unpatched import unpatched_json_loads
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils.http import MediaType
 from ddtrace.internal.utils.http import _get_blocked_template
@@ -463,58 +460,6 @@ class _UserInfoRetriever:
         return user_id, user_extra_info
 
 
-def has_triggers(span: SpanData) -> bool:
-    if asm_config._use_metastruct_for_triggers:
-        return (span._get_struct_tag(APPSEC.STRUCT) or {}).get("triggers", None) is not None
-    return span._get_str_attribute(APPSEC.JSON) is not None
-
-
-def get_triggers(span: SpanData) -> Any:
-    if asm_config._use_metastruct_for_triggers:
-        return (span._get_struct_tag(APPSEC.STRUCT) or {}).get("triggers", None)
-    json_payload = span._get_str_attribute(APPSEC.JSON)
-    if json_payload:
-        try:
-            return json.loads(json_payload).get("triggers", None)
-        except Exception:
-            log.debug("Failed to parse triggers", exc_info=True)
-    return None
-
-
 def add_context_log(logger: logging.Logger, msg: str, offset: int = 0) -> str:
     filename, line_number, function_name, _stack_info = logger.findCaller(False, 3 + offset)
     return f"{msg}[{filename}, line {line_number}, in {function_name}]"
-
-
-@contextlib.contextmanager
-def unpatching_popen() -> typing.Iterator[None]:
-    """
-    Context manager to temporarily unpatch `subprocess.Popen` for testing purposes.
-    This is useful to ensure that the original `Popen` behavior is restored after the context.
-    """
-    import os
-    import subprocess  # nosec B404
-
-    from ddtrace.internal._unpatched import unpatched_close
-    from ddtrace.internal._unpatched import unpatched_Popen
-
-    original_os_close = os.close
-    os.close = unpatched_close
-    original_popen = subprocess.Popen
-    setattr(subprocess, "Popen", unpatched_Popen)
-    # Save the original bypass flag value
-    original_bypass_flag = asm_config._bypass_instrumentation_for_waf
-    asm_config._bypass_instrumentation_for_waf = True
-    try:
-        yield
-    finally:
-        setattr(subprocess, "Popen", original_popen)
-        os.close = original_os_close
-        # In tests, restore the original value to avoid corrupting test configurations
-        # In production, force to False to ensure instrumentation is re-enabled
-        if asm_config._is_testing_instrumentation_for_waf:
-            # If it was already True, restore it (likely a test scenario)
-            asm_config._bypass_instrumentation_for_waf = original_bypass_flag
-        else:
-            # If it was False, keep it False (normal production scenario)
-            asm_config._bypass_instrumentation_for_waf = False

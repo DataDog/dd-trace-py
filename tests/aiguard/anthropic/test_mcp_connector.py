@@ -219,6 +219,29 @@ def test_names_on_one_origin_are_separate_entries(mock_execute_request):
 
 
 @patch(EXECUTE_REQUEST)
+def test_url_that_cannot_be_encoded_keeps_the_other_servers(mock_execute_request):
+    """A url with a lone surrogate is left out of its entry, and the other servers of the request keep theirs."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    alias = {"type": "url", "name": "wiki", "url": "https://mcp.deepwiki.com/a\ud800b"}
+    alias_call = dict(CALL, id="mcptoolu_2", name="read_wiki", server_name="wiki")
+    kwargs = {"messages": USER, "mcp_servers": [dict(CONNECTOR), alias]}
+
+    _anthropic_messages_create_after(
+        new_ai_guard_client(), kwargs, {"role": "assistant", "content": [CALL, alias_call]}
+    )
+
+    (attributes,) = payloads(mock_execute_request)
+    wiki = {
+        "id": "mcp_2",
+        "managed_by": "provider",
+        "transport": "unknown",
+        "name": "wiki",
+        "tools": {"read_wiki": "read_wiki"},
+    }
+    assert attributes["mcp_servers"] == [DEEPWIKI_SERVER, wiki]
+
+
+@patch(EXECUTE_REQUEST)
 def test_declared_servers_without_calls_are_not_sent(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     kwargs = {"messages": USER, "mcp_servers": [dict(CONNECTOR)]}

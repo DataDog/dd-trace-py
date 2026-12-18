@@ -35,7 +35,7 @@ from tests.profiling.collector.lock.lock_test_common import assert_pep604_type_u
 from tests.profiling.collector.lock_utils import LineNo
 from tests.profiling.collector.lock_utils import get_lock_linenos
 from tests.profiling.collector.lock_utils import init_linenos
-from tests.profiling.collector.pprof_utils import pprof_pb2  # type: ignore[attr-defined]
+from tests.profiling.collector.pprof_utils import pprof_pb2
 from tests.profiling.collector.test_utils import init_ddup
 
 
@@ -315,17 +315,18 @@ def test_lock_patching_survives_simulated_gevent_monkey_patch() -> None:
     from ddtrace.profiling.collector.threading import ThreadingLockCollector
 
     fake_lock_type = type("FakeLockType", (), {"acquire": lambda self: None, "release": lambda self: None})
-    fake_monkey = types.ModuleType("gevent.monkey")
 
-    def fake_patch_all() -> None:
-        threading.Lock = fake_lock_type
+    class _FakeGeventMonkey(types.ModuleType):
+        def patch_all(self) -> None:
+            setattr(threading, "Lock", fake_lock_type)
 
-    def fake_patch_thread() -> None:
-        threading.Lock = fake_lock_type
+        def patch_thread(self) -> None:
+            setattr(threading, "Lock", fake_lock_type)
 
-    fake_monkey.patch_all = fake_patch_all
-    fake_monkey.patch_thread = fake_patch_thread
-    fake_monkey.is_module_patched = lambda mod: False
+        def is_module_patched(self, mod: str) -> bool:
+            return False
+
+    fake_monkey: _FakeGeventMonkey = _FakeGeventMonkey("gevent.monkey")
 
     sys.modules["gevent.monkey"] = fake_monkey
 
@@ -356,14 +357,18 @@ def test_lock_patching_survives_simulated_gevent_monkey_patch_thread() -> None:
     from ddtrace.profiling.collector.threading import ThreadingLockCollector
 
     fake_lock_type = type("FakeLockType", (), {"acquire": lambda self: None, "release": lambda self: None})
-    fake_monkey = types.ModuleType("gevent.monkey")
 
-    def fake_patch_thread() -> None:
-        threading.Lock = fake_lock_type
+    class _FakeGeventMonkey(types.ModuleType):
+        def patch_all(self) -> None:
+            pass
 
-    fake_monkey.patch_all = lambda: None
-    fake_monkey.patch_thread = fake_patch_thread
-    fake_monkey.is_module_patched = lambda mod: False
+        def patch_thread(self) -> None:
+            setattr(threading, "Lock", fake_lock_type)
+
+        def is_module_patched(self, mod: str) -> bool:
+            return False
+
+    fake_monkey: _FakeGeventMonkey = _FakeGeventMonkey("gevent.monkey")
 
     sys.modules["gevent.monkey"] = fake_monkey
 
@@ -399,16 +404,20 @@ def test_lock_patching_full_sequence_cleanup_reimport_gevent() -> None:
     from ddtrace.profiling.collector.threading import ThreadingLockCollector
 
     fake_lock_type = type("GeventLockType", (), {"acquire": lambda self: None, "release": lambda self: None})
-    fake_monkey = types.ModuleType("gevent.monkey")
 
-    def fake_patch_all() -> None:
-        new_threading = sys.modules.get("threading")
-        if new_threading is not None:
-            new_threading.Lock = fake_lock_type
+    class _FakeGeventMonkey(types.ModuleType):
+        def patch_all(self) -> None:
+            mod: Optional[types.ModuleType] = sys.modules.get("threading")
+            if mod is not None:
+                setattr(mod, "Lock", fake_lock_type)
 
-    fake_monkey.patch_all = fake_patch_all
-    fake_monkey.patch_thread = lambda: None
-    fake_monkey.is_module_patched = lambda mod: False
+        def patch_thread(self) -> None:
+            pass
+
+        def is_module_patched(self, mod: str) -> bool:
+            return False
+
+    fake_monkey: _FakeGeventMonkey = _FakeGeventMonkey("gevent.monkey")
 
     sys.modules["gevent.monkey"] = fake_monkey
 
@@ -461,15 +470,19 @@ def test_all_collectors_survive_simulated_gevent_monkey_patch() -> None:
     ]
 
     fake_types = {name: type("Fake" + name, (), {}) for _, name in collector_pairs}
-    fake_monkey = types.ModuleType("gevent.monkey")
 
-    def fake_patch_all() -> None:
-        for _, lock_name in collector_pairs:
-            setattr(threading, lock_name, fake_types[lock_name])
+    class _FakeGeventMonkey(types.ModuleType):
+        def patch_all(self) -> None:
+            for _, lock_name in collector_pairs:
+                setattr(threading, lock_name, fake_types[lock_name])
 
-    fake_monkey.patch_all = fake_patch_all
-    fake_monkey.patch_thread = lambda: None
-    fake_monkey.is_module_patched = lambda mod: False
+        def patch_thread(self) -> None:
+            pass
+
+        def is_module_patched(self, mod: str) -> bool:
+            return False
+
+    fake_monkey: _FakeGeventMonkey = _FakeGeventMonkey("gevent.monkey")
 
     sys.modules["gevent.monkey"] = fake_monkey
 
@@ -531,9 +544,10 @@ def test_lock_patching_survives_real_gevent_monkey_patch() -> None:
 def test_user_threads_have_native_id() -> None:
     from os import getpid
     from threading import Thread
-    from threading import _MainThread
+    from threading import _MainThread  # type: ignore[attr-defined]
     from threading import current_thread
     from time import sleep
+    from typing import Optional  # noqa: F401
 
     from ddtrace.profiling import profiler
 
@@ -551,7 +565,9 @@ def test_user_threads_have_native_id() -> None:
     for _ in range(10):
         try:
             # The TID should be higher than the PID, but not too high
-            assert 0 < t.native_id - getpid() < 100, (t.native_id, getpid())
+            native_id: Optional[int] = t.native_id
+            assert native_id is not None
+            assert 0 < native_id - getpid() < 100, (native_id, getpid())
         except AttributeError:
             # The native_id attribute is set by the thread so we might have to
             # wait a bit for it to be set.
@@ -759,7 +775,7 @@ def test_assertion_error_raised_with_enable_asserts() -> None:
         lock = threading.Lock()
 
         # Patch _update_name to raise AssertionError
-        lock._update_name = mock.Mock(side_effect=AssertionError("test: unexpected frame in stack"))
+        lock._update_name = mock.Mock(side_effect=AssertionError("test: unexpected frame in stack"))  # type: ignore[attr-defined]
 
         with pytest.raises(AssertionError):
             # AssertionError should be propagated when enable_asserts=True
@@ -1001,7 +1017,7 @@ def test_all_exceptions_suppressed_by_default() -> None:
     when config.enable_asserts=False (default).
     """
     import threading
-    from unittest import mock  # type: ignore[import-untyped]
+    from unittest import mock
 
     from ddtrace.profiling.collector.threading import ThreadingLockCollector
     from tests.profiling.collector.test_utils import init_ddup

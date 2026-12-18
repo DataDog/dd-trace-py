@@ -673,6 +673,11 @@ def gen_pre_checks() -> None:
         paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "mypy.ini", "scripts/lint"},
     )
     check(
+        name="Typing: ty",
+        command="scripts/lint ty",
+        paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "ty-baseline.json", "scripts/lint"},
+    )
+    check(
         name="Spelling",
         command="scripts/lint spelling",
         paths={"*"},
@@ -726,19 +731,6 @@ def gen_pre_checks() -> None:
         name="Check regex linearity",
         command="scripts/lint regex-linearity",
         paths={"ddtrace/*", "scripts/check_regex_linearity.py", "scripts/lint"},
-    )
-    check(
-        name="Check profiling native coverage",
-        command="scripts/lint profiling-native-check",
-        paths={
-            ".gitlab-ci.yml",
-            "ddtrace/internal/datadog/profiling/*",
-            "ddtrace/profiling/*",
-            "scripts/check_profiling_native_coverage.py",
-            "scripts/gen_gitlab_config.py",
-            "scripts/lint",
-            "src/native/*",
-        },
     )
     check(
         name="Check project dependencies",

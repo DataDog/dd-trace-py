@@ -1,19 +1,21 @@
-from ddtrace.constants import USER_KEEP
+from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
+from ddtrace.internal.constants import USER_KEEP
+from ddtrace.internal.constants import SamplingMechanism
+from ddtrace.internal.constants import TraceSource
 from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.sampling import SpanTraceSourceProtocol
+from ddtrace.internal.sampling import add_trace_source
+
+
+def keep_security_trace(span: SpanTraceSourceProtocol, mechanism: int, source: int) -> None:
+    """Keep the trace and tag the span with the security product's sampling decision and source."""
+    span._override_sampling_decision(USER_KEEP, sampling_mechanism=mechanism)
+    span._set_attribute(SAMPLING_DECISION_TRACE_TAG_KEY, f"-{mechanism}")
+    add_trace_source(span, source)
 
 
 def _asm_manual_keep(span: SpanData) -> None:
-    from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
-    from ddtrace.internal.constants import TraceSource
-    from ddtrace.internal.sampling import SamplingMechanism
-    from ddtrace.internal.sampling import add_trace_source
-
-    span._override_sampling_decision(USER_KEEP, sampling_mechanism=SamplingMechanism.APPSEC)
-    # set decision maker to ASM = -5
-    span._set_attribute(SAMPLING_DECISION_TRACE_TAG_KEY, f"-{SamplingMechanism.APPSEC}")
-
-    # set trace source propagation tag (_dd.p.ts) with the ASM bit
-    add_trace_source(span, TraceSource.ASM)
+    keep_security_trace(span, SamplingMechanism.APPSEC, TraceSource.ASM)
 
     root = span._local_root
     if root is not span:

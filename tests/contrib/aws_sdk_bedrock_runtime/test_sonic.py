@@ -431,6 +431,46 @@ def test_tool_use_and_result_keep_the_response_and_ids(role):
     assert meta["input"]["messages"][-1]["tool_results"][0]["tool_id"] == "call-1"
     assert meta["metadata"]["finish_reason"] == "END_TURN"
     assert meta["metadata"]["completion_id"] == "completion"
+    root, response = integration.spans[:2]
+    tool = next(span for span in integration.spans if span.name == "weather")
+    assert tool.parent_id == response.parent_id == root.span_id
+    assert tool.start_ns == 2
+    assert tool.duration_ns == 3
+    assert data(tool)["meta"]["span"]["kind"] == "tool"
+
+
+def test_tool_tracking_bounds_pending_and_recent_ids(monkeypatch):
+    monkeypatch.setattr(_sonic, "MAX_BLOCKS", 2)
+    sonic, integration = state()
+
+    def request(tool_id, now):
+        sonic.received("contentStart", {"contentId": tool_id, "role": "TOOL", "type": "TOOL"}, now)
+        sonic.received("toolUse", {"contentId": tool_id, "toolName": "lookup", "toolUseId": tool_id}, now + 1)
+        sonic.received("contentEnd", {"contentId": tool_id, "stopReason": "TOOL_USE"}, now + 2)
+
+    def result(tool_id, now):
+        sonic.sent(
+            "contentStart", {"contentName": "result", "toolResultInputConfiguration": {"toolUseId": tool_id}}, now
+        )
+        sonic.sent("toolResult", {"contentName": "result", "content": "done"}, now + 1)
+        sonic.sent("contentEnd", {"contentName": "result"}, now + 2)
+
+    request("a", 10)
+    request("b", 20)
+    request("overflow", 30)
+    assert list(sonic.pending_tools) == ["a", "b"]
+    result("overflow", 40)
+    result("a", 50)
+    result("b", 60)
+    sonic.pending.user_text = "next turn"
+    request("c", 70)
+    result("c", 80)
+    assert list(sonic.completed_tool_ids) == ["b", "c"]
+    sonic.finish()
+    tools = [data(span)["meta"]["metadata"] for span in integration.spans if span.name == "lookup"]
+    assert [tool["tool_use_id"] for tool in tools] == ["a", "b", "c"]
+    assert not sonic.pending_tools
+    assert not sonic.completed_tool_ids
 
 
 def test_user_json_is_not_an_interruption():

@@ -15,8 +15,7 @@ from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
-from ddtrace.appsec._processor import _transform_headers
-from ddtrace.appsec._utils import get_triggers
+from ddtrace.appsec._processor import _serialize_address_values
 from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.ext import SpanTypes
@@ -24,6 +23,7 @@ from ddtrace.internal import core
 from ddtrace.trace import Span
 import tests.appsec.rules as rules
 from tests.appsec.utils import asm_context
+from tests.appsec.utils import get_triggers
 from tests.appsec.utils import get_waf_addresses
 from tests.appsec.utils import is_blocked
 from tests.utils import override_env
@@ -38,21 +38,19 @@ config_bad_rules = {"_asm_static_rule_file": rules.RULES_BAD_PATH, "_asm_enabled
 EMPTY_HEADER_FINGERPRINT = "hdr-0000000000--0-"
 
 
-def test_transform_headers():
-    transformed = _transform_headers(
-        {
-            "hello": "world",
-            "Foo": "bar1",
-            "foo": "bar2",
-            "fOO": "bar3",
-            "BAR": "baz",
-            "COOKIE": "secret",
-        },
-    )
-    assert set(transformed.keys()) == {"hello", "bar", "foo"}
-    assert transformed["hello"] == "world"
-    assert transformed["bar"] == "baz"
-    assert set(transformed["foo"]) == {"bar1", "bar2", "bar3"}
+@pytest.mark.parametrize(
+    ("waf_name", "expect_cookies"),
+    [
+        (WAF_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.DOWN_REQ_HEADERS, True),
+        (WAF_DATA_NAMES.DOWN_RES_HEADERS, True),
+    ],
+)
+def test_serialize_address_values_strips_cookies_only_on_no_cookies_addresses(waf_name, expect_cookies):
+    serialized = _serialize_address_values(waf_name, {"Cookie": "a=1", "Set-Cookie": "b=2"})
+
+    assert serialized == ({"cookie": "a=1", "set-cookie": "b=2"} if expect_cookies else {})
 
 
 def test_enable(tracer):
@@ -1231,3 +1229,30 @@ def test_rasp_bypassed_when_subcontext_unavailable(mock_run):
             )
         assert res is None
         mock_run.assert_not_called()
+
+
+def test_ddwaf_lock_factories():
+    from ddtrace.internal import forksafe
+    from ddtrace.internal import threads
+
+    builder_locks, ctx_locks = [], []
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        waf = DDWaf(
+            rule_set.read(),
+            b"",
+            b"",
+            lock_factory=lambda: ctx_locks.append(threads.Lock()) or ctx_locks[-1],
+            builder_lock_factory=lambda: builder_locks.append(forksafe.Lock()) or builder_locks[-1],
+        )
+    ctx = waf._at_request_start()
+    assert ctx is not None
+    subctx = waf.new_subcontext(ctx)
+    assert subctx is not None
+    assert waf._builder_lock is builder_locks[0]
+    assert (ctx._lock, subctx._lock) == (ctx_locks[0], ctx_locks[1])
+
+    processor = AppSecSpanProcessor()
+    processor.delayed_init()
+    assert isinstance(processor._ddwaf, DDWaf)
+    assert processor._ddwaf._lock_factory is threads.Lock
+    assert isinstance(processor._ddwaf._builder_lock, forksafe.ResetObject)

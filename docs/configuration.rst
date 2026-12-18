@@ -848,7 +848,10 @@ AI Guard
        Master switch for AI Guard. When set to ``True``, the tracer evaluates LLM prompts, tool calls
        and tool results of the instrumented integrations with the Datadog AI Guard service. When set
        to ``False`` (default), AI Guard is not loaded and every other ``DD_AI_GUARD_*`` option is
-       ignored. Requires ``DD_API_KEY`` and ``DD_APP_KEY``.
+       ignored. With both ``DD_API_KEY`` and ``DD_APP_KEY`` set, evaluations go directly to
+       AI Guard. Otherwise, evaluations use the local Datadog Agent if it advertises the
+       AI Guard proxy and is configured with an application key. If neither transport is
+       available, client initialization succeeds but evaluations fail until a route becomes available.
 
    DD_AI_GUARD_ENDPOINT:
      type: String
@@ -856,7 +859,8 @@ AI Guard
      description: |
        Overrides the AI Guard service endpoint. When unset, the endpoint is
        ``https://app.<DD_SITE>/api/v2/ai-guard``, for example
-       ``https://app.datadoghq.com/api/v2/ai-guard``.
+       ``https://app.datadoghq.com/api/v2/ai-guard``. Applies only when both ``DD_API_KEY`` and
+       ``DD_APP_KEY`` are set; it does not override the Agent transport.
 
    DD_AI_GUARD_TIMEOUT:
      type: Integer
@@ -903,10 +907,11 @@ AI Guard
        received before the first one is delivered) and increases peak memory usage proportional
        to the response size.
 
-       The option also applies to the Datadog AI Guard guardrail of the LiteLLM proxy in the post_call
-       mode. When the option is True, the guardrail holds a streamed chat or text answer until AI Guard
-       evaluates it, and it can block the answer. When the option is False, the guardrail sends the
-       chunks as they arrive, and evaluates the full answer after the last chunk without blocking.
+       In the LiteLLM proxy's post_call mode, this option applies to streamed chat and text answers
+       and to streamed ``/v1/messages`` answers for requests with an Anthropic MCP connector. When
+       the option is True, the guardrail holds the answer until AI Guard evaluates it and can block it.
+       When the option is False, the guardrail sends chunks as they arrive and evaluates the full
+       answer after the last chunk in monitor mode.
        When the option is False, the end of the stream waits for the AI Guard evaluation.
 
    DD_AI_GUARD_BLOCK:
@@ -989,10 +994,16 @@ AI Guard
        the rest with the guardrail's ``block`` settings: the prompt of a text completion, a cached chat
        answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
        guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
-       proxy are left to the Datadog AI Guard guardrail.
+       proxy are left to the Datadog AI Guard guardrail. The OpenAI integration does not evaluate a call
+       that LiteLLM checks, except a streamed answer when ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED``
+       is true. With only the ``during_call`` mode, the proxy guardrail evaluates the prompt in parallel
+       with the model call, so a blocked prompt has already reached the provider. Use the ``pre_call``
+       mode to block a prompt before the model call.
 
        Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
-       Guard guardrail of the LiteLLM proxy does not change. The OpenAI integration can still evaluate
+       Guard guardrail of the LiteLLM proxy still evaluates, but when only its ``post_call``,
+       ``pre_call`` or ``during_call`` mode applies, the OpenAI integration can also evaluate the model
+       call of a proxy request. The OpenAI integration can still evaluate
        prompts for chat requests that LiteLLM sends through the OpenAI SDK's ``create`` method. This
        includes OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except for
        o-series models starting with 1.108.1. With ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true``,
@@ -1007,7 +1018,8 @@ AI Guard
      default: True
      description: |
        Enabled by default; set to False to stop sending MCP server details, evaluating MCP approval
-       requests and checking the calls of Anthropic SDK and LangChain MCP tools. When AI Guard is enabled,
+       requests and checking the calls of Anthropic SDK and LangChain MCP tools and of the LiteLLM proxy MCP
+       gateway. When AI Guard is enabled,
        evaluations of remote MCP tools run by the OpenAI Responses API (tools of type ``mcp``)
        identify the MCP server each call goes to: its configured name, its URL, and the tools called
        through it. Server URLs are sent with their scheme, host, port and path, normalized by the WHATWG
@@ -1015,10 +1027,11 @@ AI Guard
        and headers, and the user information, query string and fragment of the URL, are never sent. This
        setting does not change blocking, which still follows the evaluation verdict and DD_AI_GUARD_BLOCK.
 
-       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` of
-       ``client.beta.messages.create``) identify their MCP server the same way, from its name and URL;
-       its ``authorization_token`` is never sent. Anthropic has already run these calls when the response
-       arrives, so a blocking verdict withholds the response but cannot stop the call.
+       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` on
+       ``client.beta.messages.create`` or the LiteLLM proxy's ``/v1/messages`` route) identify the
+       referenced MCP servers by name and URL and omit ``authorization_token``. Anthropic runs
+       the tool calls before the response arrives, so a blocking verdict can withhold the response
+       only.
 
        Tools of MCP servers configured in the OpenAI Agents SDK (MCPServerStdio, MCPServerSse,
        MCPServerStreamableHttp) are evaluated before each call reaches the server, whether the
@@ -1027,8 +1040,13 @@ AI Guard
        OpenAI model, the check is the evaluation of the model response that requests the call, with
        the conversation and the call's MCP server; calls that evaluation does not cover, for example
        those of a streamed response that AI Guard does not evaluate, are checked on their own. For
-       stdio servers only the command and the package or module it launches are sent, never other
-       arguments or the environment.
+       stdio servers only the command and the package, module or script file name it launches are sent,
+       never other arguments or the environment.
+
+       The Datadog AI Guard guardrail of the LiteLLM proxy evaluates each tool call of the LiteLLM MCP
+       gateway, including the tools the gateway makes from an OpenAPI spec, before it runs, when the
+       guardrail mode includes ``pre_mcp_call``. The evaluation identifies the call's MCP server the same
+       way; a blocking verdict returns a guardrail error and the tool does not run.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that
@@ -1044,16 +1062,16 @@ AI Guard
        ``beta.messages.tool_runner`` of Anthropic SDK versions before 2.2.0: it calls
        ``beta.messages.parse``, which is not instrumented, so only its MCP tool calls are checked. The
        server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
-       or SSE server, or the command and package or module name of a stdio server. Headers, environment
-       variables and other command arguments are never sent. Calls of sessions on in-memory or
+       or SSE server, or the command and package, module or script file name of a stdio server. Headers,
+       environment variables and other command arguments are never sent. Calls of sessions on in-memory or
        unrecognized transports, or on a transport opened before AI Guard wrapped the MCP SDK transports
        (when the Anthropic or LangChain integration is enabled), are checked as ordinary tool calls,
        without MCP server details.
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
        evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
-       the command and package or module name, and the tools called through it. Tools loaded from a
-       session take these details from the MCP SDK client transport of that session, as for Anthropic;
+       the command and package, module or script file name, and the tools called through it. Tools loaded
+       from a session take these details from the MCP SDK client transport of that session, as for Anthropic;
        on an in-memory or unrecognized transport they have the server name alone, or are checked as
        ordinary tool calls without one. Calls made outside an agent are evaluated before the MCP request
        is sent. Headers, environment variables and other command arguments are never sent.
@@ -1063,10 +1081,10 @@ AI Guard
        including calls made outside an agent. For a call made outside an agent, the MCP server receives a
        copy of the evaluated arguments, so changes that the application makes to its own argument objects
        do not reach the server. The server is identified from the ``fastmcp`` client transport: the URL of
-       a streamable HTTP or SSE server, or the command and package or module name of a stdio server. Tools of a
-       ``ClientGroup`` report the group key of their server as its name, and tools of a client built from
-       an MCP configuration with one server report its configuration key. A group member or configured
-       server that runs in the application process reports the ``in_process`` transport. This includes a
+       a streamable HTTP or SSE server, or the command and package, module or script file name of a stdio
+       server. Tools of a ``ClientGroup`` report the group key of their server as its name, and tools of a
+       client built from an MCP configuration with one server report its configuration key. A group member
+       or configured server that runs in the application process reports the ``in_process`` transport. This includes a
        server entry with ``tools``, ``include_tags`` or ``exclude_tags``: ``fastmcp`` runs it through an
        in-process proxy, so it reports the proxy's tool names and URL or command policies do not match it.
        The client name and the name and version that the server reports are never sent. Tools of a single
@@ -1074,10 +1092,12 @@ AI Guard
        converted before AI Guard started carry no MCP server details: agents evaluate
        their calls as ordinary tool calls, and calls made outside an agent are not checked.
 
-       MCP checks are not applied to stdio servers that run neither a package with ``npx`` or ``uvx``
-       nor a module with ``python -m``, for example a script run by ``python`` or ``node``. This includes
-       a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock`` on, its default, which passes
-       ``--prefer-offline`` before the package.
+       A script run by ``node`` or ``python`` is identified by its file name alone, never its folder, so a
+       policy for ``node server.js`` applies to every ``server.js``. MCP checks are not applied to stdio
+       servers that run neither a package with ``npx`` or ``uvx``, a module with ``python -m``, nor a script
+       as the first argument of ``node`` or ``python``, for example ``docker``, ``uv run`` or
+       ``python -u server.py``. This includes a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock``
+       on, its default, which passes ``--prefer-offline`` before the package.
 
        MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
        a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
@@ -1554,7 +1574,9 @@ Logs
          When used with ``ddtrace-run`` this configuration enables support for exporting OTLP logs generated
          by the OpenTelemetry Logging API. Setting ``OTEL_LOGS_EXPORTER=otlp`` also enables this support, while
          ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
-         ``DD_LOGS_OTEL_ENABLED`` takes precedence. The application must also include its own OTLP logs exporter.
+         ``DD_LOGS_OTEL_ENABLED`` takes precedence. Install ``ddtrace[opentelemetry]`` to include the OTLP
+         exporters and logging instrumentation. With OpenTelemetry 1.46 or newer, applications installing the
+         exporters separately must also install ``opentelemetry-instrumentation-logging>=0.61b0``.
 
      version_added:
        v3.12.0: Adds support for submitting logs via an OTLP Exporter.
