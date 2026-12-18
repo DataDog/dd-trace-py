@@ -59,7 +59,8 @@ unwind_frame(EchionSampler& echion,
              FrameStack& stack,
              std::unordered_set<PyObject*>& seen_frames,
              size_t max_frames_to_add,
-             bool detect_truncation)
+             bool detect_truncation,
+             std::vector<PyObject*>* frame_addrs)
 {
     seen_frames.clear();
     // Having no remaining frame budget does not prove truncation: frame_addr
@@ -91,6 +92,7 @@ unwind_frame(EchionSampler& echion,
         }
 
         seen_frames.insert(current_frame_addr);
+        PyObject* const read_frame_addr = current_frame_addr;
         bool is_in_gc = current_frame_addr == echion.current_gc_frame();
 
 #if PY_VERSION_HEX >= 0x030b0000
@@ -121,6 +123,9 @@ unwind_frame(EchionSampler& echion,
         Frame sampled_frame = maybe_frame->get();
         sampled_frame.is_in_gc = is_in_gc;
         stack.push_back(sampled_frame);
+        if (frame_addrs != nullptr) {
+            frame_addrs->push_back(read_frame_addr);
+        }
         result.frames_added++;
         result.has_generator_frame |= sampled_frame.is_generator;
     }
@@ -141,13 +146,20 @@ unwind_frame(EchionSampler& echion,
              bool detect_truncation)
 {
     std::unordered_set<PyObject*> local_seen_frames;
-    return unwind_frame(echion, frame_addr, stack, local_seen_frames, max_frames_to_add, detect_truncation);
+    return unwind_frame(echion, frame_addr, stack, local_seen_frames, max_frames_to_add, detect_truncation, nullptr);
 }
 
 Result<UnwindResult>
-unwind_python_stack(EchionSampler& echion, PyThreadState* tstate, FrameStack& stack, size_t max_frames)
+unwind_python_stack(EchionSampler& echion,
+                    PyThreadState* tstate,
+                    FrameStack& stack,
+                    size_t max_frames,
+                    std::vector<PyObject*>* frame_addrs)
 {
     stack.clear();
+    if (frame_addrs != nullptr) {
+        frame_addrs->clear();
+    }
 #if PY_VERSION_HEX >= 0x030b0000
     if (stack_chunk == nullptr) {
         stack_chunk = new StackChunk();
@@ -172,5 +184,5 @@ unwind_python_stack(EchionSampler& echion, PyThreadState* tstate, FrameStack& st
 #else // Python < 3.11
     PyObject* frame_addr = reinterpret_cast<PyObject*>(tstate->frame);
 #endif
-    return unwind_frame(echion, frame_addr, stack, echion.seen_frames_scratch(), max_frames, true);
+    return unwind_frame(echion, frame_addr, stack, echion.seen_frames_scratch(), max_frames, true, frame_addrs);
 }

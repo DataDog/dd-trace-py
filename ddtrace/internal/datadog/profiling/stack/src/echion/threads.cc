@@ -35,7 +35,14 @@ ThreadInfo::unwind(EchionSampler& echion, PyThreadState* tstate, microsecond_t w
     if (asyncio_loop) {
         echion.mark_asyncio_loop_tracked();
     }
-    auto frame_unwind_result = unwind_python_stack(echion, tstate, python_stack, max_frames);
+    python_stack_frame_addrs.clear();
+#if PY_VERSION_HEX >= 0x030c0000
+    // unwind_tasks finds the running Tasks below an eager Task in these addresses.
+    auto* const frame_addrs = asyncio_loop ? &python_stack_frame_addrs : nullptr;
+#else
+    std::vector<PyObject*>* const frame_addrs = nullptr;
+#endif
+    auto frame_unwind_result = unwind_python_stack(echion, tstate, python_stack, max_frames, frame_addrs);
     if (!frame_unwind_result) {
         return frame_unwind_result.error();
     }
@@ -260,6 +267,11 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     // While a Task runs, its innermost coroutine frame is on the thread's frame chain. Walking the chain down from one
     // running Task's frame finds the running Tasks below it, innermost first. Frames are matched by address, because
     // nested steps of one coroutine function can be paused at the same instruction.
+    // CPython clears a coroutine frame's link to its caller when its step ends, so a live walk that runs after
+    // python_stack was read can stop early. Walk the frame addresses recorded with python_stack first, then the live
+    // chain for the running Tasks they miss: from the Task's frame if they find none, for example when its step started
+    // after python_stack was read, or else from the last recorded frame, for example when python_stack hit the frame
+    // limit.
     const auto innermost_coro_frame = [](const TaskInfo& task) {
         PyObject* frame = nullptr;
         size_t depth = 0;
@@ -284,7 +296,22 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
 
     const auto running_tasks_below = [&](const TaskInfo& task) {
         std::vector<TaskInfo*> below;
-        auto* frame_addr = reinterpret_cast<_PyInterpreterFrame*>(innermost_coro_frame(task));
+        auto* const task_frame = innermost_coro_frame(task);
+        auto* frame_addr = reinterpret_cast<_PyInterpreterFrame*>(task_frame);
+        if (auto frame_it = std::find(python_stack_frame_addrs.cbegin(), python_stack_frame_addrs.cend(), task_frame);
+            frame_it != python_stack_frame_addrs.cend()) {
+            for (++frame_it;
+                 frame_it != python_stack_frame_addrs.cend() && below.size() + 1 < running_task_frames.size();
+                 ++frame_it) {
+                if (auto it = running_task_frames.find(*frame_it); it != running_task_frames.end()) {
+                    below.push_back(it->second);
+                }
+            }
+            if (!below.empty()) {
+                frame_addr = reinterpret_cast<_PyInterpreterFrame*>(python_stack_frame_addrs.back());
+            }
+        }
+
         for (size_t i = 0; frame_addr != nullptr && below.size() + 1 < running_task_frames.size() &&
                            i < MAX_STACK_UNWIND_SAFETY_LIMIT;
              i++) {
