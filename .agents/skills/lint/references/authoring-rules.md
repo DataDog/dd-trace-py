@@ -52,8 +52,7 @@ the AST. Regex is for non-Python data. Comments can be matched in ast-grep with
 - `scripts/lint sg` / `sg-test` → ast-grep (`sgconfig.yml`; rules in `.sg/rules`)
 - `scripts/lint error-log-check`, `supported-config-check`, `suitespec-check`,
   `slo-ownership`, `profiling-native-check`, `type-comments-check`
-- Diff-scoped CI scripts: `scripts/check_no_new_aidev_anchors.py`, `check_type_comments.py`,
-  `check_added_file_size.py`, `check_constant_log_message.py`, `check_lockfile_cooldown.py`,
+- Diff-scoped CI scripts: `scripts/check_no_new_aidev_anchors.py`, `check_added_file_size.py`, `check_constant_log_message.py`, `check_lockfile_cooldown.py`,
   `check_libdatadog_pins.py`, `check-releasenotes`
 - Datadog static analysis ruleset config: `static-analysis.datadog.yml`
 

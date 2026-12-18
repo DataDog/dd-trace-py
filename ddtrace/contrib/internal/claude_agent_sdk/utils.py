@@ -156,14 +156,14 @@ def extract_partial_message_usage(event: Any) -> Optional[tuple[Optional[str], d
     return None
 
 
-async def _retrieve_context(instance):
+async def _retrieve_context(instance: Any) -> Optional[list[Any]]:
     if instance is None:
-        return
+        return None
     try:
         # set flag to skip tracing during internal context retrieval
         instance._dd_internal_context_query = True
         await instance.query("/context")
-        context_messages = []
+        context_messages: list[Any] = []
         async for msg in instance.receive_response():
             context_messages.append(msg)
         return context_messages
@@ -172,6 +172,7 @@ async def _retrieve_context(instance):
     finally:
         if instance is not None:
             instance._dd_internal_context_query = False
+    return None
 
 
 def _extract_model_from_response(response: list[Any]) -> str:

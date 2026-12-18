@@ -45,7 +45,7 @@ def _supported_versions() -> dict[str, str]:
 
 
 def should_trace_subprocess():
-    return not asm_config._bypass_instrumentation_for_waf and asm_config._asm_enabled
+    return asm_config._asm_enabled
 
 
 def patch() -> list[str]:
@@ -443,7 +443,7 @@ def _traced_ossystem(wrapped, instance, args, kwargs):
     """Traced wrapper for os.system function.
 
     Note:
-        Only instruments when AAP is enabled and WAF bypass is not active.
+        Only instruments when AAP is enabled.
         Creates spans with shell command details, exit codes, and component tags.
     """
     if should_trace_subprocess() and is_tracing_enabled():
@@ -577,7 +577,7 @@ def _traced_subprocess_wait(wrapped, instance, args, kwargs):
     """Traced wrapper for subprocess.Popen.wait method.
 
     Note:
-        Only instruments when AAP is enabled and WAF bypass is not active.
+        Only instruments when AAP is enabled.
         Retrieves command details stored by _traced_subprocess_init and completes
         the span with execution results and exit code.
     """
