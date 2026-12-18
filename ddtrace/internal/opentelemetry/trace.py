@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from opentelemetry.trace.span import Span as OtelSpan  # noqa:F401
     from opentelemetry.util.types import AttributeValue as OtelAttributeValue  # noqa:F401
 
-    from ddtrace.context import Context as DDContext  # noqa:F401
+    from ddtrace.internal.native._native import Context as DDContext  # noqa:F401
 
 
 log = get_logger(__name__)

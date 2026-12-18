@@ -123,7 +123,10 @@ def greenlet_tracer(event: str, args: t.Any) -> None:
     # A greenlet that exits before switching again may not be tracked.
     if _greenlet_tracer_enabled and event in {"switch", "throw"}:
         # This tracer function runs in the context of the target
-        origin, target = t.cast(tuple[_Greenlet, _Greenlet], args)
+        # Local annotations rather than t.cast: they cost nothing at runtime, and this runs on every switch.
+        origin: _Greenlet
+        target: _Greenlet
+        origin, target = args
 
         if (origin_id := thread.get_ident(origin)) not in _tracked_greenlets:
             try:
@@ -143,7 +146,7 @@ def greenlet_tracer(event: str, args: t.Any) -> None:
         try:
             # If this is being set to None, it means the greenlet is likely
             # finished. We use the sentinel again to signal this.
-            origin_frame = t.cast(t.Optional[FrameType], origin.gr_frame) or FRAME_NOT_SET
+            origin_frame: t.Union[FrameType, bool, None] = origin.gr_frame or FRAME_NOT_SET
             # We don't want to wipe the frame of a parent greenlet because
             # we need to unwind it. We definitely know it is still running
             # so if we allow the tracer to set its tracked frame to None,

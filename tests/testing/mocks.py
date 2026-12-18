@@ -525,7 +525,11 @@ class BackendConnectorMockBuilder:
 
         # Mock methods to prevent real HTTP calls
         def mock_post_json(
-            endpoint: str, data: t.Any, headers: t.Optional[dict[str, str]] = None, telemetry: t.Any = None
+            endpoint: str,
+            data: t.Any,
+            headers: t.Optional[dict[str, str]] = None,
+            telemetry: t.Any = None,
+            deadline: t.Optional[float] = None,
         ) -> BackendResult:
             if endpoint in self._post_json_responses:
                 return BackendResult(response=Mock(status=200), parsed_response=self._post_json_responses[endpoint])

@@ -1,0 +1,4 @@
+fixes:
+  - |
+    wsgi: Fixes an issue where ``DDWSGIMiddleware`` request spans were missing the
+    ``http.useragent`` tag.
