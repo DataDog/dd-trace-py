@@ -923,7 +923,16 @@ def is_third_party(path: Path) -> bool:
     return package.name in _third_party_packages()
 
 
-_SDK_DISTRIBUTIONS_WITHOUT_ENTRY_POINT_TRUST = frozenset({"ddtrace-coverage"})
+# Code split out of ddtrace is still SDK-owned. This list classifies files; it does not authorize entry points.
+_SDK_SPLIT_DISTRIBUTIONS = frozenset(
+    {
+        "ddtrace-coverage",
+        "ddtrace-internal",
+        "ddtrace-native",
+        "ddtrace-native-serverless",
+        "ddtrace-testing",
+    }
+)
 
 
 @singledispatch
@@ -940,13 +949,15 @@ def _is_user_code_path(path: Path) -> bool:
     if package is None:
         return True
 
-    if package.name in _SDK_DISTRIBUTIONS_WITHOUT_ENTRY_POINT_TRUST:
-        # A package name match alone can also match an application package in another root.
-        root = deepest_containing_root(path.resolve(), resolve_sys_path())
-        if root is not None and _root_ships_distribution(root[0], package.name):
-            return False
+    if package.name in _third_party_packages():
+        return False
 
-    return package.name not in _third_party_packages()
+    if package.name not in _SDK_SPLIT_DISTRIBUTIONS:
+        return True
+
+    # A package name match alone can also match an application package in another root.
+    root = deepest_containing_root(path.resolve(), resolve_sys_path())
+    return root is None or not _root_ships_distribution(root[0], package.name)
 
 
 # DEV: Creating Path objects on Python < 3.11 is expensive

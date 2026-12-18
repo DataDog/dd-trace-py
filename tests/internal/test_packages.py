@@ -113,6 +113,24 @@ def test_split_packages_are_not_user_code():
     assert not is_user_code(str(path))
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["ddtrace-native", "ddtrace-native-serverless", "ddtrace-internal", "ddtrace-coverage", "ddtrace-testing"],
+)
+def test_sdk_split_distributions_are_not_user_code(packages, monkeypatch, tmp_path, name):
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = tmp_path / "sdk_code.py"
+    module.touch()
+    dist_info = tmp_path / f"{name.replace('-', '_')}-1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+    (dist_info / "RECORD").write_text(f"{module.name},,\n")
+
+    assert packages.filename_to_package(module) == packages.Distribution(name, "1.0")
+    assert not packages.is_user_code(module)
+    assert not packages.is_user_code(str(module))
+
+
 @pytest.mark.subprocess(
     env={
         "DD_THIRD_PARTY_DETECTION_INCLUDES": "myfancypackage,myotherfancypackage",
