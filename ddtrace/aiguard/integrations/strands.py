@@ -2,7 +2,7 @@
 
 Two entry points are provided:
 
-**Plugin (recommended)**::
+**Plugin (recommended, strands-agents 1.29.0 or later)**::
 
     from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
 
@@ -11,7 +11,7 @@ Two entry points are provided:
         plugins=[AIGuardStrandsPlugin()]
     )
 
-**HookProvider (legacy)**::
+**HookProvider (legacy, strands-agents 1.24.0 or later)**::
 
     from ddtrace.aiguard.integrations.strands import AIGuardStrandsHookProvider
 
@@ -19,6 +19,8 @@ Two entry points are provided:
         model=model,
         hooks=[AIGuardStrandsHookProvider()]
     )
+
+On an older strands-agents version, either class logs a warning when it is created and evaluates nothing.
 
 Both classes evaluate messages at key lifecycle points:
 - ``BeforeModelCallEvent``: Scans user prompts before sending to the LLM
@@ -38,14 +40,12 @@ Parameters:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any
 
 
-# strands-agents is optional. Guard its imports so this module
-# always imports cleanly — ``ddtrace.aiguard.__getattr__`` imports it directly
-# and relies on both classes being defined (real when strands is present, stub
-# otherwise). ``_HAS_STRANDS`` covers the hooks API (HookProvider); the separate
-# ``_HAS_PLUGIN_API`` covers the newer Plugin API (strands-agents>=1.29.0).
+# strands-agents is optional: both classes are always defined, and each one is a stub that logs a warning when
+# strands-agents is missing or too old for it.
 try:
     from strands.hooks import AfterInvocationEvent as _AfterInvocationEvent
     from strands.hooks import AfterModelCallEvent as _AfterModelCallEvent
@@ -56,9 +56,13 @@ try:
     from strands.hooks import HookProvider as _StrandsHookProvider
     from strands.hooks import HookRegistry as _StrandsHookRegistry
 
-    _HAS_STRANDS = True
+    # The hooks read invocation_state on these events, which carry it from strands-agents 1.24.0.
+    _HAS_INVOCATION_STATE = all(
+        dataclasses.is_dataclass(event) and "invocation_state" in {field.name for field in dataclasses.fields(event)}
+        for event in (_BeforeModelCallEvent, _AfterInvocationEvent)
+    )
 except ImportError:
-    _HAS_STRANDS = False
+    _HAS_INVOCATION_STATE = False
 
 try:
     from strands.plugins import Plugin as _StrandsPlugin
@@ -491,7 +495,7 @@ else:
             )
 
 
-if _HAS_STRANDS:
+if _HAS_INVOCATION_STATE:
 
     class AIGuardStrandsHookProvider(AIGuardStrandsIntegration, _StrandsHookProvider):  # type: ignore[misc]
         """AI Guard security hook provider for Strands Agents (legacy).
@@ -501,6 +505,8 @@ if _HAS_STRANDS:
 
             agent = Agent(hooks=[AIGuardStrandsHookProvider()])
 
+        Requires strands-agents>=1.24.0.
+
         .. note::
             Prefer :class:`AIGuardStrandsPlugin` with ``plugins=`` for new code.
         """
@@ -509,28 +515,20 @@ if _HAS_STRANDS:
             """Register AI Guard callbacks for agent lifecycle events."""
             registry.add_callback(_BeforeInvocationEvent, self._on_before_invocation_base)
             registry.add_callback(_AfterInvocationEvent, self._on_after_invocation_base)
-            if hasattr(registry, "invoke_callbacks_async"):
-                registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_async)
-                registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_async)
-                registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_async)
-                registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_async)
-            else:
-                # Before strands-agents 1.16 a coroutine callback is never awaited, so it would evaluate nothing. Those
-                # versions fail anyway (the hook provider needs 1.24.0); sync callbacks keep that failure loud.
-                registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_base)
-                registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_base)
-                registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_base)
-                registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_base)
+            registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_async)
+            registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_async)
+            registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_async)
+            registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_async)
 
 else:
 
     class AIGuardStrandsHookProvider:  # type: ignore[no-redef]
-        """Stub used when strands-agents is not installed."""
+        """Stub used when strands-agents is missing or older than 1.24.0."""
 
         def __init__(self, *args: Any, **kwargs: Any):
             logger.warning(
                 "AIGuardStrandsHookProvider could not be loaded. "
-                "Please install strands-agents: pip install strands-agents"
+                "Please install strands-agents>=1.24.0: pip install 'strands-agents>=1.24.0'"
             )
 
         def register_hooks(self, registry: Any, **kwargs: Any) -> None:

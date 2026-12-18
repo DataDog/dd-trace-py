@@ -22,6 +22,7 @@ from ddtrace.aiguard.integrations.strands import _CLAIM_KEY_PREFIX
 from ddtrace.internal import core
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
+from tests.aiguard.strands_hooks.conftest import requires_plugin_api
 from tests.aiguard.utils import mock_evaluate_response
 
 
@@ -103,7 +104,7 @@ class _ToolThenAnswerModel(_OpenAIBackedModel):
         yield {"messageStop": {"stopReason": "tool_use"}}
 
 
-@pytest.fixture(params=["plugin", "hook_provider"])
+@pytest.fixture(params=[pytest.param("plugin", marks=requires_plugin_api), "hook_provider"])
 def make_agent(request):
     def _make(model, tools=None, tool_executor=None, **options):
         kwargs = dict(model=model, tools=tools, tool_executor=tool_executor, callback_handler=None)

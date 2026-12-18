@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where every Strands Agents call fails with an ``AttributeError`` on ``strands-agents``
+    1.10 to 1.23 when the agent uses ``AIGuardStrandsHookProvider``. The hook provider now requires
+    ``strands-agents`` 1.24.0 or later; on older versions it logs a warning and evaluates nothing.

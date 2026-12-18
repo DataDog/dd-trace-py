@@ -1,5 +1,6 @@
 import asyncio
-import inspect
+import subprocess
+import sys
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -30,6 +31,7 @@ from tests.aiguard.strands_hooks.conftest import before_model_event
 from tests.aiguard.strands_hooks.conftest import before_tool_event
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
+from tests.aiguard.strands_hooks.conftest import requires_plugin_api
 from tests.aiguard.utils import mock_evaluate_response
 
 
@@ -877,27 +879,30 @@ class TestRegisterHooks:
             )
         )
 
-    def test_registers_sync_callbacks_on_registries_that_never_await(self, ai_guard_strands_hook):
-        """strands-agents < 1.16 never awaits a coroutine callback, which would evaluate nothing."""
-        registry = _InlineRegistry()
+    def test_registers_nothing_before_strands_1_24(self):
+        """strands-agents 1.10 to 1.23 fire these events without invocation_state: the provider must be the stub."""
+        snippet = (
+            "import dataclasses, logging\n"
+            "import strands.hooks\n"
+            "for name in ('BeforeModelCallEvent', 'AfterInvocationEvent'):\n"
+            "    setattr(strands.hooks, name, dataclasses.make_dataclass(name, [], bases=(strands.hooks.HookEvent,)))\n"
+            "warnings = []\n"
+            "handler = logging.Handler()\n"
+            "handler.emit = lambda record: warnings.append(record.getMessage())\n"
+            "logging.getLogger('ddtrace.aiguard.integrations.strands').addHandler(handler)\n"
+            "from ddtrace.aiguard.integrations.strands import AIGuardStrandsHookProvider\n"
+            "registry = strands.hooks.HookRegistry()\n"
+            "AIGuardStrandsHookProvider().register_hooks(registry)\n"
+            "assert not registry.has_callbacks()\n"
+            "assert len(warnings) == 1 and 'strands-agents>=1.24.0' in warnings[0], warnings\n"
+        )
 
-        ai_guard_strands_hook.register_hooks(registry)
+        result = subprocess.run([sys.executable, "-c", snippet], capture_output=True, text=True)
 
-        assert len(registry.callbacks) == 6
-        assert not any(inspect.iscoroutinefunction(callback) for callback in registry.callbacks.values())
+        assert result.returncode == 0, result.stderr
 
     def test_has_register_hooks_method(self):
         assert hasattr(AIGuardStrandsHookProvider, "register_hooks")
-
-
-class _InlineRegistry:
-    """The registry of strands-agents < 1.16: no invoke_callbacks_async, every callback runs inline."""
-
-    def __init__(self):
-        self.callbacks = {}
-
-    def add_callback(self, event_type, callback):
-        self.callbacks[event_type] = callback
 
 
 # ---------------------------------------------------------------------------
@@ -905,6 +910,7 @@ class _InlineRegistry:
 # ---------------------------------------------------------------------------
 
 
+@requires_plugin_api
 class TestPluginHookDiscovery:
     """Verify that the Plugin subclass exposes hooks via @hook decorators."""
 
@@ -1024,6 +1030,7 @@ class TestPluginHookDiscovery:
 # ---------------------------------------------------------------------------
 
 
+@requires_plugin_api
 class TestPluginEndToEndDispatch:
     """APMSP-3088 regression: drive HookRegistry.invoke_callbacks_async to catch class-identity drift."""
 
@@ -1165,10 +1172,12 @@ class TestConstructorParameters:
         assert hook._detailed_error is True
         assert hook._raise_error_on_tool_calls is True
 
+    @requires_plugin_api
     def test_plugin_default_parameters(self, ai_guard_strands_plugin):
         assert ai_guard_strands_plugin._detailed_error is False
         assert ai_guard_strands_plugin._raise_error_on_tool_calls is False
 
+    @requires_plugin_api
     def test_plugin_custom_parameters(self):
         plugin = make_plugin(detailed_error=True, raise_error_on_tool_calls=True)
         assert plugin._detailed_error is True
