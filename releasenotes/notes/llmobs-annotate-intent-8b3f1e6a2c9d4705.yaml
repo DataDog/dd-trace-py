@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    LLM Observability: ``LLMObs.annotate()`` now takes an ``intent`` argument to set the intent the agent gave for a
+    tool call, for example from a tool argument. Use it only on tool spans, usually MCP server tool calls.
+fixes:
+  - |
+    LLM Observability: Fixes an issue where ``LLMObs.annotate()`` in an MCP server tool handler raised an error and
+    made the tool call fail.
