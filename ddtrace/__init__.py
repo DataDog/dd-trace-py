@@ -7,11 +7,8 @@ LOADED_MODULES = frozenset(sys.modules.keys())
 # Ensure we capture references to unpatched modules as early as possible
 import ddtrace.internal._unpatched  # noqa
 from .internal._package_ownership import set_owned_distributions as _set_owned_distributions  # noqa: E402
-from .internal.logger.setup import configure_ddtrace_logger  # noqa: E402
 
-# configure ddtrace logger before other modules log
-configure_ddtrace_logger()  # noqa: E402
-
+# Logger setup can start telemetry, so declare ownership first.
 _set_owned_distributions(
     (
         "ddtrace-coverage",
@@ -21,6 +18,12 @@ _set_owned_distributions(
         "ddtrace-testing",
     )
 )
+
+from .internal.logger.setup import configure_ddtrace_logger  # noqa: E402
+
+
+# configure ddtrace logger before other modules log
+configure_ddtrace_logger()  # noqa: E402
 
 # Enable telemetry writer and excepthook as early as possible to ensure we capture any exceptions from initialization
 import ddtrace.internal.telemetry  # noqa: E402, F401

@@ -8,7 +8,6 @@ import inspect
 import logging
 import os
 from pathlib import Path
-import re
 import sys
 import sysconfig
 from types import ModuleType
@@ -692,9 +691,6 @@ def _meta_path_segments(layout: tuple[t.Any, ...], warn: _WarnBadDist) -> list[t
     return segments
 
 
-_NAME_SEPARATORS = re.compile(r"[-_.]+")
-
-
 def _entry_index(entry: str) -> t.Optional[dict[str, list[str]]]:
     """The metadata directories under entry by normalized name; None if it could not be listed."""
     mtime = _mtime(entry)
@@ -727,8 +723,7 @@ def _distribution_candidates(name: str) -> t.Iterator[tuple[t.Any, t.Callable[[]
     reading it does. Only custom finders go through importlib.metadata, which
     they need anyway.
     """
-    # importlib's Prepared.normalize, with the underscores of the native listing.
-    normalized = _NAME_SEPARATORS.sub("_", name).lower()
+    normalized = normalize_distribution_name(name)
     for finder in _meta_path_layout():
         if finder is None:
             for entry in _sys_path_entries():

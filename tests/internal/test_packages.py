@@ -143,11 +143,15 @@ def test_product_can_declare_its_own_distribution(packages, monkeypatch, tmp_pat
     monkeypatch.setattr(_package_ownership, "_owned_distributions", frozenset())
     assert packages.is_user_code(str(module))
 
-    _package_ownership.set_owned_distributions(("Example.SDK_Component",))
+    _package_ownership.set_owned_distributions(("Example..SDK_Component",))
 
     assert not packages.is_user_code(str(module))
     assert not packages.is_user_code(module)
     assert not packages.is_third_party(module)
+
+    _package_ownership.set_owned_distributions(())
+
+    assert packages.is_user_code(str(module))
 
 
 @pytest.mark.subprocess(env={"DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false", "_DD_GLOBAL_TRACER_INIT": "false"})
