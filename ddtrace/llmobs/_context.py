@@ -17,6 +17,11 @@ _DD_LLMOBS_CONTEXTVAR: contextvars.ContextVar[ContextTypeValue] = contextvars.Co
     "datadog_llmobs_contextvar",
     default=None,
 )
+# Annotation registrations use APM trace baggage for lookup. Track which
+# registrations are active in this task so deferred tools can keep their scope.
+_ACTIVE_ANNOTATION_IDS: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
+    "llmobs_active_annotation_ids", default=()
+)
 
 
 class LLMObsContextProvider(DefaultContextProvider):
