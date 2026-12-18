@@ -119,6 +119,55 @@ def test_allow_absent_target_scans_consumer_only_scope(tmp_path, monkeypatch, ca
     assert set(data["symbols"]) == {"f"}
 
 
+def test_api_migration_joins_calls_through_reexports(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    pkg = tmp_path / "consumer"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "facade.py").write_text("from provider.paths import relative_path as relative_path\n", encoding="utf-8")
+    (pkg / "uses.py").write_text(
+        "from consumer.facade import relative_path as relative\n"
+        "class C:\n"
+        "    def report(self, path, root, options):\n"
+        "        a = relative(path, root)\n"
+        "        b = relative(path, root, **options)\n"
+        "        c = relative(path, root, x='test')\n"
+        "        return a, b, c\n",
+        encoding="utf-8",
+    )
+    change = {
+        "symbol": "provider.paths.relative_path",
+        "distribution": "provider-dist",
+        "kind": "signature_changed",
+        "before": {"parameters": [], "returns": "str | None", "overloads": []},
+        "after": {
+            "parameters": [{"name": "x", "kind": "keyword-only", "default": None}],
+            "returns": "str",
+            "overloads": [],
+        },
+    }
+    artifact = tmp_path / "api-diff.json"
+    artifact.write_text(json.dumps({"schema_version": 1, "changes": [change]}), encoding="utf-8")
+    args = ["api-migration", "--changes", str(artifact), "--consumer-root", str(tmp_path), "--source-path", "consumer"]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["files_scanned"] == 3
+    (result,) = report["changes"]
+    assert result["before"]["returns"] == "str | None"
+    calls = [use for use in result["usages"] if use["kind"] == "call"]
+    assert [use["location"] for use in calls] == ["consumer/uses.py:4", "consumer/uses.py:5", "consumer/uses.py:6"]
+    assert all(use["caller"] == "consumer.uses.C.report" for use in calls)
+    assert calls[0]["call"] == "relative(path, root)"
+    assert [use["missing_new_required_keywords"] for use in calls] == [["x"], [], []]
+
+
+def test_api_migration_rejects_unknown_schema(tmp_path, capsys):
+    artifact = tmp_path / "api-diff.json"
+    artifact.write_text('{"schema_version": 2, "changes": []}', encoding="utf-8")
+    assert main(["api-migration", "--changes", str(artifact)]) == 2
+    assert "schema_version 1" in capsys.readouterr().err
+
+
 def test_invalid_target_cannot_escape_output(tmp_path, monkeypatch, capsys):
     make_tree(tmp_path, "pkg", FILES)
     monkeypatch.chdir(tmp_path)

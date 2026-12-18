@@ -44,6 +44,10 @@ class Usage:
     symbol: str  # dotted path under the target module, "*" for star imports
     kind: str  # import | call | subclassed | exception-caught | raised | read
     location: str  # file:line
+    caller: str | None = None
+    column: int | None = None
+    call: str | None = None
+    keywords: tuple[str, ...] | None = None  # None for non-calls and calls with **kwargs
 
 
 @dataclass
@@ -203,7 +207,33 @@ class _UsageCollector(ast.NodeVisitor):
     def _record(self, resolved: str, node: ast.AST) -> None:
         if not self._matches(resolved):
             return
-        self.report.usages.append(Usage(self.importer, self._symbol(resolved), self._kind(node), self._location(node)))
+        usage = Usage(self.importer, self._symbol(resolved), self._kind(node), self._location(node))
+        if self.target is not None and isinstance(node, (ast.Name, ast.Attribute)):
+            scope = []
+            parent = self.parents.get(node)
+            ancestor = parent
+            while ancestor is not None:
+                if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    scope.append(ancestor.name)
+                ancestor = self.parents.get(ancestor)
+            call = None
+            keywords = None
+            if isinstance(parent, ast.Call) and parent.func is node:
+                call = ast.unparse(parent)
+                names = [keyword.arg for keyword in parent.keywords]
+                if None not in names:
+                    keywords = tuple(name for name in names if name is not None)
+            usage = Usage(
+                usage.importer,
+                usage.symbol,
+                usage.kind,
+                usage.location,
+                caller=".".join((self.importer, *reversed(scope))),
+                column=node.col_offset + 1,
+                call=call,
+                keywords=keywords,
+            )
+        self.report.usages.append(usage)
 
     def _kind(self, node: ast.AST) -> str:
         """Classify a usage by its syntactic context (nearest few parents).

@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from typing import Any
 from typing import Optional
 
 from .api_usage import module_names_for
@@ -46,6 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="scan a consumer-only scope (e.g. tests/) whose source paths do not contain the target module",
     )
 
+    migration = subparsers.add_parser(
+        "api-migration", help="join a provider API diff to a consumer's use sites as JSON"
+    )
+    migration.add_argument("--changes", required=True, type=Path, help="provider's api-diff.json artifact")
+    migration.add_argument("--consumer-root", type=Path, default=Path.cwd())
+    migration.add_argument("--source-path", action="append", help="path relative to --consumer-root (repeatable)")
+
     api_surface = subparsers.add_parser(
         "api-surface",
         help="repo-wide consumed-symbol surfaces with bundling candidates per zone",
@@ -57,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     api_surface.add_argument("--top", type=int, default=30, help="how many bundling candidates to print")
 
-    for command in subparsers.choices.values():
+    for command in (api_usage, api_surface):
         command.add_argument("--output", default=argparse.SUPPRESS)
     return parser
 
@@ -150,7 +158,7 @@ def _api_surface_command(args: argparse.Namespace) -> int:
     root, source_paths, import_roots, raw_source_paths = _inventory_inputs(args)
 
     zones = None
-    data: dict = {}
+    data: dict[str, Any] = {}
     # An explicit --zones path must exist; only the default is optional.
     zones_path = Path(args.zones) if args.zones else root / "scripts" / "import-analysis" / "layers.json"
     if args.zones:
@@ -207,6 +215,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         parser.print_help(sys.stderr)
         return 2
     try:
+        if args.command == "api-migration":
+            from .migration import migration_report
+
+            report = migration_report(args.changes, args.consumer_root, args.source_path or DEFAULT_SOURCE_PATHS)
+            print(json.dumps(report, indent=2))
+            return 0
         return _api_usage_command(args) if args.command == "api-usage" else _api_surface_command(args)
     except (OSError, ValueError, SyntaxError) as exc:
         print("package-split: %s failed: %s" % (args.command, exc), file=sys.stderr)
