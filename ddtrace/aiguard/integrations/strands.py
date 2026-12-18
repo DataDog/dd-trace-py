@@ -246,12 +246,12 @@ def _convert_strands_messages(
 class AIGuardStrandsIntegration:
     """Shared AI Guard evaluation logic for Strands Agents.
 
-    ``AIGuardStrandsPlugin`` (Plugin API) and ``AIGuardStrandsHookProvider``
-    (legacy HookProvider API) are thin wrappers that wire lifecycle events
-    to the ``_on_*_base`` methods defined here.
+    AIGuardStrandsPlugin (Plugin API) and AIGuardStrandsHookProvider (legacy HookProvider API) are thin
+    wrappers that wire the invocation events to the _on_*_base methods defined here, and the model-call and
+    tool-call events to the _on_*_async methods, which evaluate off the event loop.
 
-    Subclasses only need to forward Strands lifecycle events to the
-    ``_on_*_base`` methods.  This class is **not** intended for direct use.
+    Subclasses only need to forward Strands lifecycle events the same way. This class is not intended for
+    direct use.
     """
 
     def __init__(self, *, detailed_error: bool = False, raise_error_on_tool_calls: bool = False):
@@ -515,7 +515,8 @@ if _HAS_STRANDS:
                 registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_async)
                 registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_async)
             else:
-                # strands-agents < 1.16 calls each callback inline and never awaits a coroutine callback.
+                # Before strands-agents 1.16 a coroutine callback is never awaited, so it would evaluate nothing. Those
+                # versions fail anyway (the hook provider needs 1.24.0); sync callbacks keep that failure loud.
                 registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_base)
                 registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_base)
                 registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_base)

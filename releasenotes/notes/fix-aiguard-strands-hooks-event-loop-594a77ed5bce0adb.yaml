@@ -2,8 +2,10 @@
 upgrade:
   - |
     AI Guard: The ``on_before_model_call``, ``on_after_model_call``, ``on_before_tool_call`` and
-    ``on_after_tool_call`` methods of ``AIGuardStrandsPlugin`` are now coroutines. Code that calls them directly,
-    including through ``super()`` in a subclass, must ``await`` them, or the evaluation does not run.
+    ``on_after_tool_call`` methods of ``AIGuardStrandsPlugin`` are now coroutines, and ``AIGuardStrandsHookProvider``
+    registers coroutine callbacks for the same Strands events. Code that calls these methods directly, including
+    through ``super()`` in a subclass, must ``await`` them, or the evaluation does not run; code that dispatches these
+    events itself must use ``HookRegistry.invoke_callbacks_async()``.
 fixes:
   - |
     AI Guard: Fixes an issue where AI Guard evaluations in the Strands Agents integration blocked the asyncio

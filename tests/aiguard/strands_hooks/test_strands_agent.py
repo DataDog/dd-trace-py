@@ -16,6 +16,7 @@ from strands.models import Model
 from strands.tools.executors import SequentialToolExecutor
 
 from ddtrace.aiguard import AIGuardAbortError
+from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard.integrations.strands import _CLAIM_KEY_PREFIX
 from ddtrace.internal import core
@@ -314,6 +315,26 @@ def test_sync_call_is_evaluated(mock_execute_request, make_agent):
 
 @pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_evaluations_keep_the_trace_context(mock_execute_request, make_agent, tracer, test_spans, stream):
+    """The evaluations run in worker threads, and their ai_guard spans still join the caller's trace."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    agent = make_agent(_ToolThenAnswerModel(), tools=[_add_tool([])])
+
+    async def caller():
+        with tracer.trace("request") as request_span:
+            await _run(agent, "Add 2 and 2", stream)
+        return request_span
+
+    request_span = asyncio.run(caller())
+
+    ai_guard_spans = [span for span in test_spans.spans if span.name == AI_GUARD.RESOURCE_TYPE]
+    assert len(ai_guard_spans) == 5
+    parents = {(span.trace_id, span.parent_id) for span in ai_guard_spans}
+    assert parents == {(request_span.trace_id, request_span.span_id)}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_model_call_block_raises(mock_execute_request, make_agent, stream):
     mock_execute_request.return_value = mock_evaluate_response("DENY")
     model = _ToolThenAnswerModel()
@@ -343,7 +364,7 @@ def test_tool_call_block_cancels_the_tool(mock_execute_request, make_agent):
 def test_tool_call_block_raises_with_raise_error_on_tool_calls(mock_execute_request, make_agent):
     mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
     calls = []
-    # The default ConcurrentToolExecutor drops a BaseException raised in its tool tasks; the sequential one raises it.
+    # Before strands-agents 1.70 the default ConcurrentToolExecutor drops a BaseException raised in a tool task.
     agent = make_agent(
         _ToolThenAnswerModel(),
         tools=[_add_tool(calls)],

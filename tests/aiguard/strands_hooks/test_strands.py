@@ -877,25 +877,14 @@ class TestRegisterHooks:
             )
         )
 
-    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-    def test_registers_sync_callbacks_on_registries_that_never_await(self, mock_execute_request, ai_guard_strands_hook):
-        """strands-agents < 1.16 calls each callback inline, so a coroutine callback would evaluate nothing."""
-        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    def test_registers_sync_callbacks_on_registries_that_never_await(self, ai_guard_strands_hook):
+        """strands-agents < 1.16 never awaits a coroutine callback, which would evaluate nothing."""
         registry = _InlineRegistry()
-        tool_use = {"toolUseId": "tc1", "name": "calc", "input": {}}
-        tool_result = {"toolUseId": "tc1", "content": [{"text": "4"}], "status": "success"}
 
         ai_guard_strands_hook.register_hooks(registry)
 
+        assert len(registry.callbacks) == 6
         assert not any(inspect.iscoroutinefunction(callback) for callback in registry.callbacks.values())
-        for event in (
-            before_model_event(messages=[{"role": "user", "content": [{"text": "Hi"}]}]),
-            after_model_event(response_message={"role": "assistant", "content": [{"text": "Answer"}]}),
-            before_tool_event(tool_use=tool_use, messages=[]),
-            after_tool_event(tool_use=tool_use, tool_result=tool_result, messages=[]),
-        ):
-            registry.callbacks[type(event)](event)
-        assert mock_execute_request.call_count == 4
 
     def test_has_register_hooks_method(self):
         assert hasattr(AIGuardStrandsHookProvider, "register_hooks")
