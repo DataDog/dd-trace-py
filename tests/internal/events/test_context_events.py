@@ -268,3 +268,29 @@ def test_context_with_event_dispatch_end_event_false_no_auto_end():
     assert called == ["started"], (
         "suppressed context_with_event should dispatch started but not auto-dispatch ended; got %r" % (called,)
     )
+
+
+def test_get_current_event_returns_current_event_or_none():
+    """get_current_event returns the current context's event or None without traversing parents or raising."""
+
+    @dataclass
+    class ContextEvent(Event):
+        event_name = "test.event.get_current_event"
+
+    assert core.get_current_event() is None
+
+    with core.context_with_data("test.no_event"):
+        assert core.get_current_event() is None
+
+    event = ContextEvent()
+    with core.context_with_event(event):
+        retained_context = contextvars.copy_context()
+        assert core.get_current_event() is event
+
+        # A child context without an event does not inherit its parent's event.
+        with core.context_with_data("test.child_no_event"):
+            assert core.get_current_event() is None
+
+    # After ended dispatch the event is cleared on the context and any retained snapshot.
+    assert retained_context.run(core.get_current_event) is None
+    assert core.get_current_event() is None

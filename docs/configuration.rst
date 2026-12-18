@@ -848,7 +848,10 @@ AI Guard
        Master switch for AI Guard. When set to ``True``, the tracer evaluates LLM prompts, tool calls
        and tool results of the instrumented integrations with the Datadog AI Guard service. When set
        to ``False`` (default), AI Guard is not loaded and every other ``DD_AI_GUARD_*`` option is
-       ignored. Requires ``DD_API_KEY`` and ``DD_APP_KEY``.
+       ignored. With both ``DD_API_KEY`` and ``DD_APP_KEY`` set, evaluations go directly to
+       AI Guard. Otherwise, evaluations use the local Datadog Agent if it advertises the
+       AI Guard proxy and is configured with an application key. If neither transport is
+       available, client initialization succeeds but evaluations fail until a route becomes available.
 
    DD_AI_GUARD_ENDPOINT:
      type: String
@@ -856,7 +859,8 @@ AI Guard
      description: |
        Overrides the AI Guard service endpoint. When unset, the endpoint is
        ``https://app.<DD_SITE>/api/v2/ai-guard``, for example
-       ``https://app.datadoghq.com/api/v2/ai-guard``.
+       ``https://app.datadoghq.com/api/v2/ai-guard``. Applies only when both ``DD_API_KEY`` and
+       ``DD_APP_KEY`` are set; it does not override the Agent transport.
 
    DD_AI_GUARD_TIMEOUT:
      type: Integer
@@ -1570,7 +1574,9 @@ Logs
          When used with ``ddtrace-run`` this configuration enables support for exporting OTLP logs generated
          by the OpenTelemetry Logging API. Setting ``OTEL_LOGS_EXPORTER=otlp`` also enables this support, while
          ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
-         ``DD_LOGS_OTEL_ENABLED`` takes precedence. The application must also include its own OTLP logs exporter.
+         ``DD_LOGS_OTEL_ENABLED`` takes precedence. Install ``ddtrace[opentelemetry]`` to include the OTLP
+         exporters and logging instrumentation. With OpenTelemetry 1.46 or newer, applications installing the
+         exporters separately must also install ``opentelemetry-instrumentation-logging>=0.61b0``.
 
      version_added:
        v3.12.0: Adds support for submitting logs via an OTLP Exporter.

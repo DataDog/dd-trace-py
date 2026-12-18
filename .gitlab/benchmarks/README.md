@@ -214,9 +214,8 @@ Two options. Pick deliberately; do not bypass because the gate is in the way.
 
 1. Read the gate log to find which scenario and metric moved, and by how much.
 2. Look at the scenario's history on the
-   [APM SDKs Perf SLOs (with microbenchmarks) dashboard](https://app.datadoghq.com/dashboard/9yr-fpq-4v7)
-   or, for macrobenchmarks, the
-   [APM SDKs Perf SLOs dashboard](https://app.datadoghq.com/dashboard/w6a-xc3-kyz). A step change
+   [APM SDK Perf SLOs dashboard](https://app.datadoghq.com/dashboard/w6a-xc3-kyz) (covers both
+   microbenchmarks and macrobenchmarks). A step change
    points at one commit; a slope points at accumulation. The
    [Benchmarking Platform trends](https://benchmarking.us1.prod.dog/trends) view gives the same
    data per commit.

@@ -166,28 +166,8 @@ def test_single_process_no_role() -> None:
     assert get_process_role() is None
 
 
-# ---------------------------------------------------------------------------
-# ddup module wiring: get_process_role is imported into the _ddup namespace
-# so that upload() can call it.
-# ---------------------------------------------------------------------------
-
-
 def test_get_process_role_available_in_ddup_namespace() -> None:
-    """get_process_role must be importable from the _ddup extension module.
-
-    upload() looks it up by name from its module globals at call time.  This
-    test confirms the symbol is present in the Cython module's namespace so that
-    a subsequent monkeypatch in integration tests can override it.
-    """
-    try:
-        import ddtrace.internal.datadog.profiling.ddup._ddup as _ddup_mod
-    except ImportError:
-        pytest.skip("ddup native extension not available")
-
-    assert hasattr(_ddup_mod, "get_process_role"), (
-        "get_process_role not found in _ddup module namespace; "
-        "upload() would call the wrong function after a monkeypatch"
-    )
+    from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.internal.runtime import get_process_role
 
-    assert _ddup_mod.get_process_role is get_process_role
+    assert ddup.get_process_role is get_process_role

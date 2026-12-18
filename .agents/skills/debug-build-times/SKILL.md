@@ -61,7 +61,7 @@ build_python=/path/to/selected/build/python
 cache_output_args=()
 cache_python() {
     uv run --no-project --python "$build_python" \
-        --with setuptools --with cython --with 'setuptools-rust<2' \
+        --with setuptools --with cython \
         --with 'cmake>=3.24.2,<3.28' --with 'patchelf>=0.17.0.0' python "$@"
 }
 cache_hashes() {

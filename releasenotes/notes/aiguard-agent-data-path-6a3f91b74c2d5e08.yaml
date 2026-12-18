@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    AI Guard: when ``DD_API_KEY`` or ``DD_APP_KEY`` is not set and the Datadog Agent advertises its
+    AI Guard proxy, evaluations are sent through the Agent, which adds its own credentials. Services
+    that set both keys keep calling the AI Guard API directly.
