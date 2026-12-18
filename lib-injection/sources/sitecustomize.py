@@ -310,7 +310,8 @@ def get_first_incompatible_sysarg():
     return None
 
 
-def _resolves_to_bundled_native(site_pkgs_path: str) -> bool:
+# This file must parse on Python 2.7 so injection can skip unsupported runtimes.
+def _resolves_to_bundled_native(site_pkgs_path):
     # Prepending the bundle cannot replace native modules the application already loaded.
     if any(name == "_ddtrace_native" or name.startswith("_ddtrace_native.") for name in sys.modules):
         return False
