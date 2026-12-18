@@ -1,7 +1,6 @@
 # this module must not load any other unsafe appsec module directly
 
 import collections
-import contextlib
 import functools
 import logging
 import sys
@@ -464,37 +463,3 @@ class _UserInfoRetriever:
 def add_context_log(logger: logging.Logger, msg: str, offset: int = 0) -> str:
     filename, line_number, function_name, _stack_info = logger.findCaller(False, 3 + offset)
     return f"{msg}[{filename}, line {line_number}, in {function_name}]"
-
-
-@contextlib.contextmanager
-def unpatching_popen() -> typing.Generator[None, None, None]:
-    """
-    Context manager to temporarily unpatch `subprocess.Popen` for testing purposes.
-    This is useful to ensure that the original `Popen` behavior is restored after the context.
-    """
-    import os
-    import subprocess  # nosec B404
-
-    from ddtrace.internal._unpatched import unpatched_close
-    from ddtrace.internal._unpatched import unpatched_Popen
-
-    original_os_close = os.close
-    os.close = unpatched_close
-    original_popen = subprocess.Popen
-    setattr(subprocess, "Popen", unpatched_Popen)
-    # Save the original bypass flag value
-    original_bypass_flag = asm_config._bypass_instrumentation_for_waf
-    asm_config._bypass_instrumentation_for_waf = True
-    try:
-        yield
-    finally:
-        setattr(subprocess, "Popen", original_popen)
-        os.close = original_os_close
-        # In tests, restore the original value to avoid corrupting test configurations
-        # In production, force to False to ensure instrumentation is re-enabled
-        if asm_config._is_testing_instrumentation_for_waf:
-            # If it was already True, restore it (likely a test scenario)
-            asm_config._bypass_instrumentation_for_waf = original_bypass_flag
-        else:
-            # If it was False, keep it False (normal production scenario)
-            asm_config._bypass_instrumentation_for_waf = False
