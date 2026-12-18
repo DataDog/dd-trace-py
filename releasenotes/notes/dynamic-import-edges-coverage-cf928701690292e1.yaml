@@ -1,0 +1,8 @@
+fixes:
+  - |
+    CI visibility: Fixes an issue where the per-test code coverage collected for test
+    selection did not include code that only runs at import time (module and class
+    bodies) in modules imported dynamically, such as through a computed
+    ``__import__(name)`` call. Tests that depend on those modules no longer report empty
+    coverage for them, so tests can no longer be skipped by test selection when a change
+    to that import-time code breaks them.
