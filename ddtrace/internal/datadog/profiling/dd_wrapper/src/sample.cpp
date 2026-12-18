@@ -32,16 +32,15 @@ Datadog::intern_string(std::string_view s)
     }
 
     ddog_prof_StringId2 string_id;
-    auto insert_str_res = ddog_prof_ProfilesDictionary_insert_str(
-      &string_id, *maybe_dict, to_slice(s), ddog_prof_Utf8Option::DDOG_PROF_UTF8_OPTION_CONVERT_LOSSY);
+    const ffi::Status insert_str_status{ ddog_prof_ProfilesDictionary_insert_str(
+      &string_id, *maybe_dict, to_slice(s), ddog_prof_Utf8Option::DDOG_PROF_UTF8_OPTION_CONVERT_LOSSY) };
 
-    if (status_is_error(insert_str_res)) {
+    if (!insert_str_status.ok()) {
         // Under memory pressure this fails for every frame, so only report it once.
         static std::atomic<bool> already_warned{ false };
         if (!already_warned.exchange(true, std::memory_order_relaxed)) {
-            std::cerr << "Error inserting string: " << insert_str_res.err << std::endl;
+            std::cerr << "Error inserting string: " << insert_str_status.message() << std::endl;
         }
-        ddog_prof_Status_drop(&insert_str_res);
         return std::nullopt;
     }
 
@@ -64,13 +63,13 @@ Datadog::intern_function(string_id name, string_id filename)
     };
 
     ddog_prof_FunctionId2 function_id;
-    auto insert_function_res = ddog_prof_ProfilesDictionary_insert_function(&function_id, *maybe_dict, &my_function);
-    if (status_is_error(insert_function_res)) {
+    const ffi::Status insert_function_status{ ddog_prof_ProfilesDictionary_insert_function(
+      &function_id, *maybe_dict, &my_function) };
+    if (!insert_function_status.ok()) {
         static std::atomic<bool> already_warned{ false };
         if (!already_warned.exchange(true, std::memory_order_relaxed)) {
-            std::cerr << "Error inserting function: " << insert_function_res.err << std::endl;
+            std::cerr << "Error inserting function: " << insert_function_status.message() << std::endl;
         }
-        ddog_prof_Status_drop(&insert_function_res);
         return std::nullopt;
     }
 

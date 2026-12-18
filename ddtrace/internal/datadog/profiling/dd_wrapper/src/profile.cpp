@@ -29,13 +29,12 @@ make_profile(const ddog_prof_Slice_SampleType& sample_types,
     }
 
     auto& dict = maybe_dict.value();
-    auto res = ddog_prof_Profile_with_dictionary(&profile, &dict, sample_types, period);
-    if (Datadog::status_is_error(res)) {
+    const Datadog::ffi::Status status{ ddog_prof_Profile_with_dictionary(&profile, &dict, sample_types, period) };
+    if (!status.ok()) {
         if (!already_warned) {
             already_warned = true;
-            std::cerr << res.err << std::endl;
+            std::cerr << status.message() << std::endl;
         }
-        ddog_prof_Status_drop(&res);
         return false;
     }
     return true;
@@ -190,13 +189,12 @@ Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns, c
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     const std::lock_guard<std::mutex> lock(profile_mtx);
-    auto res = ddog_prof_Profile_add2(&cur_profile, sample, endtime_ns);
-    if (status_is_error(res)) {
+    const ffi::Status status{ ddog_prof_Profile_add2(&cur_profile, sample, endtime_ns) };
+    if (!status.ok()) {
         if (!already_warned) {
             already_warned = true;
-            std::cerr << res.err << std::endl;
+            std::cerr << status.message() << std::endl;
         }
-        ddog_prof_Status_drop(&res);
         return false;
     }
     if (frames) {

@@ -38,10 +38,9 @@ ProfilerState::init_profiles_dictionary()
     }
 
     ddog_prof_ProfilesDictionaryHandle temp = nullptr;
-    auto result = ddog_prof_ProfilesDictionary_new(&temp);
-    if (status_is_error(result)) {
-        std::cerr << "could not initialise profiles dictionary: " << result.err << std::endl;
-        ddog_prof_Status_drop(&result);
+    const ffi::Status status{ ddog_prof_ProfilesDictionary_new(&temp) };
+    if (!status.ok()) {
+        std::cerr << "could not initialise profiles dictionary: " << status.message() << std::endl;
         return false;
     }
 
@@ -80,12 +79,11 @@ ProfilerState::init_interned_strings()
 
     // Intern the empty string, which is used frequently
     ddog_prof_StringId2 string_id;
-    auto result = ddog_prof_ProfilesDictionary_insert_str(
-      &string_id, maybe_dict.value(), to_slice(""), ddog_prof_Utf8Option::DDOG_PROF_UTF8_OPTION_CONVERT_LOSSY);
+    const ffi::Status status{ ddog_prof_ProfilesDictionary_insert_str(
+      &string_id, maybe_dict.value(), to_slice(""), ddog_prof_Utf8Option::DDOG_PROF_UTF8_OPTION_CONVERT_LOSSY) };
 
-    if (status_is_error(result)) {
-        std::cerr << "Error interning empty string: " << result.err << std::endl;
-        ddog_prof_Status_drop(&result);
+    if (!status.ok()) {
+        std::cerr << "Error interning empty string: " << status.message() << std::endl;
         return false;
     }
     cached_empty_string_id = string_id;
