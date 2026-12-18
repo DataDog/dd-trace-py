@@ -37,12 +37,56 @@ static memalloc_context_t global_memalloc_ctx_mem;
 static bool memalloc_enabled = false;
 static std::once_flag memalloc_fork_handler_once_flag;
 
-/* Interpreter that called start().  Used by memalloc_module_free to reject
- * teardown requests from subinterpreters: if a subinterpreter imports and then
- * destroys _memalloc while the main interpreter is profiling, m_free would
- * otherwise see memalloc_enabled==true and tear down the main interpreter's
- * hooks.  NULL when not profiling. */
-static PyInterpreterState* g_owning_interp = nullptr;
+/* Interpreter that called start().  NULL when not profiling.
+ *
+ * Used by memalloc_module_free to reject teardown requests from
+ * subinterpreters: if a subinterpreter imports and then destroys _memalloc
+ * while the main interpreter is profiling, m_free would otherwise see
+ * memalloc_enabled==true and tear down the main interpreter's hooks.
+ *
+ * The hooks are process-wide, but all memalloc state relies on the owning
+ * interpreter's GIL.  From Python 3.12, a subinterpreter can have its own GIL
+ * and allocate in parallel, so the hooks only track allocations made in this
+ * interpreter (see memalloc_on_owning_interp).  It is atomic because those
+ * other interpreters read it without holding the owning GIL. */
+static std::atomic<PyInterpreterState*> g_owning_interp{ nullptr };
+
+/* Whether the calling thread runs in the interpreter that started memalloc,
+ * so the hooks may touch memalloc state.
+ *
+ * Objects are never shared between interpreters with their own GIL, and each
+ * of them has its own object allocator state, so a block tracked by the owning
+ * interpreter is not reallocated or freed by another one.  Were that to
+ * happen, skipping the untrack would only leave a stale live heap sample,
+ * whereas untracking would race with the owning interpreter.
+ *
+ * The owning interpreter sees its own store under its GIL.  Other interpreters
+ * may see any value, none of which is their own interpreter, so a relaxed load
+ * is enough.  A thread without a thread state is never the owning one.
+ *
+ * The owner is loaded before the thread state: it is NULL while memalloc is
+ * stopped, so hooks left installed under another allocator then pay only that
+ * load.
+ *
+ * Before 3.12 every interpreter shares the one GIL, so tracking all of them is
+ * safe and stays unchanged. */
+static inline bool
+memalloc_on_owning_interp()
+{
+#ifdef PY312_AND_LATER
+    const PyInterpreterState* const owner = g_owning_interp.load(std::memory_order_relaxed);
+    if (owner == nullptr)
+        return false;
+#ifdef PY313_AND_LATER
+    const PyThreadState* const tstate = PyThreadState_GetUnchecked();
+#else
+    const PyThreadState* const tstate = _PyThreadState_UncheckedGet();
+#endif // PY313_AND_LATER
+    return tstate != nullptr && tstate->interp == owner;
+#else
+    return true;
+#endif // PY312_AND_LATER
+}
 
 /* Two-slot buffer for atomically publishing the saved (original) allocator.
  *
@@ -81,8 +125,9 @@ static std::atomic<const PyMemAllocatorEx*> g_saved_alloc_mem_pub{ nullptr };
 static bool g_mem_hooks_installed = false;
 static PyMemAllocatorEx g_alloc_mem;
 /* Whether the MEM hooks track allocations.  A start() without the MEM domain
- * can leave the MEM hooks of an earlier start() installed. */
-static bool g_mem_tracking = false;
+ * can leave the MEM hooks of an earlier start() installed.  It is atomic, like
+ * g_owning_interp, because the hooks read it before checking the interpreter. */
+static std::atomic<bool> g_mem_tracking{ false };
 #endif // PY312_AND_LATER
 
 /* Save current as the allocator the hooks forward to, unless current routes
@@ -153,7 +198,8 @@ memalloc_free(void* Py_UNUSED(ctx), void* ptr)
     PyMemAllocatorEx alloc = *saved;
     if (!alloc.free)
         return;
-    memalloc_heap_untrack_no_cpython(ptr);
+    if (memalloc_on_owning_interp())
+        memalloc_heap_untrack_no_cpython(ptr);
     alloc.free(alloc.ctx, ptr);
 }
 
@@ -182,7 +228,7 @@ memalloc_alloc(int use_calloc, void* ctx, size_t nelem, size_t elsize)
         ptr = alloc.malloc(alloc.ctx, nelem * elsize);
     }
 
-    if (ptr) {
+    if (ptr && memalloc_on_owning_interp()) {
         memalloc_heap_track_invokes_cpython(memalloc_ctx->max_nframe, ptr, nelem * elsize, memalloc_ctx->domain);
     }
 
@@ -213,7 +259,9 @@ memalloc_realloc(void* ctx, void* ptr, size_t new_size)
     if (!alloc.realloc)
         return nullptr;
     void* ptr2 = alloc.realloc(alloc.ctx, ptr, new_size);
-    // The GIL is held here since we're using PYMEM_DOMAIN_OBJ.
+    if (!memalloc_on_owning_interp())
+        return ptr2;
+    // The owning interpreter's GIL is held here since we're using PYMEM_DOMAIN_OBJ.
     // TODO(dsn): With Python free-threading, allocators must be thread-safe even for non-RAW domains.
     // We may need to add synchronization here in the future to avoid races between realloc and untrack.
     if (ptr2) {
@@ -257,7 +305,7 @@ memalloc_free_mem(void* Py_UNUSED(ctx), void* ptr)
     PyMemAllocatorEx alloc = *saved;
     if (!alloc.free)
         return;
-    if (g_mem_tracking)
+    if (g_mem_tracking.load(std::memory_order_relaxed) && memalloc_on_owning_interp())
         memalloc_heap_untrack_no_cpython(ptr);
     alloc.free(alloc.ctx, ptr);
 }
@@ -283,7 +331,7 @@ memalloc_alloc_mem(int use_calloc, void* ctx, size_t nelem, size_t elsize)
         ptr = alloc.malloc(alloc.ctx, nelem * elsize);
     }
 
-    if (ptr && g_mem_tracking) {
+    if (ptr && g_mem_tracking.load(std::memory_order_relaxed) && memalloc_on_owning_interp()) {
         memalloc_heap_track_invokes_cpython(memalloc_ctx->max_nframe, ptr, nelem * elsize, memalloc_ctx->domain);
     }
 
@@ -313,7 +361,7 @@ memalloc_realloc_mem(void* ctx, void* ptr, size_t new_size)
     if (!alloc.realloc)
         return nullptr;
     void* ptr2 = alloc.realloc(alloc.ctx, ptr, new_size);
-    if (!g_mem_tracking) {
+    if (!g_mem_tracking.load(std::memory_order_relaxed) || !memalloc_on_owning_interp()) {
         return ptr2;
     }
     if (ptr2) {
@@ -415,6 +463,10 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
 
     global_memalloc_ctx.domain = PYMEM_DOMAIN_OBJ;
 
+    /* Set before the hooks are installed, so they track this interpreter's
+     * allocations from the first one. */
+    g_owning_interp.store(PyInterpreterState_Get(), std::memory_order_relaxed);
+
     /* Write the saved (original) allocator into whichever slot is NOT
      * currently being read by hooks from the previous cycle, then publish the
      * pointer atomically.  Because start() and the previous stop() hold the
@@ -461,13 +513,12 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
             g_mem_hooks_installed = true;
         }
     }
-    g_mem_tracking = enable_mem_domain != 0;
+    g_mem_tracking.store(enable_mem_domain != 0, std::memory_order_relaxed);
 #else
     (void)enable_mem_domain; // silence -Wunused-variable on Python < 3.12
 #endif // PY312_AND_LATER
 
     memalloc_enabled = true;
-    g_owning_interp = PyInterpreterState_Get();
 
     return PyBool_FromLong(hooks_on_top);
 }
@@ -511,13 +562,13 @@ memalloc_stop(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(args))
         PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &restore_mem);
         g_mem_hooks_installed = false;
     }
-    g_mem_tracking = false;
+    g_mem_tracking.store(false, std::memory_order_relaxed);
 #endif // PY312_AND_LATER
 
     memalloc_heap_tracker_deinit_no_cpython();
 
     memalloc_enabled = false;
-    g_owning_interp = nullptr;
+    g_owning_interp.store(nullptr, std::memory_order_relaxed);
 
     Py_RETURN_NONE;
 }
@@ -570,7 +621,7 @@ memalloc_module_free(void* Py_UNUSED(module))
 
     /* Ignore teardown triggered by a subinterpreter that is not the one that
      * called start(). */
-    if (PyInterpreterState_Get() != g_owning_interp)
+    if (PyInterpreterState_Get() != g_owning_interp.load(std::memory_order_relaxed))
         return;
 
     /* As in stop(), the saved allocators stay published for any hook that
@@ -589,12 +640,12 @@ memalloc_module_free(void* Py_UNUSED(module))
         PyMem_SetAllocator(PYMEM_DOMAIN_MEM, &restore_mem);
         g_mem_hooks_installed = false;
     }
-    g_mem_tracking = false;
+    g_mem_tracking.store(false, std::memory_order_relaxed);
 #endif // PY312_AND_LATER
 
     memalloc_heap_tracker_deinit_no_cpython();
     memalloc_enabled = false;
-    g_owning_interp = nullptr;
+    g_owning_interp.store(nullptr, std::memory_order_relaxed);
 }
 
 /* Directly invoke the module-free cleanup path without waiting for the module

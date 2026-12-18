@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes a crash in the memory profiler that occurs when subinterpreters with their own GIL, such as
+    those of ``concurrent.interpreters`` or ``concurrent.futures.InterpreterPoolExecutor``, allocate memory while
+    it runs. The memory profiler now only samples allocations made by the interpreter that started it.
