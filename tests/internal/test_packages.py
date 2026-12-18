@@ -113,11 +113,7 @@ def test_split_packages_are_not_user_code():
     assert not is_user_code(str(path))
 
 
-@pytest.mark.parametrize(
-    "name",
-    ["ddtrace-native", "ddtrace-native-serverless", "ddtrace-internal", "ddtrace-coverage", "ddtrace-testing"],
-)
-def test_sdk_split_distributions_are_not_user_code(packages, monkeypatch, tmp_path, name):
+def _install_test_distribution(monkeypatch, tmp_path, name):
     monkeypatch.syspath_prepend(str(tmp_path))
     module = tmp_path / "sdk_code.py"
     module.touch()
@@ -125,10 +121,32 @@ def test_sdk_split_distributions_are_not_user_code(packages, monkeypatch, tmp_pa
     dist_info.mkdir()
     (dist_info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
     (dist_info / "RECORD").write_text(f"{module.name},,\n")
+    return module
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["ddtrace-native", "ddtrace-native-serverless", "ddtrace-internal", "ddtrace-coverage", "ddtrace-testing"],
+)
+def test_sdk_split_distributions_are_not_user_code(packages, monkeypatch, tmp_path, name):
+    module = _install_test_distribution(monkeypatch, tmp_path, name)
 
     assert packages.filename_to_package(module) == packages.Distribution(name, "1.0")
     assert not packages.is_user_code(module)
     assert not packages.is_user_code(str(module))
+
+
+def test_product_can_declare_its_own_distribution(packages, monkeypatch, tmp_path):
+    name = "example-sdk-component"
+    module = _install_test_distribution(monkeypatch, tmp_path, name)
+    monkeypatch.setattr(packages, "_OWNED_DISTRIBUTIONS", frozenset())
+    assert packages.is_user_code(str(module))
+
+    packages.register_owned_distributions((name,))
+
+    assert not packages.is_user_code(str(module))
+    assert not packages.is_user_code(module)
+    assert not packages.is_third_party(module)
 
 
 @pytest.mark.subprocess(

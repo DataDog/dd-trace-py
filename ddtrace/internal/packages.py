@@ -923,16 +923,14 @@ def is_third_party(path: Path) -> bool:
     return package.name in _third_party_packages()
 
 
-# Code split out of ddtrace is still SDK-owned. This list classifies files; it does not authorize entry points.
-_SDK_SPLIT_DISTRIBUTIONS = frozenset(
-    {
-        "ddtrace-coverage",
-        "ddtrace-internal",
-        "ddtrace-native",
-        "ddtrace-native-serverless",
-        "ddtrace-testing",
-    }
-)
+_OWNED_DISTRIBUTIONS: frozenset[str] = frozenset()
+
+
+def register_owned_distributions(names: t.Iterable[str]) -> None:
+    """Declare SDK-owned distribution names during product startup, without granting entry-point trust."""
+    global _OWNED_DISTRIBUTIONS
+    _OWNED_DISTRIBUTIONS = _OWNED_DISTRIBUTIONS.union(names)
+    _is_user_code_str.cache_clear()
 
 
 @singledispatch
@@ -952,7 +950,7 @@ def _is_user_code_path(path: Path) -> bool:
     if package.name in _third_party_packages():
         return False
 
-    if package.name not in _SDK_SPLIT_DISTRIBUTIONS:
+    if package.name not in _OWNED_DISTRIBUTIONS:
         return True
 
     # A package name match alone can also match an application package in another root.
@@ -961,10 +959,12 @@ def _is_user_code_path(path: Path) -> bool:
 
 
 # DEV: Creating Path objects on Python < 3.11 is expensive
-@is_user_code.register(str)
 @cached(maxsize=1024)
 def _is_user_code_str(path: str) -> bool:
     return _is_user_code_path(Path(path))
+
+
+is_user_code.register(str, _is_user_code_str)
 
 
 @cached(maxsize=256)
