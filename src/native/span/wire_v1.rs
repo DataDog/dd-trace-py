@@ -23,9 +23,6 @@ use super::wire::wire_str;
 use super::SpanData;
 use crate::py_string::{PyBackedString, PyTraceData};
 
-/// Marks the chunk-local root when its parent is outside the chunk.
-const TOP_LEVEL_KEY: &str = "_dd.top_level";
-
 /// Build the v1 wire chunk for one finished trace.
 ///
 /// The chunk carries the trace id, the origin, the sampling priority and the sampling mechanism
@@ -37,13 +34,19 @@ const TOP_LEVEL_KEY: &str = "_dd.top_level";
 /// less than one lost span.
 pub(crate) fn build_wire_chunk_v1(
     py: Python<'_>,
-    spans: &[PyRef<'_, SpanData>],
+    spans: &[Py<SpanData>],
     dd_origin: Option<&PyBackedString>,
-) -> V1TraceChunk<PyTraceData> {
+) -> (V1TraceChunk<PyTraceData>, usize) {
+    let mut skipped: usize = 0;
     let mut chunk = V1TraceChunk::<PyTraceData> {
         trace_id: spans
             .first()
-            .map(|span| span.trace_id)
+            .and_then(|span| {
+                let Ok(span) = span.bind(py).try_borrow() else {
+                    return None;
+                };
+                Some(span.trace_id)
+            })
             .unwrap_or_default()
             .to_be_bytes(),
         // The origin is a reserved internal tag, exempt from the user-tag length cap.
@@ -56,40 +59,42 @@ pub(crate) fn build_wire_chunk_v1(
     let has_priority = chunk.priority.is_some();
     let has_mechanism = chunk.sampling_mechanism.is_some();
     for span in spans {
+        // Hold the borrow only while this span is projected.
+        let Ok(span) = span.bind(py).try_borrow() else {
+            skipped += 1;
+            continue;
+        };
         chunk
             .spans
-            .push(build_wire_span_v1(py, span, has_priority, has_mechanism));
+            .push(build_wire_span_v1(py, &span, has_priority, has_mechanism));
     }
-    chunk
+    (chunk, skipped)
 }
 
 /// Extract the origin, the sampling priority and the sampling mechanism onto the chunk.
 fn extract_chunk_attrs(
     py: Python<'_>,
-    spans: &[PyRef<'_, SpanData>],
+    spans: &[Py<SpanData>],
     chunk: &mut V1TraceChunk<PyTraceData>,
 ) {
     let mut origin: Option<PyBackedString> = None;
     let mut priority: Option<i32> = None;
     let mut mechanism: Option<u32> = None;
     for span in spans {
-        let mut span_origin = None;
         let mut span_priority = None;
         let mut span_mechanism = None;
-        let mut is_root = span.parent_id == 0;
+        let Ok(span) = span.bind(py).try_borrow() else {
+            continue;
+        };
         for (key, value) in &span.attributes {
             let Ok(wire_key) = PyBackedString::try_from(key.as_bound(py)) else {
                 continue;
             };
             match wire_key.as_ref() {
-                TOP_LEVEL_KEY => {
-                    is_root = is_root
-                        || matches!(value, AttributeValue::Int(1) | AttributeValue::Float(1.0))
-                }
                 ORIGIN_KEY => {
                     if let AttributeValue::Str(s) = value {
                         if let Ok(wire_value) = PyBackedString::try_from(s.bind(py).clone()) {
-                            span_origin = Some(wire_value);
+                            origin = origin.or(Some(wire_value));
                         }
                     }
                 }
@@ -103,25 +108,24 @@ fn extract_chunk_attrs(
                     };
                 }
                 DECISION_MAKER_KEY => {
-                    // The hyphen prefixes the mechanism: "-4" is mechanism 4.
                     if let AttributeValue::Str(s) = value {
                         if let Ok(wire_value) = PyBackedString::try_from(s.bind(py).clone()) {
-                            span_mechanism = wire_value.parse::<i32>().ok().map(i32::unsigned_abs);
+                            // The hyphen prefixes the mechanism, and mechanism 0 is the
+                            // tracer's startup fallback: treat it as unset.
+                            let digits =
+                                wire_value.strip_prefix('-').unwrap_or(wire_value.as_ref());
+                            span_mechanism = digits.parse::<u32>().ok().filter(|m| *m != 0);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        if is_root {
-            // The root is authoritative: its values, or their absence, replace every fallback.
-            origin = span_origin;
+        // A root span that carries a priority owns the chunk's decision. Every other span
+        // only fills it while no earlier span set one.
+        if (span.parent_id == 0 && span_priority.is_some()) || priority.is_none() {
             priority = span_priority;
-            mechanism = span_mechanism;
-            break;
         }
-        origin = origin.or(span_origin);
-        priority = priority.or(span_priority);
         mechanism = mechanism.or(span_mechanism);
     }
     if let Some(origin) = origin {

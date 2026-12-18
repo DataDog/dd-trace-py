@@ -10,6 +10,7 @@ import ddtrace
 
 from ..utils import BaseTestCase
 from ..utils import override_env
+from ..utils import skip_if_native_buffer
 
 
 def inject_sitecustomize(path):
@@ -100,6 +101,9 @@ class DdtraceRunTest(BaseTestCase):
             out = subprocess.check_output(["python", "tests/commands/ddtrace_run_hostname.py"])
             assert out.startswith(b"Test success")
 
+    # The writer's dogstatsd client belongs to the Python writer. The native trace buffer reports
+    # health metrics through libdatadog directly, so these five tests skip when it is active.
+    @skip_if_native_buffer("the writer's dogstatsd client belongs to the Python writer")
     def test_dogstatsd_client_env_host_and_port(self):
         """
         DD_AGENT_HOST and DD_DOGSTATSD_PORT used to configure dogstatsd with udp in tracer
@@ -108,6 +112,7 @@ class DdtraceRunTest(BaseTestCase):
             out = subprocess.check_output(["ddtrace-run", "python", "tests/commands/ddtrace_run_dogstatsd.py"])
             assert out.startswith(b"Test success")
 
+    @skip_if_native_buffer("the writer's dogstatsd client belongs to the Python writer")
     def test_dogstatsd_client_env_url_host_and_port(self):
         """
         DD_DOGSTATSD_URL=<host>:<port> used to configure dogstatsd with udp in tracer
@@ -116,6 +121,7 @@ class DdtraceRunTest(BaseTestCase):
             out = subprocess.check_output(["ddtrace-run", "python", "tests/commands/ddtrace_run_dogstatsd.py"])
             assert out.startswith(b"Test success")
 
+    @skip_if_native_buffer("the writer's dogstatsd client belongs to the Python writer")
     def test_dogstatsd_client_env_url_udp(self):
         """
         DD_DOGSTATSD_URL=udp://<host>:<port> used to configure dogstatsd with udp in tracer
@@ -124,6 +130,7 @@ class DdtraceRunTest(BaseTestCase):
             out = subprocess.check_output(["ddtrace-run", "python", "tests/commands/ddtrace_run_dogstatsd.py"])
             assert out.startswith(b"Test success")
 
+    @skip_if_native_buffer("the writer's dogstatsd client belongs to the Python writer")
     def test_dogstatsd_client_env_url_unix(self):
         """
         DD_DOGSTATSD_URL=unix://<path> used to configure dogstatsd with socket path in tracer
@@ -132,6 +139,7 @@ class DdtraceRunTest(BaseTestCase):
             out = subprocess.check_output(["ddtrace-run", "python", "tests/commands/ddtrace_run_dogstatsd.py"])
             assert out.startswith(b"Test success")
 
+    @skip_if_native_buffer("the writer's dogstatsd client belongs to the Python writer")
     def test_dogstatsd_client_env_url_path(self):
         """
         DD_DOGSTATSD_URL=<path> used to configure dogstatsd with socket path in tracer

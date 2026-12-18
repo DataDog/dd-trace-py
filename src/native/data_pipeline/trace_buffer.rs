@@ -23,6 +23,7 @@ use libdd_data_pipeline::trace_exporter::{
 };
 use libdd_shared_runtime::{
     BlockOnTimeoutError, BlockingRuntime as _, ForkSafeRuntime, SharedRuntime as _, WorkerHandle,
+    WorkerHandleError,
 };
 use libdd_trace_utils::span::span_pool::PooledChunks;
 use libdd_trace_utils::span::v04::Span;
@@ -316,7 +317,7 @@ impl<C: BufferChunk + Debug + Send + 'static> BufferCore<C> {
                     let _ = self.buffer.flush_and_close(Some(Duration::ZERO));
                     Ok(())
                 }
-                Ok(result) => result.map_err(|err| PyRuntimeError::new_err(format!("{err}"))),
+                Ok(result) => Self::map_worker_stop_result(result),
             };
 
             // However long the steps above took, the exporter still gets its reserved slice, not
@@ -355,7 +356,7 @@ impl<C: BufferChunk + Debug + Send + 'static> BufferCore<C> {
                 // `flush_and_close` would export the queue, so a worker that is slow to stop is
                 // left to the caller, which has already stopped writing to this buffer.
                 Err(BlockOnTimeoutError::TimedOut(_)) => Ok(()),
-                Ok(result) => result.map_err(|err| PyRuntimeError::new_err(format!("{err}"))),
+                Ok(result) => Self::map_worker_stop_result(result),
             };
             drop(exporter);
             stopped
@@ -422,6 +423,13 @@ impl<C: BufferChunk + Debug + Send + 'static> BufferCore<C> {
             .shutdown(Some(timeout.saturating_sub(start.elapsed())))
             .map_err(|err| PyRuntimeError::new_err(format!("{err}")))
     }
+    /// A worker that the runtime already stopped meets the goal of a stop, so map that to success.
+    fn map_worker_stop_result(result: Result<(), WorkerHandleError>) -> PyResult<()> {
+        match result {
+            Ok(()) | Err(WorkerHandleError::AlreadyStopped) => Ok(()),
+            Err(err) => Err(PyRuntimeError::new_err(format!("{err}"))),
+        }
+    }
 }
 
 /// Consume `builder` and pair its exporter with the buffer config.
@@ -484,14 +492,12 @@ fn build_exporter_and_config(
 /// still borrows are skipped and counted, and an iterable that raises part way through stops the
 /// collection with what is already read, so the rest of the trace is not lost with the whole
 /// chunk. A non-iterable is an error.
-fn collect_finished_spans<'py>(
-    spans: &Bound<'py, PyAny>,
-) -> Result<(Vec<PyRef<'py, SpanData>>, usize), String> {
+fn collect_finished_spans(spans: &Bound<'_, PyAny>) -> Result<(Vec<Py<SpanData>>, usize), String> {
     let Ok(items) = spans.try_iter() else {
         return Err("spans is not iterable".to_string());
     };
     // `len` fails on a generator, and the trace then grows by reallocation.
-    let mut out: Vec<PyRef<'_, SpanData>> = Vec::with_capacity(spans.len().unwrap_or(0));
+    let mut out: Vec<Py<SpanData>> = Vec::with_capacity(spans.len().unwrap_or(0));
     let mut skipped: usize = 0;
     for item in items {
         let Ok(item) = item else {
@@ -502,13 +508,7 @@ fn collect_finished_spans<'py>(
             skipped += 1;
             continue;
         };
-        // A span that some other frame still borrows mutably would make `borrow` panic, and a
-        // panic reaches Python as a PanicException that `except Exception` does not catch.
-        let Ok(span) = span.try_borrow() else {
-            skipped += 1;
-            continue;
-        };
-        out.push(span);
+        out.push(span.clone().unbind());
     }
     Ok((out, skipped))
 }
@@ -592,14 +592,19 @@ impl TraceBufferPy {
         dd_origin: Option<&Bound<'_, PyAny>>,
     ) -> Option<String> {
         let dd_origin = extract_origin(dd_origin);
-        let (spans, skipped) = match collect_finished_spans(spans) {
+        let (spans, mut skipped) = match collect_finished_spans(spans) {
             Ok(collected) => collected,
             Err(reason) => return Some(reason),
         };
-        let chunk: PyChunk = spans
-            .iter()
-            .map(|span| build_wire_span(py, span, dd_origin.as_ref()))
-            .collect();
+        let mut chunk: PyChunk = Vec::with_capacity(spans.len());
+        for span in &spans {
+            // Hold the borrow only while this span is projected.
+            let Ok(span) = span.bind(py).try_borrow() else {
+                skipped += 1;
+                continue;
+            };
+            chunk.push(build_wire_span(py, &span, dd_origin.as_ref()));
+        }
         self.core.write_chunk(py, chunk, skipped)
     }
 
@@ -742,11 +747,12 @@ impl TraceBufferV1Py {
         dd_origin: Option<&Bound<'_, PyAny>>,
     ) -> Option<String> {
         let dd_origin = extract_origin(dd_origin);
-        let (spans, skipped) = match collect_finished_spans(spans) {
+        let (spans, mut skipped) = match collect_finished_spans(spans) {
             Ok(collected) => collected,
             Err(reason) => return Some(reason),
         };
-        let chunk = build_wire_chunk_v1(py, &spans, dd_origin.as_ref());
+        let (chunk, build_skipped) = build_wire_chunk_v1(py, &spans, dd_origin.as_ref());
+        skipped += build_skipped;
         self.core.write_chunk(py, chunk, skipped)
     }
 

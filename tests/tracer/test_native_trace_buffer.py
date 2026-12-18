@@ -1,4 +1,4 @@
-"""Tests for NativeTraceBuffer, the opt-in writer backed by libdatadog's own trace buffer.
+"""Tests for NativeTraceBuffer, the default writer backed by libdatadog's own trace buffer.
 
 The buffer exports from a libdatadog worker thread, so every assertion about delivery here polls
 rather than assuming the send already happened.
@@ -168,15 +168,25 @@ def _wait_for_payload(handler, timeout=10.0):
     return b""
 
 
-def test_flag_off_selects_the_python_writer():
-    # The default path must stay on NativeWriter, so shipping this dark changes nothing.
+def test_default_selects_the_native_trace_buffer():
+    # The default path ships the native trace buffer, so it holds unless the flag opts out.
     writer = create_trace_writer()
     try:
-        assert isinstance(writer, NativeWriter)
+        assert isinstance(writer, NativeTraceBuffer)
     finally:
-        # NativeWriter starts on its first write, and stopping a service that never started raises.
+        # Stopping a service that never started raises.
         with contextlib.suppress(ServiceStatusError):
             writer.stop(3.0)
+
+
+@pytest.mark.subprocess(env={"_DD_TRACE_NATIVE_BUFFER_ENABLED": "false"})
+def test_flag_off_selects_the_python_writer():
+    # Read the variable the way a user sets it. override_global_config filters against a whitelist and
+    # drops this key without failing, which hides whether the variable reaches config at all.
+    from ddtrace.internal.writer import NativeWriter
+    from ddtrace.trace import tracer
+
+    assert isinstance(tracer._span_aggregator.writer, NativeWriter)
 
 
 @pytest.mark.subprocess(env={"_DD_TRACE_NATIVE_BUFFER_ENABLED": "true"})
