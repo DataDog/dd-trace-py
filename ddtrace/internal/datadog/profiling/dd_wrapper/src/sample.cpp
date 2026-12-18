@@ -567,6 +567,20 @@ Datadog::Sample::reset_alloc()
     }
 }
 
+void
+Datadog::Sample::reset_heap()
+{
+    if (0U != (type_mask & SampleType::Heap)) {
+        const size_t heap_space_idx = ProfilerState::get().profile_state.val().heap_space;
+        const size_t heap_count_idx = ProfilerState::get().profile_state.val().heap_count;
+        if (heap_space_idx < values.size() && heap_count_idx < values.size()) {
+            values[heap_space_idx] = 0;
+            values[heap_count_idx] = 0;
+        }
+        pushed_types &= static_cast<std::uint16_t>(~SampleType::Heap);
+    }
+}
+
 bool
 Datadog::Sample::push_gpu_gputime(int64_t time, int64_t count)
 {
