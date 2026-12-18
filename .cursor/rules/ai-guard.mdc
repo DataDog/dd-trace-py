@@ -430,10 +430,11 @@ A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.
 Strands keeps the handle on `invocation_state`, keyed by agent because parallel Graph nodes share that dict.
 Its model-call and tool-call hooks are async and evaluate with `asyncio.to_thread`, off the event loop; the
-claim is taken on the loop first, because a worker thread runs in a copy of the context. The hook provider
-needs strands-agents 1.24.0, the first release whose events carry `invocation_state`. On a registry without
-`invoke_callbacks_async` (before 1.16), which never awaits a coroutine callback, it registers sync hooks, so
-those versions keep failing loudly instead of skipping evaluations. A LangChain generate keeps it on its `_CallScope`, and a stream on the per-stream state the contrib passes to
+claim is taken on the loop first, because a worker thread runs in a copy of the context. On a registry
+without `invoke_callbacks_async` (before strands-agents 1.16), which never awaits a coroutine callback, the
+hook provider registers sync hooks. Before 1.24.0 only the tool events carry `invocation_state`, so the hook
+provider still fails on 1.10 to 1.23.
+A LangChain generate keeps the handle on its `_CallScope`, and a stream on the per-stream state the contrib passes to
 both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
 litellm call made inside another one never releases the outer claim. `on_ended` does not run when
 `on_started` raises, so a blocked prompt releases the claim in `on_started`.

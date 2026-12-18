@@ -515,8 +515,8 @@ if _HAS_STRANDS:
                 registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_async)
                 registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_async)
             else:
-                # Before strands-agents 1.16 a coroutine callback is never awaited, so it would evaluate nothing. Those
-                # versions fail anyway (the hook provider needs 1.24.0); sync callbacks keep that failure loud.
+                # Before strands-agents 1.16 a coroutine callback is never awaited, so it would evaluate nothing;
+                # those versions get the synchronous callbacks.
                 registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_base)
                 registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_base)
                 registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_base)
