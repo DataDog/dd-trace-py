@@ -14,24 +14,55 @@ Add all monkey-patching that needs to run by default here
 # to allow injecting a custom sitecustomize.py file into the Python process to
 # perform the correct initialisation for the library. All the actual
 # initialisation logic should be placed in preload.py.
-import ddtrace  # isort:skip
-import os  # noqa:F401
+import os
 import sys
 
-import ddtrace.bootstrap.cloning as cloning
-from ddtrace.internal.logger import get_logger  # noqa:F401
-from ddtrace.internal.settings import env
-from ddtrace.internal.telemetry import telemetry_writer
+
+def _handoff_failed_ssi_child() -> bool:
+    if __name__ != "sitecustomize":
+        return False
+    # The ddtrace import may have failed, so its environment wrapper is not available.
+    bootstrap_env = os.environ  # ast-grep-ignore: os-environ-fix-access
+    if bootstrap_env.get("_DD_PY_SSI_INJECT") != "1":
+        return False
+
+    bootstrap_dir = os.path.dirname(__file__)
+    sys.path[:] = [entry for entry in sys.path if entry != bootstrap_dir]
+    if "PYTHONPATH" in bootstrap_env:
+        # Leave application paths, including empty entries, in the environment for future children.
+        bootstrap_env["PYTHONPATH"] = os.pathsep.join(
+            entry for entry in bootstrap_env["PYTHONPATH"].split(os.pathsep) if entry != bootstrap_dir
+        )
+    bootstrap_env["_DD_PY_SSI_INJECT"] = "0"
+
+    bootstrap = sys.modules.pop("sitecustomize")
+    try:
+        import sitecustomize  # noqa:F401
+    except ModuleNotFoundError as exc:
+        if exc.name != "sitecustomize":
+            raise
+    finally:
+        # The import machinery still needs the original module if there is no replacement.
+        sys.modules.setdefault("sitecustomize", bootstrap)
+    return True
 
 
-log = get_logger(__name__)
-
-
+log = None
+attempted_user_sitecustomize = False
 try:
+    import ddtrace  # isort:skip
+    import ddtrace.bootstrap.cloning as cloning
+    from ddtrace.internal.logger import get_logger
+    from ddtrace.internal.settings import env
+    from ddtrace.internal.telemetry import telemetry_writer
+
+    log = get_logger(__name__)
+
     import ddtrace.bootstrap.preload as preload  # Perform the actual initialisation
 
     cloning.cleanup_loaded_modules()
 
+    attempted_user_sitecustomize = True
     # Check for and import any sitecustomize that would have normally been used
     # had ddtrace-run not been used.
     bootstrap_dir = os.path.dirname(__file__)
@@ -91,4 +122,8 @@ try:
 
 except Exception:
     loaded = False
-    log.warning("error configuring Datadog tracing", exc_info=True)
+    if log is not None:
+        log.warning("error configuring Datadog tracing", exc_info=True)
+    recovered = not attempted_user_sitecustomize and _handoff_failed_ssi_child()
+    if log is None and not recovered:
+        raise
