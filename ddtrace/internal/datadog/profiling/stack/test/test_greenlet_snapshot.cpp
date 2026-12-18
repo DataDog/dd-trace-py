@@ -170,6 +170,39 @@ TEST(GreenletSnapshot, ParentChainStopsAt512)
     EXPECT_EQ(snapshots.selected[0].parent_chain.size(), 512);
 }
 
+TEST(GreenletSnapshot, ParentChainBreaksOnCycle)
+{
+    // Regression test for the fix in PR #15973: a cycle in greenlet_parent_map
+    // must not cause an infinite loop in snapshot_greenlets().
+    // Build a chain: leaf -> A -> B -> C -> A (cycle back to A).
+    EchionSampler echion;
+    echion.greenlet_thread_map()[NATIVE_ID] = 1;
+
+    constexpr GreenletInfo::ID LEAF = FIRST_LEAF_ID;
+    constexpr GreenletInfo::ID A = 1;
+    constexpr GreenletInfo::ID B = 2;
+    constexpr GreenletInfo::ID C = 3;
+
+    track(echion, LEAF, &suspended_frame);
+    track(echion, A, &suspended_frame);
+    track(echion, B, &suspended_frame);
+    track(echion, C, &suspended_frame);
+
+    link(echion, A, LEAF); // LEAF's parent is A
+    link(echion, B, A);    // A's parent is B
+    link(echion, C, B);    // B's parent is C
+    link(echion, A, C);    // C's parent is A — creates a cycle
+
+    auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
+
+    // The snapshot must complete (no infinite loop) and produce a result.
+    ASSERT_EQ(snapshots.selected.size(), 1);
+    // The parent chain must contain at most 3 entries (A, B, C) before the
+    // cycle is detected and the walk stops.
+    EXPECT_LE(snapshots.selected[0].parent_chain.size(), 3u);
+    EXPECT_GE(snapshots.selected[0].parent_chain.size(), 1u);
+}
+
 TEST(GreenletSnapshot, ThreadWithoutStartedLeavesIsEmpty)
 {
     EchionSampler echion;
