@@ -1607,7 +1607,8 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
 class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
     """Trace writer backed by libdatadog's own bounded trace buffer.
 
-    Opt in with _DD_TRACE_NATIVE_BUFFER_ENABLED. Where NativeWriter buffers spans and drives
+    On by default in this branch; opt out with _DD_TRACE_NATIVE_BUFFER_ENABLED=false. Where
+    NativeWriter buffers spans and drives
     flushing from a Python periodic thread, this writer hands both to libdatadog: the native buffer
     owns the byte bounds, the flush cadence and the drop policy, and a libdatadog worker performs the
     send. There is no periodic thread and no Python-side flush scheduling.
