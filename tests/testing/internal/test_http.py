@@ -1245,7 +1245,7 @@ class TestRequestTimeout:
             return response
 
         client.post.side_effect = late_response
-        connector = BackendConnector(url="https://api.example.com")
+        connector = BackendConnector(url="https://api.example.com", timeout_seconds=30.0)
 
         result = connector.post_json("/x", data={}, deadline=115.0)
 
