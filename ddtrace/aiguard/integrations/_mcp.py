@@ -52,7 +52,7 @@ _SINGLE_DOT = frozenset((".", "%2e"))
 _DOUBLE_DOT = frozenset(("..", ".%2e", "%2e.", "%2e%2e"))
 # WHATWG keeps a "%" that starts no escape, such as %zz, and the backend rejects it.
 _STRAY_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
-# Lone surrogates (undecodable POSIX file names), which UTF-8 can't encode.
+# Lone surrogates (undecodable POSIX file names), which UTF-8 can't encode; other URL parts already fail without them.
 _LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
@@ -62,8 +62,6 @@ def mcp_url(url: str) -> Optional[str]:
     None for another scheme, an IDN host, or a URL that is ambiguous or invalid or that the backend rejects.
     """
     url = url.strip(_C0_CONTROL_OR_SPACE).translate(_TAB_OR_NEWLINE)
-    if _LONE_SURROGATE.search(url):
-        return None
     origin = url_origin(url)
     if origin is None:
         return None
@@ -88,6 +86,8 @@ def mcp_url(url: str) -> Optional[str]:
     if host is None:
         return None
     netloc = f"{host}:{port}" if port else host
+    if _LONE_SURROGATE.search(parts.path):
+        return None
     path = _whatwg_path(parts.path)
     return None if _STRAY_PERCENT.search(path) else f"{scheme}://{netloc}{path}"
 

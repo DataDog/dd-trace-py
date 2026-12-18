@@ -108,6 +108,9 @@ from ddtrace.aiguard.integrations._mcp import stdio_program
         # UTF-8 can't encode a lone surrogate (an undecodable POSIX file name): no url, and no error.
         ("http://example.com/a\ud800b", None),
         ("http://ex\udcffample.com/mcp", None),
+        ("http://example.com:8\udcff/mcp", None),
+        # Userinfo, query and fragment are never sent, so a lone surrogate there changes nothing.
+        ("https://u\udcff:p@mcp.example.com/mcp?q=\udcff#\udcff", "https://mcp.example.com/mcp"),
         # Without a scheme or a host there is no url.
         ("not a url", None),
         ("", None),

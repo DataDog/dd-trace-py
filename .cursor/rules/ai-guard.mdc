@@ -125,9 +125,9 @@ Keep these invariants when changing it:
   ends the authority there and HTTP clients such as httpx do not, so they can reach different hosts. Other
   schemes (ws, wss, custom), a host with a backtick, `{` or `}`, and a `%` that starts no escape (`%zz`) give
   no url, as the backend rejects them. An IDN host (one that does not map to ASCII, or that has an `xn--`
-  label) gives no url either, as its WHATWG mapping cannot be reproduced exactly, nor does a lone surrogate,
-  which UTF-8 cannot encode. `mcp_url` never raises. The vectors are in `tests/aiguard/api/test_mcp_url.py`;
-  dd-trace-js does not follow these URL and entry rules yet.
+  label) gives no url either, as its WHATWG mapping cannot be reproduced exactly, nor does a lone surrogate in
+  the path, which UTF-8 cannot encode. `mcp_url` never raises. The vectors are in `tests/aiguard/api/test_mcp_url.py`;
+  dd-trace-js is aligned separately.
 - Resolve tools per request through `server_id` and `function.name`; never keep a
   process-wide map indexed only by tool name.
 - stdio servers send only `command` plus `safe_stdio_args`, the target that the backend keys policies on:
@@ -135,7 +135,7 @@ Keep these invariants when changing it:
   `node`/`python` script, never its folder. Never other arguments or the environment. The command is the
   program name without one `.exe` or `.cmd` suffix. A blank command or target, or one with a control
   character or a lone surrogate, is not sent. A `pathlib` argument reads as its string; any other non-string
-  argument is never the target. The vectors follow the MCP RFC v2.1 and are in
+  argument is never the target. The vectors follow the MCP RFC v2.2 and are in
   `tests/aiguard/anthropic/test_mcp.py::test_safe_stdio_args`; dd-trace-js is aligned separately.
 - New MCP code inside the listeners fails open (debug log) and only lets `AIGuardAbortError`
   propagate.
