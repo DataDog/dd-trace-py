@@ -105,7 +105,6 @@ class TestITR:
                 assert True
             """
         )
-        monkeypatch.setenv("GITLAB_CI", "true")
         clock = Mock()
         clock.perf_counter.return_value = 100.0
 
@@ -130,13 +129,14 @@ class TestITR:
             service="dd-trace-py",
             env="test",
             env_tags={
-                GitTag.REPOSITORY_URL: "https://github.com/DataDog/dd-trace-py.git",
+                GitTag.REPOSITORY_URL: "https://example.com/repo.git",
                 GitTag.COMMIT_SHA: "abcd1234",
             },
             itr_skipping_level=ITRSkippingLevel.TEST,
             configurations={},
             connector_setup=Mock(get_connector_for_subdomain=Mock(return_value=connector)),
             telemetry_api=Mock(),
+            skippable_tests_timeout_seconds=15.0,
         )
         configured_client = mock_api_client_settings(skipping_enabled=True)
         configured_client.get_skippable_tests.side_effect = api_client.get_skippable_tests

@@ -1783,6 +1783,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini("ddtrace", "Enable Datadog Test Optimization", type="bool")
     parser.addini("no-ddtrace", "Disable Datadog Test Optimization (overrides 'ddtrace')", type="bool")
     parser.addini("ddtrace-patch-all", "Enable all integrations with ddtrace", type="bool")
+    parser.addini(
+        "ddtrace_skippable_tests_timeout_seconds",
+        "Total time budget in seconds for the skippable-test lookup, including retries",
+        default="",
+    )
 
     # Compatibility: the legacy plugin accepted --ddtrace-include-class-name (and the
     # ddtrace-include-class-name ini) to prepend class names to test names. The new plugin
@@ -1848,8 +1853,18 @@ def pytest_load_initial_conftests(
         test_framework_version=pytest.__version__,
     )
 
+    timeout_option = early_config.getini("ddtrace_skippable_tests_timeout_seconds")
+    timeout = None
+    if timeout_option:
+        try:
+            timeout = float(timeout_option)
+            if not 0 < timeout < float("inf"):
+                raise ValueError
+        except ValueError as e:
+            raise pytest.UsageError("ddtrace_skippable_tests_timeout_seconds must be a positive finite number") from e
+
     try:
-        session_manager = SessionManager(session=session)
+        session_manager = SessionManager(session=session, skippable_tests_timeout_seconds=timeout)
     except SetupError as e:
         log.error("%s", e)
         yield

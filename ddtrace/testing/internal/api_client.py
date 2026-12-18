@@ -54,17 +54,6 @@ def _get_known_tests_max_pages() -> int:
     return value
 
 
-_SKIPPABLE_TESTS_CI_TIMEOUT = 15.0
-
-
-def is_ddtrace_gitlab_ci(env_tags: t.Mapping[str, t.Optional[str]]) -> bool:
-    repository = (env_tags.get(GitTag.REPOSITORY_URL) or "").lower().removesuffix(".git")
-    return env.get("GITLAB_CI") == "true" and repository in {
-        "https://github.com/datadog/dd-trace-py",
-        "https://github.com/datadog/dd-trace-py-release",
-    }
-
-
 class APIClient:
     def __init__(
         self,
@@ -75,12 +64,15 @@ class APIClient:
         configurations: dict[str, str],
         connector_setup: BackendConnectorSetup,
         telemetry_api: TelemetryAPI,
+        *,
+        skippable_tests_timeout_seconds: t.Optional[float] = None,
     ) -> None:
         self.service = service
         self.env = env
         self.env_tags = env_tags
         self.itr_skipping_level = itr_skipping_level
         self.configurations = configurations
+        self.skippable_tests_timeout_seconds = skippable_tests_timeout_seconds
         self.connector = connector_setup.get_connector_for_subdomain(Subdomain.API)
         self.coverage_connector = connector_setup.get_connector_for_subdomain(Subdomain.CICOVREPRT)
         self.telemetry_api = telemetry_api
@@ -425,7 +417,8 @@ class APIClient:
         return len(content)
 
     def get_skippable_tests(self) -> tuple[set[t.Union[SuiteRef, TestRef]], t.Optional[str]]:
-        deadline = time.perf_counter() + _SKIPPABLE_TESTS_CI_TIMEOUT if is_ddtrace_gitlab_ci(self.env_tags) else None
+        timeout = self.skippable_tests_timeout_seconds
+        deadline = time.perf_counter() + timeout if timeout is not None else None
         telemetry = self.telemetry_api.with_request_metric_names(
             count="itr_skippable_tests.request",
             duration="itr_skippable_tests.request_ms",

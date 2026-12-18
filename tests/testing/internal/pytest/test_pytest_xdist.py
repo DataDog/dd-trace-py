@@ -468,11 +468,10 @@ class TestXdistManifestMode:
         monkeypatch.setattr(_MockCIVisibilityHandler, "do_POST", post)
         (test_project / "test_a.py").write_text("def test_one():\n    pass\n\ndef test_two():\n    pass\n")
         _git_commit(test_project)
-        env = _make_env(
-            mock_server.url,
-            {"GITLAB_CI": "true", "DD_GIT_REPOSITORY_URL": "https://github.com/DataDog/dd-trace-py.git"},
+        env = _make_env(mock_server.url)
+        result = _run_pytest_subprocess(
+            test_project, "-n", "2", "-o", "ddtrace_skippable_tests_timeout_seconds=15", env=env
         )
-        result = _run_pytest_subprocess(test_project, "-n", "2", env=env)
 
         assert result.returncode == 0, f"pytest failed:\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         events = mock_server.get_test_events()

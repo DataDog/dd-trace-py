@@ -10,7 +10,6 @@ import tempfile
 import typing as t
 
 from ddtrace.internal.logger import logger_name
-from ddtrace.testing.internal.api_client import is_ddtrace_gitlab_ci
 from ddtrace.testing.internal.constants import DD_GIT_PULL_REQUEST_BASE_BRANCH_SHA
 from ddtrace.testing.internal.constants import DD_TEST_OPTIMIZATION_MANIFEST_FILE
 from ddtrace.testing.internal.constants import XDIST_MANIFEST_DIR_PREFIX
@@ -75,7 +74,7 @@ def generate_xdist_manifest(
     if (
         add_cleanup is not None
         and skippable_error in configuration_errors
-        and is_ddtrace_gitlab_ci(session_manager.env_tags)
+        and session_manager.skippable_tests_timeout_seconds is not None
     ):
         # Workers should run the full suite without repeating a failed controller lookup, even in online mode.
         key = XDIST_SKIPPABLE_TESTS_FALLBACK

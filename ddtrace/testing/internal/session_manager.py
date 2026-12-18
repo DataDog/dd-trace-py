@@ -133,7 +133,8 @@ def _parse_line_number(value: str) -> t.Optional[int]:
 
 
 class SessionManager:
-    def __init__(self, session: TestSession) -> None:
+    def __init__(self, session: TestSession, *, skippable_tests_timeout_seconds: t.Optional[float] = None) -> None:
+        self.skippable_tests_timeout_seconds = skippable_tests_timeout_seconds
         offline = get_offline_mode()
         # NoOp connector only in Bazel payload-files mode: the hermetic sandbox has no
         # network access and all output goes to files. In ddtest manifest mode the
@@ -398,6 +399,7 @@ class SessionManager:
             configurations=self.platform_tags,
             connector_setup=self.connector_setup,
             telemetry_api=self.telemetry_api,
+            skippable_tests_timeout_seconds=self.skippable_tests_timeout_seconds,
         )
 
     def upload_coverage_report(
