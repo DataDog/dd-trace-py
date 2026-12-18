@@ -34,6 +34,9 @@ from ddtrace.profiling.collector import threading
 
 LOG = logging.getLogger(__name__)
 
+# Upper bound on the wait for the last profile's upload when a uWSGI worker exits.
+_FINAL_FLUSH_TIMEOUT_S = 10
+
 # CPython runs the multiprocessing resource tracker as
 # python -c "from multiprocessing.resource_tracker import main;main(<fd>)".
 _RESOURCE_TRACKER_COMMAND = "from multiprocessing.resource_tracker import main"
@@ -626,7 +629,14 @@ class _ProfilerInstance(service.Service):
                 try:
                     # Skip telemetry emission when stopping from a signal handler to avoid
                     # deadlocking on the telemetry writer's metric-registration lock.
-                    self._scheduler.flush(emit_telemetry=(not self._in_signal_handler))
+                    sched = self._scheduler
+                    emit_telemetry = not self._in_signal_handler
+                    if not uwsgi.run_in_clean_thread(
+                        lambda: sched.flush(emit_telemetry=emit_telemetry), timeout=_FINAL_FLUSH_TIMEOUT_S
+                    ):
+                        # The upload keeps running while the collectors stop below, and the process may
+                        # exit before it finishes.
+                        LOG.warning("[profiling] Timed out waiting for the last profile to upload")
                 except Exception:
                     LOG.error("Error while flushing the last profile", exc_info=True)
 

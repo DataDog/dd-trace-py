@@ -155,3 +155,27 @@ def test_uwsgi_worker_sigterm_no_panic_with_skip_atexit(uwsgi_lazy_app):
 
     assert b"panicked at" not in output, output
     assert b"PanicException" not in output, output
+
+
+@pytest.mark.parametrize("telemetry_enabled", ["false", "true"])
+def test_uwsgi_worker_sigterm_no_panic_with_profiler(uwsgi_lazy_app, monkeypatch, telemetry_enabled):
+    """The profiler's final upload and the telemetry writer's shutdown run native code from atexit
+    hooks. uWSGI runs those hooks from a C atexit handler, after the exiting thread's TLS (and so
+    Tokio's context) is destroyed. The profiler emits telemetry metrics on each upload, so the
+    telemetry writer has data to send at exit only when the profiler runs and telemetry is on.
+    """
+    monkeypatch.setenv("DD_PROFILING_ENABLED", "true")
+    monkeypatch.setenv("DD_INSTRUMENTATION_TELEMETRY_ENABLED", telemetry_enabled)
+    proc = uwsgi_lazy_app()
+    worker_pids = _wait_for_workers_ready(proc, NUM_WORKERS)
+    assert len(worker_pids) == NUM_WORKERS
+
+    # The final upload is skipped when the profile is empty.
+    time.sleep(2)
+    output = _kill_worker_and_collect_until_respawn(proc, worker_pids[0])
+
+    assert b"panicked at" not in output, output
+    assert b"PanicException" not in output, output
+    # No agent runs here, so a connection-refused upload error is expected and
+    # only the Tokio message is a failure.
+    assert b"Tokio context thread-local variable has been destroyed" not in output, output

@@ -7,6 +7,8 @@ coverage against a real uwsgi binary lives in tests/profiling/wsgi/test_uwsgi.py
 
 import os
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -230,3 +232,48 @@ def test_will_fork_without_fork_hooks_worker_id_unavailable(fake_uwsgi, monkeypa
     fake = fake_uwsgi(opt={"enable-threads": True, "master": True}, numproc=2)
     monkeypatch.delattr(type(fake), "worker_id")
     assert uwsgi.will_fork_without_fork_hooks() is False
+
+
+def test_run_in_clean_thread_runs_inline_outside_uwsgi(monkeypatch):
+    monkeypatch.delitem(sys.modules, "uwsgi", raising=False)
+    idents = []
+
+    assert uwsgi.run_in_clean_thread(lambda: idents.append(threading.get_ident()), timeout=5) is True
+
+    assert idents == [threading.get_ident()]
+
+
+def test_run_in_clean_thread_runs_on_new_thread_under_uwsgi(fake_uwsgi):
+    fake_uwsgi()
+    idents = []
+
+    assert uwsgi.run_in_clean_thread(lambda: idents.append(threading.get_ident()), timeout=5) is True
+
+    assert len(idents) == 1
+    assert idents[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize("error", [ValueError("boom"), SystemExit(3)])
+def test_run_in_clean_thread_reraises_error_in_caller(fake_uwsgi, error):
+    fake_uwsgi()
+
+    def fn():
+        raise error
+
+    with pytest.raises(type(error)) as excinfo:
+        uwsgi.run_in_clean_thread(fn, timeout=5)
+
+    assert excinfo.value is error
+
+
+def test_run_in_clean_thread_reports_timeout(fake_uwsgi):
+    fake_uwsgi()
+    release = threading.Event()
+    try:
+        start = time.monotonic()
+
+        assert uwsgi.run_in_clean_thread(lambda: release.wait(30), timeout=0.2) is False
+
+        assert time.monotonic() - start < 10
+    finally:
+        release.set()

@@ -1,6 +1,9 @@
 import os
+import sys
 from typing import Callable
 from typing import Optional
+
+from ddtrace.internal.threads import Thread
 
 
 class uWSGIConfigError(Exception):
@@ -21,6 +24,42 @@ class uWSGIConfigDeprecationWarning(DeprecationWarning):
 
 class uWSGIMasterProcess(Exception):
     """The process is uWSGI master process."""
+
+
+def run_in_clean_thread(fn: Callable[[], None], timeout: float) -> bool:
+    """Run fn on a new thread when running under uWSGI, otherwise inline.
+
+    uWSGI runs Python atexit hooks from a C atexit handler, after glibc has destroyed the exiting
+    thread's TLS. Tokio keeps its runtime context in TLS, so native code that blocks on the runtime
+    from that thread panics. A new thread has fresh TLS.
+
+    The timeout bounds how long the caller waits, so a stuck fn cannot hang the worker exit. If fn
+    is still running when the wait ends, this function returns False and fn keeps running. The
+    caller must then not assume that the work of fn is complete. Otherwise this function returns
+    True. If fn raised an exception, this function raises it in the caller.
+    """
+    if "uwsgi" not in sys.modules:
+        fn()
+        return True
+
+    error: list[BaseException] = []
+    finished = False
+
+    def _run() -> None:
+        nonlocal finished
+        try:
+            fn()
+        except BaseException as e:
+            error.append(e)
+        finally:
+            finished = True
+
+    thread = Thread(_run, name=f"{__name__}:run_in_clean_thread")
+    thread.start()
+    thread.join(timeout)
+    if error:
+        raise error[0]
+    return finished
 
 
 def should_register_atexit() -> bool:

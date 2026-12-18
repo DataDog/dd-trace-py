@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where a uWSGI worker did not upload its last profile when it
+    exited normally, for example when it reached ``max-requests``.

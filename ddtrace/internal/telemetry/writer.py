@@ -16,6 +16,7 @@ import weakref
 from ddtrace.internal import atexit
 from ddtrace.internal import excepthook
 from ddtrace.internal import forksafe
+from ddtrace.internal import uwsgi
 from ddtrace.internal.endpoints import HttpEndPoint
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.logger import get_logger
@@ -82,6 +83,9 @@ def _blamed_code(root_traceback: TracebackType) -> CodeType:
 # Agentless intake endpoints (base URLs). The agent path is the trace agent URL.
 AGENTLESS_ENDPOINT_DATAD0G = "https://all-http-intake.logs.datad0g.com"
 AGENTLESS_ENDPOINT_EU = "https://instrumentation-telemetry-intake.datadoghq.eu"
+
+# Matches NativeRuntime._DEFAULT_SHUTDOWN_TIMEOUT_MS.
+_APP_SHUTDOWN_TIMEOUT_S = 3
 
 
 def _agentless_endpoint_url(site: str) -> str:
@@ -1110,6 +1114,10 @@ class TelemetryWriter:
                 log.debug("Failed to flush the native telemetry worker", exc_info=True)
 
     def app_shutdown(self) -> None:
+        if not uwsgi.run_in_clean_thread(self._app_shutdown, timeout=_APP_SHUTDOWN_TIMEOUT_S):
+            log.debug("Timed out waiting for the telemetry writer to shut down")
+
+    def _app_shutdown(self) -> None:
         if self._worker is not None:
             # The native stop() unconditionally drains the buffer and sends an
             # app-closing event, so there's no need for an additional flush
