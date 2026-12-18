@@ -311,6 +311,39 @@ def test_function_annotations_are_not_evaluated():
     module.side_effect.assert_not_called()
 
 
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="lazy annotations are Python 3.14+")
+def test_function_annotations_with_closure():
+    def outer():
+        T = int
+        U = str
+
+        def one(x: T): ...
+
+        def two(x: T) -> U: ...
+
+        return one, two
+
+    one, two = outer()
+
+    assert function_annotations(one) == {"x": "T"}
+    assert function_annotations(two) == {"x": "T", "return": "U"}
+
+
+def test_annotation_name_does_not_call_str_subclass_methods():
+    class Hostile(str):
+        def _fail(self, *args):
+            raise AssertionError("str subclass method called")
+
+        split = isidentifier = __hash__ = __eq__ = _fail
+
+    module = ModuleType("annotated")
+    exec("class Foo: pass\ndef f(): pass\n", vars(module))
+
+    assert annotation_name(module.f, Hostile("Foo")) == "annotated.Foo"
+    assert type(name := annotation_name(module.f, Hostile("list[Foo]"))) is str
+    assert name == "list[Foo]"
+
+
 def test_symbols_class_attribute_with_hostile_getattribute():
     class Guarded:
         def __getattribute__(self, name):

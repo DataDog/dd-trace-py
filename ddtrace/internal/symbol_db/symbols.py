@@ -76,7 +76,9 @@ if sys.version_info >= (3, 14):
             return {}
         try:
             fake_globals = annotationlib._StringifierDict({}, format=annotationlib.Format.STRING)
-            closure, _ = annotationlib._build_closure(annotate, None, False, fake_globals, allow_evaluation=False)
+            closure = annotationlib._build_closure(annotate, None, False, fake_globals, allow_evaluation=False)
+            if sys.version_info >= (3, 14, 1):
+                closure = closure[0]
             stringifier = FunctionType(
                 annotate.__code__,
                 fake_globals,
@@ -221,9 +223,10 @@ def resolve_name(f: FunctionType, name: str) -> t.Any:
 def annotation_name(f: FunctionType, ann: t.Any) -> str:
     if not _isinstance(ann, str):
         return type_qualname(ann)
-    if all(_.isidentifier() for _ in ann.split(".")) and _isinstance(obj := resolve_name(f, ann), type):
+    name: str = str.__str__(ann)
+    if all(_.isidentifier() for _ in name.split(".")) and _isinstance(obj := resolve_name(f, name), type):
         return type_qualname(obj)
-    return t.cast(str, ann)
+    return name
 
 
 def func_origin(f: FunctionType) -> t.Optional[str]:
