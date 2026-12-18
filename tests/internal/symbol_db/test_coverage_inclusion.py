@@ -23,6 +23,15 @@ def test_symbol_db_coverage_module_inclusion(monkeypatch, module_name, includes,
     assert symbols.is_module_included(import_module(module_name)) is expected
 
 
+@pytest.mark.parametrize("includes", ["", "example"])
+def test_symbol_db_ignores_none_module_entries(monkeypatch, includes):
+    monkeypatch.setenv("DD_SYMBOL_DATABASE_INCLUDES", includes)
+    monkeypatch.setattr(symbols, "symdb_config", SymbolDatabaseConfig())
+
+    # sys.modules may contain None to block a module from being imported.
+    assert not symbols.is_module_included(None)
+
+
 def test_symbol_db_keeps_application_modules_with_similar_names(monkeypatch, tmp_path):
     monkeypatch.setenv("DD_SYMBOL_DATABASE_INCLUDES", "")
     monkeypatch.setattr(symbols, "symdb_config", SymbolDatabaseConfig())

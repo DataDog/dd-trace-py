@@ -750,7 +750,10 @@ class ScopeContext:
             return len(self._scopes)
 
 
-def is_module_included(module: ModuleType) -> bool:
+def is_module_included(module: t.Optional[ModuleType]) -> bool:
+    if module is None:
+        return False
+
     module_name = module.__name__
     # Check if module name matches the include patterns
     if symdb_config.includes and symdb_config._includes_re.match(module_name):
