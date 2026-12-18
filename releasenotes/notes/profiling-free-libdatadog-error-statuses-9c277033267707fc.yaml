@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes a memory leak where the profiler leaked a small error message each time a
+    sample was rejected or a function or file name could not be added to the profile.

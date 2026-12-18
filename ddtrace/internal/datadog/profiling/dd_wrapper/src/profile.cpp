@@ -35,6 +35,7 @@ make_profile(const ddog_prof_Slice_SampleType& sample_types,
             already_warned = true;
             std::cerr << res.err << std::endl;
         }
+        ddog_prof_Status_drop(&res);
         return false;
     }
     return true;
@@ -195,6 +196,7 @@ Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns, c
             already_warned = true;
             std::cerr << res.err << std::endl;
         }
+        ddog_prof_Status_drop(&res);
         return false;
     }
     if (frames) {

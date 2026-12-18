@@ -41,6 +41,7 @@ ProfilerState::init_profiles_dictionary()
     auto result = ddog_prof_ProfilesDictionary_new(&temp);
     if (status_is_error(result)) {
         std::cerr << "could not initialise profiles dictionary: " << result.err << std::endl;
+        ddog_prof_Status_drop(&result);
         return false;
     }
 
@@ -84,6 +85,7 @@ ProfilerState::init_interned_strings()
 
     if (status_is_error(result)) {
         std::cerr << "Error interning empty string: " << result.err << std::endl;
+        ddog_prof_Status_drop(&result);
         return false;
     }
     cached_empty_string_id = string_id;

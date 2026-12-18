@@ -41,6 +41,7 @@ Datadog::intern_string(std::string_view s)
         if (!already_warned.exchange(true, std::memory_order_relaxed)) {
             std::cerr << "Error inserting string: " << insert_str_res.err << std::endl;
         }
+        ddog_prof_Status_drop(&insert_str_res);
         return std::nullopt;
     }
 
@@ -69,6 +70,7 @@ Datadog::intern_function(string_id name, string_id filename)
         if (!already_warned.exchange(true, std::memory_order_relaxed)) {
             std::cerr << "Error inserting function: " << insert_function_res.err << std::endl;
         }
+        ddog_prof_Status_drop(&insert_function_res);
         return std::nullopt;
     }
 
