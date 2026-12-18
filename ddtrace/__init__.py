@@ -6,27 +6,13 @@ LOADED_MODULES = frozenset(sys.modules.keys())
 
 # Ensure we capture references to unpatched modules as early as possible
 import ddtrace.internal._unpatched  # noqa
+from .internal._package_ownership import set_owned_distributions as _set_owned_distributions  # noqa: E402
 from .internal.logger.setup import configure_ddtrace_logger  # noqa: E402
 
 # configure ddtrace logger before other modules log
 configure_ddtrace_logger()  # noqa: E402
 
-# Enable telemetry writer and excepthook as early as possible to ensure we capture any exceptions from initialization
-import ddtrace.internal.telemetry  # noqa: E402, F401
-
-from ._monkey import patch  # noqa: E402
-from ._monkey import patch_all  # noqa: E402
-from .internal.compat import PYTHON_VERSION_INFO  # noqa: E402
-from .internal.compat import is_at_least_py  # noqa: E402
-from .internal.packages import register_owned_distributions as _register_owned_distributions  # noqa: E402
-from .internal.settings import env  # noqa: E402
-from .internal.settings._config import config  # noqa: E402
-from .internal.utils.deprecations import DDTraceDeprecationWarning  # noqa: E402
-from .internal.utils.deprecations import deprecate  # noqa: E402
-from .version import __version__  # noqa: E402
-
-
-_register_owned_distributions(
+_set_owned_distributions(
     (
         "ddtrace-coverage",
         "ddtrace-internal",
@@ -35,6 +21,20 @@ _register_owned_distributions(
         "ddtrace-testing",
     )
 )
+
+# Enable telemetry writer and excepthook as early as possible to ensure we capture any exceptions from initialization
+import ddtrace.internal.telemetry  # noqa: E402, F401
+
+from ._monkey import patch  # noqa: E402
+from ._monkey import patch_all  # noqa: E402
+from .internal.compat import PYTHON_VERSION_INFO  # noqa: E402
+from .internal.compat import is_at_least_py  # noqa: E402
+from .internal.settings import env  # noqa: E402
+from .internal.settings._config import config  # noqa: E402
+from .internal.utils.deprecations import DDTraceDeprecationWarning  # noqa: E402
+from .internal.utils.deprecations import deprecate  # noqa: E402
+from .version import __version__  # noqa: E402
+
 
 # TODO: Deprecate accessing tracer from ddtrace.__init__ module in v4.0
 if env.get("_DD_GLOBAL_TRACER_INIT", "true").lower() in ("1", "true"):

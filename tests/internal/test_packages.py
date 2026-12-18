@@ -137,16 +137,26 @@ def test_sdk_split_distributions_are_not_user_code(packages, monkeypatch, tmp_pa
 
 
 def test_product_can_declare_its_own_distribution(packages, monkeypatch, tmp_path):
-    name = "example-sdk-component"
-    module = _install_test_distribution(monkeypatch, tmp_path, name)
-    monkeypatch.setattr(packages, "_OWNED_DISTRIBUTIONS", frozenset())
+    from ddtrace.internal import _package_ownership
+
+    module = _install_test_distribution(monkeypatch, tmp_path, "example-sdk-component")
+    monkeypatch.setattr(_package_ownership, "_owned_distributions", frozenset())
     assert packages.is_user_code(str(module))
 
-    packages.register_owned_distributions((name,))
+    _package_ownership.set_owned_distributions(("Example.SDK_Component",))
 
     assert not packages.is_user_code(str(module))
     assert not packages.is_user_code(module)
     assert not packages.is_third_party(module)
+
+
+@pytest.mark.subprocess(env={"DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false", "_DD_GLOBAL_TRACER_INIT": "false"})
+def test_ownership_declaration_does_not_load_package_discovery():
+    import sys
+
+    import ddtrace  # noqa: F401
+
+    assert "ddtrace.internal.packages" not in sys.modules
 
 
 @pytest.mark.subprocess(

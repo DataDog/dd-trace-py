@@ -16,6 +16,8 @@ import typing as t
 
 from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi
+from ddtrace.internal._package_ownership import get_owned_distributions
+from ddtrace.internal._package_ownership import normalize_distribution_name
 from ddtrace.internal.logger import logger_name
 from ddtrace.internal.module import origin
 from ddtrace.internal.native import list_distributions
@@ -199,16 +201,6 @@ def _root_module(path: Path, resolved: Path) -> str:
     raise ValueError(msg)
 
 
-def _normalized_dist_name(name: str) -> str:
-    """Normalize a distribution name for comparison (PEP 503-ish).
-
-    .dist-info / .egg-info directories escape the project name (dashes
-    become underscores), so fold "-", "_" and "." to a single form and
-    lowercase before comparing (google-cloud-storage == google_cloud_storage).
-    """
-    return name.replace("-", "_").replace(".", "_").lower()
-
-
 @cached(maxsize=256)
 def _shipped_distributions(directory: Path) -> frozenset[str]:
     """Normalized names of the distributions whose metadata directory ships.
@@ -221,7 +213,7 @@ def _shipped_distributions(directory: Path) -> frozenset[str]:
         return frozenset(
             # {name}-{version}.dist-info / {name}.egg-info: the name part
             # (escaped, so it never contains a dash) precedes the first dash.
-            _normalized_dist_name(child.name[: -len(child.suffix)].split("-", 1)[0])
+            normalize_distribution_name(child.name[: -len(child.suffix)].split("-", 1)[0])
             for child in directory.iterdir()
             if child.suffix in (".dist-info", ".egg-info")
         )
@@ -252,7 +244,7 @@ def _root_ships_distribution(directory: Path, dist_name: str) -> bool:
     ``*.dist-info`` / ``*.egg-info`` is present) from an unrelated directory
     that merely happens to carry some other distribution's metadata.
     """
-    return _normalized_dist_name(dist_name) in _shipped_distributions(directory)
+    return normalize_distribution_name(dist_name) in _shipped_distributions(directory)
 
 
 def _install_root_owner(path: Path, mapping: dict[str, Distribution]) -> t.Optional[Distribution]:
@@ -923,23 +915,12 @@ def is_third_party(path: Path) -> bool:
     return package.name in _third_party_packages()
 
 
-_OWNED_DISTRIBUTIONS: frozenset[str] = frozenset()
-
-
-def register_owned_distributions(names: t.Iterable[str]) -> None:
-    """Declare SDK-owned distribution names during product startup, without granting entry-point trust."""
-    global _OWNED_DISTRIBUTIONS
-    _OWNED_DISTRIBUTIONS = _OWNED_DISTRIBUTIONS.union(names)
-    _is_user_code_str.cache_clear()
-
-
 @singledispatch
 def is_user_code(path) -> bool:
     raise NotImplementedError(f"Unsupported type {type(path)}")
 
 
-@is_user_code.register
-def _is_user_code_path(path: Path) -> bool:
+def _is_user_code_path(path: Path, owned_distributions: frozenset[str]) -> bool:
     if is_stdlib(path):
         return False
 
@@ -950,7 +931,7 @@ def _is_user_code_path(path: Path) -> bool:
     if package.name in _third_party_packages():
         return False
 
-    if package.name not in _OWNED_DISTRIBUTIONS:
+    if normalize_distribution_name(package.name) not in owned_distributions:
         return True
 
     # A package name match alone can also match an application package in another root.
@@ -958,13 +939,21 @@ def _is_user_code_path(path: Path) -> bool:
     return root is None or not _root_ships_distribution(root[0], package.name)
 
 
-# DEV: Creating Path objects on Python < 3.11 is expensive
+@is_user_code.register
+def _(path: Path) -> bool:
+    return _is_user_code_path(path, get_owned_distributions())
+
+
+@is_user_code.register
+def _(path: str) -> bool:
+    return _is_user_code_str(path, get_owned_distributions())
+
+
+# Creating Path objects on Python < 3.11 is expensive. Key by the declaration so a new
+# product declaration does not reuse a classification from before it was set.
 @cached(maxsize=1024)
-def _is_user_code_str(path: str) -> bool:
-    return _is_user_code_path(Path(path))
-
-
-is_user_code.register(str, _is_user_code_str)
+def _is_user_code_str(path: str, owned_distributions: frozenset[str]) -> bool:
+    return _is_user_code_path(Path(path), owned_distributions)
 
 
 @cached(maxsize=256)
