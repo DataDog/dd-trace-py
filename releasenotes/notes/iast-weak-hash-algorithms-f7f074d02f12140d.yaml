@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    Code Security (IAST): Weak hash detection now reports MD2 and MD4 by default, and detects weak hashes
+    computed with the ``cryptography`` package and with PyCryptodome's MD2 and MD4. SHA-224, SHA-256,
+    SHA-512/224, SHA-512/256, SHA3-224, SHA3-256 and RIPEMD-160 are reported when listed in
+    ``DD_IAST_WEAK_HASH_ALGORITHMS``, which now also accepts common names such as ``SHA-1`` or ``SHA-512/224``.
