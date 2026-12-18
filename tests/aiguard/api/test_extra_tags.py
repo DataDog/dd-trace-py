@@ -10,6 +10,7 @@ from ddtrace.aiguard import Message
 from ddtrace.aiguard import Options
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.constants import USER_KEEP
+from ddtrace.internal.constants import SamplingMechanism
 from tests.aiguard.utils import find_ai_guard_span
 from tests.aiguard.utils import mock_evaluate_response
 
@@ -127,6 +128,7 @@ def test_extra_tags_never_override_tracer_tags(mock_execute_request, ai_guard_cl
                 AI_GUARD.ACTION_TAG: "DENY",
                 AI_GUARD.REASON_TAG: "forged",
                 AI_GUARD.TARGET_TAG: "tool",
+                AI_GUARD.REQUESTS_TYPE: "policy",
                 AI_GUARD.TOOL_NAME_TAG: "fake_tool",
                 AI_GUARD.BLOCKED_TAG: "true",
                 AI_GUARD.REDACTED_TAG: "true",
@@ -155,16 +157,16 @@ def test_extra_tags_never_override_tracer_tags(mock_execute_request, ai_guard_cl
     sampling_overrides = []
     original_override = Span._override_sampling_decision
 
-    def recording_override(self, decision):
-        sampling_overrides.append(decision)
-        return original_override(self, decision)
+    def recording_override(self, decision, sampling_mechanism=SamplingMechanism.MANUAL):
+        sampling_overrides.append((decision, sampling_mechanism))
+        return original_override(self, decision, sampling_mechanism)
 
     with patch.object(Span, "_override_sampling_decision", recording_override):
         ai_guard_client.evaluate(PROMPT)
 
     span = find_ai_guard_span(test_spans)
     # Only the AI Guard force-keep may touch the sampling decision, never a backend manual.keep/drop.
-    assert sampling_overrides == [USER_KEEP]
+    assert sampling_overrides == [(USER_KEEP, SamplingMechanism.AI_GUARD)]
     assert span.service != "forged-service"
     for key in ("service.version", "version", "env"):
         assert span.get_tag(key) not in ("forged-version", "forged-env")
@@ -172,6 +174,7 @@ def test_extra_tags_never_override_tracer_tags(mock_execute_request, ai_guard_cl
     assert span.get_tag(AI_GUARD.ACTION_TAG) == "ALLOW"
     assert span.get_tag(AI_GUARD.REASON_TAG) == "fine"
     assert span.get_tag(AI_GUARD.TARGET_TAG) == "prompt"
+    assert span.get_tag(AI_GUARD.REQUESTS_TYPE) == "evaluate"
     assert span.get_tag(AI_GUARD.TOOL_NAME_TAG) is None
     assert span.get_tag(AI_GUARD.BLOCKED_TAG) is None
     assert span.get_tag(AI_GUARD.REDACTED_TAG) == "false"
@@ -337,6 +340,7 @@ def test_extra_tags_absent_leaves_span_unchanged(mock_execute_request, ai_guard_
     assert ai_guard_tags == {
         AI_GUARD.ACTION_TAG,
         AI_GUARD.TARGET_TAG,
+        AI_GUARD.REQUESTS_TYPE,
         AI_GUARD.DIRECTION_TAG,
         AI_GUARD.SOURCE_TAG,
         AI_GUARD.INTEGRATION_TAG,

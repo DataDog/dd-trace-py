@@ -370,6 +370,7 @@ def _convert_openai_response_input(
       - ``custom_tool_call`` items → same shape as ``function_call`` but with
         arguments under ``input=`` instead of ``arguments=``.
       - ``function_call_output`` items → ``role="tool"`` with ``tool_call_id`` and content.
+      - custom_tool_call_output items → same shape as function_call_output.
       - ``mcp_call`` items → assistant ``tool_calls`` turn AND a ``role="tool"`` follow-up
         carrying the server's output (see ``_mcp_call_messages``).
       - mcp_approval_request items → assistant tool_calls turn, only when mcp_servers is set
@@ -428,7 +429,7 @@ def _convert_openai_response_input(
                 result.append(ai_msg)
                 continue
 
-            if item_type == "function_call_output":
+            if item_type in ("function_call_output", "custom_tool_call_output"):
                 call_id = _get(item, "call_id") or _get(item, "id", "")
                 ai_msg = Message(role="tool")
                 ai_msg["tool_call_id"] = str(call_id)
