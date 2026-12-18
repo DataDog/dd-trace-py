@@ -84,3 +84,13 @@ ddtrace_run_runtime_metrics:
   <<: *defaults
   env: {"DD_RUNTIME_METRICS_ENABLED": "true"}
   ddtrace_run: true
+# DD_SDK_MODE=otel enables OTLP trace export, OTel semantics and the OpenTelemetry metrics and logs providers, set up
+# with the OpenTelemetry SDK of requirements_scenario.txt. Compare with import_ddtrace and ddtrace_run.
+import_ddtrace_sdk_mode_otel:
+  <<: *defaults
+  env: {"DD_SDK_MODE": "otel"}
+  import_ddtrace: true
+ddtrace_run_sdk_mode_otel:
+  <<: *defaults
+  env: {"DD_SDK_MODE": "otel"}
+  ddtrace_run: true
