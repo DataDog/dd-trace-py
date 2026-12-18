@@ -3,6 +3,8 @@ import sys
 
 import pytest
 
+from ddtrace.internal.telemetry.inputs import is_library_code
+
 
 @pytest.mark.parametrize(
     "module_name",
@@ -37,3 +39,10 @@ def test_coverage_bridge_preserves_module_identity(module_name):
     extracted = import_module(f"_ddtrace_coverage.{module_name}")
 
     assert legacy is extracted
+
+
+def test_coverage_bridge_resolves_to_sdk_owned_code():
+    module = import_module("ddtrace.internal.coverage.coverage_lines")
+
+    assert module.__file__ is not None
+    assert is_library_code(module.__file__)

@@ -42,6 +42,7 @@ from ddtrace.internal.safety import _isinstance
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.dynamic_instrumentation import config as di_config
 from ddtrace.internal.settings.symbol_db import config as symdb_config
+from ddtrace.internal.telemetry.inputs import is_library_code
 from ddtrace.internal.utils.cache import cached
 from ddtrace.internal.utils.formats import get_test_session_token
 from ddtrace.internal.utils.http import FormData
@@ -750,13 +751,9 @@ class ScopeContext:
             return len(self._scopes)
 
 
-def is_module_included(module: t.Optional[ModuleType]) -> bool:
-    if module is None:
-        return False
-
-    module_name = module.__name__
+def is_module_included(module: ModuleType) -> bool:
     # Check if module name matches the include patterns
-    if symdb_config.includes and symdb_config._includes_re.match(module_name):
+    if symdb_config.includes and symdb_config._includes_re.match(module.__name__):
         return True
 
     # Check if it is user code
@@ -768,10 +765,8 @@ def is_module_included(module: t.Optional[ModuleType]) -> bool:
         # Skip large files
         return False
 
-    # The extracted coverage implementation is SDK code, just as it was before the move.
-    # Explicit module or package includes still opt it in.
-    is_coverage_module = module_name == "_ddtrace_coverage" or module_name.startswith("_ddtrace_coverage.")
-    if not is_coverage_module and packages.is_user_code(module_origin):
+    # Some SDK-owned packages aren't in the third-party distribution list.
+    if packages.is_user_code(module_origin) and not is_library_code(str(module_origin)):
         return True
 
     # Check if the package name matches the include patterns
@@ -830,10 +825,15 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
     def _process_unseen_loaded_modules(self) -> None:
         # Look for all the modules that are already imported when this is
         # installed and upload the symbols that are marked for inclusion.
-        for name, module in list(sys.modules.items()):
+        # The registry can also contain None entries that block imports.
+        loaded_modules: list[tuple[str, t.Optional[ModuleType]]] = list(sys.modules.items())
+        for name, module in loaded_modules:
             if self._processed_files_count >= self.__file_number_limit__:
                 log.debug("[PID %d] SymDB: Reached file limit of %d", os.getpid(), self.__file_number_limit__)
                 break
+
+            if module is None:
+                continue
 
             # Skip modules that are being initialized as they might not be
             # fully loaded yet.
