@@ -14,10 +14,7 @@ from greenlet import settrace
 
 from ddtrace.internal import forksafe
 from ddtrace.internal.datadog.profiling import stack
-from ddtrace.internal.logger import get_logger
-
-
-log = get_logger(__name__)
+from ddtrace.profiling import _gevent_tracer
 
 
 # Original objects
@@ -32,9 +29,6 @@ TraceCallback = t.Callable[[str, t.Any], object]
 # Global package state
 _tracked_greenlets: set[int] = set()
 _original_greenlet_tracers: dict[int, t.Optional[TraceCallback]] = {}
-# When another tracer is installed on top of ours, unpatch cannot remove ours from
-# the chain, so the tracer only forwards events while this is False.
-_greenlet_tracer_enabled: bool = False
 _greenlet_parent_map: dict[int, int] = {}
 # The children linked to each parent in _greenlet_parent_map. A parent has an entry only while it has children.
 _parent_greenlet_children: dict[int, set[int]] = {}
@@ -94,111 +88,8 @@ def track_gevent_greenlet(gl: _Greenlet, _from_tracer: bool = False) -> _Greenle
     return gl
 
 
-def record_greenlet_switch(
-    origin_id: int,
-    origin_frame: t.Union[FrameType, bool, None],
-    target_id: int,
-    target_frame: t.Union[FrameType, bool, None],
-    update_target_frame: bool,
-) -> None:
-    _tracked_greenlets.add(origin_id)
-    if update_target_frame:
-        _tracked_greenlets.add(target_id)
-    stack.record_greenlet_switch(origin_id, origin_frame, target_id, target_frame, update_target_frame)
-
-
-def _python_greenlet_tracer(event: str, args: t.Any) -> None:
-    # Only used when the compiled tracer in _gevent_tracer is not available.
-    # Greenlets that already exist when profiling is enabled are discovered lazily.
-    # We only start tracking them once a post-patch "switch"/"throw" event is observed.
-    # A greenlet that exits before switching again may not be tracked.
-    if _greenlet_tracer_enabled and event in {"switch", "throw"}:
-        # This tracer function runs in the context of the target
-        # Local annotations rather than t.cast: they cost nothing at runtime, and this runs on every switch.
-        origin: _Greenlet
-        target: _Greenlet
-        origin, target = args
-
-        if (origin_id := thread.get_ident(origin)) not in _tracked_greenlets:
-            try:
-                track_gevent_greenlet(origin, _from_tracer=True)
-            except GreenletTrackingError:
-                # Not something that we can track
-                pass
-
-        if (target_id := thread.get_ident(target)) not in _tracked_greenlets:
-            # This is likely the hub. We take this chance to track it.
-            try:
-                track_gevent_greenlet(target, _from_tracer=True)
-            except GreenletTrackingError:
-                # Not something that we can track
-                pass
-
-        try:
-            # If this is being set to None, it means the greenlet is likely
-            # finished. We use the sentinel again to signal this.
-            origin_frame: t.Union[FrameType, bool, None] = origin.gr_frame or FRAME_NOT_SET
-            # We don't want to wipe the frame of a parent greenlet because
-            # we need to unwind it. We definitely know it is still running
-            # so if we allow the tracer to set its tracked frame to None,
-            # we won't be able to unwind the full stack.
-            record_greenlet_switch(
-                origin_id,
-                origin_frame,
-                target_id,
-                target.gr_frame,  # This is None for the running target.
-                target_id not in _parent_greenlet_children,
-            )
-        except KeyError:
-            # TODO: Log missing greenlet
-            pass
-
-        # For greenlets tracked via the tracer (without rawlink), detect
-        # completion using the C-level greenlet.dead descriptor directly
-        # (greenlet.dead.__get__) instead of the gevent Greenlet.dead property.
-        #
-        # Why this is necessary:
-        #   gevent.Greenlet overrides the C-level ``dead`` property and adds an
-        #   ``__started_but_aborted()`` check. That check looks at whether
-        #   ``_start_event.pending`` is False and ``_start_event`` has not yet
-        #   been set to ``_start_completed_event``. During the greenlet bootstrap
-        #   phase -- after the event loop consumes the start callback (setting
-        #   pending=False) but before ``run()`` sets ``_start_event =
-        #   _start_completed_event`` -- this returns a false True, making
-        #   gevent's ``Greenlet.dead`` incorrectly report the greenlet as dead.
-        #
-        #   The C-level ``greenlet.dead`` (``started and not active``) has no
-        #   such window: the ``active`` flag is managed by the C stack-switching
-        #   machinery and is only cleared when the greenlet truly finishes.
-        #
-        # See also: https://github.com/gevent/gevent/pull/2166 (upstream fix)
-        #
-        # greenlet.dead.__get__ is a C-level tp_getset descriptor.
-        # Any unhandled exception here causes the greenlet runtime to silently
-        # uninstall this tracer (see greenlet's TGreenlet.cpp g_calltrace and
-        # test_tracing.py::test_b_exception_disables_tracing). We catch
-        # Exception broadly because the C extension can raise arbitrary
-        # exception types.
-        try:
-            if origin_id in _tracked_greenlets and greenlet.dead.__get__(origin):
-                _untrack_greenlet_by_id(origin_id)
-        except Exception:  # nosec B110
-            pass
-
-    if (original_tracer := _original_greenlet_tracers.get(_get_native_thread_ident())) is not None:
-        original_tracer(event, args)
-
-
-greenlet_tracer: TraceCallback
-try:
-    from ddtrace.profiling import _gevent_tracer
-except ImportError:
-    log.debug("[profiling] failed to import the compiled greenlet tracer", exc_info=True)
-    _gevent_tracer = None  # type: ignore[assignment]
-    greenlet_tracer = _python_greenlet_tracer
-else:
-    _gevent_tracer.bind(sys.modules[__name__], greenlet.dead)
-    greenlet_tracer = _gevent_tracer.greenlet_tracer
+_gevent_tracer.bind(sys.modules[__name__], greenlet.dead)
+greenlet_tracer: TraceCallback = _gevent_tracer.greenlet_tracer
 
 
 def _untrack_greenlet_by_id(greenlet_id: int) -> None:
@@ -344,8 +235,6 @@ def get_current_greenlet_task() -> tuple[t.Optional[int], t.Optional[str], t.Opt
 
 
 def patch() -> None:
-    global _greenlet_tracer_enabled
-
     # Patch the spawn method to track greenlets.
     gevent.Greenlet = gevent.greenlet.Greenlet = Greenlet
     gevent.spawn = Greenlet.spawn
@@ -363,17 +252,11 @@ def patch() -> None:
     if gettrace() is not greenlet_tracer and thread_ident not in _original_greenlet_tracers:
         _original_greenlet_tracers[thread_ident] = t.cast(t.Optional[TraceCallback], settrace(greenlet_tracer))
 
-    _greenlet_tracer_enabled = True
-    if _gevent_tracer is not None:
-        _gevent_tracer.set_enabled(True)
+    _gevent_tracer.set_enabled(True)
 
 
 def unpatch() -> None:
-    global _greenlet_tracer_enabled
-
-    _greenlet_tracer_enabled = False
-    if _gevent_tracer is not None:
-        _gevent_tracer.set_enabled(False)
+    _gevent_tracer.set_enabled(False)
 
     gevent.Greenlet = gevent.greenlet.Greenlet = _Greenlet
     gevent.spawn = _Greenlet.spawn
@@ -386,7 +269,7 @@ def unpatch() -> None:
 
     # NOTE: gettrace only exposes the "top" of the trace chain, so we can
     # only uninstall our tracer if no other tracer was installed after it.
-    # This is fine because we have _greenlet_tracer_enabled that effectively
+    # This is fine because the disabled flag of _gevent_tracer effectively
     # makes our tracer a pass-through when it is supposed to have been uninstalled.
     # In that case, we also leave the entry in the map to prevent a later patch
     # from installing our tracer again on top of the chain.

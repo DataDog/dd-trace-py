@@ -1,8 +1,7 @@
 """Greenlet switch tracer of the stack profiler.
 
-This is the compiled version of ddtrace.profiling._gevent._python_greenlet_tracer, which that module only uses when
-this one cannot be imported. The state stays in ddtrace.profiling._gevent: bind() receives the same objects, so the
-tracer and the rest of that module share them.
+The state stays in ddtrace.profiling._gevent: bind() receives the same objects, so the tracer and the rest of that
+module share them.
 """
 from cpython.long cimport PyLong_FromVoidPtr
 from cpython.pythread cimport PyThread_get_thread_ident
@@ -24,6 +23,8 @@ cdef extern from *:
     object dd_gevent_tracer_descr_get(object descr, object obj)
 
 
+# When another tracer is installed on top of ours, unpatch cannot remove ours from the chain, so the tracer only
+# forwards events while this is False.
 cdef bint _enabled = False
 
 # Bound by bind(), from ddtrace.profiling._gevent.
@@ -45,7 +46,7 @@ def bind(gevent_module, greenlet_dead):
     _parent_greenlet_children = gevent_module._parent_greenlet_children
     _frame_not_set = gevent_module.FRAME_NOT_SET
     # track_gevent_greenlet, GreenletTrackingError and _untrack_greenlet_by_id are looked up when they are needed,
-    # as the Python tracer does: they are only called the first and the last time that a greenlet switches.
+    # as they are only called the first and the last time that a greenlet switches.
     _gevent_globals = vars(gevent_module)
     # When the native module failed to load, it has no functions, and the tracer records nothing.
     _record_greenlet_switch = getattr(gevent_module.stack, "record_greenlet_switch", None)
@@ -55,6 +56,10 @@ def bind(gevent_module, greenlet_dead):
 def set_enabled(bint enabled):
     global _enabled
     _enabled = enabled
+
+
+def is_enabled():
+    return _enabled
 
 
 cdef inline object _greenlet_ident(object gl):
@@ -104,7 +109,20 @@ cdef int _record_switch(object args) except -1:
         pass
 
     # Greenlets tracked via the tracer have no rawlink, so detect their completion here, with the C-level
-    # greenlet.dead property rather than gevent's Greenlet.dead (see _python_greenlet_tracer).
+    # greenlet.dead property rather than gevent's Greenlet.dead.
+    #
+    # gevent's Greenlet.dead adds a __started_but_aborted() check, which looks at whether _start_event.pending is
+    # False and _start_event has not yet been set to _start_completed_event. During the greenlet bootstrap phase,
+    # after the event loop consumes the start callback (setting pending=False) but before run() sets
+    # _start_event = _start_completed_event, it wrongly reports the greenlet as dead.
+    #
+    # The C-level greenlet.dead (started and not active) has no such window: the active flag is managed by the C
+    # stack-switching machinery and is only cleared when the greenlet truly finishes.
+    #
+    # See also: https://github.com/gevent/gevent/pull/2166 (upstream fix)
+    #
+    # Any unhandled exception here makes greenlet uninstall this tracer (see greenlet's TGreenlet.cpp g_calltrace),
+    # and the C extension can raise arbitrary exception types, hence the broad except.
     try:
         if origin_id in _tracked_greenlets and dd_gevent_tracer_descr_get(_greenlet_dead, origin):
             _gevent_globals["_untrack_greenlet_by_id"](origin_id)

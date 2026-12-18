@@ -338,23 +338,6 @@ def test_patch_is_idempotent() -> None:
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
-@pytest.mark.skipif(sys.version_info >= (3, 16), reason="The profiling Cython extensions are not built")
-@pytest.mark.subprocess()
-def test_patch_installs_compiled_greenlet_tracer() -> None:
-    from greenlet import gettrace
-
-    from ddtrace.profiling import _gevent
-    from ddtrace.profiling import _gevent_tracer
-
-    assert _gevent.greenlet_tracer is _gevent_tracer.greenlet_tracer
-    _gevent.patch()
-    assert gettrace() is _gevent_tracer.greenlet_tracer
-
-
-@pytest.mark.skipif(
-    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
-    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
-)
 @pytest.mark.subprocess()
 def test_greenlet_tracer_tracks_greenlets_by_gevent_thread_ident() -> None:
     import gevent
