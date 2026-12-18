@@ -751,8 +751,9 @@ class ScopeContext:
 
 
 def is_module_included(module: ModuleType) -> bool:
+    module_name = module.__name__
     # Check if module name matches the include patterns
-    if symdb_config.includes and symdb_config._includes_re.match(module.__name__):
+    if symdb_config.includes and symdb_config._includes_re.match(module_name):
         return True
 
     # Check if it is user code
@@ -764,7 +765,10 @@ def is_module_included(module: ModuleType) -> bool:
         # Skip large files
         return False
 
-    if packages.is_user_code(module_origin):
+    # The extracted coverage implementation is SDK code, just as it was before the move.
+    # Explicit module or package includes still opt it in.
+    is_coverage_module = module_name == "_ddtrace_coverage" or module_name.startswith("_ddtrace_coverage.")
+    if not is_coverage_module and packages.is_user_code(module_origin):
         return True
 
     # Check if the package name matches the include patterns
