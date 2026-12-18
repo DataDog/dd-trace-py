@@ -111,11 +111,8 @@ def build_new_tainted_object_from_generic_object(initial_object: object, wanted_
     # Django
     if wanted_type == ("django.http.request", "HttpHeaders") and isinstance(wanted_object, dict):
         res = constructor({})
-        headers: dict[object, tuple[object, object]] = {}
-        for k, v in wanted_object.items():
-            framework_key: Any = k
-            headers[framework_key.lower()] = (k, v)
-        res._store = headers
+        headers_dict: Any = wanted_object
+        res._store = {k.lower(): (k, v) for k, v in headers_dict.items()}
         return res
     if wanted_type == ("django.http.request", "QueryDict") and isinstance(wanted_object, dict):
         res = constructor()
@@ -258,18 +255,12 @@ class LazyTaintList:
         override_pyobject_tainted: bool = False,
         source_name: _SourceName = "[]",
     ) -> None:
-        # Follow the existing duck-typed proxy convention for framework containers.
-        wrapped: Any = original_list
-        self._obj: abc.Sequence[object] = wrapped._obj if _is_tainted_struct(wrapped) else wrapped
+        # Proxy container operations beyond Sequence depend on the wrapped runtime container.
+        self._obj: Any = _unwrap_operand(original_list)
         self._origins = origins
         self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
         self._source_name = source_name
-
-    @property
-    def _delegate(self) -> Any:
-        # Proxy container operations beyond the ABC depend on the runtime container.
-        return self._obj
 
     @overload
     def _taint(self, value: bytes) -> bytes: ...
@@ -311,7 +302,7 @@ class LazyTaintList:
     def __add__(self, other: object) -> "LazyTaintList":
         other = _unwrap_operand(other)
         return LazyTaintList(
-            self._delegate + other,
+            self._obj + other,
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
             source_name=self._source_name,
@@ -323,34 +314,29 @@ class LazyTaintList:
         return item in self._obj
 
     def __delitem__(self, key: Union[SupportsIndex, slice]) -> None:
-        del self._delegate[key]
+        del self._obj[key]
 
     def __eq__(self, other: object) -> bool:
-        other = _unwrap_operand(other)
-        return self._obj == other
+        equal: bool = self._obj == _unwrap_operand(other)
+        return equal
 
     def __ge__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate >= other
+        return self._obj >= other
 
-    def __getitem__(self, key: Union[int, slice]) -> object:
+    def __getitem__(self, key: Union[SupportsIndex, slice]) -> object:
         return self._taint(self._obj[key])
 
     def __gt__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate > other
+        return self._obj > other
 
     def __iadd__(self, other: object) -> "LazyTaintList":
-        other = _unwrap_operand(other)
-        delegate = self._delegate
-        delegate += other
-        self._obj = delegate
+        self._obj += _unwrap_operand(other)
         return self
 
     def __imul__(self, other: SupportsIndex) -> "LazyTaintList":
-        delegate = self._delegate
-        delegate *= other
-        self._obj = delegate
+        self._obj *= other
         return self
 
     def __iter__(self) -> abc.Iterator[object]:
@@ -358,30 +344,30 @@ class LazyTaintList:
 
     def __le__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate <= other
+        return self._obj <= other
 
     def __len__(self) -> int:
         return len(self._obj)
 
     def __lt__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate < other
+        return self._obj < other
 
     def __mul__(self, other: SupportsIndex) -> "LazyTaintList":
         return LazyTaintList(
-            self._delegate * other,
+            self._obj * other,
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
             source_name=self._source_name,
         )
 
     def __ne__(self, other: object) -> bool:
-        other = _unwrap_operand(other)
-        return self._obj != other
+        not_equal: bool = self._obj != _unwrap_operand(other)
+        return not_equal
 
     def __radd__(self, other: object) -> "LazyTaintList":
         return LazyTaintList(
-            other + self._delegate,
+            other + self._obj,
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
             source_name=self._source_name,
@@ -397,50 +383,48 @@ class LazyTaintList:
         return self.__mul__(other)
 
     def __setitem__(self, key: Union[SupportsIndex, slice], value: object) -> None:
-        self._delegate[key] = value
+        self._obj[key] = value
 
     def __str__(self) -> str:
         return str(self._obj)
 
     def append(self, item: object) -> None:
-        self._delegate.append(item)
+        self._obj.append(item)
 
     def clear(self) -> None:
         # TODO: stop tainting in this case
-        self._delegate.clear()
+        self._obj.clear()
 
     def copy(self) -> "LazyTaintList":
         return LazyTaintList(
-            self._delegate.copy(),
+            self._obj.copy(),
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
             source_name=self._source_name,
         )
 
     def count(self, value: object, /, *bounds: SupportsIndex) -> int:
-        if not bounds:
-            return self._obj.count(value)
-        # Text sequences also accept start and end bounds.
-        count: Callable[..., int] = self._delegate.count
-        return count(value, *bounds)
+        count: int = self._obj.count(value, *bounds)
+        return count
 
     def extend(self, *args: abc.Iterable[object]) -> object:
-        return self._delegate.extend(*args)
+        return self._obj.extend(*args)
 
-    def index(self, value: object, /, *bounds: int) -> int:
-        return self._obj.index(value, *bounds)
+    def index(self, value: object, /, *bounds: SupportsIndex) -> int:
+        index: int = self._obj.index(value, *bounds)
+        return index
 
     def insert(self, *args: object) -> object:
-        return self._delegate.insert(*args)
+        return self._obj.insert(*args)
 
     def pop(self, *args: SupportsIndex) -> object:
-        return self._taint(self._delegate.pop(*args))
+        return self._taint(self._obj.pop(*args))
 
     def remove(self, *args: object) -> object:
-        return self._delegate.remove(*args)
+        return self._obj.remove(*args)
 
     def reverse(self, *args: object) -> object:
-        return self._delegate.reverse(*args)
+        return self._obj.reverse(*args)
 
     def sort(self, *args: object, **kwargs: object) -> object:
         key = kwargs.get("key")
@@ -450,7 +434,7 @@ class LazyTaintList:
                 return key(self._taint(value))
 
             kwargs["key"] = tainted_key
-        return self._delegate.sort(*args, **kwargs)
+        return self._obj.sort(*args, **kwargs)
 
     # psycopg2 support
     def __conform__(self, proto: object) -> "LazyTaintList":
@@ -520,16 +504,12 @@ class LazyTaintDict:
         origins: _OriginPair = (0, 0),
         override_pyobject_tainted: bool = False,
     ) -> None:
-        self._obj = original_dict
+        # Proxy container operations beyond Mapping depend on the wrapped runtime container.
+        self._obj: Any = original_dict
         self._origins = origins
         self._origin_key = origins[0] if origins[0] else OriginType.PARAMETER_NAME
         self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
-
-    @property
-    def _delegate(self) -> Any:
-        # Proxy container operations beyond the ABC depend on the runtime container.
-        return self._obj
 
     def _taint(self, value: object, key: object, origin: Optional[OriginType] = None) -> object:
         if origin is None:
@@ -567,28 +547,25 @@ class LazyTaintDict:
         return item in self._obj
 
     def __delitem__(self, key: object) -> None:
-        del self._delegate[key]
+        del self._obj[key]
 
     def __eq__(self, other: object) -> bool:
-        other = _unwrap_operand(other)
-        return self._obj == other
+        equal: bool = self._obj == _unwrap_operand(other)
+        return equal
 
     def __ge__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate >= other
+        return self._obj >= other
 
     def __getitem__(self, key: object) -> object:
         return self._taint(self._obj[key], key)
 
     def __gt__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate > other
+        return self._obj > other
 
     def __ior__(self, other: object) -> "LazyTaintDict":
-        other = _unwrap_operand(other)
-        delegate = self._delegate
-        delegate |= other
-        self._obj = delegate
+        self._obj |= _unwrap_operand(other)
         return self
 
     def __iter__(self) -> abc.Iterator[object]:
@@ -597,23 +574,23 @@ class LazyTaintDict:
 
     def __le__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate <= other
+        return self._obj <= other
 
     def __len__(self) -> int:
         return len(self._obj)
 
     def __lt__(self, other: object) -> object:
         other = _unwrap_operand(other)
-        return self._delegate < other
+        return self._obj < other
 
     def __ne__(self, other: object) -> bool:
-        other = _unwrap_operand(other)
-        return self._obj != other
+        not_equal: bool = self._obj != _unwrap_operand(other)
+        return not_equal
 
     def __or__(self, other: object) -> "LazyTaintDict":
         other = _unwrap_operand(other)
         return LazyTaintDict(
-            self._delegate | other,
+            self._obj | other,
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
         )
@@ -626,24 +603,24 @@ class LazyTaintDict:
 
     def __ror__(self, other: object) -> "LazyTaintDict":
         return LazyTaintDict(
-            other | self._delegate,
+            other | self._obj,
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
         )
 
     def __setitem__(self, key: object, value: object) -> None:
-        self._delegate[key] = value
+        self._obj[key] = value
 
     def __str__(self) -> str:
         return str(self._obj)
 
     def clear(self) -> None:
         # TODO: stop tainting in this case
-        self._delegate.clear()
+        self._obj.clear()
 
     def copy(self) -> "LazyTaintDict":
         return LazyTaintDict(
-            self._delegate.copy(),
+            self._obj.copy(),
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
         )
@@ -668,50 +645,50 @@ class LazyTaintDict:
     def pop(self, key: object, /, *args: object) -> object:
         if len(args) == 1:
             observer = object()
-            value = self._delegate.pop(key, observer)
+            value = self._obj.pop(key, observer)
             if value is observer:
                 return args[0]
         else:
-            value = self._delegate.pop(key, *args)
+            value = self._obj.pop(key, *args)
         return self._taint(value, key)
 
     def popitem(self) -> tuple[object, object]:
-        k, v = self._delegate.popitem()
+        k, v = self._obj.popitem()
         return self._taint(k, k, self._origin_key), self._taint(v, k)
 
     def remove(self, *args: object) -> object:
-        return self._delegate.remove(*args)
+        return self._obj.remove(*args)
 
     def setdefault(self, *args: object) -> object:
-        return self._taint(self._delegate.setdefault(*args), args[0])
+        return self._taint(self._obj.setdefault(*args), args[0])
 
     def update(self, *args: object, **kargs: object) -> None:
-        self._delegate.update(*args, **kargs)
+        self._obj.update(*args, **kargs)
 
     def values(self) -> _LazyTaintValuesView:
         return _LazyTaintValuesView(self)
 
     # Django Query Dict support
     def getlist(self, key: object, default: object = None) -> object:
-        return self._taint(self._delegate.getlist(key, default=default), key)
+        return self._taint(self._obj.getlist(key, default=default), key)
 
     def setlist(self, key: object, list_: abc.Iterable[object]) -> None:
-        self._delegate.setlist(key, list_)
+        self._obj.setlist(key, list_)
 
     def appendlist(self, key: object, item: object) -> None:
-        self._delegate.appendlist(key, item)
+        self._obj.appendlist(key, item)
 
     def setlistdefault(self, key: object, default_list: Optional[abc.Iterable[object]] = None) -> object:
-        return self._taint(self._delegate.setlistdefault(key, default_list=default_list), key)
+        return self._taint(self._obj.setlistdefault(key, default_list=default_list), key)
 
     def lists(self) -> object:
-        return self._taint(self._delegate.lists(), self._origin_value)
+        return self._taint(self._obj.lists(), self._origin_value)
 
     def dict(self) -> "LazyTaintDict":
         return self
 
     def urlencode(self, safe: Optional[str] = None) -> object:
-        return self._taint(self._delegate.urlencode(safe=safe), self._origin_value)
+        return self._taint(self._obj.urlencode(safe=safe), self._origin_value)
 
 
 def _taint_structure_lazy(
