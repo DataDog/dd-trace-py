@@ -1,3 +1,5 @@
+import asyncio
+import inspect
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -809,8 +811,6 @@ class TestInvocationLifecycle:
         That task's Context never saw the claim; releasing by the handle kept on
         invocation_state must still clear it where later provider calls run.
         """
-        import asyncio
-
         mock_execute_request.return_value = mock_evaluate_response("ALLOW")
 
         async def _scenario():
@@ -877,8 +877,38 @@ class TestRegisterHooks:
             )
         )
 
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_registers_sync_callbacks_on_registries_that_never_await(self, mock_execute_request, ai_guard_strands_hook):
+        """strands-agents < 1.16 calls each callback inline, so a coroutine callback would evaluate nothing."""
+        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+        registry = _InlineRegistry()
+        tool_use = {"toolUseId": "tc1", "name": "calc", "input": {}}
+        tool_result = {"toolUseId": "tc1", "content": [{"text": "4"}], "status": "success"}
+
+        ai_guard_strands_hook.register_hooks(registry)
+
+        assert not any(inspect.iscoroutinefunction(callback) for callback in registry.callbacks.values())
+        for event in (
+            before_model_event(messages=[{"role": "user", "content": [{"text": "Hi"}]}]),
+            after_model_event(response_message={"role": "assistant", "content": [{"text": "Answer"}]}),
+            before_tool_event(tool_use=tool_use, messages=[]),
+            after_tool_event(tool_use=tool_use, tool_result=tool_result, messages=[]),
+        ):
+            registry.callbacks[type(event)](event)
+        assert mock_execute_request.call_count == 4
+
     def test_has_register_hooks_method(self):
         assert hasattr(AIGuardStrandsHookProvider, "register_hooks")
+
+
+class _InlineRegistry:
+    """The registry of strands-agents < 1.16: no invoke_callbacks_async, every callback runs inline."""
+
+    def __init__(self):
+        self.callbacks = {}
+
+    def add_callback(self, event_type, callback):
+        self.callbacks[event_type] = callback
 
 
 # ---------------------------------------------------------------------------
@@ -923,7 +953,7 @@ class TestPluginHookDiscovery:
             messages=[{"role": "user", "content": [{"text": "Hello"}]}],
         )
 
-        ai_guard_strands_plugin.on_before_model_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_model_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -934,7 +964,7 @@ class TestPluginHookDiscovery:
             response_message={"role": "assistant", "content": [{"text": "Answer"}]},
         )
 
-        ai_guard_strands_plugin.on_after_model_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_after_model_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -946,7 +976,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_before_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_tool_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -959,7 +989,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_after_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_after_tool_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -972,7 +1002,7 @@ class TestPluginHookDiscovery:
         )
 
         with pytest.raises(AIGuardAbortError):
-            ai_guard_strands_plugin.on_before_model_call(event)
+            asyncio.run(ai_guard_strands_plugin.on_before_model_call(event))
 
     @pytest.mark.parametrize("decision", ["DENY", "ABORT"], ids=["deny", "abort"])
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
@@ -983,7 +1013,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_before_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_tool_call(event))
 
         assert event.cancel_tool == "[DATADOG AI GUARD] 'shell_exec' has been canceled for security reasons"
 
@@ -997,7 +1027,7 @@ class TestPluginHookDiscovery:
         )
 
         with pytest.raises(AIGuardAbortError):
-            plugin.on_before_tool_call(event)
+            asyncio.run(plugin.on_before_tool_call(event))
 
 
 # ---------------------------------------------------------------------------
@@ -1006,7 +1036,7 @@ class TestPluginHookDiscovery:
 
 
 class TestPluginEndToEndDispatch:
-    """APMSP-3088 regression: drive ``HookRegistry.invoke_callbacks`` to catch class-identity drift."""
+    """APMSP-3088 regression: drive HookRegistry.invoke_callbacks_async to catch class-identity drift."""
 
     HOOKS_TO_EVENTS = (
         ("on_before_invocation", BeforeInvocationEvent),
@@ -1067,7 +1097,7 @@ class TestPluginEndToEndDispatch:
         mock_execute_request.return_value = mock_evaluate_response("ALLOW")
         registry = self._register_plugin_hooks(ai_guard_strands_plugin)
 
-        registry.invoke_callbacks(event_factory())
+        asyncio.run(registry.invoke_callbacks_async(event_factory()))
 
         mock_execute_request.assert_called_once()
 
@@ -1078,7 +1108,7 @@ class TestPluginEndToEndDispatch:
         event = before_model_event(messages=[{"role": "user", "content": [{"text": "bad"}]}])
 
         with pytest.raises(AIGuardAbortError):
-            registry.invoke_callbacks(event)
+            asyncio.run(registry.invoke_callbacks_async(event))
 
 
 # ---------------------------------------------------------------------------
