@@ -93,7 +93,7 @@ def _derive_trace_otel_semantics_enabled(config: "AgentConfig") -> bool:
     # Unless DD_TRACE_OTEL_SEMANTICS_ENABLED is set, DD_SDK_MODE=otel enables OTel semantics
     if config._trace_otel_semantics_enabled is None:
         return config.sdk_mode == "otel"
-    return config._trace_otel_semantics_enabled
+    return config._trace_otel_semantics_enabled  # ty: ignore[invalid-explicit-return]
 
 
 def _traces_exporter(config: "AgentConfig") -> Optional[str]:
@@ -240,8 +240,8 @@ class AgentConfig(DDConfig):
         help="Stores whether native span events are enabled",
     )
     # Derived items are computed in the order they are defined, so each one can only read the ones above it
-    sdk_mode = DDConfig.d(str, _derive_sdk_mode)
-    trace_otel_semantics_enabled = DDConfig.d(bool, _derive_trace_otel_semantics_enabled)
+    sdk_mode = DDConfig.d(str, _derive_sdk_mode)  # ty: ignore[invalid-argument-type]
+    trace_otel_semantics_enabled = DDConfig.d(bool, _derive_trace_otel_semantics_enabled)  # ty: ignore[invalid-argument-type]
     trace_otlp_export_enabled = DDConfig.d(bool, _derive_trace_otlp_export_enabled)
     trace_native_span_events = DDConfig.d(bool, _derive_trace_native_span_events)
     # Effective trace agent URL (this is the one that will be used)
