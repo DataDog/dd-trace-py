@@ -233,7 +233,14 @@ def test_override_user_ddtrace_prefers_injected_in_child_process(test_venv, mock
         pytest.fail(f"Subprocess timed out:\nstdout:\n{e.stdout}\nstderr:\n{e.stderr}")
 
 
-def _make_user_native_stub(stub_root):
+def _write_dist_info(stub_root, distribution, version):
+    dist_info = os.path.join(stub_root, f"{distribution.replace('-', '_')}-{version}.dist-info")
+    os.makedirs(dist_info, exist_ok=True)
+    with open(os.path.join(dist_info, "METADATA"), "w") as f:
+        f.write(f"Metadata-Version: 2.1\nName: {distribution}\nVersion: {version}\n")
+
+
+def _make_user_native_stub(stub_root, version=None):
     """Create a minimal stub ``_ddtrace_native`` package, the import name of ``ddtrace-native``.
 
     Returns the directory that should be added to ``PYTHONPATH``.
@@ -242,6 +249,8 @@ def _make_user_native_stub(stub_root):
     os.makedirs(stub_pkg_dir, exist_ok=True)
     with open(os.path.join(stub_pkg_dir, "__init__.py"), "w") as f:
         f.write("")
+    if version is not None:
+        _write_dist_info(stub_root, "ddtrace-native", version)
     return stub_root
 
 
@@ -314,12 +323,13 @@ def test_user_ddtrace_native_present_without_override_aborts(test_venv, mock_tel
     assert "reason:ddtrace_native_already_present" in abort_metric["tags"]
 
 
-def test_override_user_ddtrace_native_prefers_injected(test_venv, mock_telemetry_forwarder, tmp_path):
-    """With the override flag, the bundled ddtrace and native extension win over a user copy of
-    ddtrace-native.
-    """
+@pytest.mark.parametrize("installed_version", [None, "0.0.1"])
+def test_override_user_ddtrace_native_prefers_injected(
+    test_venv, mock_telemetry_forwarder, tmp_path, installed_version
+):
+    """With override, the bundled native extension wins even with conflicting user metadata."""
     python_executable, sitecustomize_dir, base_env, venv_dir = test_venv({})
-    user_site = _make_user_native_stub(str(tmp_path / "user_site"))
+    user_site = _make_user_native_stub(str(tmp_path / "user_site"), version=installed_version)
     env = _native_env(base_env, sitecustomize_dir, [user_site], override=True)
     telemetry_file = mock_telemetry_forwarder(env, python_executable)
 
@@ -331,6 +341,44 @@ def test_override_user_ddtrace_native_prefers_injected(test_venv, mock_telemetry
 
     telemetry_data = json.loads(telemetry_file.read_text())
     assert telemetry_data["metadata"]["result"] == "success"
+
+
+def test_override_still_rejects_unrelated_incompatible_dependency(test_venv, mock_telemetry_forwarder, tmp_path):
+    python_executable, sitecustomize_dir, base_env, venv_dir = test_venv({"opentelemetry-api": "0.17b0"})
+    user_site = _make_user_native_stub(str(tmp_path / "user_site"), version="0.0.1")
+    env = _native_env(base_env, sitecustomize_dir, [user_site], override=True)
+    telemetry_file = mock_telemetry_forwarder(env, python_executable)
+
+    result = _run_native_report(python_executable, env, venv_dir)
+
+    assert _report_value(result.stdout, "DDTRACE_ORIGIN") == "None"
+    telemetry = json.loads(telemetry_file.read_text())
+    assert telemetry["metadata"]["result"] == "abort"
+    tags = [tag for point in telemetry["points"] for tag in point["tags"]]
+    assert "dependency:opentelemetry-api" in tags
+    assert "dependency:ddtrace-native" not in tags
+
+
+def test_override_does_not_replace_already_loaded_native_package(test_venv, mock_telemetry_forwarder, tmp_path):
+    python_executable, sitecustomize_dir, base_env, venv_dir = test_venv({})
+    user_site = _make_user_native_stub(str(tmp_path / "user_site"), version="0.0.1")
+    env = _native_env(base_env, sitecustomize_dir, [user_site], override=True)
+    telemetry_file = mock_telemetry_forwarder(env, python_executable)
+    code = """
+import site
+import sys
+
+import _ddtrace_native
+
+site.main()
+assert sys.modules['_ddtrace_native'] is _ddtrace_native
+assert 'ddtrace' not in sys.modules
+"""
+    subprocess.run([python_executable, "-S", "-c", code], env=env, cwd=venv_dir, check=True, timeout=30)
+
+    telemetry = json.loads(telemetry_file.read_text())
+    assert telemetry["metadata"]["result"] == "abort"
+    assert any("dependency:ddtrace-native" in point["tags"] for point in telemetry["points"])
 
 
 def test_injection_loads_bundled_native_extension(test_venv, mock_telemetry_forwarder):

@@ -310,6 +310,29 @@ def get_first_incompatible_sysarg():
     return None
 
 
+def _resolves_to_bundled_native(site_pkgs_path: str) -> bool:
+    # Prepending the bundle cannot replace native modules the application already loaded.
+    if any(name == "_ddtrace_native" or name.startswith("_ddtrace_native.") for name in sys.modules):
+        return False
+
+    from importlib import util
+    from importlib.machinery import ExtensionFileLoader
+    from importlib.machinery import PathFinder
+
+    native_dir = os.path.join(site_pkgs_path, "_ddtrace_native")
+    sys.path.insert(0, site_pkgs_path)
+    try:
+        spec = util.find_spec("_ddtrace_native")
+        if spec is None or spec.origin != os.path.join(native_dir, "__init__.py"):
+            return False
+        extension = PathFinder.find_spec("_ddtrace_native._native", [native_dir])
+        return extension is not None and isinstance(extension.loader, ExtensionFileLoader)
+    except Exception:
+        return False
+    finally:
+        sys.path.remove(site_pkgs_path)
+
+
 def _inject():
     global DDTRACE_VERSION
     global INSTALLED_PACKAGES
@@ -402,12 +425,33 @@ def _inject():
                     level="debug",
                 )
 
-        # check installed packages against allow list
+        # Try architecture-specific directory first (new format), fall back to platform-only (legacy).
+        arch_site_pkgs_path = os.path.join(
+            pkgs_path,
+            "%s%s-%s-%s" % (SITE_PKGS_MARKER, ".".join(PYTHON_VERSION.split(".")[:2]), current_platform, current_arch),
+        )
+        legacy_site_pkgs_path = os.path.join(
+            pkgs_path, "%s%s-%s" % (SITE_PKGS_MARKER, ".".join(PYTHON_VERSION.split(".")[:2]), current_platform)
+        )
+        if os.path.exists(arch_site_pkgs_path):
+            site_pkgs_path = arch_site_pkgs_path
+            _log("using architecture-specific site-packages path: %r" % site_pkgs_path, level="debug")
+        elif os.path.exists(legacy_site_pkgs_path):
+            site_pkgs_path = legacy_site_pkgs_path
+            _log("using legacy site-packages path: %r" % site_pkgs_path, level="debug")
+        else:
+            site_pkgs_path = arch_site_pkgs_path  # Use new format for error reporting
+
+        # The installed native metadata is irrelevant only when the bundle supplies the extension.
         incompatible_packages = {}
         for package_name, package_version in INSTALLED_PACKAGES.items():
-            supported_version_spec = DDTRACE_REQUIREMENTS.get(package_name.lower(), Version((0,), ""))
-            if not requirement_is_compatible(supported_version_spec, package_version):
-                incompatible_packages[package_name] = package_version
+            name = package_name.lower()
+            supported_version_spec = DDTRACE_REQUIREMENTS.get(name, Version((0,), ""))
+            if requirement_is_compatible(supported_version_spec, package_version):
+                continue
+            if name == "ddtrace-native" and OVERRIDE_USER_DDTRACE and _resolves_to_bundled_native(site_pkgs_path):
+                continue
+            incompatible_packages[package_name] = package_version
 
         if incompatible_packages:
             _log("Found incompatible ddtrace dependencies: %s." % incompatible_packages, level="debug")
@@ -484,23 +528,6 @@ def _inject():
             )
             return
 
-        # Try architecture-specific directory first (new format), fall back to platform-only (legacy)
-        arch_site_pkgs_path = os.path.join(
-            pkgs_path,
-            "%s%s-%s-%s" % (SITE_PKGS_MARKER, ".".join(PYTHON_VERSION.split(".")[:2]), current_platform, current_arch),
-        )
-        legacy_site_pkgs_path = os.path.join(
-            pkgs_path, "%s%s-%s" % (SITE_PKGS_MARKER, ".".join(PYTHON_VERSION.split(".")[:2]), current_platform)
-        )
-
-        if os.path.exists(arch_site_pkgs_path):
-            site_pkgs_path = arch_site_pkgs_path
-            _log("using architecture-specific site-packages path: %r" % site_pkgs_path, level="debug")
-        elif os.path.exists(legacy_site_pkgs_path):
-            site_pkgs_path = legacy_site_pkgs_path
-            _log("using legacy site-packages path: %r" % site_pkgs_path, level="debug")
-        else:
-            site_pkgs_path = arch_site_pkgs_path  # Use new format for error reporting
         _log("site-packages path is %r" % site_pkgs_path, level="debug")
         if not os.path.exists(site_pkgs_path):
             _log("ddtrace site-packages not found in %r, aborting" % site_pkgs_path, level="error")
