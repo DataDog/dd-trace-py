@@ -7,6 +7,7 @@ import tempfile
 import types
 import typing
 
+from ddtrace.internal import atexit
 from ddtrace.internal import forksafe
 from ddtrace.internal._unpatched import unpatched_open
 from ddtrace.internal.logger import get_logger
@@ -123,10 +124,69 @@ except FileNotFoundError:
     TMPDIR = None
 
 
+# Shared files created under a random name, mapped to the PID of the process
+# that created them. Nothing outside that process and its forks can know the
+# name, so the file is removed when the creating process exits; otherwise every
+# process would leave an empty file behind in the temp dir.
+_private_files: dict[str, int] = {}
+
+
+def _remove_private_files() -> None:
+    pid = os.getpid()
+    for filename, owner in list(_private_files.items()):
+        # Forked children inherit this mapping. Only the owning process removes
+        # the file, since its forks share it and may still be using it.
+        if owner != pid:
+            continue
+        try:
+            os.unlink(filename)
+        except OSError:
+            log.debug("Cannot remove shared file %s", filename, exc_info=True)
+        _private_files.pop(filename, None)
+
+
+# Set once the exit hooks start running in this process. Threads that are still
+# running at that point may touch the queue again, and a private file created
+# again after the hook ran would never be removed.
+_exiting_pid: typing.Optional[int] = None
+
+
+def _remove_private_files_at_exit() -> None:
+    global _exiting_pid
+
+    _exiting_pid = os.getpid()
+    _remove_private_files()
+
+
+_atexit_registered = False
+_exit_signal_registered = False
+
+
+def _track_private_file(filename: str) -> None:
+    global _atexit_registered, _exit_signal_registered
+
+    _private_files[filename] = os.getpid()
+    if not _atexit_registered:
+        _atexit_registered = True
+        atexit.register(_remove_private_files_at_exit)
+    if not _exit_signal_registered:
+        # A process stopped by SIGTERM dies from the signal and skips the exit
+        # hooks, so the file is also removed when an exit signal arrives. Signal
+        # handlers can only be installed from the main thread; until a private
+        # file is tracked from it, only the exit hook removes the file.
+        _exit_signal_registered = atexit.register_on_exit_signal(_remove_private_files) is not None
+
+
 class SharedStringFile:
-    """A simple shared-file implementation for multiprocess communication."""
+    """A simple shared-file implementation for multiprocess communication.
+
+    A named file is shared by every process that uses the same name and is left
+    in place. A file created without a name is private to the creating process
+    and its forks, and is removed when the creating process exits.
+    """
 
     def __init__(self, name: typing.Optional[str] = None) -> None:
+        self._private = name is None
         self.filename: typing.Optional[str] = (
             str(TMPDIR / (name or secrets.token_hex(8))) if TMPDIR is not None else None
         )
@@ -138,6 +198,9 @@ class SharedStringFile:
                 # another user (e.g. it was created before dropping privileges).
                 log.debug("Cannot create shared file %s; disabling it", self.filename, exc_info=True)
                 self.filename = None
+            else:
+                if self._private:
+                    _track_private_file(self.filename)
         # Thread-level lock to serialize access within the same process.
         # POSIX advisory file locks (fcntl.lockf) do NOT block threads within
         # the same process, so concurrent put/snatchall from different threads
@@ -220,8 +283,38 @@ class SharedStringFile:
         except PermissionError:
             log.debug("Cannot open shared file %s; disabling it", filename, exc_info=True)
             self.filename = None
+        except FileNotFoundError:
+            if self._private:
+                # The file was removed while this process still uses it: the
+                # creator exited before this fork, or an exit signal was handled
+                # without the process exiting. Create it again and make this
+                # process the one that removes it.
+                return self._recreate_private(filename, mode)
+            log.debug("Cannot open shared file %s", filename, exc_info=True)
         except OSError:
             log.debug("Cannot open shared file %s", filename, exc_info=True)
+        return None
+
+    def _recreate_private(self, filename: str, mode: str) -> typing.Optional[SharedFile]:
+        if _exiting_pid == os.getpid():
+            # Too late to create it again: the exit hook that removes it has run.
+            return None
+        try:
+            Path(filename).touch(exist_ok=True)
+        except OSError:
+            log.debug("Cannot create shared file %s again; disabling it", filename, exc_info=True)
+            self.filename = None
+            return None
+        _track_private_file(filename)
+        try:
+            return open_file(filename, mode)
+        except FileNotFoundError:
+            # Removed again in the meantime, e.g. by its previous owner exiting.
+            # Only this operation fails; the next one creates it again.
+            log.debug("Cannot open shared file %s", filename, exc_info=True)
+        except OSError:
+            log.debug("Cannot open shared file %s; disabling it", filename, exc_info=True)
+            self.filename = None
         return None
 
     @contextmanager
