@@ -1502,3 +1502,159 @@ def test_parse_http_response_body_accepts_json_content_type_with_charset():
         read=lambda: payload,
     )
     assert cmp._parse_http_response_body(response) == {"ok": True}
+
+
+@contextlib.contextmanager
+def _chunked_stream_server(lines, interval=1.0):
+    """Serve /stream as a chunked HTTP/1.1 stream (one line per interval) and /json as a JSON response."""
+    from http.server import BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer
+    import threading
+
+    stop_event = threading.Event()
+    stream_finished = threading.Event()
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.close_connection = True
+            if self.path == "/json":
+                body = b'{"hello": "world"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for index, line in enumerate(lines):
+                    if index > 0 and stop_event.wait(interval):
+                        return
+                    self.wfile.write(f"{len(line):x}\r\n".encode("ascii") + line + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                stream_finished.set()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", stream_finished
+    finally:
+        stop_event.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def _requests_downstream_body_analysis_context():
+    """Enable requests RASP wrapping with downstream body analysis sampled at 100%."""
+    from ddtrace.appsec._asm_request_context import UINT64_MAX
+    from ddtrace.appsec._asm_request_context import DownstreamRequests
+
+    calls = []
+
+    def record(addresses, rule_type=None, **kwargs):
+        calls.append((rule_type, dict(addresses)))
+
+    env = mock.Mock(downstream_requests=0)
+    unpatch_common_modules()
+    try_wrap_function_wrapper("requests", "Session.request", cmp.wrapped_request_D8CB81E472AF98A2)
+    try:
+        patch_common_modules()
+        with (
+            mock.patch.object(asm_config, "_dr_sample_rate", 1.0),
+            mock.patch.object(DownstreamRequests, "sampling_rate", int(1.0 * UINT64_MAX)),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "_get_asm_context", return_value=env),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=env),
+            mock.patch.object(cmp, "call_waf_callback", side_effect=record),
+        ):
+            yield calls
+    finally:
+        unpatch_common_modules()
+        try_unwrap("requests", "Session.request")
+
+
+@pytest.mark.parametrize("use_session_stream", [False, True])
+def test_requests_streamed_response_is_not_drained_for_downstream_body_analysis(use_session_stream):
+    """Streamed requests responses must not be read by downstream body inspection."""
+    import time
+
+    import requests
+
+    lines = [b'{"line": 1}\n', b'{"line": 2}\n', b'{"line": 3}\n']
+    with (
+        _chunked_stream_server(lines, interval=1.0) as (base, stream_finished),
+        _requests_downstream_body_analysis_context() as calls,
+    ):
+        start = time.monotonic()
+        if use_session_stream:
+            session = requests.Session()
+            session.stream = True
+            response_ctx = session.get(f"{base}/stream", timeout=5)
+        else:
+            session = None
+            response_ctx = requests.get(f"{base}/stream", stream=True, timeout=5)
+
+        try:
+            with response_ctx as response:
+                elapsed_to_return = time.monotonic() - start
+                assert elapsed_to_return < 1.0, f"request blocked for {elapsed_to_return:.2f}s"
+                assert not stream_finished.is_set(), "stream was drained before request returned"
+                assert response._content_consumed is False
+
+                line_iter = response.iter_lines()
+                first_line = next(line_iter)
+                assert first_line == b'{"line": 1}'
+                assert not stream_finished.is_set(), "first line arrived only after stream ended"
+
+                remaining_lines = list(line_iter)
+                assert remaining_lines == [b'{"line": 2}', b'{"line": 3}']
+        finally:
+            if session is not None:
+                session.close()
+
+        assert stream_finished.wait(timeout=5)
+
+    res_calls = [addresses for rule_type, addresses in calls if rule_type == EXPLOIT_PREVENTION.TYPE.SSRF_RES]
+    assert len(res_calls) == 1, calls
+    assert res_calls[0]["DOWN_RES_STATUS"] == "200"
+    assert "DOWN_RES_HEADERS" in res_calls[0]
+    assert "DOWN_RES_BODY" not in res_calls[0]
+
+
+def test_requests_non_streamed_json_response_sends_down_res_body():
+    """Non-streamed JSON responses must still pass DOWN_RES_BODY to the WAF."""
+    import requests
+
+    with (
+        _chunked_stream_server([], interval=0.0) as (base, _),
+        _requests_downstream_body_analysis_context() as calls,
+    ):
+        response = requests.get(f"{base}/json", timeout=5)
+        assert response.status_code == 200
+        assert response.json() == {"hello": "world"}
+
+    res_calls = [addresses for rule_type, addresses in calls if rule_type == EXPLOIT_PREVENTION.TYPE.SSRF_RES]
+    assert len(res_calls) == 1, calls
+    assert res_calls[0]["DOWN_RES_STATUS"] == "200"
+    assert "DOWN_RES_HEADERS" in res_calls[0]
+    assert res_calls[0]["DOWN_RES_BODY"] == {"hello": "world"}

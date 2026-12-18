@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where streamed ``requests`` responses
+    block until the connection closes instead of yielding data incrementally when
+    API Security downstream body analysis is enabled.
