@@ -346,8 +346,8 @@ How does CI handle a slow Test Impact Analysis lookup?
 
 The repository's GitLab CI sets the pytest option
 ``ddtrace_skippable_tests_timeout_seconds`` to 15. The budget includes retry
-delays. When a budget is configured and the lookup fails, pytest and its xdist
-workers run the suite without Test Impact Analysis skipping.
+delays. When a budget is configured and the lookup fails, pytest and its
+``pytest-xdist`` workers run the suite without Test Impact Analysis skipping.
 
 How do I find out if a slow or timed-out CI job ran on a slow machine?
 -----------------------------------------------------------------------
