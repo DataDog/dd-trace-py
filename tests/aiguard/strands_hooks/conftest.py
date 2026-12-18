@@ -137,9 +137,9 @@ def make_hook(**kwargs):
         return AIGuardStrandsHookProvider(**kwargs)
 
 
-def make_plugin(**kwargs):
-    """Create an AIGuardStrandsPlugin with the given parameters."""
+def make_plugin(plugin_class=None, **kwargs):
+    """Create an AIGuardStrandsPlugin, or plugin_class when given, with the given parameters."""
     from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
 
     with override_ai_guard_config(_AI_GUARD_CONFIG):
-        return AIGuardStrandsPlugin(**kwargs)
+        return (plugin_class or AIGuardStrandsPlugin)(**kwargs)

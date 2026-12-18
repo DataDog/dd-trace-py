@@ -5,6 +5,7 @@ OpenAI integration dispatches, so the OpenAI AI Guard listener decides whether t
 """
 
 import asyncio
+import importlib.metadata
 import time
 from unittest.mock import patch
 
@@ -12,6 +13,10 @@ from pydantic import BaseModel
 import pytest
 from strands import Agent
 from strands import tool
+from strands.hooks import AfterModelCallEvent
+from strands.hooks import AfterToolCallEvent
+from strands.hooks import BeforeModelCallEvent
+from strands.hooks import BeforeToolCallEvent
 from strands.models import Model
 from strands.tools.executors import SequentialToolExecutor
 
@@ -23,6 +28,9 @@ from ddtrace.internal import core
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
 from tests.aiguard.utils import mock_evaluate_response
+
+
+_STRANDS_VERSION = tuple(int(part) for part in importlib.metadata.version("strands-agents").split(".")[:2])
 
 
 class _Answer(BaseModel):
@@ -360,15 +368,29 @@ def test_tool_call_block_cancels_the_tool(mock_execute_request, make_agent):
     assert tool_result["content"] == [{"text": "[DATADOG AI GUARD] 'add' has been canceled for security reasons"}]
 
 
+@pytest.mark.parametrize(
+    "executor_class",
+    [
+        pytest.param(SequentialToolExecutor, id="sequential"),
+        # None keeps the agent's default, ConcurrentToolExecutor.
+        pytest.param(
+            None,
+            id="default",
+            marks=pytest.mark.skipif(
+                _STRANDS_VERSION < (1, 70),
+                reason="before strands-agents 1.70 ConcurrentToolExecutor drops a BaseException raised in a tool task",
+            ),
+        ),
+    ],
+)
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-def test_tool_call_block_raises_with_raise_error_on_tool_calls(mock_execute_request, make_agent):
+def test_tool_call_block_raises_with_raise_error_on_tool_calls(mock_execute_request, make_agent, executor_class):
     mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
     calls = []
-    # Before strands-agents 1.70 the default ConcurrentToolExecutor drops a BaseException raised in a tool task.
     agent = make_agent(
         _ToolThenAnswerModel(),
         tools=[_add_tool(calls)],
-        tool_executor=SequentialToolExecutor(),
+        tool_executor=executor_class() if executor_class is not None else None,
         raise_error_on_tool_calls=True,
     )
 
@@ -376,6 +398,94 @@ def test_tool_call_block_raises_with_raise_error_on_tool_calls(mock_execute_requ
         asyncio.run(agent.invoke_async("Add 2 and 2"))
 
     assert calls == []
+
+
+def _plugin_with_overrides(overrides):
+    """A plugin subclass that overrides the model and tool hooks as the upgrade note says: async, awaiting super()."""
+    # Imported here so the module still loads on strands-agents releases without the Plugin API.
+    from strands.plugins import hook
+
+    from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
+
+    class _OverridingPlugin(AIGuardStrandsPlugin):
+        @hook
+        async def on_before_model_call(self, event: BeforeModelCallEvent) -> None:
+            overrides.append("before_model_call")
+            await super().on_before_model_call(event)
+
+        @hook
+        async def on_after_model_call(self, event: AfterModelCallEvent) -> None:
+            overrides.append("after_model_call")
+            await super().on_after_model_call(event)
+
+        @hook
+        async def on_before_tool_call(self, event: BeforeToolCallEvent) -> None:
+            overrides.append("before_tool_call")
+            await super().on_before_tool_call(event)
+
+        @hook
+        async def on_after_tool_call(self, event: AfterToolCallEvent) -> None:
+            overrides.append("after_tool_call")
+            await super().on_after_tool_call(event)
+
+    return make_plugin(plugin_class=_OverridingPlugin)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_subclass_overrides_that_await_super_evaluate(mock_execute_request, stream):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    overrides = []
+    calls = []
+    agent = Agent(
+        model=_ToolThenAnswerModel(),
+        tools=[_add_tool(calls)],
+        plugins=[_plugin_with_overrides(overrides)],
+        callback_handler=None,
+    )
+
+    asyncio.run(_run(agent, "Add 2 and 2", stream))
+
+    assert calls == [(2, 2)]
+    assert overrides == [
+        "before_model_call",
+        "after_model_call",
+        "before_tool_call",
+        "after_tool_call",
+        "before_model_call",
+        "after_model_call",
+    ]
+    assert mock_execute_request.call_count == 5
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_subclass_model_call_override_that_awaits_super_blocks(mock_execute_request):
+    mock_execute_request.return_value = mock_evaluate_response("DENY")
+    model = _ToolThenAnswerModel()
+    agent = Agent(model=model, plugins=[_plugin_with_overrides([])], callback_handler=None)
+
+    with pytest.raises(AIGuardAbortError):
+        asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert model.calls == 0
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_subclass_tool_call_override_that_awaits_super_cancels_the_tool(mock_execute_request):
+    mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
+    calls = []
+    agent = Agent(
+        model=_ToolThenAnswerModel(),
+        tools=[_add_tool(calls)],
+        plugins=[_plugin_with_overrides([])],
+        callback_handler=None,
+    )
+
+    asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert calls == []
+    tool_result = agent.messages[2]["content"][0]["toolResult"]
+    assert tool_result["content"] == [{"text": "[DATADOG AI GUARD] 'add' has been canceled for security reasons"}]
 
 
 def _record_claims(claimed):
