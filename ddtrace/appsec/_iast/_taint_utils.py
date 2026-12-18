@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 from collections import abc
+from reprlib import recursive_repr
 from typing import Any
+from typing import Callable
+from typing import Literal
 from typing import Optional
+from typing import SupportsIndex
 from typing import Union
+from typing import overload
 
-from ddtrace.appsec._iast._constants import IAST
+from ddtrace.appsec._iast._constants import TEXT_TYPES
 from ddtrace.appsec._iast._iast_env import _get_iast_env
 from ddtrace.appsec._iast._taint_tracking import OriginType
 from ddtrace.appsec._iast._taint_tracking import origin_to_str
@@ -16,11 +21,16 @@ from ddtrace.internal.settings.asm import config as asm_config
 
 
 DBAPI_PREFIXES = ("django-",)
+_OriginPair = tuple[Union[OriginType, Literal[0]], Union[OriginType, Literal[0]]]
+_SourceName = Union[str, bytes, bytearray, OriginType]
+_Structure = Union[list[object], dict[object, object]]
 
 log = get_logger(__name__)
 
 
-def _should_taint(value, source_name, source_origin, override_pyobject_tainted):
+def _should_taint(
+    value: object, source_name: _SourceName, source_origin: OriginType, override_pyobject_tainted: bool
+) -> bool:
     if not override_pyobject_tainted:
         return not is_pyobject_tainted(value)
 
@@ -62,15 +72,13 @@ def _should_taint(value, source_name, source_origin, override_pyobject_tainted):
 class _DeepTaintCommand:
     def __init__(
         self,
-        pre: bool,
-        source_key: str,
-        obj: Any,
-        store_struct: Union[list, dict],
-        key: Optional[list[str]] = None,
-        struct: Optional[Union[list, dict]] = None,
+        source_key: Union[str, OriginType],
+        obj: object,
+        store_struct: _Structure,
+        key: Optional[list[object]] = None,
+        struct: Optional[_Structure] = None,
         is_key: bool = False,
-    ):
-        self.pre = pre
+    ) -> None:
         self.source_key = source_key
         self.obj = obj
         self.store_struct = store_struct
@@ -78,7 +86,7 @@ class _DeepTaintCommand:
         self.struct = struct
         self.is_key = is_key
 
-    def store(self, value):
+    def store(self, value: object) -> None:
         if isinstance(self.store_struct, list):
             self.store_struct.append(value)
         elif isinstance(self.store_struct, dict):
@@ -87,33 +95,36 @@ class _DeepTaintCommand:
         else:
             raise ValueError(f"store_struct of type {type(self.store_struct)}")
 
-    def post(self, struct):
-        return self.__class__(False, self.source_key, self.obj, self.store_struct, self.key, struct)
+    def post(self, struct: _Structure) -> "_DeepTaintCommand":
+        return self.__class__(self.source_key, self.obj, self.store_struct, self.key, struct)
 
 
-def build_new_tainted_object_from_generic_object(initial_object, wanted_object):
-    if initial_object.__class__ is wanted_object.__class__:
+def build_new_tainted_object_from_generic_object(initial_object: object, wanted_object: _Structure) -> object:
+    # Reconstructing framework containers relies on their runtime constructor signatures.
+    constructor: Any = initial_object.__class__
+    if constructor is wanted_object.__class__:
         return wanted_object
     # Custom tailor actions
-    wanted_type = initial_object.__class__.__module__, initial_object.__class__.__name__
+    wanted_type = constructor.__module__, constructor.__name__
     if wanted_type in (("builtins", "tuple"), ("builtins", "frozendict")):
-        return initial_object.__class__(wanted_object)
+        return constructor(wanted_object)
     # Django
-    if wanted_type == ("django.http.request", "HttpHeaders"):
-        res = initial_object.__class__({})
-        res._store = {k.lower(): (k, v) for k, v in wanted_object.items()}
+    if wanted_type == ("django.http.request", "HttpHeaders") and isinstance(wanted_object, dict):
+        res = constructor({})
+        headers_dict: Any = wanted_object
+        res._store = {k.lower(): (k, v) for k, v in headers_dict.items()}
         return res
-    if wanted_type == ("django.http.request", "QueryDict"):
-        res = initial_object.__class__()
+    if wanted_type == ("django.http.request", "QueryDict") and isinstance(wanted_object, dict):
+        res = constructor()
         for k, v in wanted_object.items():
             dict.__setitem__(res, k, v)
         return res
     # Flask 2+
     if wanted_type == ("werkzeug.datastructures.structures", "ImmutableMultiDict"):
-        return initial_object.__class__(wanted_object)
+        return constructor(wanted_object)
     # Flask 1
     if wanted_type == ("werkzeug.datastructures", "ImmutableMultiDict"):
-        return initial_object.__class__(wanted_object)
+        return constructor(wanted_object)
 
     # if the class is unknown, return the initial object
     # this may prevent interned string to be tainted but ensure
@@ -121,7 +132,9 @@ def build_new_tainted_object_from_generic_object(initial_object, wanted_object):
     return initial_object
 
 
-def taint_structure(main_obj, source_key, source_value, override_pyobject_tainted=False):
+def _taint_structure_eager(
+    main_obj: object, source_key: OriginType, source_value: OriginType, override_pyobject_tainted: bool = False
+) -> object:
     """taint any structured object
     use a queue like mechanism to avoid recursion
     Best effort: mutate mutable structures and rebuild immutable ones if possible.
@@ -131,17 +144,16 @@ def taint_structure(main_obj, source_key, source_value, override_pyobject_tainte
         return main_obj
 
     result = None
-    main_res = []
+    main_res: list[object] = []
     try:
-        # fifo contains tuple (pre/post:bool, source key, object to taint,
-        # key to use, struct to store result, struct to )
-        stack = [_DeepTaintCommand(True, source_key, main_obj, main_res)]
+        # Build child containers first, then store each completed container.
+        stack = [_DeepTaintCommand(source_key, main_obj, main_res)]
         while stack:
             command = stack.pop()
-            if command.pre:  # first processing of the object
+            if command.struct is None:  # first processing of the object
                 if not command.obj:
                     command.store(command.obj)
-                elif isinstance(command.obj, IAST.TEXT_TYPES):
+                elif isinstance(command.obj, TEXT_TYPES):
                     if _should_taint(
                         command.obj,
                         command.source_key,
@@ -158,20 +170,20 @@ def taint_structure(main_obj, source_key, source_value, override_pyobject_tainte
                     else:
                         command.store(command.obj)
                 elif isinstance(command.obj, abc.Mapping):
-                    res = {}
-                    stack.append(command.post(res))
+                    mapping_res: dict[object, object] = {}
+                    stack.append(command.post(mapping_res))
                     # use dict fundamental enumeration if possible to bypass any override of custom classes
                     iterable = dict.items(command.obj) if isinstance(command.obj, dict) else command.obj.items()
                     todo = []
                     for k, v in list(iterable):
-                        key_store = []
-                        todo.append(_DeepTaintCommand(True, str(k), k, key_store, is_key=True))
-                        todo.append(_DeepTaintCommand(True, str(k), v, res, key_store))
+                        key_store: list[object] = []
+                        todo.append(_DeepTaintCommand(str(k), k, key_store, is_key=True))
+                        todo.append(_DeepTaintCommand(str(k), v, mapping_res, key_store))
                     stack.extend(reversed(todo))
                 elif isinstance(command.obj, abc.Sequence):
-                    res = []
-                    stack.append(command.post(res))
-                    todo = [_DeepTaintCommand(True, command.source_key, v, res) for v in command.obj]
+                    sequence_res: list[object] = []
+                    stack.append(command.post(sequence_res))
+                    todo = [_DeepTaintCommand(command.source_key, v, sequence_res) for v in command.obj]
                     stack.extend(reversed(todo))
                 else:
                     command.store(command.obj)
@@ -188,8 +200,15 @@ def taint_structure(main_obj, source_key, source_value, override_pyobject_tainte
 # Lazy Tainting
 
 
-def _is_tainted_struct(obj):
+def _is_tainted_struct(obj: object) -> bool:
     return hasattr(obj, "_origins")
+
+
+def _unwrap_operand(obj: object) -> object:
+    if hasattr(obj, "_origins"):
+        proxy: Any = obj
+        return proxy._obj
+    return obj
 
 
 def _source_name_for_key(key: object, origin: OriginType) -> str:
@@ -229,16 +248,29 @@ class LazyTaintList:
     It will appear and act as the original list except for some additional private fields
     """
 
-    def __init__(self, original_list, origins=(0, 0), override_pyobject_tainted=False, source_name="[]"):
-        self._obj: object = original_list._obj if _is_tainted_struct(original_list) else original_list
+    def __init__(
+        self,
+        original_list: Union[abc.Sequence[object], "LazyTaintList"],
+        origins: _OriginPair = (0, 0),
+        override_pyobject_tainted: bool = False,
+        source_name: _SourceName = "[]",
+    ) -> None:
+        # Proxy container operations beyond Sequence depend on the wrapped runtime container.
+        self._obj: Any = _unwrap_operand(original_list)
         self._origins = origins
         self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
         self._source_name = source_name
 
-    def _taint(self, value):
+    @overload
+    def _taint(self, value: bytes) -> bytes: ...
+
+    @overload
+    def _taint(self, value: object) -> object: ...
+
+    def _taint(self, value: object) -> object:
         if value:
-            if isinstance(value, IAST.TEXT_TYPES):
+            if isinstance(value, TEXT_TYPES):
                 if _should_taint(value, self._source_name, self._origin_value, self._override_pyobject_tainted):
                     try:
                         # TODO: migrate this part to shift ranges instead of creating a new one
@@ -267,9 +299,8 @@ class LazyTaintList:
                 )
         return value
 
-    def __add__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __add__(self, other: object) -> "LazyTaintList":
+        other = _unwrap_operand(other)
         return LazyTaintList(
             self._obj + other,
             origins=self._origins,
@@ -277,61 +308,52 @@ class LazyTaintList:
             source_name=self._source_name,
         )
 
-    @property  # type: ignore
-    def __class__(self):
-        return list
+    __class__ = property(lambda self: list)  # type: ignore[assignment]
 
-    def __contains__(self, item):
+    def __contains__(self, item: object) -> bool:
         return item in self._obj
 
-    def __delitem__(self, key):
+    def __delitem__(self, key: Union[SupportsIndex, slice]) -> None:
         del self._obj[key]
 
-    def __eq__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
-        return self._obj == other
+    def __eq__(self, other: object) -> bool:
+        equal: bool = self._obj == _unwrap_operand(other)
+        return equal
 
-    def __ge__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __ge__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj >= other
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: Union[SupportsIndex, slice]) -> object:
         return self._taint(self._obj[key])
 
-    def __gt__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __gt__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj > other
 
-    def __iadd__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
-        self._obj += other
+    def __iadd__(self, other: object) -> "LazyTaintList":
+        self._obj += _unwrap_operand(other)
         return self
 
-    def __imul__(self, other):
+    def __imul__(self, other: SupportsIndex) -> "LazyTaintList":
         self._obj *= other
         return self
 
-    def __iter__(self):
+    def __iter__(self) -> abc.Iterator[object]:
         return (self[i] for i in range(len(self._obj)))
 
-    def __le__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __le__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj <= other
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._obj)
 
-    def __lt__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __lt__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj < other
 
-    def __mul__(self, other):
+    def __mul__(self, other: SupportsIndex) -> "LazyTaintList":
         return LazyTaintList(
             self._obj * other,
             origins=self._origins,
@@ -339,12 +361,11 @@ class LazyTaintList:
             source_name=self._source_name,
         )
 
-    def __ne__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
-        return self._obj != other
+    def __ne__(self, other: object) -> bool:
+        not_equal: bool = self._obj != _unwrap_operand(other)
+        return not_equal
 
-    def __radd__(self, other):
+    def __radd__(self, other: object) -> "LazyTaintList":
         return LazyTaintList(
             other + self._obj,
             origins=self._origins,
@@ -352,29 +373,29 @@ class LazyTaintList:
             source_name=self._source_name,
         )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return repr(self._obj)
 
-    def __reversed__(self):
+    def __reversed__(self) -> abc.Iterator[object]:
         return (self[i] for i in reversed(range(len(self._obj))))
 
-    def __rmul__(self, other):
+    def __rmul__(self, other: SupportsIndex) -> "LazyTaintList":
         return self.__mul__(other)
 
-    def __setitem__(self, key, value):
+    def __setitem__(self, key: Union[SupportsIndex, slice], value: object) -> None:
         self._obj[key] = value
 
-    def __str__(self):
+    def __str__(self) -> str:
         return str(self._obj)
 
-    def append(self, item):
+    def append(self, item: object) -> None:
         self._obj.append(item)
 
-    def clear(self):
+    def clear(self) -> None:
         # TODO: stop tainting in this case
         self._obj.clear()
 
-    def copy(self):
+    def copy(self) -> "LazyTaintList":
         return LazyTaintList(
             self._obj.copy(),
             origins=self._origins,
@@ -382,57 +403,119 @@ class LazyTaintList:
             source_name=self._source_name,
         )
 
-    def count(self, *args):
-        return self._obj.count(*args)
+    def count(self, value: object, /, *bounds: SupportsIndex) -> int:
+        count: int = self._obj.count(value, *bounds)
+        return count
 
-    def extend(self, *args):
+    def extend(self, *args: abc.Iterable[object]) -> object:
         return self._obj.extend(*args)
 
-    def index(self, *args):
-        return self._obj.index(*args)
+    def index(self, value: object, /, *bounds: SupportsIndex) -> int:
+        index: int = self._obj.index(value, *bounds)
+        return index
 
-    def insert(self, *args):
+    def insert(self, *args: object) -> object:
         return self._obj.insert(*args)
 
-    def pop(self, *args):
+    def pop(self, *args: SupportsIndex) -> object:
         return self._taint(self._obj.pop(*args))
 
-    def remove(self, *args):
+    def remove(self, *args: object) -> object:
         return self._obj.remove(*args)
 
-    def reverse(self, *args):
+    def reverse(self, *args: object) -> object:
         return self._obj.reverse(*args)
 
-    def sort(self, *args):
-        return self._obj.sort(*args)
+    def sort(self, *args: object, **kwargs: object) -> object:
+        key = kwargs.get("key")
+        if callable(key):
+
+            def tainted_key(value: object) -> object:
+                return key(self._taint(value))
+
+            kwargs["key"] = tainted_key
+        return self._obj.sort(*args, **kwargs)
 
     # psycopg2 support
-    def __conform__(self, proto):
+    def __conform__(self, proto: object) -> "LazyTaintList":
         return self
 
     def getquoted(self) -> bytes:
         import psycopg2.extensions as ext
 
-        value = ext.adapt(self._obj).getquoted()
-        value = self._taint(value)
-        return value
+        value: bytes = ext.adapt(self._obj).getquoted()
+        return self._taint(value)
+
+
+class _LazyTaintKeysView(abc.KeysView[object]):
+    _mapping: "LazyTaintDict"
+
+    def __init__(self, mapping: "LazyTaintDict") -> None:
+        self._mapping = mapping
+
+    @recursive_repr()
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self._mapping._obj.keys())!r})"
+
+    def __reversed__(self) -> abc.Iterator[object]:
+        return reversed(self._mapping)
+
+
+class _LazyTaintItemsView(abc.ItemsView[object, object]):
+    _mapping: "LazyTaintDict"
+
+    def __init__(self, mapping: "LazyTaintDict") -> None:
+        self._mapping = mapping
+
+    @recursive_repr()
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self._mapping._obj.items())!r})"
+
+    def __contains__(self, item: object) -> bool:
+        if not isinstance(item, tuple) or len(item) != 2:
+            return False
+        key, _ = item
+        return key in self._mapping and super().__contains__(item)
+
+    def __reversed__(self) -> abc.Iterator[tuple[object, object]]:
+        for k in reversed(self._mapping):
+            yield (k, self._mapping[k])
+
+
+class _LazyTaintValuesView(abc.ValuesView[object]):
+    _mapping: "LazyTaintDict"
+
+    def __init__(self, mapping: "LazyTaintDict") -> None:
+        self._mapping = mapping
+
+    @recursive_repr()
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self._mapping._obj.values())!r})"
+
+    def __reversed__(self) -> abc.Iterator[object]:
+        for k in reversed(self._mapping):
+            yield self._mapping[k]
 
 
 class LazyTaintDict:
-    def __init__(self, original_dict, origins=(0, 0), override_pyobject_tainted=False):
-        from ddtrace.appsec._iast._taint_tracking import OriginType
-
-        self._obj: object = original_dict
+    def __init__(
+        self,
+        original_dict: abc.Mapping[object, object],
+        origins: _OriginPair = (0, 0),
+        override_pyobject_tainted: bool = False,
+    ) -> None:
+        # Proxy container operations beyond Mapping depend on the wrapped runtime container.
+        self._obj: Any = original_dict
         self._origins = origins
         self._origin_key = origins[0] if origins[0] else OriginType.PARAMETER_NAME
         self._origin_value = origins[1] if origins[1] else OriginType.PARAMETER
         self._override_pyobject_tainted = override_pyobject_tainted
 
-    def _taint(self, value, key, origin=None):
+    def _taint(self, value: object, key: object, origin: Optional[OriginType] = None) -> object:
         if origin is None:
             origin = self._origin_value
         if value:
-            if isinstance(value, IAST.TEXT_TYPES):
+            if isinstance(value, TEXT_TYPES):
                 source_name = _source_name_for_key(key, origin)
                 if _should_taint(value, source_name, origin, self._override_pyobject_tainted):
                     try:
@@ -458,95 +541,84 @@ class LazyTaintDict:
                 )
         return value
 
-    @property  # type: ignore
-    def __class__(self):
-        return dict
+    __class__ = property(lambda self: dict)  # type: ignore[assignment]
 
-    def __contains__(self, item):
+    def __contains__(self, item: object) -> bool:
         return item in self._obj
 
-    def __delitem__(self, key):
+    def __delitem__(self, key: object) -> None:
         del self._obj[key]
 
-    def __eq__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
-        return self._obj == other
+    def __eq__(self, other: object) -> bool:
+        equal: bool = self._obj == _unwrap_operand(other)
+        return equal
 
-    def __ge__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __ge__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj >= other
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: object) -> object:
         return self._taint(self._obj[key], key)
 
-    def __gt__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __gt__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj > other
 
-    def __ior__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
-        self._obj |= other
+    def __ior__(self, other: object) -> "LazyTaintDict":
+        self._obj |= _unwrap_operand(other)
         return self
 
-    def __iter__(self):
-        return iter(self.keys())
+    def __iter__(self) -> abc.Iterator[object]:
+        for k in self._obj.keys():
+            yield self._taint(k, k, self._origin_key)
 
-    def __le__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __le__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj <= other
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._obj)
 
-    def __lt__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __lt__(self, other: object) -> object:
+        other = _unwrap_operand(other)
         return self._obj < other
 
-    def __ne__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
-        return self._obj != other
+    def __ne__(self, other: object) -> bool:
+        not_equal: bool = self._obj != _unwrap_operand(other)
+        return not_equal
 
-    def __or__(self, other):
-        if _is_tainted_struct(other):
-            other = other._obj
+    def __or__(self, other: object) -> "LazyTaintDict":
+        other = _unwrap_operand(other)
         return LazyTaintDict(
             self._obj | other,
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
         )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return repr(self._obj)
 
-    def __reversed__(self):
-        # keys() is a generator, which reversed() cannot consume.
-        return reversed(list(self.keys()))
+    def __reversed__(self) -> abc.Iterator[object]:
+        return reversed(list(self))
 
-    def __ror__(self, other):
+    def __ror__(self, other: object) -> "LazyTaintDict":
         return LazyTaintDict(
             other | self._obj,
             origins=self._origins,
             override_pyobject_tainted=self._override_pyobject_tainted,
         )
 
-    def __setitem__(self, key, value):
+    def __setitem__(self, key: object, value: object) -> None:
         self._obj[key] = value
 
-    def __str__(self):
+    def __str__(self) -> str:
         return str(self._obj)
 
-    def clear(self):
+    def clear(self) -> None:
         # TODO: stop tainting in this case
         self._obj.clear()
 
-    def copy(self):
+    def copy(self) -> "LazyTaintDict":
         return LazyTaintDict(
             self._obj.copy(),
             origins=self._origins,
@@ -554,25 +626,23 @@ class LazyTaintDict:
         )
 
     @classmethod
-    def fromkeys(cls, *args):
-        return dict.fromkeys(*args)
+    def fromkeys(cls, iterable: abc.Iterable[object], value: object = None, /) -> dict[object, object]:
+        return dict.fromkeys(iterable, value)
 
-    def get(self, key, default=None):
+    def get(self, key: object, default: object = None) -> object:
         observer = object()
         res = self._obj.get(key, observer)
         if res is observer:
             return default
         return self._taint(res, key)
 
-    def items(self):
-        for k in self.keys():
-            yield (k, self[k])
+    def items(self) -> _LazyTaintItemsView:
+        return _LazyTaintItemsView(self)
 
-    def keys(self):
-        for k in self._obj.keys():
-            yield self._taint(k, k, self._origin_key)
+    def keys(self) -> _LazyTaintKeysView:
+        return _LazyTaintKeysView(self)
 
-    def pop(self, key, /, *args):
+    def pop(self, key: object, /, *args: object) -> object:
         if len(args) == 1:
             observer = object()
             value = self._obj.pop(key, observer)
@@ -582,61 +652,66 @@ class LazyTaintDict:
             value = self._obj.pop(key, *args)
         return self._taint(value, key)
 
-    def popitem(self):
+    def popitem(self) -> tuple[object, object]:
         k, v = self._obj.popitem()
         return self._taint(k, k, self._origin_key), self._taint(v, k)
 
-    def remove(self, *args):
+    def remove(self, *args: object) -> object:
         return self._obj.remove(*args)
 
-    def setdefault(self, *args):
+    def setdefault(self, *args: object) -> object:
         return self._taint(self._obj.setdefault(*args), args[0])
 
-    def update(self, *args, **kargs):
+    def update(self, *args: object, **kargs: object) -> None:
         self._obj.update(*args, **kargs)
 
-    def values(self):
-        for _, v in self.items():
-            yield v
+    def values(self) -> _LazyTaintValuesView:
+        return _LazyTaintValuesView(self)
 
     # Django Query Dict support
-    def getlist(self, key, default=None):
+    def getlist(self, key: object, default: object = None) -> object:
         return self._taint(self._obj.getlist(key, default=default), key)
 
-    def setlist(self, key, list_):
+    def setlist(self, key: object, list_: abc.Iterable[object]) -> None:
         self._obj.setlist(key, list_)
 
-    def appendlist(self, key, item):
+    def appendlist(self, key: object, item: object) -> None:
         self._obj.appendlist(key, item)
 
-    def setlistdefault(self, key, default_list=None):
+    def setlistdefault(self, key: object, default_list: Optional[abc.Iterable[object]] = None) -> object:
         return self._taint(self._obj.setlistdefault(key, default_list=default_list), key)
 
-    def lists(self):
+    def lists(self) -> object:
         return self._taint(self._obj.lists(), self._origin_value)
 
-    def dict(self):
+    def dict(self) -> "LazyTaintDict":
         return self
 
-    def urlencode(self, safe=None):
+    def urlencode(self, safe: Optional[str] = None) -> object:
         return self._taint(self._obj.urlencode(safe=safe), self._origin_value)
 
 
-# Keep the eager implementation identifiable before the legacy lazy override.
-_taint_structure_eager = taint_structure
+def _taint_structure_lazy(
+    main_obj: object, origin_key: OriginType, origin_value: OriginType, override_pyobject_tainted: bool = False
+) -> object:
+    if isinstance(main_obj, abc.Mapping):
+        return LazyTaintDict(main_obj, (origin_key, origin_value), override_pyobject_tainted)
+    if isinstance(main_obj, abc.Sequence):
+        return LazyTaintList(main_obj, (origin_key, origin_value), override_pyobject_tainted)
+    return None
 
 
-if asm_config._iast_lazy_taint:
-    # redefining taint_structure to use lazy object if required
-
-    def taint_structure(main_obj, origin_key, origin_value, override_pyobject_tainted=False):  # noqa: F811
-        if isinstance(main_obj, abc.Mapping):
-            return LazyTaintDict(main_obj, (origin_key, origin_value), override_pyobject_tainted)
-        elif isinstance(main_obj, abc.Sequence):
-            return LazyTaintList(main_obj, (origin_key, origin_value), override_pyobject_tainted)
+taint_structure = _taint_structure_lazy if asm_config._iast_lazy_taint else _taint_structure_eager
 
 
-def taint_dictionary(origin_key, origin_value, original_func, instance, args, kwargs):
+def taint_dictionary(
+    origin_key: OriginType,
+    origin_value: OriginType,
+    original_func: Callable[..., object],
+    instance: object,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+) -> object:
     result = original_func(*args, **kwargs)
 
     return taint_structure(result, origin_key, origin_value, override_pyobject_tainted=True)

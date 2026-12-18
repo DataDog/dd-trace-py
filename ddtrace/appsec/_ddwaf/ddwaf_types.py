@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from collections.abc import Sequence
 import ctypes
-import ctypes.util
 from enum import Enum
 from enum import IntEnum
 from platform import system
@@ -11,7 +10,6 @@ from typing import Optional
 from typing import Union
 
 from ddtrace.appsec._utils import _observator
-from ddtrace.appsec._utils import unpatching_popen
 from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
@@ -37,21 +35,13 @@ log = get_logger(__name__)
 # bundled none, the names the dynamic linker may resolve (see ddtrace.internal._libddwaf_platform).
 #
 
-if system() == "Linux":
-    try:
-        with unpatching_popen():
-            ctypes.CDLL(ctypes.util.find_library("rt"), mode=ctypes.RTLD_GLOBAL)
-    except Exception:  # nosec
-        pass
-
 
 def _load_libddwaf() -> ctypes.CDLL:
     candidates = _libddwaf_platform.load_candidates(asm_config._asm_libddwaf, system())
     failures = []
     for candidate in candidates:
         try:
-            with unpatching_popen():
-                library = ctypes.CDLL(candidate)
+            library = ctypes.CDLL(candidate)
         except OSError as e:
             if len(candidates) == 1:
                 raise

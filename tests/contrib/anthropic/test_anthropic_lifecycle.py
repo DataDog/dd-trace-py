@@ -9,7 +9,7 @@ from ddtrace.contrib.internal.anthropic.patch import patch as patch_anthropic
 from ddtrace.contrib.internal.anthropic.patch import unpatch as unpatch_anthropic
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import DDBlockException
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.llmobs import LLMObs
 from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY

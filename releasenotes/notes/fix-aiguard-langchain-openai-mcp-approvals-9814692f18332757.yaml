@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where an approval of a remote MCP tool call, sent back through a non-streamed
+    LangChain ``ChatOpenAI`` call on the Responses API, was not checked before OpenAI ran the approved tool call.

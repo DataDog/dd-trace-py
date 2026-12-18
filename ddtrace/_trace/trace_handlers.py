@@ -1,5 +1,3 @@
-from collections.abc import Iterable
-from collections.abc import Iterator
 from collections.abc import Mapping
 import functools
 import sys
@@ -97,119 +95,6 @@ log = get_logger(__name__)
 _DJANGO_OTEL_ROUTE_APPLIED = "_dd.django_otel_route_applied"
 _WEBSOCKET_LINK_ATTRS_EXECUTED = {SPAN_LINK_KIND: SpanLinkKind.EXECUTED}
 _WEBSOCKET_LINK_ATTRS_RESUMING = {SPAN_LINK_KIND: SpanLinkKind.RESUMING}
-
-
-class _TracedIterableSpan(Protocol):
-    def finish(self) -> None: ...
-
-    def set_exc_info(
-        self,
-        exc_type: type[BaseException],
-        exc_val: BaseException,
-        exc_tb: Optional[TracebackType],
-    ) -> None: ...
-
-
-class _TracedIterable:
-    __slots__ = (
-        "__wrapped__",
-        "_wrapped_iterator",
-        "_self_span",
-        "_self_parent_span",
-        "_self_span_finished",
-        "_self_closed",
-        "_self_iterable",
-    )
-
-    def __init__(
-        self,
-        wrapped: Iterable[Any],
-        span: _TracedIterableSpan,
-        parent_span: _TracedIterableSpan,
-        wrapped_is_iterator: bool = False,
-    ) -> None:
-        # PERF: set slots directly; __setattr__ forwards other names to the wrapped object.
-        _set = object.__setattr__
-        iterator: Iterator[Any] = iter(wrapped)
-        _set(self, "_wrapped_iterator", iterator)
-        _set(self, "__wrapped__", wrapped if wrapped_is_iterator else iterator)
-        _set(self, "_self_span", span)
-        _set(self, "_self_parent_span", parent_span)
-        _set(self, "_self_span_finished", False)
-        _set(self, "_self_closed", False)
-        # PEP 3333 requires calling close() on the iterable the application returned,
-        # which differs from the iterator when its __iter__ returns a new object.
-        _set(self, "_self_iterable", wrapped)
-
-    def __iter__(self) -> "_TracedIterable":
-        return self
-
-    def __next__(self) -> Any:
-        try:
-            return next(self._wrapped_iterator)
-        except StopIteration:
-            self._finish_spans()
-            raise
-        except Exception:
-            self._self_span.set_exc_info(*sys.exc_info())
-            self._finish_spans()
-            raise
-        except BaseException:
-            # Shutdown signals such as GreenletExit, SystemExit and KeyboardInterrupt
-            # end the response without marking it as an error.
-            self._finish_spans()
-            raise
-
-    def close(self) -> None:
-        if self._self_closed:
-            return
-        object.__setattr__(self, "_self_closed", True)
-        try:
-            # Look up close() only now: an iterable may add it once streaming starts.
-            iterable = self._self_iterable
-            close = getattr(iterable, "close", None)
-            # The iterator is closed only when the iterable has no close(). The iterable's
-            # close() may already close it, and closing a generator forwards to any source
-            # it delegates to, so closing both could reach that source twice.
-            if close is None and (iterator := self._wrapped_iterator) is not iterable:
-                close = getattr(iterator, "close", None)
-            if close is not None:
-                close()
-        except Exception:
-            # As in __next__, only exceptions mark the response as an error.
-            if not self._self_span_finished:
-                self._self_span.set_exc_info(*sys.exc_info())
-            raise
-        finally:
-            self._finish_spans()
-
-    def _finish_spans(self) -> None:
-        if not self._self_span_finished:
-            self._self_span.finish()
-            self._self_parent_span.finish()
-            object.__setattr__(self, "_self_span_finished", True)
-
-    @property  # type: ignore[misc]
-    def __class__(self) -> type[Any]:
-        return self.__wrapped__.__class__
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "__len__":
-            # WSGI iterables must not expose the wrapped object's length.
-            raise AttributeError("__len__ is not supported")
-        return getattr(self.__wrapped__, name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name in self.__slots__:
-            object.__setattr__(self, name, value)
-        else:
-            setattr(self.__wrapped__, name, value)
-
-    def __delattr__(self, name: str) -> None:
-        if name in self.__slots__:
-            object.__delattr__(self, name)
-        else:
-            delattr(self.__wrapped__, name)
 
 
 def _get_parameters_for_new_span_directly_from_context(ctx: core.ExecutionContext) -> dict[str, Any]:
@@ -404,12 +289,14 @@ def _on_inferred_proxy_start(ctx, span_kwargs, call_trace):
 
     event = getattr(ctx, "event", None)
 
-    # some integrations like Flask / WSGI store headers from environ in 'distributed_headers'
-    # and normalized headers in 'headers'
-    headers = ctx.get_item("headers", ctx.get_item("distributed_headers", None))
+    # Prefer normalized request headers (context, then event) over 'distributed_headers', which
+    # can be a raw WSGI environ. The chosen mapping becomes the context headers, and client IP
+    # resolution does not recognize environ keys such as HTTP_X_FORWARDED_FOR.
+    headers = ctx.get_item("headers")
     if headers is None and event is not None:
-        # Events-based web framework instrumentation stores request headers on the event.
         headers = getattr(event, "request_headers", None)
+    if headers is None:
+        headers = ctx.get_item("distributed_headers")
 
     integration_config = ctx.get_item("integration_config")
     if integration_config is None and event is not None:
@@ -468,12 +355,10 @@ def _on_traced_request_context_started_flask(ctx):
 
 
 def _maybe_start_http_response_span(ctx: core.ExecutionContext) -> None:
+    # The request span's status and response headers are tagged by
+    # WebFrameworkResponseStartedSubscriber when start_response reaches the server.
     request_span = ctx.get_item("request_span")
-    middleware = ctx.get_item("middleware")
-    status_code, status_msg = ctx.get_item("status").split(" ", 1)
-    trace_utils.set_http_meta(
-        request_span, middleware._config, status_code=status_code, response_headers=ctx.get_item("environ")
-    )
+    status_msg = ctx.get_item("status").split(" ", 1)[1]
     if ctx.get_item("start_span", False):
         request_span._set_attribute(http.STATUS_MSG, status_msg)
         _start_span(
@@ -532,68 +417,9 @@ def _on_app_exception(ctx):
     req_span = ctx.get_item("req_span")
     app_span = ctx.get_item("app_span")
     req_span.set_exc_info(*sys.exc_info())
-    app_span.set_exc_info(*sys.exc_info())
-    app_span.finish()
-    req_span.finish()
-
-
-def _start_wsgi_response_span(middleware: Any, req_span: Span) -> Span:
-    # start_span(child_of=...) is used to ensure correct parenting.
-    resp_span = tracer.start_span(
-        (
-            middleware._response_call_name
-            if hasattr(middleware, "_response_call_name")
-            else middleware._response_span_name
-        ),
-        child_of=req_span,
-        activate=True,
-    )
-    resp_span._set_attribute(COMPONENT, middleware._config.integration_name)
-    return resp_span
-
-
-def _on_request_disconnected(ctx: core.ExecutionContext) -> None:
-    # The server closed the connection, so there is no response to modify or report as an error.
-    req_span = ctx.get_item("req_span")
-    _start_wsgi_response_span(ctx.get_item("middleware"), req_span).finish()
-    req_span.finish()
-
-
-def _on_request_complete(
-    ctx: core.ExecutionContext, closing_iterable: Iterable[Any], app_is_iterator: bool
-) -> _TracedIterable:
-    middleware = ctx.get_item("middleware")
-    req_span = ctx.get_item("req_span")
-    # start flask.response span. This span will be finished after iter(result) is closed.
-    resp_span = _start_wsgi_response_span(middleware, req_span)
-
-    modifier = (
-        middleware._response_call_modifier
-        if hasattr(middleware, "_response_call_modifier")
-        else middleware._response_span_modifier
-    )
-    try:
-        modifier(resp_span, closing_iterable)
-        return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
-    except BaseException as exc:
-        # No iterable will finish the spans, so a failure while building it is reported on both.
-        # The traceback comes from sys.exc_info(): an exception may override __traceback__.
-        exc_tb = sys.exc_info()[2]
-        resp_span.set_exc_info(type(exc), exc, exc_tb)
-        resp_span.finish()
-        req_span.set_exc_info(type(exc), exc, exc_tb)
-        req_span.finish()
-        # The server never receives an iterable to close, so close the application's response here.
-        # Looking up close() runs application code too, so it is guarded with the call to keep
-        # the original setup failure.
-        try:
-            if (close := getattr(closing_iterable, "close", None)) is not None:
-                close()
-        except Exception:
-            log.debug("Failed to close WSGI response after setup failure", exc_info=True)
-        # The middleware re-raises only this failure; other listener errors stay contained.
-        ctx.set_item("wsgi.response_setup_exception", exc)
-        raise
+    if app_span is not None:
+        app_span.set_exc_info(*sys.exc_info())
+        app_span.finish()
 
 
 def _on_response_prepared(resp_span, response):
@@ -601,16 +427,6 @@ def _on_response_prepared(resp_span, response):
         resp_class = getattr(response.__class__, "__name__", None)
         if resp_class:
             resp_span._set_attribute("result_class", resp_class)
-
-
-def _on_request_prepared(middleware, req_span, url, request_headers, environ):
-    method = environ.get("REQUEST_METHOD")
-    query_string = environ.get("QUERY_STRING")
-    trace_utils.set_http_meta(
-        req_span, middleware._config, method=method, url=url, query=query_string, request_headers=request_headers
-    )
-    if middleware.span_modifier:
-        middleware.span_modifier(req_span, environ)
 
 
 def _set_flask_request_tags(request, span, flask_config):
@@ -1841,11 +1657,8 @@ def _on_proxy_request_end(
 
 def listen():
     core.on("wsgi.request.prepare", _on_request_prepare)
-    core.on("wsgi.request.prepared", _on_request_prepared)
     core.on("wsgi.app.success", _on_app_success)
     core.on("wsgi.app.exception", _on_app_exception)
-    core.on("wsgi.request.complete", _on_request_complete, "traced_iterable")
-    core.on("wsgi.request.disconnected", _on_request_disconnected)
     core.on("wsgi.response.prepared", _on_response_prepared)
     core.on("flask.start_response.pre", _on_start_response_pre)
     core.on("flask.request_call_modifier", _on_request_span_modifier)
@@ -1945,7 +1758,6 @@ def listen():
         "asgi.websocket.disconnect.message",
         "asgi.websocket.receive.message",
         "asgi.websocket.send.message",
-        "wsgi.__call__",
         "django.cache",
         "django.middleware.__call__",
         "django.middleware.func",

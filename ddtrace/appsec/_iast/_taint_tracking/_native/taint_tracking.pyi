@@ -22,6 +22,11 @@ class OriginType:
     @property
     def value(self) -> int: ...
 
+class TagMappingMode:
+    Normal: ClassVar[TagMappingMode]
+    Mapper: ClassVar[TagMappingMode]
+    Mapper_Replace: ClassVar[TagMappingMode]
+
 class VulnerabilityType:
     CODE_INJECTION: ClassVar[VulnerabilityType]
     COMMAND_INJECTION: ClassVar[VulnerabilityType]

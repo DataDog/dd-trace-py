@@ -120,7 +120,9 @@ class AppSecCallback(RCCallback):
         # consume the pop-on-removal transition it just recorded and silently drop the second
         # decision (e.g. missing a disable_asm() call on an ASM_FEATURES removal payload).
         result = _update_asm_features(payloads, self._cache)
-        if "asm" in result:
+        # Like _process_asm_features, only follow remote activation when AppSec can be enabled remotely.
+        # When DD_APPSEC_ENABLED is set it decides, and the rule products stay as enable_appsec_rc left them.
+        if "asm" in result and asm_config._asm_can_be_enabled:
             if asm_config._asm_static_rule_file is None:
                 if result["asm"].get("enabled", False):
                     # Register additional ASM products with the same callback
