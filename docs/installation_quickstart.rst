@@ -13,9 +13,9 @@ your environment is ready to receive traces.
 Installation
 ------------
 
-Install with :code:`pip`::
+Install the standard distribution with :code:`pip`::
 
-    pip install ddtrace
+    python -m pip install ddtrace
 
 .. important::
 
@@ -26,15 +26,19 @@ Switching between standard and serverless installations
 
 If your deployment provides a ``ddtrace-serverless`` wheel, install it in a separate virtual
 environment from ``ddtrace``. Both distributions install the same ``ddtrace`` package files.
+They install different native dependencies (``ddtrace-native`` and ``ddtrace-native-serverless``,
+respectively), which also share the same ``_ddtrace_native`` package files.
 Installing one on top of the other can overwrite files, and uninstalling either one can remove
 files the other still needs.
 
-If you need to reuse an environment, uninstall both distributions first::
+If you need to reuse an environment, uninstall both distributions and their native dependencies first::
 
-    python -m pip uninstall -y ddtrace ddtrace-serverless
+    python -m pip uninstall -y ddtrace ddtrace-native ddtrace-serverless ddtrace-native-serverless
 
 Install only the flavor you intend to use: ``ddtrace`` from PyPI, or the ``ddtrace-serverless``
-wheel supplied for your deployment. Verify the installation from outside a source checkout::
+wheel supplied for your deployment. Its matching native dependency is installed automatically.
+Of the four distributions above, only the selected pair should appear in ``python -m pip list``.
+Verify the installation from outside a source checkout::
 
     python -m pip check
     python -c "import ddtrace"

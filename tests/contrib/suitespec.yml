@@ -2293,7 +2293,7 @@ suites:
   ray:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.
-    venvs_per_job: 4
+    venvs_per_job: 3
     paths:
       - '@contrib'
       - '@ray'
@@ -2448,7 +2448,7 @@ suites:
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, rq, 'click==7.1.2']
         - name: rq
           python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, rq]
+          dependencies: [pytest-randomly, rq]
   sanic:
     venvs_per_job: 7
     paths:
