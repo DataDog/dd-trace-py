@@ -193,6 +193,44 @@ def test_type_qualname_does_not_trust_spoofed_typing_module():
     assert type_qualname(Spoofed()) == f"typing.{Spoofed.__qualname__}"
 
 
+def test_type_qualname_does_not_call_user_metaclass_or_scalar_methods():
+    import abc
+
+    class HostileInt(int):
+        def __str__(self):
+            raise AssertionError("__str__ called")
+
+        __repr__ = __str__
+
+    class Meta(type):
+        def __eq__(cls, other):
+            raise AssertionError("__eq__ called")
+
+        __hash__ = type.__hash__
+
+        @property
+        def __module__(cls):
+            raise AssertionError("__module__ property called")
+
+    class Model(metaclass=Meta):
+        pass
+
+    class Base(abc.ABC):
+        pass
+
+    assert type_qualname(HostileInt(1)) == f"{__name__}.{HostileInt.__qualname__}"
+    assert type_qualname(list[Model]) == "types.GenericAlias"
+    assert type_qualname(list[Base]) == str(list[Base])
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="lazy annotations are Python 3.14+")
+def test_stringify_does_not_repr_unknown_values():
+    from ddtrace.internal.symbol_db.symbols import stringify
+
+    assert stringify(_HostileRepr()) == f"{__name__}._HostileRepr"
+    assert stringify(3) == "3"
+
+
 def test_annotation_name_resolves_dotted_names():
     module = ModuleType("annotated")
     exec(
