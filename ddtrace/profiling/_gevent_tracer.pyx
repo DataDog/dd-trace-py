@@ -3,7 +3,13 @@
 The state stays in ddtrace.profiling._gevent: bind() receives the same objects, so the tracer and the rest of that
 module share them.
 """
+from cpython.long cimport PyLong_FromVoidPtr
 from cpython.pythread cimport PyThread_get_thread_ident
+
+from ddtrace.internal.logger import get_logger
+
+
+log = get_logger(__name__)
 
 
 cdef extern from *:
@@ -26,12 +32,15 @@ cdef extern from *:
 # forwards events while this is False.
 cdef bint _enabled = False
 
+# Only the first error that the tracer ignores is logged, so that an error raised on every switch does not flood the
+# logs.
+cdef bint _error_logged = False
+
 # Bound by bind(), from ddtrace.profiling._gevent.
 cdef set _tracked_greenlets = None
 cdef dict _original_greenlet_tracers = None
 cdef dict _parent_greenlet_children = None
 cdef dict _gevent_globals = None
-cdef object _get_ident = None
 cdef object _record_greenlet_switch = None
 cdef object _greenlet_dead = None
 cdef object _frame_not_set = False
@@ -40,12 +49,11 @@ cdef object _frame_not_set = False
 def bind(gevent_module, greenlet_dead):
     """Share the state and the helpers of ddtrace.profiling._gevent with the tracer."""
     global _tracked_greenlets, _original_greenlet_tracers, _parent_greenlet_children, _gevent_globals
-    global _get_ident, _record_greenlet_switch, _greenlet_dead, _frame_not_set
+    global _record_greenlet_switch, _greenlet_dead, _frame_not_set
     _tracked_greenlets = gevent_module._tracked_greenlets
     _original_greenlet_tracers = gevent_module._original_greenlet_tracers
     _parent_greenlet_children = gevent_module._parent_greenlet_children
     _frame_not_set = gevent_module.FRAME_NOT_SET
-    _get_ident = gevent_module.thread.get_ident
     # track_gevent_greenlet, GreenletTrackingError and _untrack_greenlet_by_id are looked up when they are needed,
     # as they are only called the first and the last time that a greenlet switches.
     _gevent_globals = vars(gevent_module)
@@ -63,6 +71,11 @@ def is_enabled():
     return _enabled
 
 
+cdef inline object _greenlet_ident(object gl):
+    # gevent.thread.get_ident(gl) is id(gl) for any greenlet that is not None, which is what this returns.
+    return PyLong_FromVoidPtr(<void*>gl)
+
+
 cdef int _track_from_tracer(object gl) except -1:
     try:
         _gevent_globals["track_gevent_greenlet"](gl, _from_tracer=True)
@@ -76,11 +89,11 @@ cdef int _record_switch(object args) except -1:
     # This tracer function runs in the context of the target
     origin, target = args
 
-    origin_id = _get_ident(origin)
+    origin_id = _greenlet_ident(origin)
     if origin_id not in _tracked_greenlets:
         _track_from_tracer(origin)
 
-    target_id = _get_ident(target)
+    target_id = _greenlet_ident(target)
     if target_id not in _tracked_greenlets:
         # This is likely the hub. We take this chance to track it.
         _track_from_tracer(target)
@@ -124,11 +137,21 @@ cdef int _record_switch(object args) except -1:
 
 
 def greenlet_tracer(event, args):
+    global _error_logged
     # Greenlets that already exist when profiling is enabled are discovered lazily.
     # We only start tracking them once a post-patch "switch"/"throw" event is observed.
     # A greenlet that exits before switching again may not be tracked.
     if _enabled and (event == "switch" or event == "throw"):
-        _record_switch(args)
+        # Any exception raised here would reach the application's switch and make greenlet uninstall the tracer.
+        try:
+            _record_switch(args)
+        except Exception:
+            if not _error_logged:
+                _error_logged = True
+                log.debug(
+                    "[profiling] ignoring an error in the gevent greenlet tracer; later errors are not logged",
+                    exc_info=True,
+                )
 
     # The native thread ident, as returned by the original _thread.get_ident.
     original_tracer = _original_greenlet_tracers.get(<unsigned long>PyThread_get_thread_ident())
