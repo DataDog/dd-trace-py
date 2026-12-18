@@ -14,13 +14,14 @@ import sys
 from types import ModuleType
 from zipfile import ZipFile
 
+from packaging.version import Version
 import pytest
 
 
 _VALIDATOR = Path(__file__).resolve().parents[2] / ".gitlab" / "validate-ddtrace-package.py"
 _STANDARD = ("ddtrace", "ddtrace-native")
 _SERVERLESS = ("ddtrace-serverless", "ddtrace-native-serverless")
-_NATIVE_VERSION = "0.1.0"
+_NATIVE_VERSION = "0.2.0"
 
 
 def _write_fixture_wheel(
@@ -62,15 +63,20 @@ def validator() -> ModuleType:
 @pytest.mark.parametrize(
     "flavor,requirement,duplicate,error",
     [
-        ("", "ddtrace-native==0.1.0", None, None),
-        ("_serverless", "ddtrace-native-serverless==0.1.0", None, None),
-        ("_serverless", "ddtrace-native==0.1.0", None, "unconditional dependency"),
-        ("", "ddtrace-native>=0.1.0", None, "exact pin"),
-        ("", "ddtrace-native==0.1.*", None, "exact pin"),
-        ("", "ddtrace-native==0.1.0", "ddtrace/internal/native/_threads.cp313-win_amd64.pyd", "contains artifacts"),
+        ("", f"ddtrace-native=={_NATIVE_VERSION}", None, None),
+        ("_serverless", f"ddtrace-native-serverless=={_NATIVE_VERSION}", None, None),
+        ("_serverless", f"ddtrace-native=={_NATIVE_VERSION}", None, "unconditional dependency"),
+        ("", f"ddtrace-native>={_NATIVE_VERSION}", None, "exact pin"),
+        ("", "ddtrace-native==0.2.*", None, "exact pin"),
         (
             "",
-            "ddtrace-native==0.1.0",
+            f"ddtrace-native=={_NATIVE_VERSION}",
+            "ddtrace/internal/native/_threads.cp313-win_amd64.pyd",
+            "contains artifacts",
+        ),
+        (
+            "",
+            f"ddtrace-native=={_NATIVE_VERSION}",
             "ddtrace/internal/datadog/profiling/libdd_wrapper.cpython-313.so",
             "contains artifacts",
         ),
@@ -80,13 +86,16 @@ def test_native_dependency(validator, tmp_path, flavor, requirement, duplicate, 
     files = {"ddtrace/internal/native/_threads.py": ""}
     if duplicate is not None:
         files[duplicate] = ""
-    wheel_path = _write_fixture_wheel(tmp_path, f"ddtrace{flavor.replace('_', '-')}", "4.0.0", files, requirement)
+    name = f"ddtrace{flavor.replace('_', '-')}"
+    wheel_path = _write_fixture_wheel(tmp_path, name, "4.0.0", files, requirement)
 
-    if error is None:
-        validator.check_native_dependency(wheel_path, flavor)
-    else:
-        with pytest.raises(ValueError, match=error):
-            validator.check_native_dependency(wheel_path, flavor)
+    with ZipFile(wheel_path) as wheel:
+        metadata = validator.read_wheel_metadata(wheel, name, Version("4.0.0"))
+        if error is None:
+            validator.check_native_dependency(wheel, metadata, flavor)
+        else:
+            with pytest.raises(ValueError, match=error):
+                validator.check_native_dependency(wheel, metadata, flavor)
 
 
 _CHECK_INSTALLED_FLAVOR = """\
@@ -149,6 +158,42 @@ def test_switching_flavors_uninstalls_both_pairs_before_installing(tmp_path: Pat
 
         subprocess.run([*pip, "uninstall", "-y", *_STANDARD, *_SERVERLESS], cwd=tmp_path, env=pip_env, check=True)
         subprocess.run([str(python), "-I", "-c", _CHECK_INSTALLED_FLAVOR], cwd=tmp_path, check=True)
+
+
+@pytest.mark.parametrize(
+    "name,metadata,error",
+    [
+        ("ddtrace", "Name: ddtrace\nVersion: 4.0.0+local.build\n", None),
+        ("ddtrace_serverless", "Name: ddtrace-serverless\nVersion: 4.0.0+local-build\n", None),
+        ("ddtrace_serverless", "Name: ddtrace\nVersion: 4.0.0+local.build\n", "METADATA Name"),
+        ("ddtrace", "Name: ddtrace\nVersion: 4.0.1\n", "METADATA Version"),
+        ("ddtrace", "Name: ddtrace\n", "METADATA Version"),
+        ("ddtrace", None, "expected one top-level .dist-info/METADATA"),
+    ],
+)
+def test_parse_actual_wheels_validates_metadata(
+    validator: ModuleType, tmp_path: Path, name: str, metadata: str | None, error: str | None
+) -> None:
+    version = "4.0.0+local.build"
+    platform = "manylinux2014_aarch64.manylinux_2_17_aarch64"
+    wheel_path = tmp_path / f"{name}-{version}-cp312-cp312-{platform}.whl"
+    native_name = _SERVERLESS[1] if name == "ddtrace_serverless" else _STANDARD[1]
+    with ZipFile(wheel_path, "w") as wheel:
+        wheel.writestr("ddtrace/__init__.py", "")
+        if metadata is not None:
+            wheel.writestr(
+                f"{name}-{version}.dist-info/METADATA", f"{metadata}Requires-Dist: {native_name}=={_NATIVE_VERSION}\n"
+            )
+
+    actual, errors, valid_count = validator.parse_actual_wheels(str(tmp_path))
+    if error is None:
+        assert actual == {(version, "cp312", platform, name.removeprefix("ddtrace"))}
+        assert errors == []
+        assert valid_count == 1
+    else:
+        assert actual == set()
+        assert len(errors) == 1 and error in errors[0]
+        assert valid_count == 0
 
 
 def test_cp315_requires_linux_and_macos_not_windows(validator: ModuleType) -> None:

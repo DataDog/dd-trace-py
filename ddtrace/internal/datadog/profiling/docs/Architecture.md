@@ -51,6 +51,11 @@ flowchart TD
 | Code provenance | `code_provenance.py`, `dd_wrapper/src/code_provenance.cpp` | Writes a JSON file that maps source paths to the libraries they belong to. Uploads include it when code provenance is enabled. |
 | Native heap | `heap_gotter/`, `src/native_heap_gotter/` | Patches the global offset table (GOT) so that allocator calls fire `ddheap` USDT probes, which an external eBPF profiler reads. Python does not collect or upload these samples. |
 
+Historic native import paths remain aliases to the packaged modules. The Python `ddup`
+adapter retains tracer-facing `config`, `upload`, and `reset` calls; the private
+`ddup._ddup` binding accepts explicit metadata instead of a tracer. Module file locations
+and some native type module names change with the extraction.
+
 ## Lifecycle
 
 At startup, the product manager calls `post_preload()` in `product.py`.

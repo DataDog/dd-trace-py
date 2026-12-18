@@ -52,6 +52,7 @@ from ._native import logger as logger  # noqa: E402
 from ._native import process_metrics as process_metrics  # noqa: E402
 from ._native import rand64bits as rand64bits  # noqa: E402
 from ._native import read_distribution as read_distribution  # noqa: E402
+from ._native import run_command as run_command  # noqa: E402
 from ._native import scan_distributions as scan_distributions  # noqa: E402
 from ._native import seed as seed  # noqa: E402
 from ._native import store_metadata as store_metadata  # noqa: E402

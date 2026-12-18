@@ -60,11 +60,11 @@ extension suffixes vary by platform and Python version.
 
 | Binary or symbol clue | Source starting point |
 |-----------------------|-----------------------|
-| `_threads`; `PeriodicThread_*`, `GILGuard`, `AllowThreads` | `ddtrace/internal/native/_threads.cpp`; lifecycle callers in `ddtrace/internal/threads.py` |
+| `_threads`; `PeriodicThread_*`, `GILGuard`, `AllowThreads` | `ext/_threads.cpp` in `ddtrace-native`; lifecycle callers in `ddtrace/internal/threads.py` |
 | `_ddtrace_native._native` (aliased at `ddtrace.internal.native._native`); `TraceExporterPy`, crashtracker symbols | Rust in `ddtrace-native`, especially `data_pipeline/mod.rs` and `crashtracker.rs`; dependency symbols may belong to a pinned crate |
-| `_memalloc`; `memalloc_*` | `ddtrace/profiling/collector/_memalloc.cpp`, `_memalloc_tb.cpp`, and adjacent allocator helpers |
-| `_ddup`; `ddup_*` | `ddtrace/internal/datadog/profiling/ddup/` and the C++ interface in `dd_wrapper/` in the `ddtrace-native` profiling sources |
-| `_stack`; sampler, renderer, or Echion frames | `ddtrace/internal/datadog/profiling/stack/`, including `src/echion/` |
+| `_memalloc`; `memalloc_*` | `src/_ddtrace_native/profiling/collector/_memalloc*.cpp` and adjacent allocator helpers in `ddtrace-native` |
+| `_ddup`; `ddup_*` | `ddup/_ddup.pyx` and `dd_wrapper/` in the `ddtrace-native` profiling sources; Python adapter in `ddtrace/internal/datadog/profiling/ddup/` |
+| `_stack`; sampler, renderer, or Echion frames | `src/_ddtrace_native/profiling/stack/`, including `src/echion/`, in `ddtrace-native` |
 | `libdd_wrapper`; `Datadog::Profile`, `Datadog::Sample`, `Datadog::Uploader` | `dd_wrapper/` in the `ddtrace-native` profiling sources |
 | `_native` under `ddtrace/appsec/_iast/_taint_tracking/`; taint operations | `ddtrace/appsec/_iast/_taint_tracking/` |
 | `_stacktrace` under `ddtrace/appsec/_shared/` | `ddtrace/appsec/_shared/_stacktrace.c` |

@@ -39,6 +39,8 @@ if TYPE_CHECKING:
     from _ddtrace_internal.process_tags import generate_process_tags as generate_process_tags
     from _ddtrace_internal.process_tags import log as log
     from _ddtrace_internal.process_tags import normalize_tag_value as normalize_tag_value
+    from _ddtrace_internal.process_tags import process_tags as process_tags
+    from _ddtrace_internal.process_tags import process_tags_list as process_tags_list
 
     from ddtrace.internal._service_state import is_user_provided_service as is_user_provided_service
     from ddtrace.internal.logger import get_logger as get_logger

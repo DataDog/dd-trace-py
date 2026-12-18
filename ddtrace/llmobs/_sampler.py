@@ -221,7 +221,7 @@ class LLMObsSamplingResolver:
         """Resolve when ``span`` is its trace's root, called as the root finishes.
 
         This is the last moment the root's tags are both complete and untouched: in
-        APM_AGENTLESS mode ``_prepare_llmobs_span_data`` rewrites dotted tag keys
+        APM_AGENTLESS mode the carrier formatter rewrites dotted tag keys
         (``customer.tier`` -> ``customer_tier``) immediately afterwards, which would leave a rule
         on such a key permanently unmatchable.
 

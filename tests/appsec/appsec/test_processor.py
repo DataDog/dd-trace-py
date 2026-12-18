@@ -15,8 +15,7 @@ from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
-from ddtrace.appsec._processor import _transform_headers
-from ddtrace.appsec._utils import get_triggers
+from ddtrace.appsec._processor import _serialize_address_values
 from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.ext import SpanTypes
@@ -24,6 +23,7 @@ from ddtrace.internal import core
 from ddtrace.trace import Span
 import tests.appsec.rules as rules
 from tests.appsec.utils import asm_context
+from tests.appsec.utils import get_triggers
 from tests.appsec.utils import get_waf_addresses
 from tests.appsec.utils import is_blocked
 from tests.utils import override_env
@@ -38,21 +38,19 @@ config_bad_rules = {"_asm_static_rule_file": rules.RULES_BAD_PATH, "_asm_enabled
 EMPTY_HEADER_FINGERPRINT = "hdr-0000000000--0-"
 
 
-def test_transform_headers():
-    transformed = _transform_headers(
-        {
-            "hello": "world",
-            "Foo": "bar1",
-            "foo": "bar2",
-            "fOO": "bar3",
-            "BAR": "baz",
-            "COOKIE": "secret",
-        },
-    )
-    assert set(transformed.keys()) == {"hello", "bar", "foo"}
-    assert transformed["hello"] == "world"
-    assert transformed["bar"] == "baz"
-    assert set(transformed["foo"]) == {"bar1", "bar2", "bar3"}
+@pytest.mark.parametrize(
+    ("waf_name", "expect_cookies"),
+    [
+        (WAF_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.DOWN_REQ_HEADERS, True),
+        (WAF_DATA_NAMES.DOWN_RES_HEADERS, True),
+    ],
+)
+def test_serialize_address_values_strips_cookies_only_on_no_cookies_addresses(waf_name, expect_cookies):
+    serialized = _serialize_address_values(waf_name, {"Cookie": "a=1", "Set-Cookie": "b=2"})
+
+    assert serialized == ({"cookie": "a=1", "set-cookie": "b=2"} if expect_cookies else {})
 
 
 def test_enable(tracer):

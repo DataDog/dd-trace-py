@@ -1,8 +1,10 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import anthropic as anthropic_module
 import pytest
 
+from ddtrace.contrib.internal.anthropic._streaming import _construct_message
 from ddtrace.internal.utils.version import parse_version
 from tests.utils import override_global_config
 
@@ -707,3 +709,15 @@ async def test_anthropic_beta_llm_async_stream_helper(anthropic, request_vcr, sn
             ) as stream:
                 async for _ in stream.text_stream:
                     pass
+
+
+@pytest.mark.parametrize("as_object", [False, True])
+def test_construct_message_error_chunk(as_object: bool) -> None:
+    error = {"type": "overloaded_error", "message": "Overloaded"}
+    chunk = {"type": "error", "error": error}
+    if as_object:
+        chunk = SimpleNamespace(type="error", error=SimpleNamespace(**error))
+
+    message = _construct_message([chunk])
+
+    assert message["error"] == {"type": "overloaded_error", "message": "Overloaded"}

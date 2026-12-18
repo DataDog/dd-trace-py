@@ -62,7 +62,7 @@ Cargo and tests the profiler end to end against the installed wheel.
 Linux wheels go through `auditwheel repair`, so a library feature that manylinux2014 does not allow builds in-tree but fails here.
 See the manylinux2014 decision in [Architecture.md](Architecture.md#design-decisions).
 
-The ddtrace wheel validator checks the exact dependency pin and rejects copies of the extracted
+The ddtrace wheel validator requires an exact native dependency pin and rejects copies of the extracted
 extensions. The profiling suite tests that supported wheels make all native bridges available.
 
 ### CPython versions
@@ -85,7 +85,8 @@ Both run the default scenarios `python_(mem_domain|exceptions|async_gen|lock)_3\
   It skips fork pull requests.
   `workflow_dispatch` accepts `commit_sha` and `test_scenarios` to run other scenarios or commits.
 - GitLab: the `prof-correctness` job in [.gitlab-ci.yml](../../../../../.gitlab-ci.yml).
-  It runs after `upload all`, on `main`, on schedules, and on pushes that change profiler paths or `pyproject.toml`.
+  It runs after `upload all`, on `main`, on schedules, and on pushes that change profiler paths.
+  A `pyproject.toml`-only change requires manually starting this GitLab job.
   Otherwise it is manual.
 
 ### GPU
@@ -121,7 +122,6 @@ CI jobs
 | Python suites | GitLab `profiling/profile`, `profiling/profile-stack`, `profiling/profile-lock`, `profiling/profile-wsgi`, `profiling/profile-uwsgi`, `profiling/profile-memalloc`, `core/crashtracker` | Matching path changes, `main` | Yes |
 | Native heap-gotter Rust checks | GitLab `rust ci` | Every pipeline | Yes |
 | Wheels | GitLab `build linux`, `build macos amd64`, `build macos arm64` | Every pipeline | Yes |
-| CI trigger coverage | GitLab `prechecks` (`Check profiling native coverage`) | Profiler or CI config changes | Yes |
 | End-to-end correctness | GitHub `Profiling correctness`, GitLab `prof-correctness` | Profiler path changes | No |
 | GPU | GitHub `Pytorch Unit Tests (with GPU)` | Profiler path changes | No |
 | Microbenchmarks | GitLab `microbenchmarks`, `check-slo-breaches` | Matching path changes | Yes, on SLO breach |

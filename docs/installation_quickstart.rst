@@ -24,25 +24,21 @@ Install the standard distribution with :code:`pip`::
 Switching between standard and serverless installations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The standard distribution (``ddtrace``) installs ``ddtrace-native`` as a dependency.
-The serverless distribution (``ddtrace-serverless``) installs ``ddtrace-native-serverless`` instead.
+If your deployment provides a ``ddtrace-serverless`` wheel, install it in a separate virtual
+environment from ``ddtrace``. Both distributions install the same ``ddtrace`` package files.
+They install different native dependencies (``ddtrace-native`` and ``ddtrace-native-serverless``,
+respectively), which also share the same ``_ddtrace_native`` package files.
+Installing one on top of the other can overwrite files, and uninstalling either one can remove
+files the other still needs.
 
-Use a fresh virtual environment for the desired flavor whenever possible. Do not install both
-flavors in the same environment. The tracer distributions share the ``ddtrace`` package files,
-and the native distributions share the ``_ddtrace_native`` package files. Installing one flavor
-on top of the other can overwrite files, and uninstalling just one can remove files the other
-still needs.
-
-To switch flavors in an existing virtual environment, first uninstall both pairs, even if some
-of the distributions are not installed::
+If you need to reuse an environment, uninstall both distributions and their native dependencies first::
 
     python -m pip uninstall -y ddtrace ddtrace-native ddtrace-serverless ddtrace-native-serverless
 
-Then install **only one** flavor: ``python -m pip install ddtrace`` for standard, or
-``python -m pip install ddtrace-serverless`` for serverless. The matching native dependency is
-installed automatically. Of the four distributions above, only the selected pair should appear
-in ``python -m pip list``. Then check dependencies and import the tracer from outside a source
-checkout::
+Install only the flavor you intend to use: ``ddtrace`` from PyPI, or the ``ddtrace-serverless``
+wheel supplied for your deployment. Its matching native dependency is installed automatically.
+Of the four distributions above, only the selected pair should appear in ``python -m pip list``.
+Verify the installation from outside a source checkout::
 
     python -m pip check
     python -c "import ddtrace"
