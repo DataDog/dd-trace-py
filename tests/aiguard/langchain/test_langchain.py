@@ -22,6 +22,7 @@ import pytest
 
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard.integrations._langchain import _convert_messages
+from ddtrace.internal import core
 from ddtrace.internal.utils.version import parse_version
 from tests.aiguard.utils import mock_evaluate_response
 from tests.aiguard.utils import override_ai_guard_config
@@ -490,6 +491,94 @@ async def test_agent_action_is_checked_before_tool_execution(
     }
 
 
+# A core item of the caller's request; the tool-call checks must still find it in their worker thread.
+_REQUEST_ITEM = "ai_guard_test_request"
+
+
+class _Ticker:
+    """Counts while an agent run awaits next to it; a blocked event loop stops the count."""
+
+    def __init__(self) -> None:
+        self.ticks = 0
+
+    async def run_next_to(self, agent_run: Any) -> Any:
+        async def tick() -> None:
+            while True:
+                self.ticks += 1
+                await asyncio.sleep(0.005)
+
+        task = asyncio.create_task(tick())
+        try:
+            return await agent_run
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def _slow_tool_call_check(mock_execute_request, tracer, ticker: _Ticker, decision: str, seen: dict) -> Any:
+    """The response evaluation fails, so the hook checks the call: a 0.3 s third evaluation, recorded in seen."""
+
+    def execute_request(*args, **kwargs):
+        if mock_execute_request.call_count == 2:
+            raise ConnectionError("AI Guard unreachable")
+        if mock_execute_request.call_count != 3:
+            return mock_evaluate_response("ALLOW")
+        start = ticker.ticks
+        time.sleep(0.3)
+        seen.update(ticks=ticker.ticks - start, span=tracer.current_span(), item=core.find_item(_REQUEST_ITEM))
+        return mock_evaluate_response(decision)
+
+    return execute_request
+
+
+async def _run_agent_in_request(tracer, ticker: _Ticker, run_agent: Any, decision: str) -> Any:
+    """Run the agent inside a request span and core context; return that span."""
+    with tracer.trace("request") as request_span, core.context_with_data("test.request", **{_REQUEST_ITEM: "found"}):
+        if decision == "ALLOW":
+            await ticker.run_next_to(run_agent())
+        else:
+            with pytest.raises(AIGuardAbortError):
+                await ticker.run_next_to(run_agent())
+    return request_span
+
+
+def _assert_checked_off_loop_in_request(seen: dict, request_span: Any) -> None:
+    assert seen["ticks"] > 1, "the event loop was blocked during the tool-call check"
+    assert (seen["span"].trace_id, seen["span"].parent_id) == (request_span.trace_id, request_span.span_id)
+    assert seen["item"] == "found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"], ids=["allow", "deny"])
+@patch("langchain_openai.chat_models.ChatOpenAI._agenerate", autospec=True)
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_agent_aplan_check_runs_off_event_loop(
+    mock_execute_request, mock_agenerate, langchain_openai, openai_url, tracer, decision
+):
+    """A slow aplan check leaves the event loop free and keeps the request context; a block still stops the tool."""
+    ticker = _Ticker()
+    seen: dict = {}
+    mock_execute_request.side_effect = _slow_tool_call_check(mock_execute_request, tracer, ticker, decision, seen)
+    mock_agenerate.side_effect = [
+        _mock_openai_tool_response("add", {"a": 1, "b": 1}),
+        ChatResult(generations=[ChatGeneration(message=AIMessage(content="2"))]),
+    ]
+    prompt = ChatPromptTemplate.from_messages([("human", "{input}"), MessagesPlaceholder("agent_scratchpad")])
+    llm = langchain_openai.ChatOpenAI(temperature=0, n=1, base_url=openai_url)
+    executor = AgentExecutor(agent=create_openai_functions_agent(llm, [add], prompt), tools=[add])
+    executor.agent.stream_runnable = False
+    tracker = ToolTrackingHandler()
+
+    request_span = await _run_agent_in_request(
+        tracer, ticker, lambda: executor.ainvoke({"input": "1 + 1"}, config={"callbacks": [tracker]}), decision
+    )
+
+    assert tracker.tool_calls == (["add"] if decision == "ALLOW" else [])
+    checked = _evaluated_messages(mock_execute_request, 2)[-1]["tool_calls"][0]["function"]
+    assert checked == {"name": "add", "arguments": '{"a": 1, "b": 1}'}
+    _assert_checked_off_loop_in_request(seen, request_span)
+
+
 @pytest.mark.parametrize("decision", ["DENY", "ABORT"], ids=["deny", "abort"])
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_agent_action_sync_block(mock_execute_request, langchain_openai, openai_url, decision):
@@ -807,6 +896,38 @@ def test_create_agent_tool_call_evaluated_when_response_evaluation_fails(
     assert tracker.tool_calls == []
     assert mock_execute_request.call_count == 3
     assert _evaluated_messages(mock_execute_request, 2)[-1]["tool_calls"][0]["function"]["name"] == "add"
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"], ids=["allow", "deny"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_tool_call_check_runs_off_event_loop(mock_execute_request, langchain, tracer, decision):
+    """A slow ToolNode check leaves the event loop free and keeps the request context; a block still stops the tool."""
+    from tests.aiguard.langchain._agent_helpers import scripted_agent
+    from tests.aiguard.langchain._agent_helpers import tool_call_reply
+
+    calls = []
+
+    @tool
+    def add(a: int, b: int) -> int:
+        """Adds a and b."""
+        calls.append((a, b))
+        return a + b
+
+    ticker = _Ticker()
+    seen: dict = {}
+    mock_execute_request.side_effect = _slow_tool_call_check(mock_execute_request, tracer, ticker, decision, seen)
+    agent = scripted_agent([add], [tool_call_reply("add", {"a": 1, "b": 1}), AIMessage(content="2")])
+
+    request_span = await _run_agent_in_request(
+        tracer, ticker, lambda: agent.ainvoke({"messages": [HumanMessage(content="1 + 1")]}), decision
+    )
+
+    assert calls == ([(1, 1)] if decision == "ALLOW" else [])
+    checked = _evaluated_messages(mock_execute_request, 2)[-1]["tool_calls"][0]["function"]
+    assert checked == {"name": "add", "arguments": '{"a": 1, "b": 1}'}
+    _assert_checked_off_loop_in_request(seen, request_span)
 
 
 @requires_create_agent

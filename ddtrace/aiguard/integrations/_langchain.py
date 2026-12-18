@@ -201,7 +201,8 @@ async def _langchain_agent_aplan(
     client: AIGuardClient, func: Callable[..., Any], instance: Any, args: Any, kwargs: Any
 ) -> Any:
     action = await func(*args, **kwargs)
-    return _handle_agent_action_result(client, action, args, kwargs)
+    # Off the event loop: the evaluation is a blocking HTTP call.
+    return await asyncio.to_thread(_handle_agent_action_result, client, action, args, kwargs)
 
 
 def _langchain_toolnode_run_one(
@@ -222,14 +223,14 @@ async def _langchain_toolnode_arun_one(
     """Async variant of :func:`_langchain_toolnode_run_one`."""
     mcp_coroutine = _toolnode_mcp_coroutine(instance, args, kwargs)
     evaluated = None
-    if mcp_coroutine is None:
-        _evaluate_langchain_tool_call(client, instance, args, kwargs)
-    else:
+    arguments = None
+    if mcp_coroutine is not None:
         # Serialized once: the tool skips its check only for the exact arguments evaluated here.
         call = args[0] if args else kwargs.get("call")
-        evaluated = (mcp_coroutine, try_format_json(call.get("args", {})))
-        # Off the event loop: an MCP call is always evaluated here, a blocking HTTP call.
-        await asyncio.to_thread(_evaluate_langchain_tool_call, client, instance, args, kwargs, evaluated[1])
+        arguments = try_format_json(call.get("args", {}))
+        evaluated = (mcp_coroutine, arguments)
+    # Off the event loop: the evaluation is a blocking HTTP call.
+    await asyncio.to_thread(_evaluate_langchain_tool_call, client, instance, args, kwargs, arguments)
     token = _TOOLNODE_MCP_TOOL.set(evaluated)
     try:
         return await func(*args, **kwargs)
