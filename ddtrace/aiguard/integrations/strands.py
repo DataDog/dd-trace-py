@@ -20,7 +20,7 @@ Two entry points are provided:
         hooks=[AIGuardStrandsHookProvider()]
     )
 
-On an older strands-agents version, either class logs a warning when it is created and evaluates nothing.
+On an older strands-agents version, AIGuardStrandsHookProvider logs a warning when it is created and evaluates nothing.
 
 Both classes evaluate messages at key lifecycle points:
 - ``BeforeModelCallEvent``: Scans user prompts before sending to the LLM

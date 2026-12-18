@@ -16,6 +16,7 @@ from tests.aiguard.utils import override_ai_guard_config
 
 try:
     from strands.plugins import Plugin  # noqa: F401
+    from strands.plugins import hook  # noqa: F401
 except ImportError:
     HAS_PLUGIN_API = False
 else:

@@ -1,6 +1,4 @@
 import asyncio
-import subprocess
-import sys
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -879,30 +877,31 @@ class TestRegisterHooks:
             )
         )
 
-    def test_registers_nothing_before_strands_1_24(self):
-        """strands-agents 1.10 to 1.23 fire these events without invocation_state: the provider must be the stub."""
-        snippet = (
-            "import dataclasses, logging\n"
-            "import strands.hooks\n"
-            "for name in ('BeforeModelCallEvent', 'AfterInvocationEvent'):\n"
-            "    setattr(strands.hooks, name, dataclasses.make_dataclass(name, [], bases=(strands.hooks.HookEvent,)))\n"
-            "warnings = []\n"
-            "handler = logging.Handler()\n"
-            "handler.emit = lambda record: warnings.append(record.getMessage())\n"
-            "logging.getLogger('ddtrace.aiguard.integrations.strands').addHandler(handler)\n"
-            "from ddtrace.aiguard.integrations.strands import AIGuardStrandsHookProvider\n"
-            "registry = strands.hooks.HookRegistry()\n"
-            "AIGuardStrandsHookProvider().register_hooks(registry)\n"
-            "assert not registry.has_callbacks()\n"
-            "assert len(warnings) == 1 and 'strands-agents>=1.24.0' in warnings[0], warnings\n"
-        )
-
-        result = subprocess.run([sys.executable, "-c", snippet], capture_output=True, text=True)
-
-        assert result.returncode == 0, result.stderr
-
     def test_has_register_hooks_method(self):
         assert hasattr(AIGuardStrandsHookProvider, "register_hooks")
+
+
+@pytest.mark.subprocess(err=None)
+def test_hook_provider_registers_nothing_before_strands_1_24():
+    """strands-agents 1.10 to 1.23 fire these events without invocation_state: the provider must be the stub."""
+    import dataclasses
+    import logging.handlers
+
+    import strands.hooks
+
+    for name in ("BeforeModelCallEvent", "AfterInvocationEvent"):
+        setattr(strands.hooks, name, dataclasses.make_dataclass(name, [], bases=(strands.hooks.HookEvent,)))
+    captured = logging.handlers.BufferingHandler(capacity=100)
+    logging.getLogger("ddtrace.aiguard.integrations.strands").addHandler(captured)
+
+    from ddtrace.aiguard.integrations.strands import AIGuardStrandsHookProvider
+
+    registry = strands.hooks.HookRegistry()
+    AIGuardStrandsHookProvider().register_hooks(registry)
+
+    messages = [record.getMessage() for record in captured.buffer]
+    assert not registry.has_callbacks()
+    assert len(messages) == 1 and "strands-agents>=1.24.0" in messages[0], messages
 
 
 # ---------------------------------------------------------------------------
