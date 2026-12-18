@@ -826,7 +826,7 @@ def _session_server(session: Any, server_name: Any) -> Optional[MCPServer]:
         return client_mcp_server(AI_GUARD.MCP_TRANSPORT_UNKNOWN, name=server_name)
     # Every session of the transport shares the recorded entry, so the name goes on a copy.
     server = server.copy()
-    if isinstance(server_name, str) and server_name:
+    if isinstance(server_name, str) and server_name.strip():
         server["name"] = server_name
     return server
 
