@@ -228,27 +228,6 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
         }
     }
 
-    // Pre-compute per-task coroutine stacks so that each task's coroutine chain is walked exactly once.
-    // Without this, a parent task's coroutine chain would be walked once for each child task that
-    // references it in its task chain (e.g. 10 children from asyncio.gather = 10 redundant unwinds
-    // of the parent's coroutine chain).
-    // Off-CPU tasks keep only their innermost max_frames coroutine frames: rendering stops at
-    // that limit, and tasks are stitched leaf first, so deeper frames would be dropped anyway.
-    // The on-CPU task stays complete because its depth is needed to split the thread stack.
-    const size_t max_frames = echion.stack_max_frames();
-    struct TaskCoroStack
-    {
-        FrameStack frames;
-        TruncationStatus truncation;
-    };
-    std::unordered_map<PyObject*, TaskCoroStack> task_coro_stacks;
-    for (auto& task : all_tasks) {
-        FrameStack task_stack;
-        auto unwind_result =
-          task->unwind(echion, task_stack, using_uvloop, task->is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
-        task_coro_stacks.emplace(task->origin, TaskCoroStack{ std::move(task_stack), unwind_result.truncation });
-    }
-
     // An eager Task runs its first step inside create_task, while the Task that called create_task is still running.
     // Both coroutines are executing, so both Tasks have is_on_cpu set. To avoid attributing CPU and wall time to both
     // of the tasks, sample the innermost eager Task only. Its stack is the thread stack, which already holds its own
@@ -420,6 +399,31 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
           thread_walltime_ns * static_cast<int64_t>(n_total - 1) / static_cast<int64_t>(n_selected - 1);
     }
 
+    // Lazily unwind and memoize per-task coroutine stacks after reservoir sampling so that:
+    // - Unselected tasks are never unwound.
+    // - Shared ancestors (e.g. a parent task awaiting asyncio.gather over multiple selected children)
+    //   are unwound at most once.
+    // Off-CPU tasks keep only their innermost max_frames coroutine frames: rendering stops at
+    // that limit, and tasks are stitched leaf first, so deeper frames would be dropped anyway.
+    // The on-CPU task stays complete because its depth is needed to split the thread stack.
+    const size_t max_frames = echion.stack_max_frames();
+    struct TaskCoroStack
+    {
+        FrameStack frames;
+        TruncationStatus truncation = TruncationStatus::Unknown;
+    };
+    std::unordered_map<PyObject*, TaskCoroStack> task_coro_stacks;
+    task_coro_stacks.reserve(leaf_tasks.size());
+    const auto get_or_unwind_task_coro_stack = [&](TaskInfo& task) -> const TaskCoroStack& {
+        auto [it, inserted] = task_coro_stacks.try_emplace(task.origin);
+        if (inserted) {
+            auto unwind_result =
+              task.unwind(echion, it->second.frames, using_uvloop, task.is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
+            it->second.truncation = unwind_result.truncation;
+        }
+        return it->second;
+    };
+
     size_t leaf_task_idx = 0;
     for (auto& leaf_task : leaf_tasks) {
         // Must match _task.task_object_address() so lock and stack samples correlate.
@@ -453,7 +457,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             // Push it whole, without the coroutine stack, which would repeat frames.
             const bool is_eager_owner = task_chain_depth == 1 && &task == eager_owner;
 
-            // Look up the pre-computed coroutine stack for this task.
+            // Lazily unwind (or reuse the cached) coroutine stack for this task.
             // FrameStack order is leaf-to-root. For on-CPU tasks, synchronous frames from
             // python_stack must be appended before coroutine frames.
             // Decide how many coroutine frames to keep before appending the on-CPU sync frames below.
@@ -461,16 +465,16 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             const FrameStack* task_stack = nullptr;
             size_t task_stack_size = 0;
             size_t task_frames_to_push = 0;
-            if (auto it = task_coro_stacks.find(task.origin);
-                push_frames && !is_eager_owner && it != task_coro_stacks.end()) {
-                task_stack = &it->second.frames;
+            if (push_frames && !is_eager_owner) {
+                const auto& coro_stack = get_or_unwind_task_coro_stack(task);
+                task_stack = &coro_stack.frames;
                 task_stack_size = task_stack->size();
                 if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
                     task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
                 }
                 // Rendering can only tell frames are missing when the stack goes past the frame limit, which it
                 // need not do without event loop or parent Task frames after these.
-                if (it->second.truncation == TruncationStatus::Truncated || task_frames_to_push < task_stack_size) {
+                if (coro_stack.truncation == TruncationStatus::Truncated || task_frames_to_push < task_stack_size) {
                     stack_info->truncation = TruncationStatus::Truncated;
                 }
             }
