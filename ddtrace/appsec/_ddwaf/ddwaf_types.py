@@ -3,7 +3,10 @@ from collections.abc import Sequence
 import ctypes
 from enum import Enum
 from enum import IntEnum
+import os.path
+from platform import machine
 from platform import system
+import sys
 from typing import Any
 from typing import Callable
 from typing import Optional
@@ -12,7 +15,6 @@ from typing import Union
 from ddtrace.appsec._utils import _observator
 from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.settings.asm import config as asm_config
 
 
 DDWafInputType = Union[None, int, float, str, Sequence["DDWafInputType"], Mapping[str, "DDWafInputType"]]
@@ -36,8 +38,10 @@ log = get_logger(__name__)
 #
 
 
-def _load_libddwaf() -> ctypes.CDLL:
-    candidates = _libddwaf_platform.load_candidates(asm_config._asm_libddwaf, system())
+def _load_libddwaf() -> tuple[ctypes.CDLL, str]:
+    libddwaf_dir = os.path.normpath(os.path.join(os.path.dirname(__file__), "libddwaf"))
+    resolved = _libddwaf_platform.resolve_library(libddwaf_dir, system(), machine(), sys.maxsize > (1 << 32))
+    candidates = _libddwaf_platform.load_candidates(resolved, system())
     failures = []
     for candidate in candidates:
         try:
@@ -47,12 +51,11 @@ def _load_libddwaf() -> ctypes.CDLL:
                 raise
             failures.append("%s: %s" % (candidate, e))
             continue
-        asm_config._asm_libddwaf = candidate
-        return library
+        return library, candidate
     raise OSError("could not load libddwaf (%s)" % ", ".join(failures) or "no candidate")
 
 
-ddwaf = _load_libddwaf()
+ddwaf, LIBDDWAF_PATH = _load_libddwaf()
 #
 # Constants
 #
@@ -716,12 +719,12 @@ ddwaf_get_version: Callable[[], bytes] = ctypes.CFUNCTYPE(ctypes.c_char_p)(
     (),
 )
 
-asm_config._ddwaf_version = ddwaf_get_version().decode()
+DDWAF_VERSION: str = ddwaf_get_version().decode()
 
 # A system libddwaf is whatever the linker resolved, and libddwaf sets no SOVERSION upstream,
 # so the major version is only known here.
-if not asm_config._ddwaf_version.startswith("%d." % _libddwaf_platform.ABI_MAJOR):
+if not DDWAF_VERSION.startswith("%d." % _libddwaf_platform.ABI_MAJOR):
     raise RuntimeError(
-        "libddwaf %s loaded from %s is not supported, ddtrace requires %d.x"
-        % (asm_config._ddwaf_version, asm_config._asm_libddwaf, _libddwaf_platform.ABI_MAJOR)
+        "libddwaf %s loaded from %s is not supported, libddwaf %d.x is required"
+        % (DDWAF_VERSION, LIBDDWAF_PATH, _libddwaf_platform.ABI_MAJOR)
     )

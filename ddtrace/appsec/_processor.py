@@ -16,6 +16,8 @@ from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._constants import WAF_ACTIONS
 from ddtrace.appsec._constants import WAF_DATA_NAMES
+from ddtrace.appsec._ddwaf import DDWAF_VERSION
+from ddtrace.appsec._ddwaf import LIBDDWAF_PATH
 from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._metrics import log_waf_error
@@ -44,6 +46,9 @@ from ddtrace.internal.span_processor import SpanProcessor
 
 
 log = get_logger(__name__)
+
+asm_config._asm_libddwaf = LIBDDWAF_PATH
+asm_config._ddwaf_version = DDWAF_VERSION
 
 
 class _DDWafNotInitialized:
