@@ -68,9 +68,10 @@ def cursor(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
     alias = getattr(instance, "alias", "default")
 
     # Don't double wrap Django database cursors:
-    #   If the underlying cursor is already wrapped (e.g. by another library),
-    #   we add the Django tags to the existing wrapper and return
-    if is_wrapted(cursor.cursor):
+    #   If the underlying cursor is already wrapped (e.g. by another library
+    #   or a dbapi integration's traced cursor), we add the Django tags to
+    #   the existing wrapper and return
+    if is_wrapted(cursor.cursor) or isinstance(cursor.cursor, dbapi.TracedCursor):
         tags = {
             "django.db.vendor": vendor,
             "django.db.alias": alias,
