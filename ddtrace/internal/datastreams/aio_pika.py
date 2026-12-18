@@ -4,7 +4,6 @@ from typing import Optional
 from ddtrace.internal import core
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
-from ddtrace.internal.settings._config import config
 from ddtrace.internal.span_bus import find_span_on_context
 
 
@@ -53,6 +52,7 @@ def handle_aio_pika_receive(queue: str, message: Any, ctx: Any) -> None:
         )
 
 
-if config._data_streams_enabled:
-    core.on("aio_pika.publish.start", handle_aio_pika_publish)
-    core.on("aio_pika.receive.post", handle_aio_pika_receive)
+# Subscribed unconditionally so remote config can enable DSM at runtime; each
+# handler is a no-op while data_streams_processor() is None.
+core.on("aio_pika.publish.start", handle_aio_pika_publish)
+core.on("aio_pika.receive.post", handle_aio_pika_receive)

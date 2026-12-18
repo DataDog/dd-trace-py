@@ -7,6 +7,7 @@ import aio_pika
 import aiormq
 import pytest
 
+from ddtrace.contrib.internal.aio_pika.patch import _PROCESSING_MESSAGE
 from ddtrace.contrib.internal.aio_pika.patch import unpatch
 from ddtrace.internal import core
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
@@ -694,3 +695,50 @@ async def test_registered_callback_stops_tracing_after_unpatch(
     assert received_bodies == [b"after-unpatch"]
     assert dsm_events == []
     assert not [span for span in test_spans.spans if span.name.startswith("rabbitmq.")]
+
+
+@pytest.mark.asyncio
+async def test_span_links_survive_consumer_header_mutation(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    processed = asyncio.Event()
+
+    async def callback(message):
+        async with message.process():
+            message.headers.clear()
+        processed.set()
+
+    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
+    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
+    with override_config("aio_pika", {"propagation_as_span_links": True}):
+        consumer_tag = await queue.consume(callback)
+        await asyncio.wait_for(processed.wait(), timeout=2)
+        await queue.cancel(consumer_tag)
+        await asyncio.sleep(0)
+
+    process = next(span for span in test_spans.spans if span.name == "rabbitmq.consume")
+    assert [(link.trace_id, link.span_id) for link in process._get_links()] == [(publish.trace_id, publish.span_id)]
+
+
+@pytest.mark.asyncio
+async def test_background_task_does_not_retain_processing_message(rabbitmq_connection, aio_pika_distributed_tracing):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
+    incoming = await queue.get(timeout=2)
+    release_worker = asyncio.Event()
+    inherited_after_exit = []
+
+    async def background_worker():
+        await release_worker.wait()
+        inherited_after_exit.append(_PROCESSING_MESSAGE.get())
+
+    async with incoming.process():
+        worker = asyncio.create_task(background_worker())
+
+    release_worker.set()
+    await asyncio.wait_for(worker, timeout=2)
+
+    assert inherited_after_exit == [[]]

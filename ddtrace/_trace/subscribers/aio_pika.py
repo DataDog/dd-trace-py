@@ -96,17 +96,19 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
         if (
             event.integration_config is not None
             and event.integration_config.distributed_tracing_enabled
-            and not event.propagation_as_span_links
             and event.message_headers
         ):
-            parent = cls._extract_context(event.message_headers)
-            has_ids = bool(parent.trace_id and parent.span_id)
-            has_restart_links = bool(parent._span_links)
-            # Baggage-only messages keep ambient local parenting if a local span is active.
-            has_baggage_only = bool(parent.get_all_baggage_items()) and tracer.context_provider.active() is None
-            if has_ids or has_restart_links or has_baggage_only:
-                event.distributed_context = parent
-                event.use_active_context = False
+            if event.propagation_as_span_links:
+                event.span_links.append(cls._extract_context(event.message_headers))
+            else:
+                parent = cls._extract_context(event.message_headers)
+                has_ids = bool(parent.trace_id and parent.span_id)
+                has_restart_links = bool(parent._span_links)
+                # Baggage-only messages keep ambient local parenting if a local span is active.
+                has_baggage_only = bool(parent.get_all_baggage_items()) and tracer.context_provider.active() is None
+                if has_ids or has_restart_links or has_baggage_only:
+                    event.distributed_context = parent
+                    event.use_active_context = False
         if event.activate and event.distributed_context is not None:
             event.previous_active_context = tracer.context_provider.active()
         super()._on_context_started(ctx)
@@ -124,13 +126,6 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: AioPikaConsumeEvent = ctx.event
-        if (
-            event.integration_config is not None
-            and event.integration_config.distributed_tracing_enabled
-            and event.propagation_as_span_links
-            and event.message_headers
-        ):
-            event.span_links.append(cls._extract_context(event.message_headers))
         try:
             super()._on_context_ended(ctx, exc_info)
         finally:

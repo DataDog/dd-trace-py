@@ -59,11 +59,9 @@ config._add(  # type: ignore[no-untyped-call]
     },
 )
 
-# Task-local (message, task) marker to suppress a nested message.process() span inside a traced callback
-# without suppressing background tasks spawned via asyncio.create_task().
-_PROCESSING_MESSAGE: ContextVar[Optional[tuple[Any, Optional[asyncio.Task[Any]]]]] = ContextVar(
-    "ddtrace.aio_pika.processing_message", default=None
-)
+# Task-local mutable [message, task] marker to suppress a nested message.process() span inside a traced
+# callback without suppressing background tasks or retaining message references after exit.
+_PROCESSING_MESSAGE: ContextVar[Optional[list[Any]]] = ContextVar("ddtrace.aio_pika.processing_message", default=None)
 
 
 def _connection_details(owner: Any) -> tuple[Optional[str], Optional[int], Optional[str]]:
@@ -162,10 +160,12 @@ async def _traced_publish(
 
 @contextmanager
 def _mark_processing(message: Any) -> Generator[None, None, None]:
-    token = _PROCESSING_MESSAGE.set((message, asyncio.current_task()))
+    marker: list[Any] = [message, asyncio.current_task()]
+    token = _PROCESSING_MESSAGE.set(marker)
     try:
         yield
     finally:
+        marker.clear()
         _PROCESSING_MESSAGE.reset(token)
 
 
@@ -339,7 +339,7 @@ async def _traced_anext(
 @asynccontextmanager
 async def _traced_process_context(original: Any, message: Any) -> AsyncGenerator[Any, None]:
     covering = _PROCESSING_MESSAGE.get()
-    if covering is not None and covering[0] is message and covering[1] is asyncio.current_task():
+    if covering and covering[0] is message and covering[1] is asyncio.current_task():
         async with original as incoming:
             yield incoming
         return

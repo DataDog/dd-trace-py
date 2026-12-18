@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import importlib
 
 import aio_pika
 import pytest
@@ -189,3 +190,31 @@ async def test_disabled_dsm_adds_no_header(rabbitmq_connection, test_spans):
     assert PROPAGATION_KEY_BASE_64 not in (incoming.headers or {})
     assert events == []
     assert all(span.get_tag("pathway.hash") is None for span in test_spans.spans)
+
+
+@pytest.mark.asyncio
+async def test_dsm_listeners_register_when_imported_with_dsm_disabled(rabbitmq_connection):
+    import ddtrace.internal.datastreams.aio_pika as dsm_aio_pika
+
+    core.reset_listeners("aio_pika.publish.start", dsm_aio_pika.handle_aio_pika_publish)
+    core.reset_listeners("aio_pika.receive.post", dsm_aio_pika.handle_aio_pika_receive)
+    with override_global_config(dict(_data_streams_enabled=False)):
+        importlib.reload(dsm_aio_pika)
+
+    with override_global_config(dict(_data_streams_enabled=True)):
+        processor = data_streams_processor(reset=True)
+        assert processor is not None
+        try:
+            channel = await rabbitmq_connection.channel()
+            queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+            await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
+            incoming = await queue.get(timeout=2)
+            await incoming.ack()
+
+            produce = checkpoint(processor, "out")
+            consume = checkpoint(processor, "in")
+            assert consume[2] == produce[1]
+        finally:
+            processor._buckets.clear()
+            processor.shutdown(timeout=5)
+            datastreams._processor = None
