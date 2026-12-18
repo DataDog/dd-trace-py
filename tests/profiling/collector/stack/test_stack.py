@@ -708,6 +708,19 @@ def test_restarts_do_not_stack_thread_hooks() -> None:
     assert [c.args for c in unregister_thread.call_args_list if c.args == (t.ident,)] == [(t.ident,)]
 
 
+@pytest.mark.subprocess(timeout=30)
+def test_start_without_ddup_start() -> None:
+    import resource
+    import time
+
+    from ddtrace.profiling.collector import stack
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the sampler crashes
+
+    with stack.StackCollector():
+        time.sleep(0.5)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses the glibc __cxa_atexit exit-handler order")
 @pytest.mark.subprocess(err=None)
 def test_sampler_survives_native_exit_handlers() -> None:
