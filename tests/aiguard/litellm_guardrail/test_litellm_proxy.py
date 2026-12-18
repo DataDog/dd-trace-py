@@ -4,6 +4,7 @@ The tests patch the OpenAI and LiteLLM integrations and send the model calls of 
 """
 
 import asyncio
+from collections import deque
 import contextlib
 import importlib
 import inspect
@@ -1524,6 +1525,35 @@ async def test_sdk_guardrails_positional_messages_are_checked_by_the_integration
 
     assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
     assert sdk_guardrail == []
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("make_messages", [deque, iter], ids=["deque", "iterator"])
+async def test_sdk_guardrails_check_iterable_messages(
+    sdk_guardrail, openai_stub, evaluations, evaluated_messages, make_messages
+):
+    """The integration lists the messages in the kwargs that litellm gets, so the guardrail checks what it sends."""
+    assert await litellm.acompletion(messages=make_messages(MESSAGES), **SDK_ARGS)
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert [_target(messages) for messages in sdk_guardrail] == ["prompt", "answer"]
+    assert evaluated_messages[0] == MESSAGES
+    assert openai_stub.requests[0]["messages"] == MESSAGES
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("unclaimed", ["fallbacks", "another-claim"])
+async def test_sdk_guardrails_check_the_iterator_of_an_unclaimed_call(sdk_guardrail, openai_stub, unclaimed):
+    """The integration lists an iterator also in a call that it does not claim, so the guardrail does not empty it."""
+    if unclaimed == "fallbacks":
+        # The guardrail reads the messages before litellm copies them for each attempt; the first one succeeds here.
+        assert await litellm.acompletion(messages=iter(MESSAGES), fallbacks=[SDK_ARGS["model"]], **SDK_ARGS)
+    else:
+        with aiguard_context():
+            assert await litellm.acompletion(messages=iter(MESSAGES), **SDK_ARGS)
+
+    assert sdk_guardrail[0] == MESSAGES
+    assert openai_stub.requests[0]["messages"] == MESSAGES
     assert not is_aiguard_context_active()
 
 

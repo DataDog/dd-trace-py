@@ -453,7 +453,13 @@ a call that LiteLLM checks (one AI Guard check for each framework call), except 
 after the claim ends. For those calls it blocks as the guardrail of the same direction would (its `block` option, else
 `DD_AI_GUARD_BLOCK`; a per-request `block` can only turn blocking on); other calls, synchronous ones
 included, follow `DD_AI_GUARD_BLOCK`. It raises only the bare `AIGuardAbortError`: litellm and its Router
-catch, retry or wrap every `Exception`.
+catch, retry or wrap every `Exception`. It reads chat `messages` that are a sequence, such as a deque, in place.
+It lists keyword `messages` that are an iterator of a list, a tuple or a deque once, in the kwargs litellm gets,
+also for a call that it does not claim: the Datadog guardrail reads them too, before litellm copies them for
+each fallback attempt. It leaves any other iterable to litellm, and evaluates the answer without its prompt: the
+tuple of positional arguments cannot take a list, and reading other iterables (generators, `map` objects) can fail,
+while the dispatcher drops an `Exception` raised in `on_started` (no `allow_raise`), so litellm would send the
+messages that a failed read leaves.
 
 The LiteLLM guardrail keeps the handle in a ContextVar of the request task. Its pre-call hook claims
 each model call type (`_MODEL_CALL_TYPES`, not MCP gateway tool calls or embeddings) whose data has
