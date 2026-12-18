@@ -923,22 +923,37 @@ def is_third_party(path: Path) -> bool:
     return package.name in _third_party_packages()
 
 
+_SDK_DISTRIBUTIONS_WITHOUT_ENTRY_POINT_TRUST = frozenset({"ddtrace-coverage"})
+
+
 @singledispatch
 def is_user_code(path) -> bool:
     raise NotImplementedError(f"Unsupported type {type(path)}")
 
 
 @is_user_code.register
-def _(path: Path) -> bool:
-    return not (is_stdlib(path) or is_third_party(path))
+def _is_user_code_path(path: Path) -> bool:
+    if is_stdlib(path):
+        return False
+
+    package = filename_to_package(path)
+    if package is None:
+        return True
+
+    if package.name in _SDK_DISTRIBUTIONS_WITHOUT_ENTRY_POINT_TRUST:
+        # A package name match alone can also match an application package in another root.
+        root = deepest_containing_root(path.resolve(), resolve_sys_path())
+        if root is not None and _root_ships_distribution(root[0], package.name):
+            return False
+
+    return package.name not in _third_party_packages()
 
 
 # DEV: Creating Path objects on Python < 3.11 is expensive
 @is_user_code.register(str)
 @cached(maxsize=1024)
 def _is_user_code_str(path: str) -> bool:
-    _path = Path(path)
-    return not (is_stdlib(_path) or is_third_party(_path))
+    return _is_user_code_path(Path(path))
 
 
 @cached(maxsize=256)
