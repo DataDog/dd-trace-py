@@ -100,6 +100,8 @@ standard_blocklist = [
     "ddtrace.internal.datadog.profiling.libdd_wrapper",
     "ddtrace.internal.datadog.profiling.ddup._ddup",
     "ddtrace.internal.datadog.profiling.stack._stack",
+    "_ddtrace_native.profiling.ddup._ddup",
+    "_ddtrace_native.profiling.stack._stack",
     "ddtrace.internal._file_queue",
     "secrets",
 ]
@@ -140,22 +142,27 @@ def test_slow_imports(package, blocklist, run_python_code_in_subprocess):
 import sys
 
 blocklist = {blocklist}
+import_attempts = []
 
 class BlockListFinder:
     def find_spec(self, fullname, *args):
         if fullname in blocklist:
+            import_attempts.append(fullname)
             raise ImportError(f"module {{fullname}} was imported!")
         return None
 
 sys.meta_path = [BlockListFinder()] + sys.meta_path
 
 import {package}
+
+# Optional integrations may catch ImportError, but even an attempted import is too early.
+assert not import_attempts, f"unexpected import attempts: {{import_attempts}}"
 """
 
     stdout, stderr, status, _ = run_python_code_in_subprocess(code, env=env)
     assert stdout.decode() == ""
+    assert status == 0, stderr.decode()
     assert stderr.decode() == ""
-    assert status == 0
 
 
 @pytest.mark.parametrize(
