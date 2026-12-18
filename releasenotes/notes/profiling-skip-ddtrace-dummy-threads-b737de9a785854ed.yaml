@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where ddtrace's background threads could appear as ``Dummy-N`` in wall time profiles,
+    understating the time spent in application threads and asyncio tasks.

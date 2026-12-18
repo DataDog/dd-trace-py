@@ -848,7 +848,10 @@ AI Guard
        Master switch for AI Guard. When set to ``True``, the tracer evaluates LLM prompts, tool calls
        and tool results of the instrumented integrations with the Datadog AI Guard service. When set
        to ``False`` (default), AI Guard is not loaded and every other ``DD_AI_GUARD_*`` option is
-       ignored. Requires ``DD_API_KEY`` and ``DD_APP_KEY``.
+       ignored. With both ``DD_API_KEY`` and ``DD_APP_KEY`` set, evaluations go directly to
+       AI Guard. Otherwise, evaluations use the local Datadog Agent if it advertises the
+       AI Guard proxy and is configured with an application key. If neither transport is
+       available, client initialization succeeds but evaluations fail until a route becomes available.
 
    DD_AI_GUARD_ENDPOINT:
      type: String
@@ -856,7 +859,8 @@ AI Guard
      description: |
        Overrides the AI Guard service endpoint. When unset, the endpoint is
        ``https://app.<DD_SITE>/api/v2/ai-guard``, for example
-       ``https://app.datadoghq.com/api/v2/ai-guard``.
+       ``https://app.datadoghq.com/api/v2/ai-guard``. Applies only when both ``DD_API_KEY`` and
+       ``DD_APP_KEY`` are set; it does not override the Agent transport.
 
    DD_AI_GUARD_TIMEOUT:
      type: Integer
@@ -990,10 +994,16 @@ AI Guard
        the rest with the guardrail's ``block`` settings: the prompt of a text completion, a cached chat
        answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
        guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
-       proxy are left to the Datadog AI Guard guardrail.
+       proxy are left to the Datadog AI Guard guardrail. The OpenAI integration does not evaluate a call
+       that LiteLLM checks, except a streamed answer when ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED``
+       is true. With only the ``during_call`` mode, the proxy guardrail evaluates the prompt in parallel
+       with the model call, so a blocked prompt has already reached the provider. Use the ``pre_call``
+       mode to block a prompt before the model call.
 
        Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
-       Guard guardrail of the LiteLLM proxy does not change. The OpenAI integration can still evaluate
+       Guard guardrail of the LiteLLM proxy still evaluates, but when only its ``post_call``,
+       ``pre_call`` or ``during_call`` mode applies, the OpenAI integration can also evaluate the model
+       call of a proxy request. The OpenAI integration can still evaluate
        prompts for chat requests that LiteLLM sends through the OpenAI SDK's ``create`` method. This
        includes OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except for
        o-series models starting with 1.108.1. With ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true``,
@@ -1564,7 +1574,9 @@ Logs
          When used with ``ddtrace-run`` this configuration enables support for exporting OTLP logs generated
          by the OpenTelemetry Logging API. Setting ``OTEL_LOGS_EXPORTER=otlp`` also enables this support, while
          ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
-         ``DD_LOGS_OTEL_ENABLED`` takes precedence. The application must also include its own OTLP logs exporter.
+         ``DD_LOGS_OTEL_ENABLED`` takes precedence. Install ``ddtrace[opentelemetry]`` to include the OTLP
+         exporters and logging instrumentation. With OpenTelemetry 1.46 or newer, applications installing the
+         exporters separately must also install ``opentelemetry-instrumentation-logging>=0.61b0``.
 
      version_added:
        v3.12.0: Adds support for submitting logs via an OTLP Exporter.

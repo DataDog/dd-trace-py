@@ -271,3 +271,19 @@ def test_fallback_resolution_does_not_call_module_getattr():
         assert discovery.by_name("C.c") is vars(module.C)["c"].__func__
 
     module.__getattr__.assert_not_called()
+
+
+def test_discovery_cache_does_not_call_module_getattr():
+    module = ModuleType("lazy_module")
+    module.__file__ = "lazy_module.py"
+    exec(compile("def f():\n    return 42\n", module.__file__, "exec"), vars(module))
+    module.__getattr__ = mock.Mock(side_effect=AssertionError("module __getattr__ called"))
+
+    assert FunctionDiscovery.cached(module) is None
+    discovery = FunctionDiscovery.from_module(module)
+    assert FunctionDiscovery.from_module(module) is discovery
+    assert FunctionDiscovery.cached(module) is discovery
+    FunctionDiscovery.invalidate(module)
+    assert FunctionDiscovery.cached(module) is None
+
+    module.__getattr__.assert_not_called()

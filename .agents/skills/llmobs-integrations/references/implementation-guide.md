@@ -77,7 +77,7 @@ handling, the patch dispatches a `core` event. Define the event names in the con
 `get_integration()` (`ddtrace/llmobs/_contrib/crewai/`, `ddtrace/llmobs/_contrib/mcp/`).
 
 OpenAI reports request and stream errors through the synchronous
-`ContextExceptionEvent` from `ddtrace.internal.core.exception`. The tracing subscriber records
+`ContextExceptionEvent` from `ddtrace.internal.core.events.exception`. The tracing subscriber records
 the exception before endpoint processing and LLMObs finishing. Manual tracing activation
 includes this exception subscriber, including deferred initialization and listener restoration.
 The adapter supplies its request
