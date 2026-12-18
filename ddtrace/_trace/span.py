@@ -42,6 +42,7 @@ from ddtrace.internal.utils.time import Time
 
 log = get_logger(__name__)
 _RUNTIME_IDENTITY_GENERATION_KEY = "_ddtrace_runtime_identity_generation"
+_EXCLUDED_CONTEXT_TAG_PREFIXES = "trace.excluded_context_tag_prefixes"
 _struct_tag_drop_logged = False
 
 
@@ -95,8 +96,6 @@ def _get_64_highest_order_bits_as_hex(large_int: int) -> str:
 
 class Span(SpanData):
     __slots__ = [
-        # Public span attributes
-        "_store",
         # Internal attributes
         "_struct_tags",
         "_ignored_exceptions",
@@ -148,36 +147,30 @@ class Span(SpanData):
 
         self._parent: Optional[Span] = None
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
-        self._store: Optional[dict[str, Any]] = None
         self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
+
+    def _exclude_context_tags(self, prefixes: tuple[str, ...]) -> None:
+        self._set_ctx_item(_EXCLUDED_CONTEXT_TAG_PREFIXES, prefixes)
+        for key in self.get_tags():
+            if key.startswith(prefixes):
+                self.remove_tag(key)
 
     def _update_tags_from_context(self) -> None:
         ctx = self.context
         with ctx:
             # traceparent and tracestate are propagation state, not DD-native
             # span metadata. Copy both context dictionaries while filtering them.
-            self._set_default_context_attributes(ctx._meta, ctx._metrics)
+            meta = ctx._meta
+            prefixes = self._get_ctx_item(_EXCLUDED_CONTEXT_TAG_PREFIXES)
+            if prefixes:
+                meta = {k: v for k, v in meta.items() if not (isinstance(k, str) and k.startswith(prefixes))}
+            self._set_default_context_attributes(meta, ctx._metrics)
 
     def _ignore_exception(self, exc: type[BaseException]) -> None:
         if self._ignored_exceptions is None:
             self._ignored_exceptions = [exc]
         else:
             self._ignored_exceptions.append(exc)
-
-    def _set_ctx_item(self, key: str, val: Any) -> None:
-        if not self._store:
-            self._store = {}
-        self._store[key] = val
-
-    def _set_ctx_items(self, items: dict[str, Any]) -> None:
-        if not self._store:
-            self._store = {}
-        self._store.update(items)
-
-    def _get_ctx_item(self, key: str) -> Optional[Any]:
-        if not self._store:
-            return None
-        return self._store.get(key)
 
     # Struct tags are the transitional form of meta_struct: live, mutable dicts that products read
     # and edit in place until the trace processors have run. The writers encode them when they take

@@ -1,0 +1,123 @@
+interactions:
+- request:
+    body: '{"messages": [{"role": "user", "content": [{"text": "What is a service"}]}],
+      "inferenceConfig": {"temperature": 0.7, "maxTokens": 1000, "stopSequences":
+      []}, "system": [{"text": "Software architecture guidelines: bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye bye
+      bye bye bye bye bye bye bye bye bye bye bye bye bye "}, {"cachePoint": {"type":
+      "default", "ttl": "1h"}}]}'
+    headers:
+      Content-Length:
+      - '4363'
+      Content-Type:
+      - !!binary |
+        YXBwbGljYXRpb24vanNvbg==
+      User-Agent:
+      - !!binary |
+        Qm90bzMvMS40NS4wIG1kL0JvdG9jb3JlIzEuNDUuMCB1YS8yLjEgb3MvbWFjb3MjMjcuMi4wIG1k
+        L2FyY2gjYXJtNjQgbGFuZy9weXRob24jMy4xMi44IG1kL3B5aW1wbCNDUHl0aG9uIG0vWixyLHMs
+        YixFIGNmZy9yZXRyeS1tb2RlI3N0YW5kYXJkIEJvdG9jb3JlLzEuNDUuMA==
+      X-Amz-Date:
+      - !!binary |
+        MjAyNjEyMTVUMDExMzM4Wg==
+      amz-sdk-invocation-id:
+      - !!binary |
+        MDhmZDNkYWEtM2FjOS00ZDBiLWFmZWItNzlhYzIwOTM0ZGZk
+      amz-sdk-request:
+      - !!binary |
+        YXR0ZW1wdD0xOyBtYXg9Mw==
+    method: POST
+    uri: https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-4-6/converse
+  response:
+    body:
+      string: "{\"metrics\":{\"latencyMs\":3591},\"output\":{\"message\":{\"content\"\
+        :[{\"text\":\"# What is a Service?\\n\\nA **service** is a self-contained\
+        \ unit of software that provides specific functionality to other parts of\
+        \ a system.\\n\\n## Key Characteristics\\n\\n- **Single responsibility** \u2013\
+        \ does one thing well\\n- **Accessible via an interface** \u2013 usually an\
+        \ API or function calls\\n- **Reusable** \u2013 can be used by multiple consumers\\\
+        n- **Independent** \u2013 can often be deployed or updated separately\\n\\\
+        n## Common Examples\\n\\n| Service | What it does |\\n|--------|--------------|\\\
+        n| Authentication Service | Handles login/logout |\\n| Email Service | Sends\
+        \ emails |\\n| Payment Service | Processes transactions |\\n| Database Service\
+        \ | Manages data storage |\\n\\n## In Different Contexts\\n\\n- **Web services**\
+        \ \u2013 communicate over HTTP/APIs\\n- **Microservices** \u2013 small, independently\
+        \ deployable services\\n- **Background services** \u2013 run without user\
+        \ interaction (daemons)\\n- **Cloud services** \u2013 provided over the internet\
+        \ (AWS, etc.)\\n\\n## Simple Example\\n\\n```python\\n# A simple email service\\\
+        nclass EmailService:\\n    def send(self, to, subject, body):\\n        #\
+        \ handles all email logic\\n        pass\\n```\\n\\n## In Short\\n\\n> A service\
+        \ is a **building block** that does a specific job and can be called upon\
+        \ when needed.\\n\\nWould you like more detail on any specific type?\"}],\"\
+        role\":\"assistant\"}},\"stopReason\":\"end_turn\",\"usage\":{\"cacheDetails\"\
+        :[{\"inputTokens\":1031,\"ttl\":\"1h\"}],\"cacheReadInputTokenCount\":0,\"\
+        cacheReadInputTokens\":0,\"cacheWriteInputTokenCount\":1031,\"cacheWriteInputTokens\"\
+        :1031,\"inputTokens\":10,\"outputTokens\":296,\"serverToolUsage\":{},\"totalTokens\"\
+        :1337}}"
+    headers:
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '1663'
+      Content-Type:
+      - application/json
+      Date:
+      - Tue, 15 Dec 2026 01:13:42 GMT
+      x-amzn-RequestId:
+      - 22a02379-4b5a-4c1a-a3a0-3588a3049b4e
+    status:
+      code: 200
+      message: OK
+version: 1

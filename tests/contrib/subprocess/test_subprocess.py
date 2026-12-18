@@ -17,22 +17,16 @@ from tests.utils import override_config
 from tests.utils import override_global_config
 
 
-BASE_CONFIG = dict(_is_testing_instrumentation_for_waf=True)
-
 PATCH_ENABLED_CONFIGURATIONS = (
-    dict(BASE_CONFIG, **dict(_asm_enabled=True)),
-    dict(BASE_CONFIG, **dict(_asm_enabled=True, _iast_enabled=True)),
-    dict(BASE_CONFIG, **dict(_asm_enabled=True, _iast_enabled=False)),
-    dict(BASE_CONFIG, **dict(_bypass_instrumentation_for_waf=False, _asm_enabled=True, _iast_enabled=True)),
-    dict(BASE_CONFIG, **dict(_bypass_instrumentation_for_waf=False, _asm_enabled=True, _iast_enabled=False)),
+    dict(_asm_enabled=True),
+    dict(_asm_enabled=True, _iast_enabled=True),
+    dict(_asm_enabled=True, _iast_enabled=False),
 )
 
 PATCH_DISABLED_CONFIGURATIONS = (
-    dict(BASE_CONFIG, **dict(_bypass_instrumentation_for_waf=True, _asm_enabled=False, _iast_enabled=False)),
-    dict(BASE_CONFIG, **dict(_bypass_instrumentation_for_waf=True, _asm_enabled=True)),
-    dict(BASE_CONFIG, **dict(_bypass_instrumentation_for_waf=True, _asm_enabled=None)),
-    dict(BASE_CONFIG, **dict(_bypass_instrumentation_for_waf=True, _asm_enabled=False, _iast_enabled=True)),
-    dict(BASE_CONFIG, **dict(_bypass_instrumentation_for_waf=False, _asm_enabled=False, _iast_enabled=True)),
+    dict(_asm_enabled=False, _iast_enabled=False),
+    dict(_asm_enabled=None),
+    dict(_asm_enabled=False, _iast_enabled=True),
 )
 
 CONFIGURATIONS = PATCH_ENABLED_CONFIGURATIONS + PATCH_DISABLED_CONFIGURATIONS
@@ -41,7 +35,6 @@ CONFIGURATIONS = PATCH_ENABLED_CONFIGURATIONS + PATCH_DISABLED_CONFIGURATIONS
 @pytest.fixture(autouse=True)
 def auto_unpatch():
     from ddtrace.appsec._processor import AppSecSpanProcessor
-    from ddtrace.internal.settings.asm import config as asm_config
 
     SubprocessCmdLine._clear_cache()
     # Aggressively clean up before the test to ensure no state pollution
@@ -51,8 +44,6 @@ def auto_unpatch():
         pass
     # Disable AppSec and reset config to ensure clean state
     AppSecSpanProcessor.disable()
-    # Reset ASM config to defaults to prevent config leakage
-    asm_config._bypass_instrumentation_for_waf = False
 
     yield
 
@@ -63,8 +54,6 @@ def auto_unpatch():
     except AttributeError:
         pass
     AppSecSpanProcessor.disable()
-    # Reset bypass flag to default
-    asm_config._bypass_instrumentation_for_waf = False
 
 
 allowed_envvars_fixture_list = []

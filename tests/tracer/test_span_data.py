@@ -1125,11 +1125,11 @@ def test_remove_meta_struct_returns_the_value_and_keeps_the_order():
     span._set_meta_struct("a", b"\x01")
     span._set_meta_struct("b", b"\x02")
     span._set_meta_struct("c", b"\x03")
-    assert span._remove_meta_struct("b") == b"\x02"
-    assert span._remove_meta_struct("b") is None
-    assert span._remove_meta_struct("missing") is None
-    assert list(span._get_meta_structs().items()) == [("a", b"\x01"), ("c", b"\x03")]
     assert span._remove_meta_struct("a") == b"\x01"
+    assert span._remove_meta_struct("a") is None
+    assert span._remove_meta_struct("missing") is None
+    assert list(span._get_meta_structs().items()) == [("b", b"\x02"), ("c", b"\x03")]
+    assert span._remove_meta_struct("b") == b"\x02"
     assert span._remove_meta_struct("c") == b"\x03"
     assert not span._has_meta_structs()
 
@@ -1159,6 +1159,46 @@ def test_set_meta_struct_rejects_non_bytes(key, value):
     with pytest.raises(TypeError):
         span._set_meta_struct(key, value)
     assert not span._has_meta_structs()
+
+
+# =============================================================================
+# ctx-item store API tests
+# =============================================================================
+
+
+@pytest.mark.parametrize("use_span", [False, True])
+def test_ctx_item_basic_operations(use_span):
+    from ddtrace._trace.span import Span
+
+    span = Span("test") if use_span else SpanData(name="test")
+    assert span._get_ctx_item("missing") is None
+
+    span._set_ctx_item("k1", {"nested": [1, 2]})
+    assert span._get_ctx_item("k1") == {"nested": [1, 2]}
+    span._set_ctx_item("k1", None)
+    assert span._get_ctx_item("k1") is None
+    assert span._get_attributes() == {}
+    assert not span._packed_struct_tags()
+
+
+def test_ctx_item_reentrant_access_does_not_fail_borrow():
+    """Re-entrant span access from __del__ or __hash__ must not raise Already borrowed."""
+    span = SpanData(name="reentrant")
+
+    class ReentrantValue:
+        def __del__(self):
+            span._set_ctx_item("from_del", True)
+
+    class ReentrantKey(str):
+        def __hash__(self):
+            span.name = "from_hash"
+            return super().__hash__()
+
+    span._set_ctx_item("k", ReentrantValue())
+    span._set_ctx_item("k", "replacement")
+    assert span._get_ctx_item("from_del") is True
+    assert span._get_ctx_item(ReentrantKey("k")) == "replacement"
+    assert span.name == "from_hash"
 
 
 # =============================================================================
@@ -1422,6 +1462,31 @@ def test_tracer_trace_meta_struct_cycle_is_collectable():
         gc.collect()
         alive = sum(1 for r in refs if r() is not None)
         assert alive == 0, f"{alive}/{N} cyclic spans uncollectable after gc.collect"
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
+def test_ctx_store_cycle_is_collectable():
+    """Cycles formed via _set_ctx_item must be reclaimed by gc.collect()."""
+    import gc
+
+    gc.collect()
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        before = _count_objects_of_type("SpanData")
+        for _ in range(200):
+            span = SpanData(name="cycle.via.ctx_store")
+            cycle_list = []
+            span._set_ctx_item("self_ref", cycle_list)
+            cycle_list.append(span)
+            del span
+            del cycle_list
+        assert _count_objects_of_type("SpanData") - before >= 200
+        freed = gc.collect()
+        assert freed > 0, "gc.collect freed nothing — SpanData ctx_store is not visited"
+        assert _count_objects_of_type("SpanData") - before == 0
     finally:
         if gc_was_enabled:
             gc.enable()

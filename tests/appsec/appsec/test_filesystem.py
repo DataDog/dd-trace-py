@@ -238,3 +238,16 @@ def test_application_open_error_through_builtin_open_wrapper_is_not_reported(tmp
         wrapped_builtin_open(io.open, None, (str(tmp_path / "missing"),), {})
 
     assert not _reported_as_ddtrace_error(exc_info.value)
+
+
+@pytest.mark.usefixtures("isolated_passthrough_wrappers")
+def test_application_argument_error_through_path_open_wrapper_is_not_reported(tmp_path: Path) -> None:
+    """Python rejects the arguments before pathlib's frame exists, so the wrapper is the innermost frame."""
+    with mock.patch.object(filesystem_patch, "try_wrap_function_wrapper"):
+        filesystem_patch.patch()
+    path = tmp_path / "file.txt"
+    with pytest.raises(TypeError) as exc_info:
+        wrapped_path_open(path.open, path, ("r",), {"opener": None})
+
+    assert traceback.extract_tb(exc_info.value.__traceback__)[-1].name == "wrapped_path_open"
+    assert not _reported_as_ddtrace_error(exc_info.value)

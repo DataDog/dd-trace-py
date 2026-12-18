@@ -1112,6 +1112,7 @@ suites:
         - name: appsec_threats_aiohttp_rc
           dependencies: [requests, httpx, httpx2, aiohttp]
   appsec_threats_tornado_no_iast:
+    venvs_per_job: 7
     paths:
       - '@bootstrap'
       - '@core'
@@ -1131,6 +1132,7 @@ suites:
         DD_APPSEC_ENABLED: 'true'
         DD_IAST_ENABLED: 'false'
         DD_TRACE_AGENT_URL: http://testagent:9126
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: appsec_threats_tornado_no_iast
           python: ['3.9', '3.12']
@@ -1151,6 +1153,7 @@ suites:
           python: ['3.10', '3.14', '3.15']
           dependencies: [pytest-xdist, requests, httpx, httpx2, 'tornado~=6.5']
   appsec_threats_tornado_iast:
+    venvs_per_job: 7
     paths:
       - '@bootstrap'
       - '@appsec'
@@ -1171,6 +1174,7 @@ suites:
         DD_IAST_REQUEST_SAMPLING: '100'
         DD_IAST_WEAK_HASH_ALGORITHMS: NOTexist
         DD_TRACE_AGENT_URL: http://testagent:9126
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: appsec_threats_tornado_iast
           python: ['3.9', '3.12']
@@ -1223,6 +1227,8 @@ suites:
     retry: 2
     matrix:
       command: pytest {cmdargs} tests/appsec/sca/
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       variants:
         - name: sca
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']

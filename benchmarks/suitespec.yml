@@ -105,7 +105,6 @@ components:
     - ddtrace/__init__.py
     - ddtrace/py.typed
     - ddtrace/internal/settings/_config.py
-    - src/native/*
 suites:
   span:
     paths:
@@ -145,6 +144,7 @@ suites:
     type: 'microbenchmark'
   wsgi_traced_iterable:
     paths:
+      - ddtrace/contrib/internal/wsgi/*
       - ddtrace/_trace/trace_handlers.py
       - benchmarks/wsgi_traced_iterable/*
       - benchmarks/suitespec.yml
@@ -164,9 +164,6 @@ suites:
     paths:
       - '@tracing'
       - ddtrace/internal/native/*
-      - src/native/lib.rs
-      - src/native/data_pipeline/*
-      - src/native/span/*
       - benchmarks/trace_buffer/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
@@ -386,13 +383,20 @@ suites:
     paths:
       - ddtrace/internal/monitoring.py
       - ddtrace/internal/datadog/profiling/ddup/*
-      - ddtrace/internal/datadog/profiling/dd_wrapper/*
+      - pyproject.toml
       - ddtrace/profiling/collector/_exception.pyx
       - ddtrace/profiling/collector/_exception.pyi
       - ddtrace/profiling/collector/_fast_sampling.*
       - ddtrace/profiling/collector/_sampling_gap.h
       - ddtrace/profiling/collector/exception.py
       - benchmarks/exception_profiler_monitoring/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+  gc_pause_callback:
+    paths:
+      - ddtrace/internal/datadog/profiling/gc_pause/*
+      - benchmarks/gc_pause_callback/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -443,7 +447,6 @@ suites:
     type: 'microbenchmark'
   rand:
     paths:
-      - 'src/native/rand.rs'
       - benchmarks/rand/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
@@ -484,7 +487,6 @@ suites:
       - ddtrace/internal/native/*
       - ddtrace/internal/openfeature/*
       - ddtrace/openfeature/*
-      - src/native/*
       - setup.py
       - benchmarks/openfeature_resolution/*
       - benchmarks/suitespec.yml
@@ -500,7 +502,6 @@ suites:
       - ddtrace/internal/openfeature/_native.py
       - ddtrace/internal/openfeature/_provider.py
       - ddtrace/internal/openfeature/_split_features.py
-      - 'src/native/ffe.rs'
       - benchmarks/openfeature_flagevaluation/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1

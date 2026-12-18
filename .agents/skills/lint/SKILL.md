@@ -40,20 +40,24 @@ their own selection logic; inspect the diff afterward rather than assuming every
 | Python handling user input, credentials, or sensitive operations | `security` |
 | New test files / suitespec | `suitespec-check`, `suitespec-duplicates` |
 | Microbenchmark scenarios or thresholds | `slo-ownership` |
-| Profiling native coverage | `profiling-native-check` |
 | Environment-variable registry | `supported-config-check` |
 | Log messages | `error-log-check` |
 | Regexes in `ddtrace/` | `regex-linearity` |
-| Type annotations | `typing`, `type-comments-check` |
+| Type annotations | `typing`, `ty`, `type-comments-check` |
 | ast-grep rules | `sg`, `sg-test` |
 | Git hooks | `hook-tests` |
 
-After changing annotations, run `typing` and check for new PEP 484 type comments. Use inline
-annotations for new types; existing type comments may stay, and `# type: ignore` is allowed.
-See `scripts/check_type_comments.py` for the exact diff-based policy and exceptions.
+`ty` fails on diagnostics not recorded in `ty-baseline.json`. Run without arguments, it also fails
+on recorded diagnostics that no longer occur. When you fix a recorded diagnostic, shrink the
+baseline with `scripts/lint ty --update-baseline`; never use that command to accept a new
+diagnostic.
+
+After changing annotations, run `typing` and `ty`, and check for PEP 484 type comments. Use inline
+annotations; `# type: ignore` is allowed. See `scripts/check_type_comments.py` for the exact
+policy and exceptions.
 
 ```bash
-scripts/lint type-comments-check --base-ref origin/main
+scripts/lint type-comments-check [<edited-python-file> ...]
 scripts/lint fmt-snapshots <edited-snapshot-file-or-directory>
 scripts/lint security -r <affected-python-directory>
 ```

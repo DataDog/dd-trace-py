@@ -1346,7 +1346,7 @@ def test_profiler_flushes_on_sigterm() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling import profiler
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         os.kill(os.getpid(), signal.SIGTERM)
@@ -1374,7 +1374,7 @@ def test_profiler_flushes_at_exit_after_sigterm_while_main_thread_holds_stop_loc
     signal.signal(signal.SIGTERM, lambda sig, frame: print("app handler", flush=True))
 
     # Not a context manager: the patch must still be active when atexit runs.
-    mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)).start()
+    mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]).start()
 
     p = profiler.Profiler()
     p.start()
@@ -1414,6 +1414,7 @@ def test_profiler_flushes_at_exit_after_sigterm_while_main_thread_holds_telemetr
     def upload(*args, **kwargs):
         print("flushed", flush=True)
         uploaded.set()
+        return "", None
 
     # Not a context manager: the patch must still be active when atexit runs.
     mock.patch.object(ddup, "upload", upload).start()
@@ -1443,7 +1444,7 @@ def test_restart_registers_again_after_app_replaces_sigterm_handler() -> None:
         print("app handler", flush=True)
         os._exit(0)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         p.stop(flush=False)
@@ -1469,7 +1470,7 @@ def test_profiler_flushes_on_sigint() -> None:
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         os.kill(os.getpid(), signal.SIGINT)
@@ -1496,7 +1497,7 @@ def test_profiler_flushes_on_sigint_before_app_handler() -> None:
 
     signal.signal(signal.SIGINT, application_handler)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         os.kill(os.getpid(), signal.SIGINT)
@@ -1523,7 +1524,7 @@ def test_restart_registers_again_after_app_replaces_sigint_handler() -> None:
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         p.stop(flush=False)
@@ -1553,7 +1554,7 @@ def test_restart_registers_sigint_after_app_replaces_default_int_handler() -> No
         print("app handler", flush=True)
         os._exit(0)
 
-    with mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)):
+    with mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]):
         p = profiler.Profiler()
         p.start()
         assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
@@ -1582,7 +1583,7 @@ def test_profiler_keeps_default_int_handler_and_flushes_on_keyboard_interrupt() 
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
     # Not a context manager: the patch must still be active when atexit runs.
-    mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)).start()
+    mock.patch.object(ddup, "upload", lambda *a, **kw: (print("flushed", flush=True), ("", None))[1]).start()
 
     p = profiler.Profiler()
     p.start()
