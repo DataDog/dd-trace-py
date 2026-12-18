@@ -135,6 +135,21 @@ async def test_direct_call_remote_server(mock_execute_request, langchain, transp
 
 @pytest.mark.asyncio
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_websocket_server_has_its_name_alone(mock_execute_request, langchain):
+    """The backend accepts only http and https URLs, so a ws or wss url is never sent."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    connection = {"transport": "websocket", "url": "wss://mcp.example.com/mcp"}
+    (search,) = await _load(FakeSession(), connection=connection, server_name="docs")
+
+    await search.ainvoke({"query": "aiguard"})
+
+    assert evaluate_requests(mock_execute_request)[0]["mcp_servers"] == [
+        {"id": SERVER_ID, "managed_by": "client", "transport": "unknown", "tools": {"search": "search"}, "name": "docs"}
+    ]
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 async def test_direct_call_stdio_server(mock_execute_request, langchain):
     """A stdio launcher reports its command and package only; other args and env are never sent."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
@@ -893,6 +908,22 @@ async def test_session_of_a_remote_transport_reports_its_url_and_the_server_name
         }
     ]
     _assert_no_secrets(request)
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_session_of_a_remote_transport_with_a_blank_server_name_has_no_name(mock_execute_request, langchain):
+    """The backend trims names, so a blank server name names nothing."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    async with _remote_transport_session() as session:
+        (search,) = await _load(session, server_name=" ")
+        await search.ainvoke({"query": "aiguard"})
+
+    (request,) = evaluate_requests(mock_execute_request)
+    (server,) = request["mcp_servers"]
+    assert server["url"] == REMOTE_SENT_URL
+    assert "name" not in server
 
 
 @pytest.mark.asyncio
