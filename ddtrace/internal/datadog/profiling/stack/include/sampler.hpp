@@ -57,10 +57,6 @@ class Sampler
     // stopped or started in a straightforward manner without finer-grained control (locks)
     std::atomic<uint64_t> thread_seq_num{ 0 };
 
-    // Sampling cycles started: counted at the top of the sampling loop, after its thread_seq_num check.
-    // Read only by tests.
-    std::atomic<uint64_t> sampling_cycles_started_{ 0 };
-
     // Thread exit synchronization - allows stop() to wait for the sampling thread to exit.
     // The mutex + condition variable pair is used to avoid the "lost wake-up" race condition
     // where stop() could miss the notification and hang forever (or until timeout).
@@ -120,10 +116,16 @@ class Sampler
     std::vector<ThreadCandidate> thread_candidates;
     void adapt_sampling_interval();
 
+    // Whether the sampling thread launched with seq_num has been asked to exit.
+    bool stop_requested(uint64_t seq_num) const { return seq_num != thread_seq_num.load(std::memory_order_relaxed); }
+
+    // Counts the per-thread samples started, so that tests can wait for the sampling thread to be inside a sample.
+    std::atomic<size_t> started_thread_sample_count_{ 0 };
+
     // Captures one sampling cycle across all threads (or a reservoir-sampled subset thereof
     // when max_threads_per_sample is set). Returns the number of threads sampled successfully;
     // the caller records it with the other end-of-cycle stats.
-    size_t capture_samples(microsecond_t wall_time_us);
+    size_t capture_samples(microsecond_t wall_time_us, uint64_t seq_num);
 
     // Rolling window for p_stable: ring buffer of process_delta values (us CPU per adapt window).
     // p_stable is the p-th percentile of this buffer, giving a stable estimate of app CPU usage
@@ -197,11 +199,9 @@ class Sampler
     [[nodiscard]] size_t max_frames() const;
     [[nodiscard]] size_t frame_cache_capacity() const;
     bool is_running() const { return thread_running.load(); }
-    // Test-only. Once it has grown, the sampling thread is in a cycle that takes the profile lock before it
-    // checks thread_seq_num again, unless the cycle ends early (pause, error, or no safe memory copy).
-    uint64_t sampling_cycles_started_for_test() const
+    [[nodiscard]] size_t started_thread_sample_count_for_test() const
     {
-        return sampling_cycles_started_.load(std::memory_order_relaxed);
+        return started_thread_sample_count_.load(std::memory_order_relaxed);
     }
     void set_native_call_registry_reset_pending(bool value) { native_call_registry_reset_pending_.store(value); }
 
