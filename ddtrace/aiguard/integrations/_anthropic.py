@@ -201,6 +201,8 @@ def _parts_from_content_blocks(blocks: Sequence[Any]) -> list[ContentPart]:
                 parts.append(img)
         elif inner_type == "document":
             parts.extend(_format_document_block(inner))
+        elif inner_type == "search_result":
+            parts.extend(_format_search_result_block(inner))
     return parts
 
 
@@ -251,11 +253,14 @@ def _format_server_tool_result_block(block: Any) -> Message:
     - ``web_search_tool_result``: ``"title: url"`` lines joined by ``"\n"``.
     - ``bash_code_execution_tool_result`` / ``code_execution_tool_result``:
       ``"STDOUT: ..."`` / ``"STDERR: ..."`` lines joined by ``"\n"``.
+    - web_fetch_tool_result: the fetched URL and document, read as a document block.
+    - text_editor_code_execution_tool_result: see _text_editor_result_text.
+    - tool_search_tool_result: no content, its tool references only name tools of the request.
     - Other server tool result types: empty content (structural placeholder).
     """
     tool_use_id = _get(block, "tool_use_id", "") or ""
     block_type = _get(block, "type", "") or ""
-    content = ""
+    content: Union[str, list[ContentPart]] = ""
 
     if block_type == "web_search_tool_result":
         results = _get(block, "content", []) or []
@@ -280,6 +285,10 @@ def _format_server_tool_result_block(block: Any) -> Message:
             if stderr:
                 parts.append(f"STDERR: {stderr}")
             content = "\n".join(parts)
+    elif block_type == "web_fetch_tool_result":
+        content = _reduce_parts(_web_fetch_result_parts(_get(block, "content")))
+    elif block_type == "text_editor_code_execution_tool_result":
+        content = _text_editor_result_text(_get(block, "content"))
 
     msg = Message(role="tool", tool_call_id=tool_use_id)
     if content:
@@ -287,19 +296,45 @@ def _format_server_tool_result_block(block: Any) -> Message:
     return msg
 
 
-# Anthropic block types intentionally NOT mapped to AI Guard
-# content; unknown types are logged at debug-level. ``document`` is NOT
-# dropped (APMSP-3286): it carries model-visible content, see
-# _format_document_block.
+def _web_fetch_result_parts(result: Any) -> list[ContentPart]:
+    """The fetched URL and document of a web fetch result; a fetch error or a missing document gives no document."""
+    if _get(result, "type", "") != "web_fetch_result":
+        return []
+    url = _get(result, "url")
+    parts = [ContentPart(type="text", text=url)] if isinstance(url, str) and url else []
+    document = _get(result, "content")
+    if document is not None:
+        parts.extend(_format_document_block(document))
+    return parts
+
+
+def _text_editor_result_text(result: Any) -> str:
+    """The text a code execution text editor result shows the model: a viewed text file or an edit's diff lines.
+
+    Image and PDF views are not text, so they give none, like file creations and errors.
+    """
+    result_type = _get(result, "type", "")
+    if result_type == "text_editor_code_execution_view_result" and _get(result, "file_type") == "text":
+        text = _get(result, "content")
+        return text if isinstance(text, str) else ""
+    if result_type == "text_editor_code_execution_str_replace_result":
+        lines = _get(result, "lines")
+        if isinstance(lines, (list, tuple)):
+            return "\n".join(line for line in lines if isinstance(line, str))
+        _left_for_sdk(lines, "text editor result")
+    return ""
+
+
+# Anthropic block types with no model-visible text to evaluate, dropped with a debug log; unknown types are
+# telemetry-logged. document is NOT dropped (APMSP-3286): it carries model-visible content, see _format_document_block.
 _DROPPED_BLOCK_TYPES = frozenset(
     [
+        # Encrypted reasoning: nothing readable to evaluate.
         "redacted_thinking",
+        # Only a file_id: the file content is not in the request.
         "container_upload",
+        # Only a tool name, which resolves to a tool definition of the request: no tool output.
         "tool_reference",
-        "search_result",
-        "web_fetch_tool_result",
-        "text_editor_code_execution_tool_result",
-        "tool_search_tool_result",
     ]
 )
 
@@ -343,9 +378,29 @@ def _format_document_block(block: Any) -> list[ContentPart]:
     return parts
 
 
+def _format_search_result_block(block: Any) -> list[ContentPart]:
+    """Convert an Anthropic search_result block: the model sees its title, its source and its text blocks."""
+    texts = [_get(block, "title"), _get(block, "source")]
+    content = _get(block, "content")
+    if isinstance(content, (list, tuple)):
+        # A search result holds text blocks only, so nested content is not converted again.
+        texts.extend(_get(inner, "text") for inner in content if _get(inner, "type") == "text")
+    else:
+        _left_for_sdk(content, "search result")
+    return [ContentPart(type="text", text=text) for text in texts if isinstance(text, str) and text]
+
+
 # Results of tools that Anthropic runs itself: server tools and MCP connector servers.
 _PROVIDER_TOOL_RESULT_TYPES = frozenset(
-    ("web_search_tool_result", "bash_code_execution_tool_result", "code_execution_tool_result", "mcp_tool_result")
+    (
+        "web_search_tool_result",
+        "web_fetch_tool_result",
+        "bash_code_execution_tool_result",
+        "code_execution_tool_result",
+        "text_editor_code_execution_tool_result",
+        "tool_search_tool_result",
+        "mcp_tool_result",
+    )
 )
 
 
@@ -404,7 +459,7 @@ def _format_provider_tool_result(block: Any) -> Message:
 
 
 def _content_parts(block: Any) -> list[ContentPart]:
-    """The scannable parts of a text, image, document or thinking block; other blocks give none."""
+    """The scannable parts of a text, image, document, search result or thinking block; other blocks give none."""
     block_type = _get(block, "type", "")
     if block_type == "text":
         text = _get(block, "text", "")
@@ -414,6 +469,8 @@ def _content_parts(block: Any) -> list[ContentPart]:
         return [img_part] if img_part is not None else []
     if block_type == "document":
         return _format_document_block(block)
+    if block_type == "search_result":
+        return _format_search_result_block(block)
     if block_type == "thinking":
         # Extended-thinking blocks carry model reasoning text that AI Guard
         # should scan; the ``signature`` field is a verification token and
