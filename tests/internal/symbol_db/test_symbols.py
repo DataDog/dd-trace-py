@@ -77,6 +77,20 @@ def test_get_fields_from_slots(slots, expected):
     assert get_fields(Foo) == expected
 
 
+def test_get_fields_does_not_compare_slots_type():
+    class Meta(type):
+        def __eq__(cls, other):
+            raise AssertionError("__eq__ called")
+
+        __hash__ = type.__hash__
+
+    Slots = Meta("Slots", (tuple,), {})
+    Foo = type("Foo", (), {"__slots__": ("a",)})
+    Foo.__slots__ = Slots(("a",))
+
+    assert get_fields(Foo) == set()
+
+
 def test_get_fields_skips_non_str_slots():
     class Foo:
         __slots__ = ("a",)

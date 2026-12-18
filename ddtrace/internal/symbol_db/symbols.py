@@ -268,7 +268,7 @@ def get_fields(cls: type) -> set[str]:
         slots = namespace["__slots__"]
         if type(slots) is str:
             return {slots}
-        if type(slots) in (tuple, list, dict, set, frozenset):
+        if is_exactly(slots, (tuple, list, dict, set, frozenset)):
             return {_ for _ in slots if type(_) is str}
         return set()
 
