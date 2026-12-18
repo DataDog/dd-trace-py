@@ -10,6 +10,7 @@ import tempfile
 import typing as t
 
 from ddtrace.internal.logger import logger_name
+from ddtrace.testing.internal.api_client import is_ddtrace_gitlab_ci
 from ddtrace.testing.internal.constants import DD_GIT_PULL_REQUEST_BASE_BRANCH_SHA
 from ddtrace.testing.internal.constants import DD_TEST_OPTIMIZATION_MANIFEST_FILE
 from ddtrace.testing.internal.constants import XDIST_MANIFEST_DIR_PREFIX
@@ -17,6 +18,7 @@ from ddtrace.testing.internal.git import GitTag
 from ddtrace.testing.internal.manifest import write_manifest_cache
 from ddtrace.testing.internal.offline_mode import get_offline_mode
 from ddtrace.testing.internal.offline_mode import reset_offline_mode
+from ddtrace.testing.internal.test_data import TestTag
 
 
 if t.TYPE_CHECKING:
@@ -48,7 +50,12 @@ class XdistManifest(t.NamedTuple):
     git_metadata_exported: bool
 
 
-def generate_xdist_manifest(session_manager: SessionManager, args: list[str]) -> t.Optional[XdistManifest]:
+def generate_xdist_manifest(
+    session_manager: SessionManager,
+    args: list[str],
+    *,
+    add_cleanup: t.Optional[t.Callable[[t.Callable[[], None]], None]] = None,
+) -> t.Optional[XdistManifest]:
     """Publish the controller's backend data as a manifest cache for the xdist workers it is about to spawn.
 
     Without this, every worker would query settings, known tests, test management and skippable tests again.  Workers
@@ -62,12 +69,35 @@ def generate_xdist_manifest(session_manager: SessionManager, args: list[str]) ->
     if not is_xdist_enabled_from_args(args) or is_xdist_worker_process() or get_offline_mode().manifest_enabled:
         return None
 
-    if session_manager.configuration_errors:
+    configuration_errors = set(session_manager.configuration_errors)
+    skippable_error = TestTag.LIBRARY_CONFIGURATION_ERROR_SKIPPABLE_TESTS
+    if (
+        add_cleanup is not None
+        and skippable_error in configuration_errors
+        and is_ddtrace_gitlab_ci(session_manager.env_tags)
+    ):
+        # Workers should run the full suite if the controller's lookup failed, even in online mode.
+        key = "_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"
+        previous = os.environ.get(key)
+
+        def restore_skipping_flag() -> None:
+            if os.environ.get(key) == "1":
+                if previous is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = previous
+
+        add_cleanup(restore_skipping_flag)
+        os.environ[key] = "1"
+        # When the other data is complete, publish the controller's empty skip list to avoid worker retries.
+        configuration_errors.remove(skippable_error)
+
+    if configuration_errors:
         # Some of what we fetched is default or partial data. Publishing it would hand the same degraded state to every
         # worker; leaving them online means each one retries on its own, as it did before manifest generation existed.
         log.debug(
             "Not caching backend data for xdist workers: this session has configuration errors (%s)",
-            sorted(session_manager.configuration_errors),
+            sorted(configuration_errors),
         )
         return None
 

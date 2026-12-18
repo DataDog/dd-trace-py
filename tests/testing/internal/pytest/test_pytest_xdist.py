@@ -416,6 +416,59 @@ def _git_commit(project_dir: Path, message: str = "test commit") -> None:
 
 
 class TestXdistManifestMode:
+    def test_skippable_lookup_failure_runs_full_suite_on_workers(
+        self, mock_server: MockCIVisibilityServer, test_project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert mock_server.server is not None
+        settings = _settings_attributes()
+        settings["itr_enabled"] = True
+        settings["tests_skipping"] = True
+        mock_server.server.settings_attributes = settings  # type: ignore[attr-defined]
+
+        skippable_path = "/api/v2/ci/tests/skippable"
+        original_post = _MockCIVisibilityHandler.do_POST
+
+        def post(handler: _MockCIVisibilityHandler) -> None:
+            if handler.path != skippable_path:
+                original_post(handler)
+                return
+
+            handler._read_body()
+            paths = t.cast(t.Any, handler.server).recorded_request_paths
+            first_attempt = skippable_path not in paths
+            paths.append(skippable_path)
+            if first_attempt:
+                # The controller cannot retry inside its deadline. A worker that retried would get a skip list.
+                handler.send_response(429)
+                handler.send_header("X-RateLimit-Reset", "120")
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+            handler._send_json(
+                {
+                    "data": [
+                        {"type": "test", "attributes": {"suite": "test_a.py", "name": "test_one"}},
+                        {"type": "test", "attributes": {"suite": "test_a.py", "name": "test_two"}},
+                    ],
+                    "meta": {"correlation_id": "test-correlation-id"},
+                }
+            )
+
+        monkeypatch.setattr(_MockCIVisibilityHandler, "do_POST", post)
+        (test_project / "test_a.py").write_text("def test_one():\n    assert True\n\ndef test_two():\n    assert True\n")
+        _git_commit(test_project)
+        env = _make_env(
+            mock_server.url,
+            {"GITLAB_CI": "true", "DD_GIT_REPOSITORY_URL": "https://github.com/DataDog/dd-trace-py.git"},
+        )
+        result = _run_pytest_subprocess(test_project, "-n", "2", env=env)
+
+        assert result.returncode == 0, f"pytest failed:\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        events = mock_server.get_test_events()
+        statuses = {event["content"]["meta"]["test.name"]: event["content"]["meta"]["test.status"] for event in events}
+        assert statuses == {"test_one": "pass", "test_two": "pass"}
+        assert mock_server.count_requests(skippable_path) == 1
+
     def test_controller_generates_manifest_workers_avoid_backend_fanout(
         self, mock_server: MockCIVisibilityServer, test_project: Path
     ) -> None:

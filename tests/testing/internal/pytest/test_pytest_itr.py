@@ -3,12 +3,18 @@ from __future__ import annotations
 from dataclasses import replace
 import sys
 import typing as t
+from unittest.mock import Mock
 from unittest.mock import patch
 
 from _pytest.pytester import Pytester
 import pytest
 
 from ddtrace.internal.coverage.coverage_lines import CoverageLines
+from ddtrace.internal.native import TimedOutError
+from ddtrace.testing.internal.api_client import APIClient
+from ddtrace.testing.internal.constants import ITRSkippingLevel
+from ddtrace.testing.internal.git import GitTag
+from ddtrace.testing.internal.http import BackendConnector
 from ddtrace.testing.internal.test_data import ModuleRef
 from ddtrace.testing.internal.test_data import SuiteRef
 from ddtrace.testing.internal.test_data import TestRef
@@ -88,6 +94,68 @@ class TestITR:
         [suite] = event_capture.events_by_type("test_suite_end")
         assert suite["content"]["metrics"]["test.itr.tests_skipping.count"] == 1
         assert suite["content"]["meta"]["_dd.ci.itr.tests_skipped"] == "true"
+
+    def test_itr_timeout_runs_full_suite(self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+        pytester.makepyfile(
+            test_foo="""
+            def test_first():
+                assert True
+
+            def test_second():
+                assert True
+            """
+        )
+        monkeypatch.setenv("GITLAB_CI", "true")
+        clock = Mock()
+        clock.perf_counter.return_value = 100.0
+
+        def advance(seconds: float) -> None:
+            clock.perf_counter.return_value += seconds
+
+        clock.sleep.side_effect = advance
+
+        def time_out(path: str, *, timeout_ms: int, **_kwargs: t.Any) -> t.NoReturn:
+            assert path == "/api/v2/ci/tests/skippable"
+            advance(timeout_ms / 1000)
+            raise TimedOutError("simulated lookup timeout")
+
+        native_client = Mock()
+        native_client.post.side_effect = time_out
+        monkeypatch.setattr("ddtrace.testing.internal.http.HTTPClient", Mock(return_value=native_client))
+        monkeypatch.setattr("ddtrace.testing.internal.api_client.time", clock)
+        monkeypatch.setattr("ddtrace.testing.internal.http.time", clock)
+        monkeypatch.setattr("ddtrace.testing.internal.http.random", Mock(uniform=Mock(return_value=1.0)))
+        connector = BackendConnector(url="http://localhost:8126", timeout_seconds=2.0)
+        api_client = APIClient(
+            service="dd-trace-py",
+            env="test",
+            env_tags={
+                GitTag.REPOSITORY_URL: "https://github.com/DataDog/dd-trace-py.git",
+                GitTag.COMMIT_SHA: "abcd1234",
+            },
+            itr_skipping_level=ITRSkippingLevel.TEST,
+            configurations={},
+            connector_setup=Mock(get_connector_for_subdomain=Mock(return_value=connector)),
+            telemetry_api=Mock(),
+        )
+        configured_client = mock_api_client_settings(skipping_enabled=True)
+        configured_client.get_skippable_tests.side_effect = api_client.get_skippable_tests
+        configured_client.configuration_errors = api_client.configuration_errors
+
+        with (
+            patch("ddtrace.testing.internal.session_manager.APIClient", return_value=configured_client),
+            setup_standard_mocks(),
+            EventCapture.capture() as event_capture,
+        ):
+            result = pytester.inline_run("--ddtrace", "-v")
+
+        assert [attempt.kwargs["timeout_ms"] for attempt in native_client.post.call_args_list] == [10000, 4000]
+        clock.sleep.assert_called_once_with(1.0)
+        assert clock.perf_counter.return_value == 115.0
+        assert result.ret == 0
+        result.assertoutcome(passed=2, skipped=0)
+        [session] = event_capture.events_by_type("test_session_end")
+        assert session["content"]["meta"]["test.itr.tests_skipping.enabled"] == "true"
 
     def test_itr_disabled(self, pytester: Pytester) -> None:
         """Test that IntelligentTestRunner does not skip tests when ITR is disabled."""

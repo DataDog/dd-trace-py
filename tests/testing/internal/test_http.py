@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import typing as t
 from unittest.mock import Mock
@@ -1230,6 +1231,46 @@ class TestRequestTimeout:
         assert [c.kwargs["timeout_ms"] for c in mock_http_client.return_value.post.call_args_list] == [3500, 10000]
 
 
+    @patch("ddtrace.testing.internal.http.HTTPClient")
+    def test_response_arriving_after_deadline_is_discarded(
+        self, mock_http_client: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = Mock()
+        clock.perf_counter.return_value = 100.0
+        monkeypatch.setattr(_http_module, "time", clock)
+        client = _ok_client(mock_http_client)
+        response = client.post.return_value
+
+        def late_response(*args, **kwargs):
+            clock.perf_counter.return_value = 116.0
+            return response
+
+        client.post.side_effect = late_response
+        connector = BackendConnector(url="https://api.example.com")
+
+        result = connector.post_json("/x", data={}, deadline=115.0)
+
+        assert result.error_type is ErrorType.TIMEOUT
+        response.body.assert_not_called()
+        assert client.post.call_args.kwargs["timeout_ms"] == 15000
+
+    @patch("ddtrace.testing.internal.http.HTTPClient")
+    @patch("time.sleep")
+    def test_retry_after_does_not_fit_in_deadline(self, mock_sleep: Mock, mock_http_client: Mock) -> None:
+        response = Mock(status_code=429)
+        response.header.side_effect = _headers({"X-RateLimit-Reset": "120"})
+        response.body.return_value = b"rate limited"
+        client = mock_http_client.return_value
+        client.post.return_value = response
+
+        connector = BackendConnector(url="https://api.example.com", timeout_seconds=10.0)
+        result = connector.post_json("/x", data={}, deadline=time.perf_counter() + 15.0)
+
+        assert result.error_type is ErrorType.RATE_LIMITED
+        assert client.post.call_count == 1
+        mock_sleep.assert_not_called()
+
+
 class TestBackendTimeoutEnvVar:
     """Tests for DD_CIVISIBILITY_BACKEND_API_TIMEOUT_MILLIS parsing via _parse_timeout_millis."""
 
@@ -1489,6 +1530,48 @@ class TestGevent:
         [deadline] = gevent.deadlines
         assert deadline.seconds == 5.0 + _http_module._THREADPOOL_GRACE_SECONDS
         assert deadline.cancelled
+
+    @patch("ddtrace.testing.internal.http.HTTPClient")
+    def test_total_timeout_caps_gevent_wait(self, mock_http_client: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
+        gevent = _FakeGevent(monkeypatch)
+        gevent.expire_while_waiting = True
+        clock = Mock()
+        clock.perf_counter.return_value = 100.0
+        monkeypatch.setattr(_http_module, "time", clock)
+        client = _ok_client(mock_http_client)
+
+        result = BackendConnector(url="http://localhost:8126", timeout_seconds=10.0).request(
+            "POST", "/x", max_attempts=1, deadline=102.0
+        )
+
+        assert result.error_type is ErrorType.TIMEOUT
+        [deadline] = gevent.deadlines
+        assert deadline.seconds == 2.0
+        with pytest.raises(TimedOutError):
+            gevent.spawned[0]()
+        client.post.assert_not_called()
+
+    @patch("ddtrace.testing.internal.http.HTTPClient")
+    def test_gevent_queue_wait_reduces_the_native_timeout(
+        self, mock_http_client: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gevent = _FakeGevent(monkeypatch)
+        clock = Mock()
+        clock.perf_counter.return_value = 100.0
+        monkeypatch.setattr(_http_module, "time", clock)
+        client = _ok_client(mock_http_client)
+        original_spawn = gevent.hub.threadpool.spawn
+
+        def spawn_after_queue_wait(call):
+            clock.perf_counter.return_value = 100.5
+            return original_spawn(call)
+
+        monkeypatch.setattr(gevent.hub.threadpool, "spawn", spawn_after_queue_wait)
+        connector = BackendConnector(url="http://localhost:8126", timeout_seconds=10.0)
+        result = connector.request("POST", "/x", deadline=102.0)
+
+        assert result.error_type is None
+        assert client.post.call_args.kwargs["timeout_ms"] == 1500
 
     @pytest.mark.parametrize("hub_exists,in_hub", [(False, False), (True, True)])
     @patch("ddtrace.testing.internal.http.HTTPClient")

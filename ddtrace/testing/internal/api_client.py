@@ -4,6 +4,7 @@ import gzip
 import json
 import logging
 from pathlib import Path
+import time
 import typing as t
 import uuid
 
@@ -51,6 +52,17 @@ def _get_known_tests_max_pages() -> int:
         )
         return _DEFAULT_KNOWN_TESTS_MAX_PAGES
     return value
+
+
+_SKIPPABLE_TESTS_CI_TIMEOUT = 15.0
+
+
+def is_ddtrace_gitlab_ci(env_tags: t.Mapping[str, t.Optional[str]]) -> bool:
+    repository = (env_tags.get(GitTag.REPOSITORY_URL) or "").lower().removesuffix(".git")
+    return env.get("GITLAB_CI") == "true" and repository in {
+        "https://github.com/datadog/dd-trace-py",
+        "https://github.com/datadog/dd-trace-py-release",
+    }
 
 
 class APIClient:
@@ -413,6 +425,7 @@ class APIClient:
         return len(content)
 
     def get_skippable_tests(self) -> tuple[set[t.Union[SuiteRef, TestRef]], t.Optional[str]]:
+        deadline = time.perf_counter() + _SKIPPABLE_TESTS_CI_TIMEOUT if is_ddtrace_gitlab_ci(self.env_tags) else None
         telemetry = self.telemetry_api.with_request_metric_names(
             count="itr_skippable_tests.request",
             duration="itr_skippable_tests.request_ms",
@@ -454,6 +467,7 @@ class APIClient:
                 request_data,
                 headers=SKIPPABLE_ITR_CODE_COVERAGE_HEADER if is_file_level_coverage_enabled() else None,
                 telemetry=telemetry,
+                deadline=deadline,
             )
             result.on_error_raise_exception()
 
@@ -484,6 +498,12 @@ class APIClient:
             log.warning("Failed to parse skippable tests data from API: %s", e)
             telemetry.record_error(ErrorType.BAD_JSON)
             self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SKIPPABLE_TESTS] = "true"
+            return set(), None
+
+        if deadline is not None and time.perf_counter() >= deadline:
+            log.warning("Skippable test lookup timed out")
+            self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SKIPPABLE_TESTS] = "true"
+            telemetry.record_error(ErrorType.TIMEOUT)
             return set(), None
 
         self.telemetry_api.record_skippable_count(count=len(skippable_items), level=self.itr_skipping_level)

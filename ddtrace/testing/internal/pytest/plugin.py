@@ -1856,7 +1856,11 @@ def pytest_load_initial_conftests(
         return
 
     # When running with xdist, let the workers reuse what this controller fetched instead of querying the backend.
-    _stash_set(early_config, XDIST_MANIFEST_STASH_KEY, generate_xdist_manifest(session_manager, args))
+    _stash_set(
+        early_config,
+        XDIST_MANIFEST_STASH_KEY,
+        generate_xdist_manifest(session_manager, args, add_cleanup=early_config.add_cleanup),
+    )
 
     _stash_set(early_config, SESSION_MANAGER_STASH_KEY, session_manager)
 
