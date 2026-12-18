@@ -1,7 +1,7 @@
 _v: 1
 name: elevenlabs
 display_name: ElevenLabs
-description: Instruments ElevenLabs Python Agents WebSocket conversations, capturing conversation turns, transcripts, audio, and client tool execution in LLM Observability.
+description: Instruments ElevenLabs Python Agents conversations and standalone speech-to-text and text-to-speech calls in LLM Observability.
 packages:
 - name: elevenlabs
 category:

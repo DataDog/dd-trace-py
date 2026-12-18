@@ -9,7 +9,7 @@ makes sure that:
 
 - Each libdatadog git dependency in a Cargo.toml sets rev or tag to a release tag.
 - Each libdatadog source in a Cargo.lock uses rev or tag with a release tag.
-- All Cargo.lock files together have exactly one libdatadog source.
+- All Cargo.lock files together have at most one libdatadog git source.
 - The release tag in the Cargo.toml files is the same as in the Cargo.lock files.
 
 Usage:
@@ -140,8 +140,8 @@ def main() -> int:
             lock_tags.add(pin)
         else:
             errors.append(f"{', '.join(sorted(lockfiles))}: libdatadog source does not use a release tag: {source}")
-    if len(lock_sources) != 1:
-        errors.append(f"Cargo.lock files must have exactly one libdatadog source, found: {sorted(lock_sources)}")
+    if len(lock_sources) > 1:
+        errors.append(f"Cargo.lock files must use at most one libdatadog git source, found: {sorted(lock_sources)}")
     if manifest_tags != lock_tags:
         errors.append(
             f"Cargo.toml release tags {sorted(manifest_tags)} are not the same as "
@@ -152,7 +152,8 @@ def main() -> int:
         for error in errors:
             print(f"error: {error}", file=sys.stderr)
         return 1
-    print(f"OK: libdatadog source is {next(iter(lock_sources))}")
+    source = next(iter(lock_sources), "none (no git dependency)")
+    print(f"OK: libdatadog git source is {source}")
     return 0
 
 
