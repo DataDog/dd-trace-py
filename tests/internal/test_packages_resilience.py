@@ -1033,12 +1033,26 @@ def _site_with_dist(root: Path, name: str, module: str) -> Path:
     return root
 
 
+@pytest.fixture
+def classmethod_path_finder_scan(monkeypatch: pytest.MonkeyPatch):
+    """Give PathFinder its own classmethod distribution scan, the Python 3.9 shape.
+
+    Importing the importlib_metadata backport on Python 3.9 deletes the stdlib scan, so tests
+    that rely on inheriting it would otherwise depend on import order.
+    """
+
+    def find_distributions(cls, context=None):
+        return []
+
+    monkeypatch.setattr(PathFinder, "find_distributions", classmethod(find_distributions), raising=False)
+
+
 def test_path_finder_subclasses_scan_each_distribution_once(
-    tmp_path: Path, reset_packages_caches, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, reset_packages_caches, classmethod_path_finder_scan, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A finder that inherits PathFinder's distribution scan is not scanned again in
-    Python, including on Python 3.9, where find_distributions is a classmethod. A
-    native scan after a custom finder keeps the version precedence of the meta path.
+    Python, including when the scan is a classmethod, as on Python 3.9. A native scan
+    after a custom finder keeps the version precedence of the meta path.
     """
     import importlib.metadata as importlib_metadata
 
@@ -1069,11 +1083,11 @@ def test_path_finder_subclasses_scan_each_distribution_once(
 
 
 def test_wrapped_path_finder_scan_keeps_its_distributions(
-    tmp_path: Path, reset_packages_caches, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, reset_packages_caches, classmethod_path_finder_scan, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A finder that wraps the standard scan to add distributions is a custom finder. On
-    Python 3.9 the wrapper forwards __func__ to the classmethod it wraps, so it must not pass
-    for the standard scan.
+    """A finder that wraps the standard scan to add distributions is a custom finder. When
+    the scan is a classmethod, as on Python 3.9, the wrapper forwards __func__ to it, so it
+    must not pass for the standard scan.
     """
     import importlib.metadata as importlib_metadata
 
