@@ -59,6 +59,33 @@ def test_get_fields_from_init():
     assert get_fields(Foo) == {"a", "b"}
 
 
+@pytest.mark.parametrize(
+    "slots,expected",
+    [
+        ("value", {"value"}),
+        (("a", "b"), {"a", "b"}),
+        (["a", "b"], {"a", "b"}),
+        ({"a": "doc", "b": "doc"}, {"a", "b"}),
+        ({"a", "b"}, {"a", "b"}),
+        (frozenset({"a", "b"}), {"a", "b"}),
+        (iter(("a", "b")), set()),
+    ],
+)
+def test_get_fields_from_slots(slots, expected):
+    Foo = type("Foo", (), {"__slots__": slots})
+
+    assert get_fields(Foo) == expected
+
+
+def test_get_fields_skips_non_str_slots():
+    class Foo:
+        __slots__ = ("a",)
+
+    Foo.__slots__ = ("a", 1)
+
+    assert get_fields(Foo) == {"a"}
+
+
 def test_get_fields_skips_obfuscated_init():
     class Foo:
         def __init__(self):
@@ -303,6 +330,35 @@ def test_symbols_class_attribute_with_hostile_getattribute():
     (class_scope,) = Scope.from_module(module).scopes
 
     assert Symbol(symbol_type=SymbolType.STATIC_FIELD, name="guarded", line=0) in class_scope.symbols
+
+
+def test_symbols_class_does_not_call_metaclass_methods():
+    def fail(*args):
+        raise AssertionError("metaclass method called")
+
+    class Meta(type):
+        __hash__ = __eq__ = fail
+        __dict__ = __mro__ = property(fail)
+
+    class Sym(metaclass=Meta):
+        attr = 1
+
+        def __init__(self):
+            self.field = 1
+
+        def method(self):
+            pass
+
+    module = ModuleType("test")
+    module.Sym = Sym
+    module.__spec__ = ModuleSpec("test", None)
+    module.__spec__.origin = __file__
+
+    (class_scope,) = Scope.from_module(module).scopes
+
+    assert class_scope.name.endswith("<locals>.Sym")
+    assert {"attr", "field"} <= {s.name for s in class_scope.symbols}
+    assert [s.name for s in class_scope.scopes] == ["__init__", "method"]
 
 
 def test_symbols_decorators():

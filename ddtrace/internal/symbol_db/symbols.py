@@ -155,11 +155,18 @@ def module_name(obj: t.Any) -> str:
 
 
 @cached()
+def is_user_module(name: str) -> t.Optional[bool]:
+    try:
+        path = origin(sys.modules[name])
+    except KeyError:
+        return None
+    return packages.is_user_code(path) if path is not None else None
+
+
 def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
     try:
-        path = origin(sys.modules[module_name(obj)])
-        return packages.is_user_code(path) if path is not None else None
-    except (AttributeError, KeyError):
+        return t.cast(t.Optional[bool], is_user_module(module_name(obj)))
+    except AttributeError:
         return None
 
 
@@ -228,17 +235,22 @@ def func_origin(f: FunctionType) -> t.Optional[str]:
 
 
 def get_fields(cls: type) -> set[str]:
+    namespace = vars(type)["__dict__"].__get__(cls)
+
     # If the class has a __slots__ attribute, return it.
-    try:
-        return set(object.__getattribute__(cls, "__slots__"))
-    except AttributeError:
-        pass
+    if "__slots__" in namespace:
+        slots = namespace["__slots__"]
+        if type(slots) is str:
+            return {slots}
+        if type(slots) in (tuple, list, dict, set, frozenset):
+            return {_ for _ in slots if type(_) is str}
+        return set()
 
     # Otherwise, look at the bytecode for the __init__ method.
-    try:
-        code = object.__getattribute__(cls, "__init__").__code__
-    except AttributeError:
+    init = namespace.get("__init__")
+    if not _isinstance(init, FunctionType):
         return set()
+    code = init.__code__
 
     # Trying to disassemble an obfuscated code object can lead to a crash.
     if is_obfuscated_code(code):
@@ -294,7 +306,13 @@ class ScopeType(str, Enum):
 @dataclass
 class ScopeData:
     origin: Path
-    seen: set[t.Any]
+    seen: set[int]
+
+    def visit(self, obj: t.Any) -> bool:
+        if (key := id(obj)) in self.seen:
+            return False
+        self.seen.add(key)
+        return True
 
 
 @dataclass
@@ -336,9 +354,8 @@ class Scope:
     @_dispatch.register(ModuleType)
     @classmethod
     def _(cls, module: ModuleType, data: ScopeData) -> t.Optional["Scope"]:
-        if module in data.seen:
+        if not data.visit(module):
             return None
-        data.seen.add(module)
 
         module_origin = origin(module)
         if module_origin is None:
@@ -360,7 +377,7 @@ class Scope:
         symbols = []
         scopes = []
 
-        for alias, child in object.__getattribute__(module, "__dict__").items():
+        for alias, child in vars(ModuleType)["__dict__"].__get__(module).items():
             if _isinstance(child, ModuleType):
                 # We don't want to traverse other modules.
                 continue
@@ -423,9 +440,8 @@ class Scope:
     @_dispatch.register(type)
     @classmethod
     def _(cls, obj: type, data: ScopeData) -> t.Optional["Scope"]:
-        if obj in data.seen:
+        if not data.visit(obj):
             return None
-        data.seen.add(obj)
 
         if not is_from_user_code(obj):
             return None
@@ -441,9 +457,8 @@ class Scope:
             return None
 
         # Get whatever we see in the dir() of the class.
-        for name, child in object.__getattribute__(obj, "__dict__").items():
+        for name, child in vars(type)["__dict__"].__get__(obj).items():
             try:
-                child = object.__getattribute__(obj, name)
                 if _isinstance(child, FunctionType):
                     child = undecorated(child, name, type_origin)
                 try:
@@ -494,7 +509,9 @@ class Scope:
 
         try:
             # Exclude object and self from the MRO.
-            super_classes = [type_qualname(_) for _ in obj.__mro__ if _ is not object and _ is not obj]
+            super_classes = [
+                type_qualname(_) for _ in vars(type)["__mro__"].__get__(obj) if _ is not object and _ is not obj
+            ]
         except Exception:
             log.debug("Cannot get super-classes for %r", obj, exc_info=True)
             super_classes = []
@@ -513,12 +530,8 @@ class Scope:
     @_dispatch.register(CodeType)
     @classmethod
     def _(cls, code: CodeType, data: ScopeData) -> t.Optional["Scope"]:
-        # DEV: A code object with a mutable probe is currently not hashable, so
-        # we cannot put it directly into the set.
-        code_id = f"code-{id(code)}"
-        if code_id in data.seen:
+        if not data.visit(code):
             return None
-        data.seen.add(code_id)
 
         # PyArmor's default mode protects individual functions rather than the
         # whole module, so the module-level check does not catch these.
@@ -553,9 +566,8 @@ class Scope:
     @_dispatch.register(FunctionType)
     @classmethod
     def _(cls, f: FunctionType, data: ScopeData) -> t.Optional["Scope"]:
-        if f in data.seen:
+        if not data.visit(f):
             return None
-        data.seen.add(f)
 
         if not is_from_user_code(f):
             return None
@@ -613,9 +625,8 @@ class Scope:
     @_dispatch.register(property)
     @classmethod
     def _(cls, pr: property, data: ScopeData) -> t.Optional["Scope"]:
-        if pr.fget in data.seen:
+        if not data.visit(pr.fget):
             return None
-        data.seen.add(pr.fget)
 
         # TODO: These names don't match what is reported by the discovery.
         if pr.fget is None or not is_from_user_code(pr.fget):
