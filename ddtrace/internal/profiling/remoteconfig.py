@@ -419,11 +419,13 @@ def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
         collectors: dict[str, bool] = _wanted_collectors({name: True})
         if any(collectors.values()):
             available.add(name)
+
     explicitly_disabled: set[str] = set()
     for config in configs:
         profilers: t.Any = config.get("profilers")
         if isinstance(profilers, dict):
             explicitly_disabled.update(name for name, enabled in profilers.items() if enabled is False)
+
     return available <= explicitly_disabled
 
 

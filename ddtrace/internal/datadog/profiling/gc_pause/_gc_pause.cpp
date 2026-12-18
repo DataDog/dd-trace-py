@@ -364,7 +364,8 @@ gc_pause_start(PyObject* /* module */, PyObject* threshold) noexcept
 
 // Stops recording and leaves the callback registered but inert. CPython walks
 // gc.callbacks by index; removing an earlier entry mid-dispatch can skip a later
-// application callback's stop. The next start() finds this same entry.
+// application callback's stop.
+// The next start() reuses the existing entry.
 PyObject*
 gc_pause_stop(PyObject* /* module */, PyObject* /* unused */) noexcept
 {
