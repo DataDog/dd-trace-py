@@ -23,6 +23,7 @@ use libdd_data_pipeline::trace_exporter::{
 };
 use libdd_shared_runtime::{
     BlockOnTimeoutError, BlockingRuntime as _, ForkSafeRuntime, SharedRuntime as _, WorkerHandle,
+    WorkerHandleError,
 };
 use libdd_trace_utils::span::span_pool::PooledChunks;
 use libdd_trace_utils::span::v04::Span;
@@ -219,6 +220,13 @@ impl TraceBufferPy {
         exporter
             .shutdown(Some(timeout.saturating_sub(start.elapsed())))
             .map_err(|err| PyRuntimeError::new_err(format!("{err}")))
+    }
+    /// A worker that the runtime already stopped meets the goal of a stop, so map that to success.
+    fn map_worker_stop_result(result: Result<(), WorkerHandleError>) -> PyResult<()> {
+        match result {
+            Ok(()) | Err(WorkerHandleError::AlreadyStopped) => Ok(()),
+            Err(err) => Err(PyRuntimeError::new_err(format!("{err}"))),
+        }
     }
 }
 
@@ -439,7 +447,7 @@ impl TraceBufferPy {
                     let _ = self.buffer.flush_and_close(Some(Duration::ZERO));
                     Ok(())
                 }
-                Ok(result) => result.map_err(|err| PyRuntimeError::new_err(format!("{err}"))),
+                Ok(result) => Self::map_worker_stop_result(result),
             };
 
             // However long the steps above took, the exporter still gets its reserved slice, not
@@ -487,7 +495,7 @@ impl TraceBufferPy {
                 // `flush_and_close` would export the queue, so a worker that is slow to stop is
                 // left to the caller, which has already stopped writing to this buffer.
                 Err(BlockOnTimeoutError::TimedOut(_)) => Ok(()),
-                Ok(result) => result.map_err(|err| PyRuntimeError::new_err(format!("{err}"))),
+                Ok(result) => Self::map_worker_stop_result(result),
             };
             drop(exporter);
             stopped

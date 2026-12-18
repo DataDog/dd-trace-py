@@ -2,6 +2,8 @@ import os
 
 import pytest
 
+from tests.utils import skip_if_native_buffer
+
 
 def _assert_ddtrace_stack_trace(stack_trace, *expected_fragments):
     """Assert a telemetry-log stack trace points at the ddtrace code path, across install layouts.
@@ -336,6 +338,10 @@ assert os.waitstatus_to_exitcode(status) == 0
     assert b"panic" not in stderr.lower(), stderr
 
 
+@skip_if_native_buffer(
+    "the exporter handle belongs to the Python writer. The native trace buffer reports through its own"
+    " buffer, whose telemetry handling test_native_trace_buffer.py covers"
+)
 def test_trace_exporter_propagates_telemetry_runtime_restart_errors(run_python_code_in_subprocess):
     """An exporter must not retain a telemetry handle when its runtime cannot restart."""
     code = """

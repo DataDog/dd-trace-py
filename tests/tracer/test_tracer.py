@@ -40,6 +40,7 @@ from ddtrace.trace import tracer as global_tracer
 from tests.subprocesstest import run_in_subprocess
 from tests.utils import TracerTestCase
 from tests.utils import override_global_config
+from tests.utils import skip_if_native_buffer
 
 from ..utils import override_env
 
@@ -945,6 +946,9 @@ def test_tracer_url_default():
     assert ddtrace.trace.tracer._span_aggregator.writer.intake_url == "http://localhost:8126"
 
 
+@skip_if_native_buffer(
+    "the join assertion covers the Python writer's periodic thread. The native trace buffer has no thread to join"
+)
 @pytest.mark.subprocess()
 def test_tracer_shutdown_no_timeout():
     from unittest import mock
@@ -2203,10 +2207,10 @@ def test_fork_republishes_tracer_metadata_linux():
 
 @pytest.mark.subprocess
 def test_tracer_api_version():
-    from ddtrace.internal.encoding import MsgpackEncoderV05
     from ddtrace.trace import tracer as t
 
-    assert isinstance(t._span_aggregator.writer._encoder, MsgpackEncoderV05)
+    # Both writers expose the api version, and the encoder is a Python-writer detail.
+    assert t._span_aggregator.writer._api_version == "v0.5"
 
 
 @pytest.mark.subprocess(parametrize={"DD_TRACE_ENABLED": ["true", "false"]})
@@ -2554,6 +2558,10 @@ def test_child_fork_hook_does_not_wait_for_an_aggregator_lock_held_at_fork():
 
 
 @pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@skip_if_native_buffer(
+    "the service lock belongs to the Python writer, which is a service. The native trace buffer pauses"
+    " its workers in the pthread_atfork handlers"
+)
 @pytest.mark.subprocess(timeout=30, err=None)
 def test_child_fork_hook_does_not_wait_for_a_writer_service_lock_held_at_fork():
     """The rebuild in the child fork hook stops the inherited writer, which takes its service lock."""

@@ -170,6 +170,18 @@ def override_env(env, replace_os_env=False):
         os.environ.update(original)
 
 
+def skip_if_native_buffer(reason):
+    """Skip when NativeTraceBuffer is active, by default or via the venv's env.
+
+    Use for tests whose mechanism (encoder/client swapping, dogstatsd wiring) has no NativeTraceBuffer
+    equivalent yet, rather than duplicating assertions that would otherwise need per-writer branches.
+    """
+    return pytest.mark.skipif(
+        dd_config._trace_native_buffer_enabled,
+        reason=reason,
+    )
+
+
 @contextlib.contextmanager
 def override_global_config(values: dict[str, Any]):
     """
