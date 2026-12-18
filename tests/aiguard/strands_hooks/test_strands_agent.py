@@ -27,6 +27,7 @@ from ddtrace.aiguard.integrations.strands import _CLAIM_KEY_PREFIX
 from ddtrace.internal import core
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
+from tests.aiguard.strands_hooks.conftest import requires_plugin_api
 from tests.aiguard.utils import mock_evaluate_response
 
 
@@ -111,7 +112,7 @@ class _ToolThenAnswerModel(_OpenAIBackedModel):
         yield {"messageStop": {"stopReason": "tool_use"}}
 
 
-@pytest.fixture(params=["plugin", "hook_provider"])
+@pytest.fixture(params=[pytest.param("plugin", marks=requires_plugin_api), "hook_provider"])
 def make_agent(request):
     def _make(model, tools=None, tool_executor=None, **options):
         kwargs = dict(model=model, tools=tools, tool_executor=tool_executor, callback_handler=None)
@@ -431,6 +432,7 @@ def _plugin_with_overrides(overrides):
     return make_plugin(plugin_class=_OverridingPlugin)
 
 
+@requires_plugin_api
 @pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_subclass_overrides_that_await_super_evaluate(mock_execute_request, stream):
@@ -458,6 +460,7 @@ def test_subclass_overrides_that_await_super_evaluate(mock_execute_request, stre
     assert mock_execute_request.call_count == 5
 
 
+@requires_plugin_api
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_subclass_model_call_override_that_awaits_super_blocks(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("DENY")
@@ -470,6 +473,7 @@ def test_subclass_model_call_override_that_awaits_super_blocks(mock_execute_requ
     assert model.calls == 0
 
 
+@requires_plugin_api
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_subclass_tool_call_override_that_awaits_super_cancels_the_tool(mock_execute_request):
     mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
