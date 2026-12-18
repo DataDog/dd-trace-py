@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where an unexpected error in the profiler's gevent support could be raised
+    from a greenlet switch in the application and stop the profiler from tracking greenlets.

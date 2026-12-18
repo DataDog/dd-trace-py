@@ -5,6 +5,11 @@ module share them.
 """
 from cpython.pythread cimport PyThread_get_thread_ident
 
+from ddtrace.internal.logger import get_logger
+
+
+log = get_logger(__name__)
+
 
 cdef extern from *:
     """
@@ -25,6 +30,10 @@ cdef extern from *:
 # When another tracer is installed on top of ours, unpatch cannot remove ours from the chain, so the tracer only
 # forwards events while this is False.
 cdef bint _enabled = False
+
+# Only the first error that the tracer ignores is logged, so that an error raised on every switch does not flood the
+# logs.
+cdef bint _error_logged = False
 
 # Bound by bind(), from ddtrace.profiling._gevent.
 cdef set _tracked_greenlets = None
@@ -124,11 +133,21 @@ cdef int _record_switch(object args) except -1:
 
 
 def greenlet_tracer(event, args):
+    global _error_logged
     # Greenlets that already exist when profiling is enabled are discovered lazily.
     # We only start tracking them once a post-patch "switch"/"throw" event is observed.
     # A greenlet that exits before switching again may not be tracked.
     if _enabled and (event == "switch" or event == "throw"):
-        _record_switch(args)
+        # Any exception raised here would reach the application's switch and make greenlet uninstall the tracer.
+        try:
+            _record_switch(args)
+        except Exception:
+            if not _error_logged:
+                _error_logged = True
+                log.debug(
+                    "[profiling] ignoring an error in the gevent greenlet tracer; later errors are not logged",
+                    exc_info=True,
+                )
 
     # The native thread ident, as returned by the original _thread.get_ident.
     original_tracer = _original_greenlet_tracers.get(<unsigned long>PyThread_get_thread_ident())
