@@ -1,0 +1,4 @@
+other:
+  - |
+    perf: Reduces the time to import ddtrace by resolving the package version from a static
+    value baked at build time instead of reading package metadata at import.
