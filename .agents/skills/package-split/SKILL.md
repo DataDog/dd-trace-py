@@ -18,7 +18,7 @@ scripts/package-split api-surface [--source-path ddtrace ...] [--zones <layers.j
   For a test-only scan, use `--source-path tests --allow-absent-target`; re-export attribution then depends on facades present in that scope.
 - `api-surface` groups consumed symbols by owning module and zone (default:
   `scripts/import-analysis/layers.json`), and suggests modules whose consumers all live in one zone.
-- `api-migration --changes api-diff.json` joins a `datadog-apm-python` API diff to consumer
+- `api-migration --changes api-diff.json` joins a provider API diff to consumer
   imports and calls. It prints JSON to stdout; see the command examples and typing checks in
   [the testing guide](../../../docs/contributing-testing.rst#validating-split-package-api-changes).
 - JSON evidence is written under `.package-split/<command>/<scope>/`; `api-usage` also nests it under the target module. The command prints the exact path (`--output` changes the root).

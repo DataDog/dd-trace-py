@@ -10,15 +10,14 @@ If your change touches Python code, it should probably include at least one test
 Validating split-package API changes
 ------------------------------------
 
-Download ``api-diff.json`` from the provider PR in ``datadog-apm-python`` and run
-these commands from the ``dd-trace-py`` checkout to find the consumers of changed
-symbols:
+Given an ``api-diff.json`` report from a provider package, run these commands
+from the ``dd-trace-py`` checkout to find the consumers of changed symbols:
 
 .. code-block:: bash
 
     scripts/package-split api-migration --changes /path/to/api-diff.json > sdk-migration.json
     scripts/package-split api-migration --changes /path/to/api-diff.json \
-        --consumer-root ../datadog-apm-python \
+        --consumer-root ../package-producer \
         --source-path packages/ddtrace-testing/src \
         --source-path packages/ddtrace-coverage/src > sibling-migration.json
 
