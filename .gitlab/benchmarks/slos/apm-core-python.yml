@@ -315,6 +315,12 @@ experiments:
           - name: startup-ddtrace_run_sdk_mode_otel
             thresholds:
               - execution_time < 10000 ms
+          - name: startup-ddtrace_run_opentelemetry
+            thresholds:
+              - execution_time < 10000 ms
+          - name: startup-ddtrace_run_sdk_mode_otel_opentelemetry
+            thresholds:
+              - execution_time < 10000 ms
           # Milliseconds per completed 10-span trace: root finish, trace processing and enqueue.
           # Calibrated from the first bare-metal CI run of this operation (~63/78/101 µs observed
           # per config): ~50% headroom over the observed ceilings to absorb run-to-run variance.

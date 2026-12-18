@@ -4,6 +4,7 @@ baseline: &defaults
   send_span: false
   import_ddtrace: false
   import_ddtrace_auto: false
+  import_opentelemetry: false
   import_flask: false
   import_django: false
 baseline_flask:
@@ -84,8 +85,7 @@ ddtrace_run_runtime_metrics:
   <<: *defaults
   env: {"DD_RUNTIME_METRICS_ENABLED": "true"}
   ddtrace_run: true
-# DD_SDK_MODE=otel enables OTLP trace export, OTel semantics and the OpenTelemetry metrics and logs providers, set up
-# with the OpenTelemetry SDK of requirements_scenario.txt. Compare with import_ddtrace and ddtrace_run.
+# DD_SDK_MODE=otel enables OTLP trace export and OTel semantics. Compare with import_ddtrace and ddtrace_run.
 import_ddtrace_sdk_mode_otel:
   <<: *defaults
   env: {"DD_SDK_MODE": "otel"}
@@ -93,4 +93,15 @@ import_ddtrace_sdk_mode_otel:
 ddtrace_run_sdk_mode_otel:
   <<: *defaults
   env: {"DD_SDK_MODE": "otel"}
+  ddtrace_run: true
+# An application that imports opentelemetry: with DD_SDK_MODE=otel, ddtrace-run then sets up the OpenTelemetry tracer,
+# metrics and logs providers, with the OpenTelemetry SDK of requirements_scenario.txt. Compare the two.
+ddtrace_run_opentelemetry:
+  <<: *defaults
+  import_opentelemetry: true
+  ddtrace_run: true
+ddtrace_run_sdk_mode_otel_opentelemetry:
+  <<: *defaults
+  env: {"DD_SDK_MODE": "otel"}
+  import_opentelemetry: true
   ddtrace_run: true
