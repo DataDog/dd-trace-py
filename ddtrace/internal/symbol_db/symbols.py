@@ -42,6 +42,7 @@ from ddtrace.internal.safety import _isinstance
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.dynamic_instrumentation import config as di_config
 from ddtrace.internal.settings.symbol_db import config as symdb_config
+from ddtrace.internal.utils.cache import IdentityWeakKeyDictionary
 from ddtrace.internal.utils.formats import get_test_session_token
 from ddtrace.internal.utils.http import FormData
 from ddtrace.internal.utils.http import multipart
@@ -161,20 +162,23 @@ def module_name(obj: t.Any) -> str:
     return module
 
 
-_user_modules: dict[str, tuple[ModuleType, t.Optional[bool]]] = {}
+_user_modules: IdentityWeakKeyDictionary[ModuleType, t.Optional[bool]] = IdentityWeakKeyDictionary()
 
 
 def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
     try:
-        name = module_name(obj)
-        module = sys.modules[name]
+        module = sys.modules[module_name(obj)]
     except (AttributeError, KeyError):
         return None
-    entry = _user_modules.get(name)
-    if entry is None or entry[0] is not module:
-        path = origin(module)
-        entry = _user_modules[name] = (module, packages.is_user_code(path) if path is not None else None)
-    return entry[1]
+    if module in _user_modules:
+        return _user_modules[module]
+    path = origin(module)
+    result = packages.is_user_code(path) if path is not None else None
+    try:
+        _user_modules[module] = result
+    except TypeError:
+        pass
+    return result
 
 
 def is_exactly(obj: t.Any, types: tuple[type, ...]) -> bool:

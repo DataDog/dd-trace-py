@@ -94,6 +94,25 @@ def test_is_from_user_code_follows_module_rebinding():
         assert is_from_user_code(cls) is True
 
 
+def test_is_from_user_code_does_not_retain_unloaded_modules():
+    import gc
+    import weakref
+
+    from ddtrace.internal.symbol_db.symbols import is_from_user_code
+
+    name = "symdb_transient_module"
+    module = ModuleType(name)
+    module.__file__ = "transient.py"
+    ref = weakref.ref(module)
+
+    with mock.patch.dict(sys.modules, {name: module}):
+        is_from_user_code(type("C", (), {"__module__": name}))
+    del module
+    gc.collect()
+
+    assert ref() is None
+
+
 def test_get_fields_does_not_compare_slots_type():
     class Meta(type):
         def __eq__(cls, other):
