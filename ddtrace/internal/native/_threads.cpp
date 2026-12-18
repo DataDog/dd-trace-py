@@ -6,12 +6,23 @@
 #include <cstring>
 #include <stddef.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
+
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <link.h>
+#elif defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#endif
 
 // Platform-specific includes for thread naming
 #if defined(__linux__)
@@ -460,6 +471,124 @@ safe_reset_thread(std::unique_ptr<std::thread>& thread_ptr) noexcept
 }
 
 // ----------------------------------------------------------------------------
+// OpenSSL per-thread cleanup.
+//
+// OpenSSL 3 frees a thread's state from a thread-local destructor, which runs
+// when the OS thread exits, after join() has returned. The destructor
+// write-locks a process-wide lock (the global thread-registration lock). A fork
+// while it is held gives the child the lock in its locked state, with no
+// thread left to release it, and the child's first new thread that uses
+// OpenSSL then waits on it forever.
+//
+// A worker therefore frees its OpenSSL state itself with OPENSSL_thread_stop()
+// before it releases the GIL for the last time. The forking thread holds the
+// GIL, so the fork cannot happen while the lock is held, and the destructor has
+// nothing left to do at the OS exit. OPENSSL_thread_stop() takes the lock even
+// for a thread that never used OpenSSL, which is why it must not run without
+// the GIL.
+//
+// ddtrace does not link OpenSSL. The function is looked up in every copy of
+// libcrypto already loaded in the process: each copy has its own lock. A copy
+// linked statically into another library, with hidden symbols, is not found.
+#if defined(__linux__) || defined(__APPLE__)
+typedef void (*openssl_thread_stop_fn)(void);
+
+class OpenSSLThreadStop
+{
+  public:
+    // Find the loaded copies of libcrypto. Must be called without the GIL: the
+    // dynamic loader's lock can be held by a thread waiting for the GIL.
+    void find() noexcept
+    {
+        try {
+            // A copy linked into the executable or loaded with RTLD_GLOBAL.
+            add(RTLD_DEFAULT, false);
+
+            // Collect the paths first: dlopen() must not run while the loader
+            // iterates its list of objects.
+            std::vector<std::string> paths;
+#if defined(__linux__)
+            dl_iterate_phdr(
+              [](struct dl_phdr_info* info, size_t, void* data) -> int {
+                  try {
+                      if (info->dlpi_name != nullptr && is_libcrypto(info->dlpi_name))
+                          static_cast<std::vector<std::string>*>(data)->emplace_back(info->dlpi_name);
+                  } catch (...) {
+                      return 1; // Stop iterating; use what was collected.
+                  }
+                  return 0;
+              },
+              &paths);
+#else
+            for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+                const char* name = _dyld_get_image_name(i);
+                if (name != nullptr && is_libcrypto(name))
+                    paths.emplace_back(name);
+            }
+#endif
+
+            // Only take a handle on a library that is already loaded, so that it
+            // stays loaded until close().
+            for (const auto& path : paths) {
+                void* handle = dlopen(path.c_str(), RTLD_LAZY | RTLD_NOLOAD);
+                if (handle != nullptr)
+                    add(handle, true);
+            }
+        } catch (...) {
+            // Use the copies found so far.
+        }
+    }
+
+    // Free the current thread's state in each copy. Must be called with the GIL.
+    void stop() const noexcept
+    {
+        for (auto fn : _fns)
+            fn();
+    }
+
+    // Release the handles taken by find(). Must be called without the GIL.
+    void close() noexcept
+    {
+        for (auto handle : _handles)
+            dlclose(handle);
+        _handles.clear();
+        _fns.clear();
+    }
+
+  private:
+    static bool is_libcrypto(const char* path) noexcept
+    {
+        const char* base = strrchr(path, '/');
+        base = base == nullptr ? path : base + 1;
+        return strncmp(base, "libcrypto", 9) == 0;
+    }
+
+    void add(void* handle, bool owned) noexcept
+    {
+        try {
+            if (owned)
+                _handles.push_back(handle);
+        } catch (...) {
+            dlclose(handle);
+            return;
+        }
+
+        auto fn = reinterpret_cast<openssl_thread_stop_fn>(dlsym(handle, "OPENSSL_thread_stop"));
+        if (fn == nullptr || std::find(_fns.begin(), _fns.end(), fn) != _fns.end())
+            return;
+        try {
+            _fns.push_back(fn);
+        } catch (...) {
+            // Skip this copy rather than fail the thread's exit.
+        }
+    }
+
+    std::vector<openssl_thread_stop_fn> _fns;
+    std::vector<void*> _handles;
+};
+#endif
+
+// ----------------------------------------------------------------------------
 typedef struct periodic_thread
 {
     PyObject_HEAD
@@ -681,6 +810,9 @@ _PeriodicThread_do_start(PeriodicThread* self, bool reset_next_call_time = false
         try {
             self->_thread = std::make_unique<std::thread>([self, stopped_event, ref = std::move(_self_ref)]() mutable {
                 module_state* state = self->_state;
+#if defined(__linux__) || defined(__APPLE__)
+                OpenSSLThreadStop openssl;
+#endif
 
                 // DEV: GILGuard and PyRef are in an inner scope that exits BEFORE
                 // stopped_event->set(). This ensures that all Python VM interactions
@@ -787,9 +919,27 @@ _PeriodicThread_do_start(PeriodicThread* self, bool reset_next_call_time = false
                     // are included in that clear.
                     _ref.reset();
 
+#if defined(__linux__) || defined(__APPLE__)
+                    // Free this thread's OpenSSL state while holding the GIL, after
+                    // the last Python code that could use it, so that no fork can
+                    // see OpenSSL's lock held by our exit (see OpenSSLThreadStop).
+                    if (!state->is_finalizing()) {
+                        {
+                            AllowThreads _(state);
+
+                            openssl.find();
+                        }
+                        openssl.stop();
+                    }
+#endif
+
                     // Inner scope ends here. GILGuard::~GILGuard clears and deletes
                     // the worker's thread state, then releases the GIL.
                 }
+
+#if defined(__linux__) || defined(__APPLE__)
+                openssl.close();
+#endif
 
                 // All Python VM interactions are done. Signal that the thread has fully
                 // stopped. join() waits on this event; since the thread is detached
