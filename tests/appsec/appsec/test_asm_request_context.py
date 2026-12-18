@@ -152,6 +152,43 @@ def test_resolve_block_config_negotiates_html_and_marks_blocked():
         assert _asm_request_context.get_blocked() is explicit
 
 
+def test_response_owner_claim_and_borrowers():
+    outer = object()
+    inner = object()
+
+    # Outside an ASM context, nobody can claim or hold ownership.
+    assert not _asm_request_context.claim_response_owner(outer)
+    assert not _asm_request_context.is_response_owner(outer)
+
+    with asm_context(service="svc-a", config=config_asm):
+        env = _asm_request_context.get_active_asm_context()
+        assert env is not None
+        assert not _asm_request_context.is_response_owner(outer)
+
+        # First boundary claims ownership; re-claiming by the same token is idempotent.
+        assert _asm_request_context.claim_response_owner(outer)
+        assert _asm_request_context.claim_response_owner(outer)
+        assert _asm_request_context.is_response_owner(outer)
+
+        # Nested same-service borrower cannot steal ownership.
+        assert not _asm_request_context.claim_response_owner(inner)
+        assert not _asm_request_context.is_response_owner(inner)
+        assert _asm_request_context.is_response_owner(outer)
+
+        # Distinct service entry gets its own ASM_Environment and independent owner.
+        other_svc = object()
+        with asm_context(service="svc-b", config=config_asm):
+            assert _asm_request_context.claim_response_owner(other_svc)
+            assert _asm_request_context.is_response_owner(other_svc)
+            assert not _asm_request_context.is_response_owner(outer)
+
+        assert _asm_request_context.is_response_owner(outer)
+
+    # Finalization clears the reference to avoid pinning the owner token.
+    assert env.response_owner is None
+    assert not _asm_request_context.is_response_owner(outer)
+
+
 def test_set_get_headers_case_sensitive():
     # default reset value should be False
     assert not _asm_request_context.get_headers_case_sensitive()
