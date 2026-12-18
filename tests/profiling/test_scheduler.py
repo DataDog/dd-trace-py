@@ -189,8 +189,8 @@ def test_flush_emits_telemetry_even_on_upload_failure() -> None:
     mock_emit.assert_called_once()
     # Flush wall time should be positive.
     assert mock_emit.call_args.kwargs["flush_wall_time_ns"] > 0
-    # upload() raises before the native upload, so no profile was dropped.
-    assert mock_emit.call_args.kwargs["upload_failure_reason"] is None
+    # upload() drops the profile when it raises.
+    assert mock_emit.call_args.kwargs["upload_failure_reason"] == "build"
 
 
 def test_flush_survives_telemetry_failure() -> None:

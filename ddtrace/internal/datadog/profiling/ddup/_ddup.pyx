@@ -127,6 +127,9 @@ cdef extern from "uploader_builder.hpp" namespace "Datadog":
         @staticmethod
         void set_max_timeout_ms(uint64_t max_timeout_ms)
 
+        @staticmethod
+        void reset_config()
+
 cdef extern from "<string>" namespace "std" nogil:
     cdef cppclass cpp_string "std::string":
         const char* c_str()
@@ -322,6 +325,8 @@ def config(
         timeout: Optional[int] = None,
         process_tags: StringType = None
 ) -> None:
+    # Replace, rather than merge into, what a previous call configured.
+    UploaderBuilder.reset_config()
 
     # Try to provide a ddtrace-specific default service if one is not given
     service = service or DEFAULT_SERVICE_NAME
@@ -391,27 +396,33 @@ def upload(
     """
     global _code_provenance_set
 
-    call_func_with_str(UploaderBuilder.set_runtime_id, get_runtime_id())
-    UploaderBuilder.set_process_id()
+    try:
+        call_func_with_str(UploaderBuilder.set_runtime_id, get_runtime_id())
+        UploaderBuilder.set_process_id()
 
-    role = get_process_role()
-    if role is not None:
-        call_uploader_builder_set_tag("process_type", role)
+        role = get_process_role()
+        if role is not None:
+            call_uploader_builder_set_tag("process_type", role)
 
-    processor = tracer._endpoint_call_counter_span_processor
-    endpoint_counts, endpoint_to_span_ids = processor.reset()
+        processor = tracer._endpoint_call_counter_span_processor
+        endpoint_counts, endpoint_to_span_ids = processor.reset()
 
-    call_ddup_profile_set_endpoints(endpoint_to_span_ids)
-    call_ddup_profile_add_endpoint_counts(endpoint_counts)
+        call_ddup_profile_set_endpoints(endpoint_to_span_ids)
+        call_ddup_profile_add_endpoint_counts(endpoint_counts)
 
-    endpoint = _get_endpoint(tracer)
-    call_func_with_str(UploaderBuilder.set_url, endpoint)
+        endpoint = _get_endpoint(tracer)
+        call_func_with_str(UploaderBuilder.set_url, endpoint)
 
-    if enable_code_provenance and not _code_provenance_set:
-        code_provenance_file = get_code_provenance_file()
-        if code_provenance_file:
-            call_code_provenance_set_file_path(code_provenance_file)
-            _code_provenance_set = True
+        if enable_code_provenance and not _code_provenance_set:
+            code_provenance_file = get_code_provenance_file()
+            if code_provenance_file:
+                call_code_provenance_set_file_path(code_provenance_file)
+                _code_provenance_set = True
+    except BaseException:
+        # Drop this period's samples, as a failed export does, so they do not carry into the next upload.
+        with nogil:
+            ddup_reset()
+        raise
 
     cdef UploadOutcome outcome
     with nogil:

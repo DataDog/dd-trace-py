@@ -66,12 +66,12 @@ class Scheduler(periodic.PeriodicService):
         # upload() returns the ProfilerStats JSON captured at the swap boundary,
         # including frame truncation. No separate take step.
         stats_json: str = ""
-        # No reason is reported when upload() raises: it raises before the native upload,
-        # which keeps the samples for the next profile, so no profile was dropped.
         upload_failure_reason: Optional[str] = None
         try:
             stats_json, upload_failure_reason = ddup.upload(self._tracer, self._enable_code_provenance)
         except Exception:
+            # upload() drops the profile when it raises, so count it as a failure to build the upload.
+            upload_failure_reason = "build"
             LOG.error("[profiling] Failed to upload profile", exc_info=True)
         finally:
             self._last_export = time.time_ns()
