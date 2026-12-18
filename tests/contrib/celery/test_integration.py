@@ -27,6 +27,9 @@ from .base import BROKER_URL
 from .base import CeleryBaseTestCase
 
 
+_CELERY_DERIVES_REQUEST_HEADERS = celery.VERSION >= (5, 3)
+
+
 class MyException(Exception):
     pass
 
@@ -782,6 +785,52 @@ class CeleryDistributedTracingIntegrationTask(CeleryBaseTestCase):
             run_span = traces[0][0]
 
         assert run_span.trace_id == 12345
+
+    def _request_snapshot(self, request):
+        span = self.tracer.current_span()
+        return {
+            "custom": (request.headers or {}).get("custom-header"),
+            "nested": (request.headers or {}).get("nested-header"),
+            "trace_id": span.trace_id if span else None,
+        }
+
+    def test_distributed_tracing_keeps_custom_headers(self):
+        @self.app.task
+        def fn_task():
+            return self._request_snapshot(fn_task.request)
+
+        with self.override_config("celery", dict(distributed_tracing=True)):
+            result = fn_task.apply_async(headers={"custom-header": "value"}).get(timeout=self.ASYNC_GET_TIMEOUT)
+
+        assert result["trace_id"] == 12345
+        # Celery only exposes custom headers in request.headers since 5.3.
+        assert result["custom"] == ("value" if _CELERY_DERIVES_REQUEST_HEADERS else None)
+
+    def test_distributed_tracing_keeps_custom_headers_on_retry(self):
+        @self.app.task
+        def fn_task():
+            if fn_task.request.retries == 0:
+                raise fn_task.retry(countdown=0, max_retries=1)
+            return self._request_snapshot(fn_task.request)
+
+        with self.override_config("celery", dict(distributed_tracing=True)):
+            result = fn_task.apply_async(headers={"custom-header": "value"}).get(timeout=self.ASYNC_GET_TIMEOUT)
+
+        assert result["trace_id"] == 12345
+        assert result["custom"] == ("value" if _CELERY_DERIVES_REQUEST_HEADERS else None)
+
+    def test_distributed_tracing_with_existing_nested_headers(self):
+        @self.app.task
+        def fn_task():
+            return self._request_snapshot(fn_task.request)
+
+        with self.override_config("celery", dict(distributed_tracing=True)):
+            result = fn_task.apply_async(headers={"headers": {"nested-header": "value"}}).get(
+                timeout=self.ASYNC_GET_TIMEOUT
+            )
+
+        assert result["trace_id"] == 12345
+        assert result["nested"] == "value"
 
     def test_thread_start_during_fork(self):
         """Test that celery workers get spawned without problems.
