@@ -114,6 +114,37 @@ def ddtrace_injection_artifact():
         shutil.rmtree(session_tmpdir, ignore_errors=True)
 
 
+def _venv_env(venv_dir):
+    return {
+        **os.environ,
+        "VIRTUAL_ENV": venv_dir,
+        "PATH": os.path.join(venv_dir, "bin") + os.pathsep + os.environ.get("PATH", ""),
+        "PYTHONPATH": "",
+    }
+
+
+def _pip_install(python_executable, pip_cache_dir, packages, env):
+    # Use the suite's pinned pip instead of the version bundled by the target interpreter.
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "--python",
+            python_executable,
+            "install",
+            "--cache-dir",
+            pip_cache_dir,
+            *packages,
+        ],
+        timeout=300,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
 @pytest.fixture(scope="session")
 def _base_test_venv():
     """Session-scoped template venv pre-populated with core ddtrace dependencies.
@@ -130,30 +161,7 @@ def _base_test_venv():
         base_python = os.path.join(base_venv_dir, "bin", "python")
 
         if DDTRACE_CORE_DEPENDENCIES:
-            base_env = {
-                **os.environ,
-                "VIRTUAL_ENV": base_venv_dir,
-                "PATH": os.path.join(base_venv_dir, "bin") + os.pathsep + os.environ.get("PATH", ""),
-                "PYTHONPATH": "",
-            }
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "--python",
-                    base_python,
-                    "install",
-                    "--cache-dir",
-                    pip_cache_dir,
-                    *DDTRACE_CORE_DEPENDENCIES,
-                ],
-                timeout=300,
-                check=True,
-                capture_output=True,
-                text=True,
-                env=base_env,
-            )
+            _pip_install(base_python, pip_cache_dir, DDTRACE_CORE_DEPENDENCIES, _venv_env(base_venv_dir))
 
         yield base_venv_dir, pip_cache_dir
     finally:
@@ -180,16 +188,8 @@ def test_venv(ddtrace_injection_artifact, _base_test_venv):
 
         try:
             shutil.copytree(base_venv_dir, venv_dir, symlinks=True, dirs_exist_ok=True)
-            bin_dir = os.path.join(venv_dir, "bin")
-            python_executable = os.path.join(bin_dir, "python")
-
-            # Construct the base environment needed to run things in this venv
-            base_env = {
-                **os.environ,
-                "VIRTUAL_ENV": venv_dir,
-                "PATH": bin_dir + os.pathsep + os.environ.get("PATH", ""),
-                "PYTHONPATH": "",
-            }
+            python_executable = os.path.join(venv_dir, "bin", "python")
+            base_env = _venv_env(venv_dir)
 
             # Install test-specific packages
             if packages_to_install:
@@ -202,26 +202,7 @@ def test_venv(ddtrace_injection_artifact, _base_test_venv):
                         install_specs.append("legacy-cgi")
 
                 if install_specs:
-                    # Use the suite's pinned pip instead of the version bundled by the target interpreter.
-                    test_install_cmd = [
-                        sys.executable,
-                        "-m",
-                        "pip",
-                        "--python",
-                        python_executable,
-                        "install",
-                        "--cache-dir",
-                        pip_cache_dir,
-                        *install_specs,
-                    ]
-                    subprocess.run(
-                        test_install_cmd,
-                        timeout=300,
-                        check=True,
-                        capture_output=True,
-                        text=True,
-                        env=base_env,
-                    )
+                    _pip_install(python_executable, pip_cache_dir, install_specs, base_env)
 
             return python_executable, prepared_sources_dir, base_env, venv_dir
 
