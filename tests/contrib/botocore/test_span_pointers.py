@@ -1,3 +1,4 @@
+from copy import deepcopy
 from decimal import Decimal
 import logging
 import re
@@ -896,6 +897,34 @@ class TestBotocoreSpanPointers:
                 expected_logger_regex=".*unknown-table.*",
             ),
             PointersCase(
+                name="dynamodb.BatchWriteItem delete requests do not need the mapping",
+                endpoint_name="dynamodb",
+                operation_name="BatchWriteItem",
+                request_parameters={
+                    "RequestItems": {
+                        "unknown-table": [
+                            {
+                                "DeleteRequest": {
+                                    "Key": {
+                                        "some-key": {"S": "some-value"},
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                },
+                response={},
+                expected_pointers=[
+                    _SpanPointerDescription(
+                        pointer_kind="aws.dynamodb.item",
+                        pointer_direction=_SpanPointerDirection.DOWNSTREAM,
+                        pointer_hash="d8840182e4052ee105348b033e0a6810",
+                        extra_attributes={},
+                    ),
+                ],
+                expected_logger_regex=None,
+            ),
+            PointersCase(
                 name="dynamodb.TransactWriteItems basic case",
                 endpoint_name="dynamodb",
                 operation_name="TransactWriteItems",
@@ -1090,6 +1119,76 @@ class TestBotocoreSpanPointers:
                     pointers_case.expected_logger_regex,
                     fmt % tuple(other_args),
                 )
+
+    def test_dynamodb_batchwriteitem_does_not_mutate_the_caller_payload(self) -> None:
+        # The processed items computation aliases the application's write
+        # requests instead of copying them, so nothing downstream of it may
+        # mutate the caller's request or response payloads.
+        request_parameters = {
+            "RequestItems": {
+                "some-table": [
+                    {
+                        "PutRequest": {
+                            "Item": {
+                                "some-key": {"S": "some-value"},
+                            },
+                        },
+                    },
+                    {
+                        "PutRequest": {
+                            "Item": {
+                                "some-key": "some-unprocessed-value",
+                            },
+                        },
+                    },
+                ],
+                "other-table": [
+                    {
+                        "DeleteRequest": {
+                            "Key": {
+                                "other-key": {"N": "123"},
+                            },
+                        },
+                    },
+                ],
+            },
+        }
+        request_parameters_snapshot = deepcopy(request_parameters)
+
+        response = {
+            "UnprocessedItems": {
+                "some-table": [
+                    {
+                        "PutRequest": {
+                            "Item": {
+                                "some-key": "some-unprocessed-value",
+                            },
+                        },
+                    },
+                ],
+            },
+        }
+        response_snapshot = deepcopy(response)
+
+        # sanity check that the pointers are actually computed
+        assert (
+            len(
+                extract_span_pointers_from_successful_botocore_response(
+                    dynamodb_primary_key_names_for_tables={
+                        "some-table": {"some-key"},
+                        "other-table": {"other-key"},
+                    },
+                    endpoint_name="dynamodb",
+                    operation_name="BatchWriteItem",
+                    request_parameters=request_parameters,
+                    response=response,
+                )
+            )
+            == 2
+        )
+
+        assert request_parameters == request_parameters_snapshot
+        assert response == response_snapshot
 
 
 class TestDynamoDBWriteRequestLogic:
