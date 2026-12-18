@@ -71,10 +71,17 @@ class GCCollector(collector.Collector):
         # into _patched_collect never sees a missing attribute.
         self._patch_active = True
         # Bound-method lookups allocate a new object each time; cache once so
-        # teardown can identity-check the installed callable.
+        # teardown can identity-check the installed callable. If a later wrapper
+        # sat on top of ours at stop(), we keep _installed_collect and stay a
+        # pass-through until restart. But if the application restored the
+        # pre-profiler gc.collect while we still held that handle, treat it as
+        # uninstalled and wrap again — otherwise every later restart would skip
+        # installation and leave explicit calls uncounted.
         installed: Optional[Callable[..., int]] = getattr(self, "_installed_collect", None)
-        if installed is None:
-            self._orig_collect = gc.collect
+        orig_collect: Optional[Callable[..., int]] = getattr(self, "_orig_collect", None)
+        if installed is None or (orig_collect is not None and gc.collect is orig_collect):
+            if installed is None:
+                self._orig_collect = gc.collect
             self._installed_collect = self._make_collect_wrapper()
             gc.collect = self._installed_collect
         # The tracker needs start() and stop() never to overlap: Service runs them under

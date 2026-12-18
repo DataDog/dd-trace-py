@@ -234,6 +234,36 @@ def test_lock_held_skips_the_count_instead_of_waiting() -> None:
     assert col._explicit_count == 0
 
 
+def test_restart_rewraps_after_app_restores_orig_collect() -> None:
+    """If the app restores pre-profiler gc.collect before stop(), restart must wrap again.
+
+    stop() only clears _installed_collect when it is still the current callable. Leaving that
+    handle set while gc.collect is back to _orig_collect must not make the next start skip
+    installation and leave explicit calls uncounted.
+    """
+    orig: Callable[..., int] = gc.collect
+    col: GCCollector = GCCollector()
+    col.start()
+    try:
+        first_wrapper: Callable[..., int] = col._installed_collect  # type: ignore[assignment]
+        assert gc.collect is first_wrapper
+        # Application undoes the patch while a later wrapper is gone — same as restoring the
+        # saved pre-profiler collect before stop can unwrap.
+        gc.collect = orig
+        col.stop()
+        assert col._installed_collect is first_wrapper
+        assert gc.collect is orig
+        col.start()
+        assert col._installed_collect is not None
+        assert col._installed_collect is not first_wrapper
+        assert gc.collect is col._installed_collect
+        gc.collect()
+        assert col._explicit_count == 1
+    finally:
+        col.stop()
+        gc.collect = orig
+
+
 def test_patch_active_set_before_collect_replacement() -> None:
     """_patch_active must be True before gc.collect is published on first start."""
     orig: Callable[..., int] = gc.collect
