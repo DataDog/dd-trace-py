@@ -194,6 +194,15 @@ class ProfilerStats
 #define DD_PROFILER_STATS_COUNTERS(X)                                                                                  \
     /* copy_memory errors. Lock-free: copy_memory runs without the profile lock. */                                    \
     X(copy_memory_error_count, true)                                                                                   \
+    /* GC monitor snapshot phase times in microseconds, and snapshots taken (see add_gc_snapshot_timing) */            \
+    X(gc_gc_stats_time_us, false)                                                                                      \
+    X(gc_get_objects_time_us, false)                                                                                   \
+    X(gc_name_resolve_time_us, false)                                                                                  \
+    X(gc_serialize_time_us, false)                                                                                     \
+    X(gc_snapshot_count, false)                                                                                        \
+    X(gc_snapshot_wall_time_us, false)                                                                                 \
+    X(gc_survivor_update_time_us, false)                                                                               \
+    X(gc_type_scan_time_us, false)                                                                                     \
     /* Frames left out of a sample because interning the name or function failed. Lock-free: the skip can happen       \
        on a thread that does not hold the profile lock. */                                                             \
     X(intern_failed_count, true)                                                                                       \
@@ -356,6 +365,19 @@ class ProfilerStats
                                  unsigned int max_frames);
     void add_memalloc_walk_ns(uint64_t walk_ns);
     const FrameStats& get_frame_stats() const;
+
+    // GC monitor snapshot timing -- called from the GC monitor background thread under the profile lock.
+    struct GCSnapshotTiming
+    {
+        size_t wall_us{ 0 };
+        size_t gc_stats_us{ 0 };
+        size_t get_objects_us{ 0 };
+        size_t type_scan_us{ 0 };
+        size_t survivor_update_us{ 0 };
+        size_t name_resolve_us{ 0 };
+        size_t serialize_us{ 0 };
+    };
+    void add_gc_snapshot_timing(const GCSnapshotTiming& t);
 
     // Returns the JSON of these stats and process_stats, for the libdatadog payload and the telemetry of a
     // profile. serialize_failed_count is left out when unset: only an uploaded profile reports serialize
