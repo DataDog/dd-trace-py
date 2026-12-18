@@ -3,8 +3,8 @@
 import re
 from typing import Optional
 
-from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.settings._config import config
+from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.formats import asbool
@@ -38,7 +38,7 @@ def ensure_config_registered() -> None:
     """
     if "google_cloud_pubsub" in config._integration_configs:
         return
-    config._add(  # type: ignore[no-untyped-call]
+    config._add(
         "google_cloud_pubsub",
         dict(
             distributed_tracing_enabled=asbool(_get_config("DD_GOOGLE_CLOUD_PUBSUB_PROPAGATION_ENABLED", default=True)),

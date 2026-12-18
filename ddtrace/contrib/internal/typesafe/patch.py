@@ -18,7 +18,7 @@ from ddtrace.internal.logger import get_logger
 
 log = get_logger(__name__)
 
-config._add("typesafe", {})  # type: ignore[no-untyped-call]
+config._add("typesafe", {})
 
 
 def get_version() -> str:

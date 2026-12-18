@@ -3,7 +3,7 @@ import pyramid.config  # noqa: F401
 import wrapt
 
 from ddtrace import config
-from ddtrace.internal.settings._config import _get_config
+from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils.formats import asbool
 
 from .constants import SETTINGS_DISTRIBUTED_TRACING
