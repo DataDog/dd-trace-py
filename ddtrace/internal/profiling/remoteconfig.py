@@ -100,8 +100,8 @@ def _profilers_from_env() -> dict[str, bool]:
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
 
-# Remote Config does not change heap.sample_size. With size 0 the memory collector cannot run, so heap views are
-# unavailable the same way stack/exception are when their backends are missing.
+# Remote Config does not change heap.sample_size. With size 0 the memory collector cannot run, so heap
+# profiler keys are unavailable the same way stack/exception are when their backends are missing.
 memory_is_available: bool = profiling_config.heap.sample_size > 0
 
 
@@ -403,8 +403,8 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
     """
     return {
         "_stack_collector_enabled": stack_is_available and bool(profilers.get("cpuTime") or profilers.get("wallTime")),
-        # Remote Config can ask for heap views, but heap.sample_size stays at the env value; with size 0 the
-        # memory collector cannot run, so treat those views as unavailable like stack/exception.
+        # Remote Config can ask for heap profiler keys, but heap.sample_size stays at the env value; with
+        # size 0 the memory collector cannot run, so treat those keys as unavailable like stack/exception.
         "_memory_collector_enabled": memory_is_available
         and bool(profilers.get("heapObjects") or profilers.get("heapSize") or profilers.get("allocations")),
         "_lock_collector_enabled": bool(profilers.get("locks")),
@@ -413,7 +413,7 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
 
 
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
-    """True when matching policies explicitly disable every available profiler view."""
+    """True when matching policies explicitly disable every available profiler key."""
     available: set[str] = set()
     for name in _PROFILERS_FROM_ENV:
         collectors: dict[str, bool] = _wanted_collectors({name: True})

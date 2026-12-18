@@ -1014,8 +1014,8 @@ def test_handle_profiling_configs_all_off_restarts_when_gc_running(
 def test_handle_profiling_configs_all_off_omitting_unavailable_heap_stops_gc(
     monkeypatch: pytest.MonkeyPatch, tracer_identity: None
 ) -> None:
-    # With heap sample size 0, heap views cannot run. An all-off that disables every
-    # usable view but omits heap must still stop a GC-only profiler.
+    # With heap sample size 0, heap profiler keys cannot run. An all-off that disables
+    # every usable key but omits heap must still stop a GC-only profiler.
     monkeypatch.setattr(remoteconfig, "debug_configs", {})
     monkeypatch.setattr(remoteconfig, "memory_is_available", False)
     _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
