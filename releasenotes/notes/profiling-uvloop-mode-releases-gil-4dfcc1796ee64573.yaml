@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where creating or setting a uvloop event loop while the stack profiler was running
+    blocked all other Python threads until the profiler finished its current sample, which could take close to a
+    second with many asyncio tasks.
