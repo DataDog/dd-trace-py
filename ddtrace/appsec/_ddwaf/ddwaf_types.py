@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from collections.abc import Sequence
 import ctypes
-import ctypes.util
 from enum import Enum
 from enum import IntEnum
 from platform import system
@@ -11,7 +10,6 @@ from typing import Optional
 from typing import Union
 
 from ddtrace.appsec._utils import _observator
-from ddtrace.appsec._utils import unpatching_popen
 from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
@@ -37,21 +35,13 @@ log = get_logger(__name__)
 # bundled none, the names the dynamic linker may resolve (see ddtrace.internal._libddwaf_platform).
 #
 
-if system() == "Linux":
-    try:
-        with unpatching_popen():
-            ctypes.CDLL(ctypes.util.find_library("rt"), mode=ctypes.RTLD_GLOBAL)
-    except Exception:  # nosec
-        pass
-
 
 def _load_libddwaf() -> ctypes.CDLL:
     candidates = _libddwaf_platform.load_candidates(asm_config._asm_libddwaf, system())
     failures = []
     for candidate in candidates:
         try:
-            with unpatching_popen():
-                library = ctypes.CDLL(candidate)
+            library = ctypes.CDLL(candidate)
         except OSError as e:
             if len(candidates) == 1:
                 raise
@@ -118,15 +108,6 @@ class DDWAF_RET_CODE(IntEnum):
     DDWAF_ERR_INVALID_ARGUMENT = -1
     DDWAF_OK = 0
     DDWAF_MATCH = 1
-
-
-class DDWAF_LOG_LEVEL(IntEnum):
-    DDWAF_LOG_TRACE = 0
-    DDWAF_LOG_DEBUG = 1
-    DDWAF_LOG_INFO = 2
-    DDWAF_LOG_WARN = 3
-    DDWAF_LOG_ERROR = 4
-    DDWAF_LOG_OFF = 5
 
 
 # An allocator is an opaque pointer (`typedef struct _ddwaf_allocator *ddwaf_allocator;`)
@@ -432,6 +413,14 @@ def _build_ddwaf_object(
         ddwaf_object_set_string(self, struct, len(struct), DEFAULT_ALLOCATOR)
     elif struct is None:
         ddwaf_object_set_null(self)
+    elif issubclass(t, str):
+        # Before the Sequence fallback, which would serialize the string as a list of characters. The actual type,
+        # as proxies of strings pass isinstance() but are not strings.
+        encoded = str.encode(struct, "UTF-8", errors="ignore")
+        if len(encoded) > max_string_length:
+            observator.set_string_length(len(encoded))
+            encoded = encoded[:max_string_length]
+        ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
     elif isinstance(struct, Sequence):
         _build_sequence(self, struct, observator, max_objects, max_depth, max_string_length)
     elif isinstance(struct, Mapping):
@@ -442,13 +431,6 @@ def _build_ddwaf_object(
             observator.set_string_length(len(encoded))
             encoded = encoded[:max_string_length]
         ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
-
-
-ddwaf_log_cb = ctypes.POINTER(
-    ctypes.CFUNCTYPE(
-        None, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint64
-    )
-)
 
 
 #
@@ -484,17 +466,6 @@ def ddwaf_object_free(obj: ddwaf_object) -> None:
 #
 # Functions Prototypes (creating python counterpart function from C function)
 #
-
-ddwaf_init: Callable[[ddwaf_object, ddwaf_object], ddwaf_handle] = ctypes.CFUNCTYPE(
-    ddwaf_handle, ddwaf_object_p, ddwaf_object_p
-)(
-    ("ddwaf_init", ddwaf),
-    (
-        (1, "ruleset_map"),
-        (1, "diagnostics", None),
-    ),
-)
-
 
 ddwaf_destroy: Callable[[ddwaf_handle], None] = ctypes.CFUNCTYPE(None, ddwaf_handle)(
     ("ddwaf_destroy", ddwaf),
@@ -655,16 +626,6 @@ ddwaf_object_set_signed: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctype
     )
 )
 
-ddwaf_object_set_unsigned: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_uint64)(
-        ("ddwaf_object_set_unsigned", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
-    )
-)
-
 ddwaf_object_set_bool: Callable[["ctypes._Pointer[ddwaf_object]", bool], "ctypes._Pointer[ddwaf_object]"] = (
     ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_bool)(
         ("ddwaf_object_set_bool", ddwaf),
@@ -764,12 +725,3 @@ if not asm_config._ddwaf_version.startswith("%d." % _libddwaf_platform.ABI_MAJOR
         "libddwaf %s loaded from %s is not supported, ddtrace requires %d.x"
         % (asm_config._ddwaf_version, asm_config._asm_libddwaf, _libddwaf_platform.ABI_MAJOR)
     )
-
-
-ddwaf_set_log_cb: Callable[[Any, int], bool] = ctypes.CFUNCTYPE(ctypes.c_bool, ddwaf_log_cb, ctypes.c_int)(
-    ("ddwaf_set_log_cb", ddwaf),
-    (
-        (1, "cb"),
-        (1, "min_level"),
-    ),
-)

@@ -133,13 +133,13 @@ def test_module_watchdog_shared_loader_with_wrapt_hook_transforms_across_reload(
             zf.writestr("dd_shared_loader_w.py", "value = 'w'\n")
         sys.path.insert(0, archive)
 
-        # Importing ddtrace already registered a post-import hook, so wrapt's finder
-        # is already in sys.meta_path and installing the watchdog puts the universal
-        # finder ahead of it. Move wrapt's finder to index 0 to test the reverse order.
-        Rewriter.install()
         wrapt_importer.register_post_import_hook(
             lambda module: hook_calls.append(module.__name__), "dd_shared_loader_w"
         )
+        # Both finders insert at index 0, so installing the watchdog after wrapt's
+        # finder exists puts the universal finder ahead of it. Move wrapt's finder to
+        # index 0 to test the reverse order.
+        Rewriter.install()
         universal = _UniversalModuleWatchdog._instance
         wrapt_finder = next(f for f in sys.meta_path if isinstance(f, ImportHookFinder))
         if wrapt_finder_first:

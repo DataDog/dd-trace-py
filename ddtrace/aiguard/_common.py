@@ -6,7 +6,9 @@ respective ``_openai`` / ``_anthropic`` modules.
 """
 
 from collections.abc import Mapping
+from logging import Logger
 from typing import Any
+from typing import Callable
 from typing import Optional
 
 from ddtrace.aiguard._api_client import AIGuardAbortError
@@ -61,14 +63,25 @@ def _init_sdk_abort_error(
     Exception.__init__(error, message)
 
 
-def wrap_abort_error(cause: AIGuardAbortError, compound_cls: type[AIGuardAbortError]) -> AIGuardAbortError:
-    """Wrap *cause* into the provider-specific compound abort error class.
-
-    Returns *cause* unchanged when *compound_cls* is bare ``AIGuardAbortError``
-    (provider SDK not importable): wrapping a class into itself would only
-    produce a redundant clone whose ``__cause__`` is the original.
-    """
-    if compound_cls is AIGuardAbortError:
+def wrap_abort_error(
+    cause: AIGuardAbortError,
+    load_error_class: Callable[[], type[AIGuardAbortError]],
+    *,
+    logger: Logger,
+    sdk_name: str,
+    sdk_package: str,
+) -> AIGuardAbortError:
+    """Wrap an abort in the optional SDK's error hierarchy when available."""
+    try:
+        # Load only on abort. Python's import lock gives concurrent callers the same class.
+        compound_cls = load_error_class()
+    except ImportError:
+        message = (
+            f"AI Guard: failed to import the {sdk_name} SDK; falling back to bare "
+            f"AIGuardAbortError. Install ``{sdk_package}`` to get SDK-hierarchy "
+            f"compatibility (``except {sdk_package}.UnprocessableEntityError``)."
+        )
+        logger.warning(message, stacklevel=2)
         return cause
     wrapped = compound_cls(
         action=cause.action,
@@ -86,15 +99,17 @@ def evaluate_auto(
     messages: list[Message],
     integration: str,
     mcp_servers: Optional[list[MCPServer]] = None,
+    block: Optional[bool] = None,
 ) -> Evaluation:
     """Evaluate messages on behalf of an auto-instrumented AI package.
 
     Every provider listener shares one policy -- block per DD_AI_GUARD_BLOCK, report the call
     path as auto -- so binding it here keeps a listener from forgetting or mismatching a tag.
+    A block value that is not None replaces DD_AI_GUARD_BLOCK for this evaluation.
     """
     return client.evaluate(
         messages,
-        Options(block=aiguard_config._ai_guard_block),
+        Options(block=aiguard_config._ai_guard_block if block is None else block),
         source=AI_GUARD.SOURCE_AUTO,
         integration=integration,
         mcp_servers=mcp_servers,

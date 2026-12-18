@@ -11,6 +11,8 @@ import tempfile
 import time
 import typing as t
 
+from ddtrace.internal.logger import logger_name
+
 
 try:
     import fcntl
@@ -24,7 +26,7 @@ from ddtrace.testing.internal.telemetry import TelemetryAPI
 from ddtrace.testing.internal.tracer_api import StopWatch
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 def _contains_in_order(text: str, *parts: str) -> bool:
@@ -419,7 +421,7 @@ class Git:
         return shallow.with_name(_UNSHALLOW_LOCK_FILENAME) if shallow is not None else None
 
     @contextlib.contextmanager
-    def _unshallow_lock(self) -> t.Iterator[bool]:
+    def _unshallow_lock(self) -> t.Generator[bool, None, None]:
         """Acquire a cross-process exclusive lock around unshallow operations.
 
         Yields True if the lock was acquired or if locking is unavailable

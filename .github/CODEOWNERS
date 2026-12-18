@@ -13,6 +13,10 @@ tests/internal                      @DataDog/apm-core-python
 ddtrace/ext/                        @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/contrib/                    @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/contrib/_events/            @DataDog/apm-python-guild @DataDog/apm-idm-python
+# Event contracts (the 'contracts' zone in scripts/import-analysis/layers.json): new fields are API changes.
+ddtrace/internal/core/events/              @DataDog/apm-python-guild @DataDog/apm-idm-python
+# The Event primitives stay with core.
+ddtrace/internal/core/events/__init__.py   @DataDog/apm-core-python
 /templates/integration/             @DataDog/apm-idm-python
 ddtrace/internal/schema/            @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/internal/settings/_inferred_base_service.py @DataDog/apm-idm-python
@@ -31,10 +35,11 @@ tests/integration/                  @DataDog/apm-core-python
 ddtrace/constants.py                @DataDog/apm-python
 releasenotes/                       @DataDog/apm-python
 tests/snapshots/                    @DataDog/apm-core-python @DataDog/apm-python
-tests/requirements_locks/           @DataDog/apm-python
+tests/requirements_locks/           @DataDog/apm-python-guild
 .uv/                                @DataDog/apm-python-guild
 CHANGELOG.md                        @DataDog/apm-python
 ddtrace/internal/telemetry/         @DataDog/apm-python
+ddtrace/_error_attribution.py       @DataDog/apm-python
 tests/telemetry                     @DataDog/apm-core-python @DataDog/apm-python
 supported-configurations.json       @DataDog/apm-python
 ddtrace/internal/settings/_supported_configurations.py @DataDog/apm-python
@@ -56,6 +61,7 @@ tests/vendor/                       @DataDog/apm-python-guild
 # Benchmark tooling defaults. Product-specific benchmark rules below take precedence.
 benchmarks/                         @DataDog/apm-core-python
 benchmarks/openfeature_flagevaluation/ @DataDog/feature-flagging-and-experimentation-sdk
+benchmarks/datastreams_hooks/       @DataDog/data-streams-monitoring
 benchmarks/openfeature_resolution/ @DataDog/feature-flagging-and-experimentation-sdk
 scripts/perf-*                      @DataDog/apm-core-python
 scripts/perf_*                      @DataDog/apm-core-python
@@ -78,6 +84,7 @@ staging.datadog.yml                 @DataDog/apm-python-guild
 .readthedocs.yml                    @DataDog/apm-python-guild  @DataDog/apm-core-python
 /README.md                          @DataDog/apm-python-guild  @DataDog/apm-core-python
 mypy.ini                            @DataDog/apm-python-guild  @DataDog/apm-core-python
+/ty-baseline.json                   @DataDog/apm-python-guild  @DataDog/apm-core-python
 /frozen-paths.txt                   @DataDog/apm-core-python
 pyproject.toml                      @DataDog/apm-python-guild
 setup.cfg                           @DataDog/apm-python-guild
@@ -243,6 +250,7 @@ src/native_heap_gotter/                           @DataDog/profiling-python
 scripts/check_profiling_native_coverage.py        @DataDog/profiling-python
 benchmarks/code_provenance/                       @DataDog/profiling-python
 benchmarks/exception_profiler_monitoring/         @DataDog/profiling-python
+benchmarks/gc_pause_callback/                     @DataDog/profiling-python
 tests/commands/ddtrace_run_profiling.py           @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/native.yml                                @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/scripts/upload-debug-symbols-to-backend.sh @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
@@ -318,6 +326,7 @@ tests/contrib/ray                                             @DataDog/ml-observ
 tests/contrib/mcp                                             @DataDog/ml-observability
 tests/contrib/typesafe                                        @DataDog/ml-observability
 tests/contrib/vllm                                            @DataDog/ml-observability
+tests/contrib/vllm_mocked                                     @DataDog/ml-observability
 tests/contrib/claude_agent_sdk                                @DataDog/ml-observability
 .gitlab/tests/llmobs.yml                                      @DataDog/ml-observability
 .agents/skills/llmobs-integrations/                           @DataDog/ml-observability
@@ -373,6 +382,7 @@ ddtrace/internal/metrics.py                        @DataDog/apm-sdk-capabilities
 ddtrace/internal/rate_limiter.py                   @DataDog/apm-sdk-capabilities
 ddtrace/runtime/                                   @DataDog/apm-sdk-capabilities
 ddtrace/internal/runtime/                          @DataDog/apm-sdk-capabilities
+ddtrace/internal/runtime/gc_monitor.py             @DataDog/profiling-python @DataDog/apm-sdk-capabilities
 ddtrace/internal/container.py                      @DataDog/apm-sdk-capabilities
 ddtrace/internal/settings/_otel_remapper.py        @DataDog/apm-sdk-capabilities
 ddtrace/internal/settings/env.py                   @DataDog/apm-sdk-capabilities
@@ -387,6 +397,7 @@ tests/test_sampling.py                             @DataDog/apm-sdk-capabilities
 tests/test_tracemethods.py                         @DataDog/apm-sdk-capabilities
 tests/opentelemetry/                               @DataDog/apm-sdk-capabilities
 tests/tracer/                                      @DataDog/apm-sdk-capabilities
+tests/tracer/runtime/test_gc_monitor.py            @DataDog/profiling-python @DataDog/apm-sdk-capabilities
 # This file covers both core subscriber machinery and tracing subscriber behavior.
 tests/internal/test_subscribers.py                 @DataDog/apm-core-python @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/tracer/test_otel_thread_context.py            @DataDog/apm-sdk-capabilities @DataDog/apm-core-python @DataDog/k9-appsec-python
@@ -399,6 +410,7 @@ tests/tracer/test_ci_utils.py                      @DataDog/ci-app-libraries
 ddtrace/contrib/internal/aws_lambda                       @DataDog/apm-serverless @DataDog/serverless-aws
 tests/contrib/aws_lambda                                  @DataDog/apm-serverless @DataDog/serverless-aws
 tests/snapshots/tests.contrib.aws_lambda.*                @DataDog/apm-serverless @DataDog/serverless-aws
+tests/snapstart.py                                        @DataDog/apm-serverless @DataDog/serverless-aws
 
 # AWS SDK
 ddtrace/ext/aws.py                                        @DataDog/apm-serverless @DataDog/serverless-aws @DataDog/apm-idm-python
@@ -453,9 +465,10 @@ docs/contributing-fuzzing.rst     @DataDog/chaos-engineering @DataDog/profiling-
 docker/Dockerfile.fuzz            @DataDog/chaos-engineering @DataDog/profiling-python
 
 # Supported versions
-supported_versions.json                         @DataDog/apm-python-guild @DataDog/apm-idm-python @DataDog/ml-observability
+# Version bumps touch these files, so any apm-python-guild member can approve them.
+supported_versions.json                         @DataDog/apm-python-guild @DataDog/apm-idm-python
 scripts/integration_registry/                   @DataDog/apm-idm-python
-scripts/integration_registry/registry.yaml      @DataDog/apm-idm-python @DataDog/ml-observability
+scripts/integration_registry/registry.yaml      @DataDog/apm-python-guild @DataDog/apm-idm-python
 
 # Benchmarks CI setup
 /.gitlab/benchmarks             @DataDog/apm-ecosystems-performance @DataDog/apm-core-python
@@ -473,3 +486,4 @@ scripts/integration_registry/registry.yaml      @DataDog/apm-idm-python @DataDog
 .gitlab/benchmarks/slos/debugger-python.yml              @DataDog/debugger-python
 .gitlab/benchmarks/slos/feature-flagging-and-experimentation-sdk.yml @DataDog/feature-flagging-and-experimentation-sdk
 .gitlab/benchmarks/slos/ci-app-libraries.yml             @DataDog/ci-app-libraries
+.gitlab/benchmarks/slos/data-streams-monitoring.yml      @DataDog/data-streams-monitoring

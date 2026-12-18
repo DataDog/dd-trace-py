@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where ``DD_IAST_SECURITY_CONTROLS_CONFIGURATION`` rejected the
+    ``UNTRUSTED_DESERIALIZATION`` vulnerability type and ``*`` did not include it, so custom
+    sanitizers and input validators never suppressed untrusted deserialization vulnerabilities.

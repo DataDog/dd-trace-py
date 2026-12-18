@@ -3,7 +3,7 @@
 Comprehensive ddtrace package validation script.
 
 Validates that all expected wheels and sdist are present with correct versions.
-Uses the packaging library to properly parse and validate filenames.
+Checks that each wheel's metadata matches its filename.
 
 Expected artifacts:
   - 58 wheels: 6 Python versions (cp39-cp314) × 8 base platforms + 4 × win_arm64
@@ -11,7 +11,7 @@ Expected artifacts:
   - 1 sdist: source distribution
 
 Usage:
-    python3 validate-ddtrace-package.py [wheels_dir]
+    python3 validate-ddtrace-package.py [--mode MODE] [wheels_dir]
 
 Environment:
     PACKAGE_VERSION: Version from pyproject.toml (set by "package version" job)
@@ -20,10 +20,14 @@ Environment:
 from __future__ import annotations
 
 import argparse
+from email import message_from_bytes
+from email.message import Message
 import os
 from pathlib import Path
 import sys
+from zipfile import ZipFile
 
+from packaging.utils import canonicalize_name
 from packaging.utils import parse_sdist_filename
 from packaging.utils import parse_wheel_filename
 from packaging.version import InvalidVersion
@@ -33,10 +37,16 @@ from packaging.version import Version
 # Configuration
 PYTHON_TAGS: list[str] = ["cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315"]
 WIN_ARM64_PYTHON_TAGS = ["cp311", "cp312", "cp313", "cp314"]
+MACOS_AMD64_PLATFORM = "macosx_14_0_x86_64"
+MACOS_ARM64_PLATFORM = "macosx_14_0_arm64"
+MACOS_SMOKE_TAGS = {
+    MACOS_AMD64_PLATFORM: {"cp312"},
+    MACOS_ARM64_PLATFORM: {"cp310", "cp312", "cp314"},
+}
 
 BASE_PLATFORMS = [
-    "macosx_14_0_arm64",
-    "macosx_14_0_x86_64",
+    MACOS_ARM64_PLATFORM,
+    MACOS_AMD64_PLATFORM,
     "manylinux2014_aarch64.manylinux_2_17_aarch64",
     "manylinux2014_x86_64.manylinux_2_17_x86_64",
     "musllinux_1_2_aarch64",
@@ -70,6 +80,12 @@ def build_expected_set(version: str, args: argparse.Namespace) -> set[tuple[str,
                 expected.add((version, py_tag, platform, "_serverless"))
         else:
             for platform in required_platforms(py_tag, BASE_PLATFORMS):
+                if (
+                    args.mode == "macos-smoke"
+                    and platform in MACOS_SMOKE_TAGS
+                    and py_tag not in MACOS_SMOKE_TAGS[platform]
+                ):
+                    continue
                 expected.add((version, py_tag, platform, ""))
             # Add win_arm64 for Python 3.11+
             if py_tag in WIN_ARM64_PYTHON_TAGS:
@@ -114,10 +130,27 @@ def validate_sdist(wheels_dir: str, package_version: str) -> tuple[bool, str, st
         return False, f"Failed to parse sdist filename: {e}", sdist_path.name
 
 
+def read_wheel_metadata(wheel: ZipFile, name: str, version: Version) -> Message:
+    metadata_paths = [
+        path for path in wheel.namelist() if path.endswith(".dist-info/METADATA") and path.count("/") == 1
+    ]
+    if len(metadata_paths) != 1:
+        raise ValueError(f"expected one top-level .dist-info/METADATA, found {len(metadata_paths)}")
+
+    metadata = message_from_bytes(wheel.read(metadata_paths[0]))
+    names = metadata.get_all("Name", [])
+    if len(names) != 1 or canonicalize_name(names[0]) != name:
+        raise ValueError(f"METADATA Name {names} does not match wheel filename {name}")
+    versions = metadata.get_all("Version", [])
+    if len(versions) != 1 or Version(versions[0]) != version:
+        raise ValueError(f"METADATA Version {versions} does not match wheel filename {version}")
+    return metadata
+
+
 def parse_actual_wheels(
     wheels_dir: str,
 ) -> tuple[set[tuple[str, str, str, str]], list[str], int]:
-    """Parse actual wheel files.
+    """Validate and parse actual wheel files.
 
     Returns:
         tuple: (actual_set: set, errors: list[str], valid_count: int)
@@ -142,6 +175,8 @@ def parse_actual_wheels(
             else:
                 raise ValueError(f"Cannot parse platform from {wheel_file.name} - searched for marker {marker}")
 
+            with ZipFile(wheel_file) as wheel:
+                read_wheel_metadata(wheel, name, version)
             flavor = name.replace("ddtrace", "").replace("-", "_")
             actual.add((str(version), py_tag, platform, flavor))
         except Exception as e:
@@ -221,10 +256,10 @@ def main(args: argparse.Namespace) -> None:
         print(a)
 
     if parse_errors:
-        print(f"✗ Failed to parse {len(parse_errors)} wheel(s):")
+        print(f"✗ Failed to validate {len(parse_errors)} wheel(s):")
         for error in parse_errors:
             print(f"  - {error}")
-        errors.append(f"Malformed wheel filenames: {len(parse_errors)}")
+        errors.append(f"Invalid wheels: {len(parse_errors)}")
 
     print(f"Found {valid_count} valid wheels")
     print()
@@ -232,18 +267,10 @@ def main(args: argparse.Namespace) -> None:
     # Phase 4: Build Expected Set
     print("[Phase 4] Building Expected Set")
     expected_set = build_expected_set(package_version, args)
-    unrestricted_tags: list[str] = [t for t in PYTHON_TAGS if t not in REQUIRED_PLATFORMS]
-    summary_platforms: list[str] = SERVERLESS_PLATFORMS if args.mode == "serverless" else BASE_PLATFORMS
-    summary_kind: str = "serverless platforms" if args.mode == "serverless" else "base platforms"
-    print(f"Expected {len(expected_set)} wheels:")
-    print(
-        f"  - {len(unrestricted_tags)} Python versions ({unrestricted_tags[0]}-{unrestricted_tags[-1]})"
-        f" on {len(summary_platforms)} {summary_kind}"
-    )
-    print(f"  - {len(WIN_ARM64_PYTHON_TAGS)} Python versions with win_arm64")
-    for py_tag, platforms in sorted(REQUIRED_PLATFORMS.items()):
-        print(f"  - {py_tag} required on {len(platforms)} platform(s)")
-    print(f"  - {len(SERVERLESS_PLATFORMS)} platforms with ddtrace-serverless builds")
+    print(f"Expected {len(expected_set)} wheels (mode: {args.mode})")
+    if args.mode == "macos-smoke":
+        for platform, python_tags in MACOS_SMOKE_TAGS.items():
+            print(f"  {platform} required for {', '.join(sorted(python_tags))}")
     print()
 
     # Phase 5: Set Comparison
@@ -326,7 +353,7 @@ def main(args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="Validate DDTrace Package")
-    parser.add_argument("--mode", choices=["main", "serverless"], default="main")
+    parser.add_argument("--mode", choices=["main", "serverless", "macos-smoke"], default="main")
     parser.add_argument("wheels_dir", nargs="?", default="pywheels")
     args = parser.parse_args()
     main(args)

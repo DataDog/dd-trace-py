@@ -4,7 +4,11 @@ from _ast import ImportFrom
 import ast
 import copy
 import os
-from typing import Any
+from typing import Callable
+from typing import Optional
+from typing import TypedDict
+from typing import TypeVar
+from typing import Union
 
 from ddtrace.internal.compat import is_at_least_py
 
@@ -18,6 +22,9 @@ from ..constants import DEFAULT_WEAK_RANDOMNESS_FUNCTIONS
 
 
 _PREFIX = IAST.PATCH_ADDED_SYMBOL_PREFIX
+_AVOID_CONVERT = "avoid_convert"
+_ORIGINAL_EXPR_TEXT = "_original_expr_text"
+_AstNode = TypeVar("_AstNode", bound=ast.AST)
 CODE_TYPE_FIRST_PARTY = "first_party"
 CODE_TYPE_DD = "datadog"
 CODE_TYPE_SITE_PACKAGES = "site_packages"
@@ -26,14 +33,35 @@ TAINT_SINK_FUNCTION_REPLACEMENT = _PREFIX + "taint_sinks.ast_function"
 SOURCES_FUNCTION_REPLACEMENT = _PREFIX + "sources.ast_function"
 
 
-def _mark_avoid_convert_recursively(node):
+def _mark_avoid_convert_recursively(node: Optional[ast.AST]) -> None:
     if node is not None:
-        node.avoid_convert = True
+        setattr(node, _AVOID_CONVERT, True)
         for child in ast.iter_child_nodes(node):
             _mark_avoid_convert_recursively(child)
 
 
-_ASPECTS_SPEC: dict[str, Any] = {
+class _TaintSinkSpec(TypedDict):
+    weak_randomness: set[str]
+    path_traversal: dict[str, set[str]]
+    cmd_injection: dict[str, set[str]]
+    ssrf: dict[str, set[str]]
+    disabled: set[str]
+
+
+class _AspectsSpec(TypedDict):
+    definitions_module: str
+    alias_module: str
+    functions: dict[str, str]
+    stringalike_methods: dict[str, str]
+    slices: dict[str, str]
+    module_functions: dict[str, dict[str, str]]
+    operators: dict[Union[type[ast.operator], str], str]
+    excluded_from_patching: dict[str, dict[str, tuple[str, ...]]]
+    taint_sinks: _TaintSinkSpec
+    sources: dict[str, dict[str, set[str]]]
+
+
+_ASPECTS_SPEC: _AspectsSpec = {
     "definitions_module": "ddtrace.appsec._iast._taint_tracking.aspects",
     "alias_module": _PREFIX + "aspects",
     "functions": {
@@ -159,9 +187,9 @@ if is_at_least_py(3, 12) or os.name == "nt":
 class AstVisitor(ast.NodeTransformer):
     def __init__(
         self,
-        filename="",
-        module_name="",
-    ):
+        filename: str = "",
+        module_name: str = "",
+    ) -> None:
         self._sinkpoints_spec = {
             "definitions_module": "ddtrace.appsec._iast.taint_sinks",
             "alias_module": _PREFIX + "taint_sinks",
@@ -197,12 +225,12 @@ class AstVisitor(ast.NodeTransformer):
         self.update_location(filename, module_name)
         self.allowed_replacements = {CODE_TYPE_FIRST_PARTY, CODE_TYPE_SITE_PACKAGES}
 
-    def update_location(self, filename: str = "", module_name: str = ""):
+    def update_location(self, filename: str = "", module_name: str = "") -> None:
         self.filename = filename
         self.module_name = module_name
         self.ast_modified = False
 
-        excluded_from_patching: dict[str, dict[str, tuple[str]]] = _ASPECTS_SPEC["excluded_from_patching"]
+        excluded_from_patching = _ASPECTS_SPEC["excluded_from_patching"]
         self.excluded_functions = excluded_from_patching.get(self.module_name, {})
         self.dont_patch_these_functionsdefs = set()
         for _, v in self.excluded_functions.items():
@@ -234,30 +262,20 @@ class AstVisitor(ast.NodeTransformer):
         return merged_set
 
     @staticmethod
-    def _is_string_node(node: Any) -> bool:
+    def _is_string_node(node: ast.AST) -> bool:
         if isinstance(node, ast.Constant) and isinstance(node.value, IAST.TEXT_TYPES):
             return True
 
         return False
 
     @staticmethod
-    def _is_numeric_node(node: Any) -> bool:
+    def _is_numeric_node(node: ast.AST) -> bool:
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
             return True
 
         return False
 
-    @staticmethod
-    def _get_function_name(call_node: ast.Call, is_function: bool) -> str:
-        if is_function:
-            return call_node.func.id  # type: ignore[attr-defined]
-        # If the call is to a method
-        elif type(call_node.func) == ast.Name:
-            return call_node.func.id
-
-        return call_node.func.attr  # type: ignore[attr-defined]
-
-    def _is_node_constant_or_binop(self, node: Any) -> bool:
+    def _is_node_constant_or_binop(self, node: ast.AST) -> bool:
         return self._is_string_node(node) or self._is_numeric_node(node) or isinstance(node, ast.BinOp)
 
     def _is_call_excluded(self, func_name_node: str) -> bool:
@@ -266,50 +284,21 @@ class AstVisitor(ast.NodeTransformer):
         excluded_for_caller = self.excluded_functions.get(func_name_node, tuple()) + self.excluded_functions.get(
             "", tuple()
         )
-        return "" in excluded_for_caller or self._current_function_name in excluded_for_caller
+        return "" in excluded_for_caller
 
-    def _is_string_format_with_literals(self, call_node: ast.Call) -> bool:
+    def _is_string_format_with_literals(self, call_node: ast.Call, func: ast.Attribute) -> bool:
         return (
-            self._is_string_node(call_node.func.value)  # type: ignore[attr-defined]
-            and call_node.func.attr == "format"  # type: ignore[attr-defined]
+            self._is_string_node(func.value)
+            and func.attr == "format"
             and all(map(self._is_node_constant_or_binop, call_node.args))
-            and all(map(lambda x: self._is_node_constant_or_binop(x.value), call_node.keywords))
+            and all(self._is_node_constant_or_binop(keyword.value) for keyword in call_node.keywords)
         )
 
-    def _should_replace_with_taint_sink(self, call_node: ast.Call, is_function: bool) -> bool:
-        function_name = self._get_function_name(call_node, is_function)
-
-        if function_name in self._taint_sink_replace_disabled:
-            return False
-
-        return function_name in self._taint_sink_replace_any
-
-    def _should_replace_with_source(self, call_node: ast.Call, is_function: bool) -> bool:
-        function_name = self._get_function_name(call_node, is_function)
-
-        return function_name in self._source_replace_any
-
-    def _add_original_function_as_arg(self, call_node: ast.Call, is_function: bool) -> Any:
-        """
-        Creates the arguments for the original function
-        """
-        function_name = self._get_function_name(call_node, is_function)
-        function_name_arg = (
-            self._name_node(call_node, function_name, ctx=ast.Load()) if is_function else copy.copy(call_node.func)
-        )
-
-        # Arguments for stack info change from:
-        # my_function(self, *args, **kwargs)
-        # to:
-        # _add_original_function_as_arg(function_name=my_function, self, *args, **kwargs)
-        new_args = [
-            function_name_arg,
-        ] + call_node.args
-
-        return new_args
+    def _should_replace_with_taint_sink(self, function_name: str) -> bool:
+        return function_name not in self._taint_sink_replace_disabled and function_name in self._taint_sink_replace_any
 
     @staticmethod
-    def _node(type_: Any, pos_from_node: Any, **kwargs: Any) -> Any:
+    def _node(type_: Callable[..., _AstNode], pos_from_node: ast.AST, **kwargs: object) -> _AstNode:
         """
         Abstract some basic differences in node structure between versions
         """
@@ -326,7 +315,7 @@ class AstVisitor(ast.NodeTransformer):
             lineno=lineno, end_lineno=end_lineno, col_offset=col_offset, end_col_offset=end_col_offset, **kwargs
         )
 
-    def _name_node(self, from_node: Any, _id: str, ctx: Any = ast.Load()) -> ast.Name:  # noqa: B008
+    def _name_node(self, from_node: ast.AST, _id: str, ctx: ast.expr_context = ast.Load()) -> ast.Name:  # noqa: B008
         return self._node(
             ast.Name,
             from_node,
@@ -334,7 +323,7 @@ class AstVisitor(ast.NodeTransformer):
             ctx=ctx,
         )
 
-    def _attr_node(self, from_node: Any, attr: str, ctx: Any = ast.Load()) -> ast.Name:  # noqa: B008
+    def _attr_node(self, from_node: ast.AST, attr: str, ctx: ast.expr_context = ast.Load()) -> ast.Attribute:  # noqa: B008
         attr_attr = ""
         name_attr = ""
         if attr:
@@ -381,7 +370,7 @@ class AstVisitor(ast.NodeTransformer):
         return insert_position
 
     @staticmethod
-    def _none_constant(from_node: Any) -> Any:  # noqa: B008
+    def _none_constant(from_node: ast.expr) -> ast.Constant:  # noqa: B008
         return ast.Constant(
             lineno=from_node.lineno,
             col_offset=from_node.col_offset,
@@ -392,7 +381,7 @@ class AstVisitor(ast.NodeTransformer):
         )
 
     @staticmethod
-    def _int_constant(from_node, value):
+    def _int_constant(from_node: ast.expr, value: int) -> ast.Constant:
         return ast.Constant(
             lineno=from_node.lineno,
             col_offset=from_node.col_offset,
@@ -402,19 +391,19 @@ class AstVisitor(ast.NodeTransformer):
             kind=None,
         )
 
-    def _call_node(self, from_node: Any, func: Any, args: list[Any]) -> Any:
+    def _call_node(self, from_node: ast.AST, func: ast.expr, args: list[ast.expr]) -> ast.Call:
         return self._node(ast.Call, from_node, func=func, args=args, keywords=[])
 
-    def visit_Module(self, module_node: ast.Module) -> Any:
+    def visit_Module(self, node: ast.Module) -> ast.Module:
         """
         Insert the import statement for the replacements module
         """
-        insert_position = self.find_insert_position(module_node)
+        insert_position = self.find_insert_position(node)
 
         definitions_module = _ASPECTS_SPEC["definitions_module"]
         replacements_import = self._node(
             ast.Import,
-            module_node,
+            node,
             names=[
                 ast.alias(
                     lineno=1,
@@ -424,12 +413,12 @@ class AstVisitor(ast.NodeTransformer):
                 )
             ],
         )
-        module_node.body.insert(insert_position, replacements_import)
+        node.body.insert(insert_position, replacements_import)
 
         definitions_module = self._sinkpoints_spec["definitions_module"]
         replacements_import = self._node(
             ast.Import,
-            module_node,
+            node,
             names=[
                 ast.alias(
                     lineno=1,
@@ -439,12 +428,12 @@ class AstVisitor(ast.NodeTransformer):
                 )
             ],
         )
-        module_node.body.insert(insert_position, replacements_import)
+        node.body.insert(insert_position, replacements_import)
 
         definitions_module = self._source_spec["definitions_module"]
         replacements_import = self._node(
             ast.Import,
-            module_node,
+            node,
             names=[
                 ast.alias(
                     lineno=1,
@@ -454,60 +443,60 @@ class AstVisitor(ast.NodeTransformer):
                 )
             ],
         )
-        module_node.body.insert(insert_position, replacements_import)
+        node.body.insert(insert_position, replacements_import)
         # Must be called here instead of the start so the line offset is already
         # processed
-        return self.generic_visit(module_node)
+        self.generic_visit(node)
+        return node
 
-    def visit_FunctionDef(self, def_node: ast.FunctionDef) -> Any:
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
         """
         Special case for some tests which would enter in a patching
         loop otherwise when visiting the check functions
         """
-        if f"{_PREFIX}dir" in def_node.name or f"{_PREFIX}set_dir_filter" in def_node.name:
-            return def_node
+        if f"{_PREFIX}dir" in node.name or f"{_PREFIX}set_dir_filter" in node.name:
+            return node
 
-        self.replacements_disabled_for_functiondef = def_node.name in self.dont_patch_these_functionsdefs
+        self.replacements_disabled_for_functiondef = node.name in self.dont_patch_these_functionsdefs
 
-        if hasattr(def_node.args, "vararg") and def_node.args.vararg:
-            if def_node.args.vararg.annotation:
-                _mark_avoid_convert_recursively(def_node.args.vararg.annotation)
+        if hasattr(node.args, "vararg") and node.args.vararg:
+            if node.args.vararg.annotation:
+                _mark_avoid_convert_recursively(node.args.vararg.annotation)
 
-        if hasattr(def_node.args, "kwarg") and def_node.args.kwarg:
-            if def_node.args.kwarg.annotation:
-                _mark_avoid_convert_recursively(def_node.args.kwarg.annotation)
+        if hasattr(node.args, "kwarg") and node.args.kwarg:
+            if node.args.kwarg.annotation:
+                _mark_avoid_convert_recursively(node.args.kwarg.annotation)
 
-        if hasattr(def_node, "returns"):
-            _mark_avoid_convert_recursively(def_node.returns)
+        if hasattr(node, "returns"):
+            _mark_avoid_convert_recursively(node.returns)
 
-        for i in def_node.args.args:
+        for i in node.args.args:
             if hasattr(i, "annotation"):
                 _mark_avoid_convert_recursively(i.annotation)
 
-        if hasattr(def_node.args, "kwonlyargs"):
-            for i in def_node.args.kwonlyargs:
+        if hasattr(node.args, "kwonlyargs"):
+            for i in node.args.kwonlyargs:
                 if hasattr(i, "annotation"):
                     _mark_avoid_convert_recursively(i.annotation)
 
-        if hasattr(def_node.args, "posonlyargs"):
-            for i in def_node.args.posonlyargs:
+        if hasattr(node.args, "posonlyargs"):
+            for i in node.args.posonlyargs:
                 if hasattr(i, "annotation"):
                     _mark_avoid_convert_recursively(i.annotation)
 
-        self.generic_visit(def_node)
-        self._current_function_name = None
+        self.generic_visit(node)
 
-        return def_node
+        return node
 
-    def visit_Call(self, call_node: ast.Call) -> Any:
+    def visit_Call(self, node: ast.Call) -> ast.Call:
         """
         Replace a call or method
         """
-        self.generic_visit(call_node)
-        func_member = call_node.func
+        self.generic_visit(node)
+        func_member = node.func
         call_modified = False
         if self.replacements_disabled_for_functiondef:
-            return call_node
+            return node
 
         if isinstance(func_member, ast.Name) and func_member.id:
             # Normal function call with func=Name(...), just change the name
@@ -515,11 +504,11 @@ class AstVisitor(ast.NodeTransformer):
             aspect = self._aspect_functions.get(func_name_node)
             if aspect:
                 # Send 0 as flag_added_args value
-                call_node.args.insert(0, self._int_constant(call_node, 0))
+                node.args.insert(0, self._int_constant(node, 0))
                 # Insert original function name as first parameter
-                call_node.args = self._add_original_function_as_arg(call_node, True)
+                node.args.insert(0, self._name_node(node, func_name_node, ctx=ast.Load()))
                 # Substitute function call
-                call_node.func = self._attr_node(call_node, aspect)
+                node.func = self._attr_node(node, aspect)
                 self.ast_modified = call_modified = True
 
         # Call [attr] -> Attribute [value]-> Attribute [value]-> Attribute
@@ -531,260 +520,230 @@ class AstVisitor(ast.NodeTransformer):
 
             if self._is_call_excluded(method_name):
                 # Early return if method is excluded
-                return call_node
+                return node
 
-            if self._is_string_format_with_literals(call_node):
-                return call_node
+            if self._is_string_format_with_literals(node, func_member):
+                return node
 
             # This resolve moduleparent.modulechild.name
             # TODO: use the better Hdiv method with a decorator
-            func_value = getattr(func_member, "value", None)
-            func_value_value = getattr(func_value, "value", None) if func_value else None
-            func_value_value_id = getattr(func_value_value, "id", None) if func_value_value else None
-            func_value_attr = getattr(func_value, "attr", None) if func_value else None
-            func_attr = getattr(func_member, "attr", None)
-            aspect = None
-            is_module_symbol = False
-
-            func_value_id = getattr(func_value, "id", None) if func_value else None
-
-            if func_value_value_id or func_value_id or func_attr:
-                if func_value_value_id and func_value_attr:
-                    # e.g. "os.path" or "one.two.three.whatever" (all dotted previous tokens with be in the id)
-                    key = func_value_value_id + "." + func_value_attr
-                elif func_value_id:
-                    # e.g. json.loads where func_value is a Name node
-                    key = func_value_id
-                elif func_value_attr:
-                    # e.g os
-                    key = func_attr
+            func_value = func_member.value
+            key = None
+            if isinstance(func_value, ast.Name):
+                key = func_value.id
+            elif isinstance(func_value, ast.Attribute) and func_value.attr:
+                if isinstance(func_value.value, ast.Name) and func_value.value.id:
+                    # e.g. "os.path"
+                    key = func_value.value.id + "." + func_value.attr
                 else:
-                    key = None
+                    key = method_name
 
-                if key:
-                    module_dict = self._aspect_modules.get(key, None)
-                    # using "is not None" here because we want to mark is_module_symbol even if the dict is
-                    # empty (e.g. we don't have an aspect for this specific function but we plan to, or we create
-                    # empty dicts for some modules to avoid checking for string methods on their symbols)
-                    if module_dict is not None:
-                        aspect = module_dict.get(func_attr, None)
-                        # since this is a module symbol, even if we don't have an aspect for this specific function,
-                        # set this, so we don't try to replace as a string method
-                        is_module_symbol = True
-                        if aspect:
-                            # Create a new Name node for the replacement and set it as node.func
-                            call_node.func = self._attr_node(call_node, aspect)
-                            self.ast_modified = call_modified = True
-                    else:
-                        aspect = None
-
-            if (not is_module_symbol) and (not aspect):
+            module_aspects = self._aspect_modules.get(key) if key else None
+            # An empty mapping still identifies a module symbol and prevents a string method rewrite.
+            if module_aspects is not None:
+                aspect = module_aspects.get(method_name)
+                if aspect:
+                    node.func = self._attr_node(node, aspect)
+                    self.ast_modified = call_modified = True
+            else:
                 # Not a module symbol, check if it's a known string method
                 aspect = self._aspect_methods.get(method_name)
 
                 if aspect:
                     # Move the Attribute.value to 'args'
                     new_arg = func_member.value
-                    call_node.args.insert(0, new_arg)
+                    node.args.insert(0, new_arg)
                     # Send 1 as flag_added_args value
-                    call_node.args.insert(0, self._int_constant(call_node, 1))
+                    node.args.insert(0, self._int_constant(node, 1))
 
                     # Insert None as first parameter instead of a.b.c.method
                     # to avoid unexpected side effects such as a.b.read(4).method
-                    call_node.args.insert(0, self._none_constant(call_node))
+                    node.args.insert(0, self._none_constant(node))
 
                     # Create a new Name node for the replacement and set it as node.func
-                    call_node.func = self._attr_node(call_node, aspect)
+                    node.func = self._attr_node(node, aspect)
                     self.ast_modified = call_modified = True
-                else:
-                    aspect = self._should_replace_with_source(call_node, False)
-                    if aspect:
-                        # Send 0 as flag_added_args value
-                        call_node.args.insert(0, self._int_constant(call_node, 0))
-                        call_node.args = self._add_original_function_as_arg(call_node, False)
-                        call_node.func = self._attr_node(call_node, SOURCES_FUNCTION_REPLACEMENT)
-                        self.ast_modified = call_modified = True
+                elif method_name in self._source_replace_any:
+                    # Send 0 as flag_added_args value
+                    node.args.insert(0, self._int_constant(node, 0))
+                    node.args.insert(0, copy.copy(node.func))
+                    node.func = self._attr_node(node, SOURCES_FUNCTION_REPLACEMENT)
+                    self.ast_modified = call_modified = True
 
         if self.codetype in self.allowed_replacements:
-            # Function replacement case
-            if isinstance(call_node.func, ast.Name):
-                aspect = self._should_replace_with_taint_sink(call_node, True)
-                if aspect:
+            func = node.func
+            if isinstance(func, (ast.Name, ast.Attribute)):
+                function_name = func.id if isinstance(func, ast.Name) else func.attr
+                if self._should_replace_with_taint_sink(function_name):
                     # Send 0 as flag_added_args value
-                    call_node.args.insert(0, self._int_constant(call_node, 0))
-                    call_node.args = self._add_original_function_as_arg(call_node, False)
-                    call_node.func = self._attr_node(call_node, TAINT_SINK_FUNCTION_REPLACEMENT)
-                    self.ast_modified = call_modified = True
-
-            # Method replacement case
-            elif isinstance(call_node.func, ast.Attribute):
-                aspect = self._should_replace_with_taint_sink(call_node, False)
-                if aspect:
-                    # Send 0 as flag_added_args value
-                    call_node.args.insert(0, self._int_constant(call_node, 0))
-                    # Create a new Name node for the replacement and set it as node.func
-                    call_node.args = self._add_original_function_as_arg(call_node, False)
-                    call_node.func = self._attr_node(call_node, TAINT_SINK_FUNCTION_REPLACEMENT)
+                    node.args.insert(0, self._int_constant(node, 0))
+                    node.args.insert(0, copy.copy(func))
+                    node.func = self._attr_node(node, TAINT_SINK_FUNCTION_REPLACEMENT)
                     self.ast_modified = call_modified = True
 
         if call_modified:
             _set_metric_iast_instrumented_propagation()
 
-        return call_node
+        return node
 
-    def visit_BinOp(self, call_node: ast.BinOp) -> Any:
+    def visit_BinOp(self, node: ast.BinOp) -> Union[ast.BinOp, ast.Call]:
         """
         Replace a binary operator
         """
-        self.generic_visit(call_node)
-        operator = call_node.op
+        self.generic_visit(node)
+        operator = node.op
 
         aspect = self._aspect_operators.get(operator.__class__)
         if aspect:
             self.ast_modified = True
             _set_metric_iast_instrumented_propagation()
 
-            return ast.Call(self._attr_node(call_node, aspect), [call_node.left, call_node.right], [])
+            return ast.Call(self._attr_node(node, aspect), [node.left, node.right], [])
 
-        return call_node
+        return node
 
-    def visit_AugAssign(self, augassign_node: ast.AugAssign) -> Any:
+    def visit_AugAssign(self, node: ast.AugAssign) -> Union[ast.AugAssign, ast.Assign]:
         """
         Replace an inplace add or multiply (+= / *=)
         """
-        self.generic_visit(augassign_node)
+        self.generic_visit(node)
 
-        if augassign_node.op.__class__ == ast.Add:
+        if node.op.__class__ == ast.Add:
             # Optimization: ignore augassigns where the right side term is an integer since
             # they can't apply to strings
-            if self._is_numeric_node(augassign_node.value):
-                return augassign_node
+            if self._is_numeric_node(node.value):
+                return node
 
             replacement_func = self._aspect_operators["INPLACE_ADD"]
 
             # Regular inplace add for non-subscript targets
-            func_arg1 = copy.deepcopy(augassign_node.target)
+            func_arg1 = copy.deepcopy(node.target)
             func_arg1.ctx = ast.Load()
-            func_arg2 = copy.deepcopy(augassign_node.value)
-            if hasattr(func_arg2, "ctx"):
+            func_arg2 = copy.deepcopy(node.value)
+            if isinstance(func_arg2, (ast.Attribute, ast.List, ast.Name, ast.Starred, ast.Subscript, ast.Tuple)):
                 func_arg2.ctx = ast.Load()
 
             call_node = self._call_node(
-                augassign_node,
-                func=self._attr_node(augassign_node, replacement_func),
+                node,
+                func=self._attr_node(node, replacement_func),
                 args=[func_arg1, func_arg2],
             )
 
             self.ast_modified = True
             return self._node(
                 ast.Assign,
-                augassign_node,
-                targets=[augassign_node.target],
+                node,
+                targets=[node.target],
                 value=call_node,
                 type_comment=None,
             )
 
-        return augassign_node
+        return node
 
-    def visit_FormattedValue(self, fmt_value_node: ast.FormattedValue) -> Any:
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> Union[ast.FormattedValue, ast.Call]:
         """
         Visit a FormattedValue node which are the constituent atoms for the
         JoinedStr which are used to implement f-strings.
         """
 
-        self.generic_visit(fmt_value_node)
+        self.generic_visit(node)
 
-        if hasattr(fmt_value_node, "value") and self._is_node_constant_or_binop(fmt_value_node.value):
-            return fmt_value_node
+        if hasattr(node, "value") and self._is_node_constant_or_binop(node.value):
+            return node
 
-        func_name_node = self._attr_node(fmt_value_node, self._aspect_format_value)
+        func_name_node = self._attr_node(node, self._aspect_format_value)
 
         options_int = self._node(
             ast.Constant,
-            fmt_value_node,
-            value=fmt_value_node.conversion,
+            node,
+            value=node.conversion,
             kind=None,
         )
 
-        format_spec = fmt_value_node.format_spec if fmt_value_node.format_spec else self._none_constant(fmt_value_node)
+        format_spec = node.format_spec if node.format_spec else self._none_constant(node)
         call_node = self._call_node(
-            fmt_value_node,
+            node,
             func=func_name_node,
-            args=[fmt_value_node.value, options_int, format_spec],
+            args=[node.value, options_int, format_spec],
         )
 
         self.ast_modified = True
         _set_metric_iast_instrumented_propagation()
         return call_node
 
-    def visit_JoinedStr(self, joinedstr_node: ast.JoinedStr) -> Any:
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> Union[ast.JoinedStr, ast.Call]:
         """
         Replaced the JoinedStr AST node with a Call to the replacement function. Most of
         the work inside fstring is done by visit_FormattedValue above.
         """
-        self.generic_visit(joinedstr_node)
+        self.generic_visit(node)
 
         if all(
             map(
                 lambda x: isinstance(x, ast.FormattedValue) or self._is_node_constant_or_binop(x),
-                joinedstr_node.values,
+                node.values,
             )
         ):
-            return joinedstr_node
+            return node
 
         func_name_node = self._attr_node(
-            joinedstr_node,
+            node,
             self._aspect_build_string,
             ctx=ast.Load(),
         )
         call_node = self._call_node(
-            joinedstr_node,
+            node,
             func=func_name_node,
-            args=joinedstr_node.values,
+            args=node.values,
         )
 
         self.ast_modified = True
         _set_metric_iast_instrumented_propagation()
         return call_node
 
-    def visit_TemplateStr(self, templatestr_node: Any) -> Any:
+    def visit_TemplateStr(self, node: ast.expr) -> ast.Call:
         """
         Replace the TemplateStr AST node (PEP-750 template strings) with a Call to the replacement function.
         Template strings contain Interpolation nodes and Constant nodes.
         We pass enough information to reconstruct the Template object with correct metadata.
         """
+        # This method is dispatched for TemplateStr nodes on Python 3.14+.
+        values: list[ast.expr] = getattr(node, "values")  # noqa: B009
         # IMPORTANT: Extract original expression texts BEFORE transforming the AST
         # Store them as attributes on the nodes so we can access them after transformation
-        for node in templatestr_node.values:
-            if hasattr(node, "value") and not isinstance(node, ast.Constant):
+        for part in values:
+            value = getattr(part, "value", None)
+            if not isinstance(part, ast.Constant) and isinstance(value, ast.expr):
                 # This is an Interpolation node - save the original expression text
-                node._original_expr_text = ast.unparse(node.value)
+                setattr(part, _ORIGINAL_EXPR_TEXT, ast.unparse(value))
 
         # Now transform the AST (this will wrap expressions with aspect calls)
-        self.generic_visit(templatestr_node)
+        self.generic_visit(node)
 
         # Build args for the aspect call:
         # - String constants: passed as-is (ast.Constant nodes)
         # - Interpolations: pass as ast.Tuple with (value_expr, expr_text, conversion, format_spec)
-        args = []
-        for node in templatestr_node.values:
-            if hasattr(node, "value") and not isinstance(node, ast.Constant):
+        args: list[ast.expr] = []
+        for part in values:
+            value = getattr(part, "value", None)
+            if not isinstance(part, ast.Constant) and isinstance(value, ast.expr):
                 # This is an Interpolation node
                 # Use the original expression text we saved earlier
-                expr_text = getattr(node, "_original_expr_text", ast.unparse(node.value))
+                expr_text = getattr(part, _ORIGINAL_EXPR_TEXT, ast.unparse(value))
 
                 # Get conversion: -1 means no conversion, otherwise 's', 'r', or 'a'
-                conversion_value = getattr(node, "conversion", -1)
-                if conversion_value == -1:
+                conversion_value = getattr(part, "conversion", -1)
+                if not isinstance(conversion_value, int) or conversion_value == -1:
                     conversion_node = ast.Constant(value=None)
                 else:
                     # Convert integer to character: 115='s', 114='r', 97='a'
-                    conversion_char = chr(conversion_value) if isinstance(conversion_value, int) else conversion_value
+                    conversion_char = chr(conversion_value)
                     conversion_node = ast.Constant(value=conversion_char)
 
                 # Get format_spec
-                format_spec_node = getattr(node, "format_spec", None)
-                if format_spec_node is None:
+                format_spec_node = getattr(part, "format_spec", None)
+                format_spec_ast: ast.expr
+                if not isinstance(format_spec_node, ast.expr):
                     format_spec_ast = ast.Constant(value="")
                 else:
                     # format_spec could be an expression, we'll evaluate it at runtime
@@ -793,7 +752,7 @@ class AstVisitor(ast.NodeTransformer):
                 # Create a tuple: (value_expr, expr_text, conversion, format_spec)
                 interp_tuple = ast.Tuple(
                     elts=[
-                        node.value,  # The expression to evaluate
+                        value,  # The expression to evaluate
                         ast.Constant(value=expr_text),  # Expression text
                         conversion_node,  # Conversion
                         format_spec_ast,  # Format spec
@@ -803,15 +762,15 @@ class AstVisitor(ast.NodeTransformer):
                 args.append(interp_tuple)
             else:
                 # This is a Constant node (string part)
-                args.append(node)
+                args.append(part)
 
         func_name_node = self._attr_node(
-            templatestr_node,
+            node,
             self._aspect_template_string,
             ctx=ast.Load(),
         )
         call_node = self._call_node(
-            templatestr_node,
+            node,
             func=func_name_node,
             args=args,
         )
@@ -820,31 +779,16 @@ class AstVisitor(ast.NodeTransformer):
         _set_metric_iast_instrumented_propagation()
         return call_node
 
-    def visit_Interpolation(self, interpolation_node: Any) -> Any:
-        """
-        Visit an Interpolation node (part of a template string).
-        Interpolation nodes contain a value expression that needs to be evaluated.
-        """
-        self.generic_visit(interpolation_node)
-
-        # Optimization: if the value is a constant or binop, no need to wrap
-        if hasattr(interpolation_node, "value") and self._is_node_constant_or_binop(interpolation_node.value):
-            return interpolation_node
-
-        # For now, just return the node as-is since the template_string_aspect
-        # will handle taint propagation from the interpolation values
-        return interpolation_node
-
-    def visit_Assign(self, assign_node: ast.Assign) -> Any:
+    def visit_Assign(self, node: ast.Assign) -> ast.Assign:
         """
         Add the ignore marks for left-side subscripts or list/tuples to avoid problems
         later with the visit_Subscript node.
         """
-        if isinstance(assign_node.value, ast.Subscript):
-            if hasattr(assign_node.value, "value") and hasattr(assign_node.value.value, "id"):
+        if isinstance(node.value, ast.Subscript):
+            if hasattr(node.value, "value") and hasattr(node.value.value, "id"):
                 # Best effort to avoid converting type definitions
                 # Support both typing module style (Dict, List, Tuple) and Python 3.9+ style (dict, list, tuple)
-                if assign_node.value.value.id in (
+                if node.value.value.id in (
                     "Callable",
                     "Dict",
                     "dict",
@@ -859,96 +803,84 @@ class AstVisitor(ast.NodeTransformer):
                     "TypeVar",
                     "Union",
                 ):
-                    _mark_avoid_convert_recursively(assign_node.value)
+                    _mark_avoid_convert_recursively(node.value)
 
-        for target in assign_node.targets:
+        for target in node.targets:
             if isinstance(target, ast.Subscript):
                 # We can't assign to a function call, which is anyway going to rewrite
                 # the index destination so we just ignore that target
-                target.avoid_convert = True  # type: ignore[attr-defined]
+                setattr(target, _AVOID_CONVERT, True)
             elif isinstance(target, (ast.List, ast.Tuple)):
                 # Same for lists/tuples on the left side of the assignment
                 for element in target.elts:
                     if isinstance(element, ast.Subscript):
-                        element.avoid_convert = True  # type: ignore[attr-defined]
+                        setattr(element, _AVOID_CONVERT, True)
 
             # Create a normal assignment. This way we decompose multiple assignments
-        self.generic_visit(assign_node)
-        return assign_node
+        self.generic_visit(node)
+        return node
 
-    def visit_Delete(self, assign_node: ast.Delete) -> Any:
+    def visit_Delete(self, node: ast.Delete) -> ast.Delete:
         # del replaced_index(foo, bar) would fail so avoid converting the right hand side
         # since it's going to be deleted anyway
 
-        for target in assign_node.targets:
+        for target in node.targets:
             if isinstance(target, ast.Subscript):
-                target.avoid_convert = True  # type: ignore[attr-defined]
+                setattr(target, _AVOID_CONVERT, True)
 
-        self.generic_visit(assign_node)
-        return assign_node
+        self.generic_visit(node)
+        return node
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> Any:
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AnnAssign:
         # AnnAssign is a type annotation, we don't need to convert it
         # and we avoid converting any subscript inside it.
         _mark_avoid_convert_recursively(node)
         self.generic_visit(node)
         return node
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> Any:
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
         for i in node.bases:
             _mark_avoid_convert_recursively(i)
 
         self.generic_visit(node)
         return node
 
-    def visit_Subscript(self, subscr_node: ast.Subscript) -> Any:
+    def visit_Subscript(self, node: ast.Subscript) -> Union[ast.Subscript, ast.Call]:
         """
         Turn an indexes[1] and slices[0:1:2] into the replacement function call
         Optimization: dont convert if the indexes are strings
         """
-        self.generic_visit(subscr_node)
+        self.generic_visit(node)
 
         # We mark nodes to avoid_convert (check visit_Delete, visit_AugAssign, visit_Assign) due to complex
         # expressions that raise errors when try to replace with index aspects
-        if hasattr(subscr_node, "avoid_convert"):
-            return subscr_node
+        if hasattr(node, _AVOID_CONVERT):
+            return node
 
         # We only want to convert subscript nodes that are being used as a load.
         # That means, no Delete or Store contexts.
-        if not isinstance(subscr_node.ctx, ast.Load):
-            return subscr_node
+        if not isinstance(node.ctx, ast.Load):
+            return node
 
         # Optimization: String literal slices and indexes are not patched
-        if self._is_string_node(subscr_node.value):
-            return subscr_node
+        if self._is_string_node(node.value):
+            return node
 
-        attr_node = self._attr_node(subscr_node, "")
-
-        call_node = self._call_node(
-            subscr_node,
-            func=attr_node,
-            args=[],
-        )
-        if isinstance(subscr_node.slice, ast.Slice):
+        if isinstance(node.slice, ast.Slice):
             # Slice[0:1:2]. The other cases in this if are Indexes[0]
-            aspect_split = self._aspect_slice.split(".")
-            call_node.func.attr = aspect_split[1]
-            call_node.func.value.id = aspect_split[0]
-            none_node = self._none_constant(subscr_node)
-            lower = none_node if subscr_node.slice.lower is None else subscr_node.slice.lower
-            upper = none_node if subscr_node.slice.upper is None else subscr_node.slice.upper
-            step = none_node if subscr_node.slice.step is None else subscr_node.slice.step
-            call_node.args.extend([subscr_node.value, lower, upper, step])
-            self.ast_modified = True
+            aspect = self._aspect_slice
+            none_node = self._none_constant(node)
+            lower = none_node if node.slice.lower is None else node.slice.lower
+            upper = none_node if node.slice.upper is None else node.slice.upper
+            step = none_node if node.slice.step is None else node.slice.step
+            args = [node.value, lower, upper, step]
         else:
-            # Index case: subscr_node.slice is directly an unwrapped value
+            # Index case: node.slice is directly an unwrapped value
             # (e.g. Constant for a number, Name for a var, etc)
-            if self._is_string_node(subscr_node.slice):
-                return subscr_node
-            aspect_split = self._aspect_index.split(".")
-            call_node.func.attr = aspect_split[1]
-            call_node.func.value.id = aspect_split[0]
-            call_node.args.extend([subscr_node.value, subscr_node.slice])
-            self.ast_modified = True
+            if self._is_string_node(node.slice):
+                return node
+            aspect = self._aspect_index
+            args = [node.value, node.slice]
 
-        return call_node
+        self.ast_modified = True
+        return self._call_node(node, func=self._attr_node(node, aspect), args=args)

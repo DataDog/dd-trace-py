@@ -2,14 +2,21 @@
 
 import json
 
-import httpx
 import pytest
 
 from ddtrace.aiguard._initialization import load_ai_guard
+from ddtrace.contrib.internal.anthropic.patch import ANTHROPIC_VERSION
 from ddtrace.contrib.internal.anthropic.patch import patch
 from ddtrace.contrib.internal.anthropic.patch import unpatch
 from tests.aiguard.utils import override_ai_guard_config
 from tests.utils import override_env
+
+
+# anthropic 1.0 replaced httpx with its fork httpx2: mock clients need the module of the installed SDK.
+if ANTHROPIC_VERSION >= (1, 0):
+    import httpx2 as httpx
+else:
+    import httpx
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -52,8 +59,7 @@ def anthropic_sdk_buffered():
     """Like ``anthropic_sdk`` but with stream-response evaluation enabled.
 
     Enables ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED`` *before* calling
-    ``patch()`` so ``_install_anthropic_wrappers`` sees the flag as True and
-    actually installs the ``BufferedAIGuardStream`` wrappers.
+    patch(), so the streams the tests create are buffered by AI Guard.
     """
     with override_env(dict(ANTHROPIC_API_KEY="<not-a-real-key>")):
         with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):

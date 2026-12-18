@@ -1,5 +1,7 @@
+from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
+from copy import deepcopy
 import csv
 from dataclasses import dataclass
 from dataclasses import field
@@ -11,7 +13,6 @@ import sys
 import time
 from typing import Any
 from typing import Callable
-from typing import Iterator
 from typing import Literal
 from typing import Optional
 from typing import TypeVar
@@ -23,8 +24,6 @@ import ddtrace
 from ddtrace import config
 from ddtrace import patch
 from ddtrace._trace.processor import _NoopTraceProcessor
-from ddtrace._trace.span import Span
-from ddtrace._trace.tracer import Tracer
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
@@ -32,6 +31,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import git
 from ddtrace.ext import http
 from ddtrace.ext import net
+from ddtrace.ext import user
 from ddtrace.internal import atexit
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
@@ -76,6 +76,7 @@ from ddtrace.llmobs._constants import CACHED_LLMOBS_EVENT_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_EXPORT_MODE_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_ROUTING_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_TRACE_ID_CTX_KEY
+from ddtrace.llmobs._constants import CAPTURED_USER
 from ddtrace.llmobs._constants import CLAUDE_AGENT_SDK_APM_SPAN_NAME
 from ddtrace.llmobs._constants import CREWAI_APM_SPAN_NAME
 from ddtrace.llmobs._constants import DEFAULT_PROJECT_NAME
@@ -124,11 +125,13 @@ from ddtrace.llmobs._constants import PROPAGATED_SESSION_ID_KEY
 from ddtrace.llmobs._constants import ROOT_PARENT_ID
 from ddtrace.llmobs._constants import SESSION_ID
 from ddtrace.llmobs._constants import SPAN_START_WHILE_DISABLED_WARNING
+from ddtrace.llmobs._constants import SUBJECT_IDENTIFIER_TAG
 from ddtrace.llmobs._constants import SUPPORTED_LLMOBS_INTEGRATIONS
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_NAME
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
 from ddtrace.llmobs._constants import VERTEXAI_APM_SPAN_NAME
 from ddtrace.llmobs._constants import LLMObsExportMode
+from ddtrace.llmobs._context import _ACTIVE_ANNOTATION_IDS
 from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._eval_metric import _build_evaluation_metric_event
 from ddtrace.llmobs._eval_metric import _build_feedback_metric_event
@@ -169,6 +172,7 @@ from ddtrace.llmobs._integration_api import register_llmobs_service
 from ddtrace.llmobs._integrations.agent_manifest import build_manual_agent_manifest
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import on_bidirectional_stream
 from ddtrace.llmobs._integrations.elevenlabs import create_conversation_state
+from ddtrace.llmobs._model_ab import resolve as model_ab_resolve
 from ddtrace.llmobs._processor import LLMObsProcessor
 from ddtrace.llmobs._prompt_optimization import PromptOptimization
 from ddtrace.llmobs._prompt_optimization import validate_dataset
@@ -247,10 +251,20 @@ from ddtrace.llmobs.utils import Messages
 from ddtrace.llmobs.utils import extract_tool_definitions
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.propagation.http import _BaggageHeader
+from ddtrace.trace import Span
+from ddtrace.trace import Tracer
 from ddtrace.version import __version__
 
 
 log = get_logger(__name__)
+
+
+def start_model_ab() -> None:
+    try:
+        model_ab_resolve.start()
+    except Exception:
+        log.debug("model A/B: failed to start the Feature Flags provider", exc_info=True)
+
 
 _F = TypeVar("_F", bound=Callable[..., None])
 
@@ -475,17 +489,23 @@ class LLMObsSpan:
                 span.input = []
             # Redact or drop sensitive top-level metadata
             span.metadata.pop("tool_config", None)
+            # Redact the MCP tool intent, or set it to None to omit it
+            span.intent = "[redacted]"
             return span
 
     ``metadata`` exposes the span's top-level metadata for redaction. Internal Datadog
     fields (such as cost and agent manifest data) are never included and cannot be
     modified through this object.
+
+    ``intent`` is the intent that the agent gave for an MCP server tool call. Set it to a redacted value to
+    redact it, or to ``None`` to omit it.
     """
 
     input: list[Message] = field(default_factory=list)
     output: list[Message] = field(default_factory=list)
     _tags: dict[str, str] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    intent: Optional[str] = None
 
     def get_tag(self, key: str) -> Optional[str]:
         """Get a tag from the span.
@@ -570,7 +590,6 @@ def _normalize_llmobs_meta(
     span_kind: str,
     input_type: Literal["value", "messages", "documents", ""],
     output_type: Literal["value", "messages", "documents", ""],
-    export_to_llmobs: bool,
 ) -> None:
     """Normalize the llmobs meta dict in place so `_llmobs_span_event()` can read it directly.
 
@@ -616,11 +635,11 @@ def _normalize_llmobs_meta(
     if intent:
         llmobs_meta[LLMOBS_STRUCT.INTENT] = str(intent)
 
-    if span.error and export_to_llmobs:
+    if span.error:
         llmobs_meta[LLMOBS_STRUCT.ERROR] = _ErrorField(
-            message=span.get_tag(ERROR_MSG) or "",
-            stack=span.get_tag(ERROR_STACK) or "",
-            type=span.get_tag(ERROR_TYPE) or "",
+            message=span._get_str_attribute(ERROR_MSG) or "",
+            stack=span._get_str_attribute(ERROR_STACK) or "",
+            type=span._get_str_attribute(ERROR_TYPE) or "",
         )
 
     if span.context.get_baggage_item(EXPERIMENT_ID_KEY) and span_kind == "experiment":
@@ -665,6 +684,8 @@ def _normalize_llmobs_meta(
 class LLMObs(Service):
     _instance: "LLMObs"
     enabled = False
+    # Set by post_preload when Remote Config may enable LLMObs later; see _start_model_ab.
+    _model_ab_preloaded: bool = False
     _app_key: str = _env.get("DD_APP_KEY", "")
     _project_name: str = _env.get("DD_LLMOBS_PROJECT_NAME", DEFAULT_PROJECT_NAME)
     _git_repository_url: str = ""
@@ -728,7 +749,7 @@ class LLMObs(Service):
         self._sampler = LLMObsSampler(sample_rate=config._llmobs_sample_rate, rules=config._llmobs_sampling_rules)
         self._sampling_resolver = LLMObsSamplingResolver(self._sampler, get_llmobs_tags)
 
-    def _on_span_start(self, span: Span) -> None:
+    def _on_span_start(self, span: Span, annotations: Optional[tuple[dict[str, Any], ...]] = None) -> None:
         if self.enabled and span.span_type == SpanTypes.LLM:
             self._activate_llmobs_span(span)
             routing = get_routing_context()
@@ -739,7 +760,19 @@ class LLMObs(Service):
             if gateway is not None:
                 span._set_ctx_item(GATEWAY, gateway)
             telemetry.record_span_started()
-            self._do_annotations(span)
+            if annotations is None:
+                self._do_annotations(span)
+            else:
+                for annotation_kwargs in annotations:
+                    self.annotate(span, **annotation_kwargs, _suppress_span_kind_error=True)
+
+    @classmethod
+    def _start_span_as_llm(cls, span: Span, annotations: Optional[tuple[dict[str, Any], ...]] = None) -> None:
+        """Make an unfinished APM span an LLM span, for an integration that decides it after the span started."""
+        if not cls.enabled or span.finished:
+            return
+        span.span_type = SpanTypes.LLM
+        cls._instance._on_span_start(span, annotations)
 
     def _on_span_finish(self, span: Span) -> None:
         if not self.enabled or span.span_type != SpanTypes.LLM:
@@ -758,8 +791,10 @@ class LLMObs(Service):
 
         span_event = None
         try:
-            if self._prepare_llmobs_span_data(span, span_kind, export_mode):
-                span_event = self._llmobs_span_event(span, export_mode)
+            if self._prepare_llmobs_span_data(span, span_kind):
+                span_event = self._llmobs_span_event(span)
+                if export_mode == LLMObsExportMode.APM_AGENTLESS:
+                    self._format_apm_agentless_carrier(span)
         except (KeyError, TypeError, ValueError):
             log.error(
                 "Error generating LLMObs span event for span %s, likely due to malformed span",
@@ -845,9 +880,7 @@ class LLMObs(Service):
         finally:
             telemetry.record_llmobs_user_processor_called(error)
 
-    def _prepare_llmobs_span_data(
-        self, span: Span, span_kind: Optional[str], export_mode: Optional[LLMObsExportMode] = None
-    ) -> bool:
+    def _prepare_llmobs_span_data(self, span: Span, span_kind: Optional[str]) -> bool:
         """Commit final I/O and meta values to meta_struct before event assembly.
 
         Runs the user span processor and folds its mutations — plus parent-prompt
@@ -858,7 +891,6 @@ class LLMObs(Service):
         the span has no LLMObs data, the user processor dropped it, or finalization
         failed.
         """
-        export_mode = export_mode or self._export_mode
         llmobs_data = _get_llmobs_data_metastruct(span)
         if not llmobs_data:
             log.error(
@@ -937,10 +969,23 @@ class LLMObs(Service):
         if not isinstance(original_metadata, dict):
             original_metadata = {}
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
+        intent = llmobs_meta.get(LLMOBS_STRUCT.INTENT)
+        llmobs_span.intent = str(intent) if intent else None
+        # Read at finish: set_user writes usr.id on the local root, often after this span started.
+        captured_user = span._get_ctx_item(CAPTURED_USER)
+        user_id = captured_user.get("id") if captured_user is not None else (span._local_root or span).get_tag(user.ID)
+        if user_id:
+            llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
+            # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
+            llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)
         user_processed_span = self._apply_user_span_processor(span, llmobs_span)
         if user_processed_span is None:
             log.debug("LLMObs span %s dropped by user processor", span)
             return False
+        llmobs_meta.pop(LLMOBS_STRUCT.INTENT, None)
+        processed_intent = user_processed_span.intent
+        if isinstance(processed_intent, str) and processed_intent:
+            llmobs_meta[LLMOBS_STRUCT.INTENT] = processed_intent
 
         _normalize_llmobs_meta(
             span,
@@ -949,23 +994,29 @@ class LLMObs(Service):
             span_kind,
             input_type,
             output_type,
-            export_to_llmobs=export_mode != LLMObsExportMode.APM_AGENTLESS,
         )
         llmobs_data[LLMOBS_STRUCT.META] = _sanitize_span_event_data(llmobs_meta)
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
-        if export_mode == LLMObsExportMode.APM_AGENTLESS:
-            # APM agentless ingestion treats dots in tag keys as nested-path separators;
-            # replace them with underscores before encoding.
-            tags = {k.replace(".", "_"): v for k, v in llmobs_data.get(LLMOBS_STRUCT.TAGS, {}).items()}
-            llmobs_data[LLMOBS_STRUCT.TAGS] = tags
         span._set_struct_tag(LLMOBS_STRUCT.KEY, cast(dict[str, Any], llmobs_data))
         return True
 
-    def _llmobs_span_event(
-        self, span: Span, export_mode: Optional[LLMObsExportMode] = None
-    ) -> Optional[LLMObsSpanEvent]:
+    @staticmethod
+    def _format_apm_agentless_carrier(span: Span) -> None:
+        llmobs_data = _get_llmobs_data_metastruct(span)
+        # APM ingestion reads errors from the APM span and dots as nested tag paths.
+        # Leave the direct event's metadata and tag names intact.
+        meta = llmobs_data.get(LLMOBS_STRUCT.META)
+        if meta and LLMOBS_STRUCT.ERROR in meta:
+            carrier_meta = meta.copy()
+            carrier_meta.pop(LLMOBS_STRUCT.ERROR)
+            llmobs_data[LLMOBS_STRUCT.META] = carrier_meta
+        llmobs_data[LLMOBS_STRUCT.TAGS] = {
+            k.replace(".", "_"): v for k, v in llmobs_data.get(LLMOBS_STRUCT.TAGS, {}).items()
+        }
+
+    def _llmobs_span_event(self, span: Span) -> Optional[LLMObsSpanEvent]:
         """Assemble the LLMObs span event from the finalized meta_struct contents.
 
         This function is a pure reader: all I/O mutations, user-processor hooks, and
@@ -992,7 +1043,7 @@ class LLMObs(Service):
                 "pagent_span_id": agent_span_id,
             }
         metrics = llmobs_data.get(LLMOBS_STRUCT.METRICS) or {}
-        tags = self._llmobs_tags(span, export_mode or self._export_mode)
+        tags = self._llmobs_tags(span)
         _dd_attrs = {
             **(llmobs_data.get("_dd") or {}),
             "span_id": str(span.span_id),
@@ -1020,34 +1071,61 @@ class LLMObs(Service):
         session_id = get_llmobs_session_id(span)
         if session_id:
             llmobs_span_event["session_id"] = session_id
+        usr = llmobs_data.get(LLMOBS_STRUCT.USR)
+        if usr:
+            llmobs_span_event["usr"] = usr
         span_links = get_llmobs_span_links(span) or []
         if span_links:
             llmobs_span_event["span_links"] = span_links
 
         return llmobs_span_event
 
-    def _llmobs_tags(self, span: Span, export_mode: LLMObsExportMode) -> list[str]:
+    def _llmobs_tags(self, span: Span) -> list[str]:
         tags = dict(get_llmobs_tags(span) or {})
-
-        if export_mode != LLMObsExportMode.APM_AGENTLESS:
-            tags["error"] = str(span.error)
-            err_type = span.get_tag(ERROR_TYPE)
-            if err_type:
-                tags["error_type"] = err_type
+        tags["error"] = str(span.error)
+        err_type = span._get_str_attribute(ERROR_TYPE)
+        if err_type:
+            tags["error_type"] = err_type
 
         return sorted(f"{k}:{v}" for k, v in tags.items())
+
+    def _capture_annotations(self) -> tuple[dict[str, Any], ...]:
+        active_ids = _ACTIVE_ANNOTATION_IDS.get()
+        if not active_ids:
+            return ()
+        context = self.tracer.current_trace_context()
+        if context is None:
+            return ()
+        context_id = context.get_baggage_item(ANNOTATIONS_CONTEXT_ID)
+        with self._annotation_context_lock:
+            registered = [
+                kwargs
+                for annotation_id, registered_context, kwargs in self._annotations
+                if registered_context == context_id and annotation_id in active_ids
+            ]
+        snapshots = []
+        for kwargs in registered:
+            snapshot = {}
+            for key, value in kwargs.items():
+                try:
+                    snapshot[key] = deepcopy(value)
+                except Exception:
+                    # An unsupported annotation value must not disable stream observation.
+                    log.debug("Could not copy an LLMObs annotation value")
+            snapshots.append(snapshot)
+        return tuple(snapshots)
 
     def _do_annotations(self, span: Span) -> None:
         # get the current span context
         # only do the annotations if it matches the context
         if span.span_type != SpanTypes.LLM:  # do this check to avoid the warning log in `annotate`
             return
-        current_context = self._instance.tracer.current_trace_context()
+        current_context = self.tracer.current_trace_context()
         if current_context is None:
             return
         current_context_id = current_context.get_baggage_item(ANNOTATIONS_CONTEXT_ID)
         with self._annotation_context_lock:
-            for _, context_id, annotation_kwargs in self._instance._annotations:
+            for _, context_id, annotation_kwargs in self._annotations:
                 if current_context_id == context_id:
                     self.annotate(span, **annotation_kwargs, _suppress_span_kind_error=True)
 
@@ -1266,6 +1344,10 @@ class LLMObs(Service):
                 sampling_resolver=cls._instance._sampling_resolver,
             )
             cls._instance.start()
+            # Automatic enables run in ddtrace-run's preload, before module cloning, or on the Remote Config
+            # thread; neither may import openfeature. The product's post_preload starts it under ddtrace-run.
+            if not _auto:
+                start_model_ab()
             LLM_SUBSCRIBERS.register()
 
             core.on("aws_sdk_bedrock_runtime.bidirectional_stream", cls._instance._on_bidirectional_stream)
@@ -2122,6 +2204,32 @@ class LLMObs(Service):
 
     @classmethod
     @_serialized
+    def _start_model_ab(cls) -> None:
+        """Start model A/B's Feature Flags provider if LLMObs is enabled. Called from the product's post_preload.
+
+        Serialized with Remote Config activation: an enable that landed between the check and setting the
+        preload marker would see no marker, and nothing would start model A/B afterwards.
+        """
+        if cls.enabled:
+            start_model_ab()
+        elif config._remote_config_enabled and model_ab_resolve.can_start():
+            # Remote Config may enable LLMObs later, on its own thread. Import openfeature now, on the main
+            # thread after module cloning, so that enabling then does not perform the first import itself.
+            import openfeature.api  # noqa: F401
+
+            cls._model_ab_preloaded = True
+
+    @classmethod
+    def _start_model_ab_after_activation(cls) -> None:
+        """Start model A/B once Remote Config enabled LLMObs, if post_preload prepared it on the main thread.
+
+        product start() reconciles too, before module cloning; nothing is preloaded then, so nothing starts.
+        """
+        if cls.enabled and cls._model_ab_preloaded:
+            start_model_ab()
+
+    @classmethod
+    @_serialized
     def _reconcile_enabled(cls) -> None:
         """Enable or disable LLMObs to match config._llmobs_enabled.
 
@@ -2131,6 +2239,7 @@ class LLMObs(Service):
         if config._llmobs_enabled and not cls.enabled:
             log.debug("Enabling LLMObs to match configuration (ml_app=%r)", config._llmobs_ml_app)
             cls.enable(ml_app=config._llmobs_ml_app, _auto=True)
+            cls._start_model_ab_after_activation()
         elif not config._llmobs_enabled and cls.enabled:
             log.debug("Disabling LLMObs to match configuration")
             cls.disable(_auto=True)
@@ -2142,7 +2251,7 @@ class LLMObs(Service):
         dd_api_key: Optional[str] = None,
         dd_site: Optional[str] = None,
         targets: Optional[list[dict[str, Any]]] = None,
-    ) -> Iterator[None]:
+    ) -> Generator[None, None, None]:
         """Send LLMObs data created in this context to other Datadog organizations.
 
         Pass ``dd_api_key`` to route to a single organization: spans and evaluation metrics
@@ -2272,6 +2381,7 @@ class LLMObs(Service):
                         },
                     )
                 )
+            _ACTIVE_ANNOTATION_IDS.set(_ACTIVE_ANNOTATION_IDS.get() + (annotation_id,))
 
         def deregister_annotation() -> None:
             with cls._instance._annotation_context_lock:
@@ -2281,6 +2391,10 @@ class LLMObs(Service):
                         break
                 else:
                     log.debug("Failed to pop annotation context")
+            active_ids = list(_ACTIVE_ANNOTATION_IDS.get())
+            if annotation_id in active_ids:
+                active_ids.remove(annotation_id)
+                _ACTIVE_ANNOTATION_IDS.set(tuple(active_ids))
             # Disable reactivation on context we created to prevent it from being
             # restored after exiting the annotation_context block
             created_context = state["created_context"]
@@ -2725,9 +2839,16 @@ class LLMObs(Service):
         return active if isinstance(active, Span) else None
 
     def _on_bidirectional_stream(self, event: Any) -> None:
-        on_bidirectional_stream(event, self._llmobs_context_provider, self._current_trace_context)
+        on_bidirectional_stream(
+            event,
+            self._llmobs_context_provider,
+            self._current_trace_context,
+            self.tracer.context_provider,
+            self._capture_annotations,
+            self._start_span_as_llm,
+        )
 
-    def _current_trace_context(self) -> Optional[Context]:
+    def _current_trace_context(self, resolve_sampling: bool = True) -> Optional[Context]:
         """Returns the context for the current LLMObs trace."""
         active = self._llmobs_context_provider.active()
         if isinstance(active, Context):
@@ -2748,9 +2869,12 @@ class LLMObs(Service):
             ml_app = get_llmobs_ml_app(active)
             if ml_app:
                 context._meta[PROPAGATED_ML_APP_KEY] = ml_app
-            # About to hand this trace to another execution context, so the decision has to exist
-            # now. Resolving freezes it; if it was already resolved this just reads it back.
-            sr, sd = self._resolve_sampling(active)
+            if resolve_sampling:
+                # An execution-context handoff needs a final decision now.
+                sr, sd = self._resolve_sampling(active)
+            else:
+                # A snapshot taken during span emission can read the final decision after finish.
+                sr, sd = get_llmobs_sample_rate(active), get_llmobs_sampling_decision(active)
             if sr is not None:
                 context._meta[PROPAGATED_SAMPLE_RATE] = sr
             if sd is not None:
@@ -2765,27 +2889,21 @@ class LLMObs(Service):
             return context
         return None
 
-    def _on_threading_submit(self) -> tuple[Optional[Context], Optional[RoutingContextType]]:
-        """Capture what must cross into an executor worker: LLMObs context plus routing.
-
-        The futures integration only ferries this value from submit to execution without
-        inspecting it, so routing rides along here rather than needing a change to that shared
-        integration. Contextvars do not cross a thread boundary on their own, and routing that
-        failed to cross would send a tenant's spans to the default org.
-        """
-        context = self._current_trace_context()
-        routing = get_routing_context()
-        return context, routing
+    def _on_threading_submit(self) -> tuple[Optional[Context], Optional[RoutingContextType], tuple[int, ...]]:
+        """Capture LLMObs context, routing, and annotations for the executor worker."""
+        return self._current_trace_context(), get_routing_context(), _ACTIVE_ANNOTATION_IDS.get()
 
     def _on_threading_execution(self, payload: Any) -> None:
-        """Re-establish the submitting thread's LLMObs context and routing in the worker."""
-        if isinstance(payload, tuple) and len(payload) == 2:
-            context, routing = payload
+        """Restore the submitter's LLMObs state before each task on a reused worker."""
+        annotation_ids: tuple[int, ...] = ()
+        if isinstance(payload, tuple):
+            context, routing = payload[:2]
             _ROUTING_CONTEXTVAR.set(routing)
+            if len(payload) == 3:
+                annotation_ids = payload[2]
         else:
-            # Another dispatcher of this event (or an older payload shape) sends the context
-            # alone; there is simply no routing to restore in that case.
-            context, routing = payload, None
+            context = payload
+        _ACTIVE_ANNOTATION_IDS.set(annotation_ids)
         if context is not None:
             self._llmobs_context_provider.activate(context)
 
