@@ -90,7 +90,12 @@ if sys.version_info >= (3, 14):
         except (AttributeError, TypeError, NotImplementedError):
             log.debug("Cannot get the annotations of %s", f.__qualname__, exc_info=True)
             return {}
-        return {name: annotationlib._stringify_single(value) for name, value in plain_dict(annotations).items()}
+        return {name: stringify(value) for name, value in plain_dict(annotations).items()}
+
+    def stringify(value: t.Any) -> str:
+        if is_exactly(value, (str, annotationlib._Stringifier)) or renders_safely(value):
+            return t.cast(str, annotationlib._stringify_single(value))
+        return type_qualname(type(value))
 
 else:
 
@@ -99,6 +104,7 @@ else:
 
 
 _TYPING_MODULES = frozenset({"builtins", "types", "typing"})
+_METACLASS_MODULES = frozenset({"abc", "builtins", "enum", "typing"})
 
 SOF = 0
 EOF = 2147483647
@@ -172,20 +178,27 @@ def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
         return None
 
 
-def is_typing_type(cls: type) -> bool:
+def is_exactly(obj: t.Any, types: tuple[type, ...]) -> bool:
+    cls = type(obj)
+    return any(cls is _ for _ in types)
+
+
+def is_module_type(cls: type, modules: frozenset[str]) -> bool:
     try:
         name = module_name(cls)
     except AttributeError:
         return False
-    if name not in _TYPING_MODULES or (module := sys.modules.get(name)) is None:
+    if name not in modules or (module := sys.modules.get(name)) is None:
         return False
     return vars(module).get(vars(type)["__qualname__"].__get__(cls)) is cls
 
 
 def renders_safely(obj: t.Any) -> bool:
-    if obj is None or obj is Ellipsis or _isinstance(obj, (type, str, bytes, int)):
+    if obj is None or obj is Ellipsis or is_exactly(obj, (str, bytes, int, bool)):
         return True
-    if not is_typing_type(type(obj)):
+    if _isinstance(obj, type):
+        return is_module_type(type(obj), _METACLASS_MODULES)
+    if not is_module_type(type(obj), _TYPING_MODULES):
         return False
     for attr in ("__args__", "__metadata__"):
         try:
