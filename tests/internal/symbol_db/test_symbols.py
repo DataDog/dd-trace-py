@@ -182,6 +182,17 @@ def test_type_qualname_does_not_call_user_methods():
     assert type_qualname(t.Annotated[int, _HostileRepr()]) == "typing._AnnotatedAlias"
 
 
+def test_type_qualname_does_not_trust_spoofed_typing_module():
+    class Spoofed(_HostileRepr):
+        __module__ = "typing"
+
+        @property
+        def __args__(self):
+            raise AssertionError("__args__ property called")
+
+    assert type_qualname(Spoofed()) == f"typing.{Spoofed.__qualname__}"
+
+
 def test_annotation_name_resolves_dotted_names():
     module = ModuleType("annotated")
     exec(

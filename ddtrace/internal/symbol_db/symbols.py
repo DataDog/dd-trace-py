@@ -165,10 +165,20 @@ def is_from_user_code(obj: t.Any) -> t.Optional[bool]:
         return None
 
 
+def is_typing_type(cls: type) -> bool:
+    try:
+        name = module_name(cls)
+    except AttributeError:
+        return False
+    if name not in _TYPING_MODULES or (module := sys.modules.get(name)) is None:
+        return False
+    return vars(module).get(vars(type)["__qualname__"].__get__(cls)) is cls
+
+
 def renders_safely(obj: t.Any) -> bool:
     if obj is None or obj is Ellipsis or _isinstance(obj, (type, str, bytes, int)):
         return True
-    if module_name(type(obj)) not in _TYPING_MODULES:
+    if not is_typing_type(type(obj)):
         return False
     for attr in ("__args__", "__metadata__"):
         try:
