@@ -1513,6 +1513,75 @@ def test_gevent_cpu_time_total_accuracy() -> None:
     )
 
 
+def test_idle_thread_reports_cpu_time(tmp_path: Path) -> None:
+    """Checks threads that consumed CPU between samples
+    but are idle at measurement time must still report non-zero cpu-time.
+
+    A worker thread alternates short CPU bursts (~10ms) with longer sleeps
+    (~40ms).  With the default ~10ms sample interval, most samples land while
+    the thread is sleeping. Between any two consecutive samples the thread
+    likely ran a burst, so the cpu-time delta should be positive.
+
+    The assertion checks the ratio of profiled cpu-time to the thread's actual
+    CPU consumption (measured with time.thread_time_ns inside the worker).
+    """
+    test_name = "test_idle_thread_reports_cpu_time"
+    pprof_prefix = str(tmp_path / test_name)
+    output_filename = pprof_prefix + "." + str(os.getpid())
+
+    assert ddup.is_available
+    ddup.config(env="test", service=test_name, version="my_version", output_filename=pprof_prefix)
+    ddup.start()
+    ddup.upload()
+
+    BURST_S = 0.01  # 10ms CPU burn
+    SLEEP_S = 0.04  # 40ms sleep (~80% of time is idle)
+    DURATION_S = 3.0
+
+    actual_cpu_ns_holder: list[int] = []
+
+    def burst_sleep_worker() -> None:
+        cpu_start = time.thread_time_ns()
+        deadline = time.monotonic() + DURATION_S
+        while time.monotonic() < deadline:
+            burn_until = time.monotonic() + BURST_S
+            while time.monotonic() < burn_until:
+                pass
+            time.sleep(SLEEP_S)
+        actual_cpu_ns_holder.append(time.thread_time_ns() - cpu_start)
+
+    with stack.StackCollector():
+        t = threading.Thread(target=burst_sleep_worker, name="burst-sleep", daemon=True)
+        t.start()
+        t.join(timeout=DURATION_S + 10)
+
+    ddup.upload()
+
+    assert len(actual_cpu_ns_holder) == 1, "worker did not finish"
+    actual_cpu_ns = actual_cpu_ns_holder[0]
+    assert actual_cpu_ns > 0, "thread_time_ns did not advance"
+
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    cpu_time_index = pprof_utils.get_sample_type_index(profile, "cpu-time")
+
+    thread_samples = [
+        s for s in profile.sample if pprof_utils.get_str_label(profile, s, "thread name") == "burst-sleep"
+    ]
+    assert len(thread_samples) > 0, "no samples found for the burst-sleep thread"
+
+    profiled_cpu_ns = sum(s.value[cpu_time_index] for s in thread_samples)
+    ratio = profiled_cpu_ns / actual_cpu_ns
+
+    # Ratio should be close to 1.0
+    # If idle samples report 0, ~80% of samples land during sleep and
+    # report 0, so ratio drops to ~0.1-0.3.
+    assert ratio > 0.8, (
+        f"burst-sleep thread profiled cpu-time ({profiled_cpu_ns / 1e6:.1f}ms) is only "
+        f"{ratio:.1%} of actual CPU ({actual_cpu_ns / 1e6:.1f}ms); "
+        f"idle-phase samples may be reporting 0 cpu-time"
+    )
+
+
 def test_repr() -> None:
     test_collector._test_repr(
         stack.StackCollector,
