@@ -1539,8 +1539,22 @@ def _context_snapshot(used: str, total: str):
     ]
 
 
-def test_context_window_prefers_sdk_model_usage():
-    """The SDK's model_usage contextWindow wins over the size the CLI's /context text reports."""
+def _context_snapshot_without_headline(used: str):
+    """A /context response whose output has the usage table but no **Tokens:** headline."""
+    return [
+        claude_agent_sdk.UserMessage(
+            content=(
+                "### Estimated usage by category\n"
+                f"| Category | Tokens | Percentage |\n|---|---|---|\n| System prompt | {used} | 5% |\n"
+            )
+        )
+    ]
+
+
+def test_context_window_prefers_context_text():
+    """The /context headline wins over model_usage: the CLI measures its usage table against that window, which can be
+    smaller than the model's window.
+    """
     from ddtrace.llmobs._integrations.claude_agent_sdk import ClaudeAgentSdkIntegration
 
     integration = ClaudeAgentSdkIntegration(MagicMock())
@@ -1548,6 +1562,20 @@ def test_context_window_prefers_sdk_model_usage():
     assert context_window == MOCK_CLI_ORDER_CONTEXT_WINDOW
 
     metadata = integration._extract_metadata({"_dd_context": _context_snapshot("20k", "400k")}, context_window)
+
+    context_delta = metadata["_dd"]["context_delta"]
+    assert context_delta["context_window_size"] == 400_000
+    assert context_delta["last_usage_pct"] == 5.0
+
+
+def test_context_window_falls_back_to_sdk_model_usage():
+    """Without a /context headline, the model's window from model_usage gives the usage percentages a denominator."""
+    from ddtrace.llmobs._integrations.claude_agent_sdk import ClaudeAgentSdkIntegration
+
+    integration = ClaudeAgentSdkIntegration(MagicMock())
+    context_window = integration._extract_model_context_window([MOCK_CLI_ORDER_RESULT], MOCK_MODEL)
+
+    metadata = integration._extract_metadata({"_dd_context": _context_snapshot_without_headline("20k")}, context_window)
 
     context_delta = metadata["_dd"]["context_delta"]
     assert context_delta["context_window_size"] == MOCK_CLI_ORDER_CONTEXT_WINDOW
@@ -1562,7 +1590,7 @@ def test_context_window_prefers_sdk_model_usage():
         {"claude-haiku-4-5": {"contextWindow": 200_000}, "claude-opus-4-1": {"contextWindow": 200_000}},
     ],
 )
-def test_context_window_falls_back_to_context_text(model_usage):
+def test_context_window_unknown_model_usage_uses_context_text(model_usage):
     from ddtrace.llmobs._integrations.claude_agent_sdk import ClaudeAgentSdkIntegration
 
     integration = ClaudeAgentSdkIntegration(MagicMock())

@@ -16,5 +16,5 @@ fixes:
   - |
     LLM Observability: Fixes an issue where Claude Agent SDK spans did not report reasoning output tokens.
   - |
-    LLM Observability: Fixes an issue where the Claude Agent SDK context window size did not match the model's
-    context window.
+    LLM Observability: Fixes an issue where Claude Agent SDK context usage percentages were reported as 0 when the
+    context window size was missing from the ``/context`` output.

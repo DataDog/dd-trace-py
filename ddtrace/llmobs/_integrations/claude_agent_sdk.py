@@ -408,6 +408,8 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
     def _extract_model_context_window(self, response: Any, model: str) -> Optional[int]:
         """Return the context window the SDK reports for the agent's model in ResultMessage.model_usage.
 
+        This is the model's window, used only when the /context output has no window size.
+
         model_usage is keyed by model and can list other models the CLI used (for example a subagent's),
         so the agent's own model is preferred and an ambiguous report yields None.
         """
@@ -444,8 +446,10 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
     ) -> Optional[dict[str, Any]]:
         """Parse before/after /context message lists into a context_delta dict.
 
-        context_window, when the SDK reports it, takes precedence over the size parsed from the /context text.
-        Returns None if no token data could be extracted from either snapshot.
+        The window size comes from the /context headline, because the CLI measures the used tokens, free space and
+        autocompact buffer in its table against that size. context_window, the model's window from the SDK's
+        model_usage, is a fallback for when neither snapshot has a headline; it can be larger than the window the
+        CLI runs with. Returns None if no token data could be extracted from either snapshot.
         """
         before = self._parse_snapshot(before_context)
         after = self._parse_snapshot(after_context)
@@ -457,7 +461,7 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
 
         first_tokens = first_tokens or 0
         last_tokens = last_tokens or 0
-        context_window = context_window or after.get("total_tokens") or before.get("total_tokens") or 0
+        context_window = after.get("total_tokens") or before.get("total_tokens") or context_window or 0
         first_pct = round(first_tokens / context_window * 100, 1) if context_window > 0 else 0.0
         last_pct = round(last_tokens / context_window * 100, 1) if context_window > 0 else 0.0
 
