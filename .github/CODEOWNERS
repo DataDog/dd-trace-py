@@ -486,3 +486,6 @@ scripts/integration_registry/registry.yaml      @DataDog/apm-python-guild @DataD
 .gitlab/benchmarks/slos/feature-flagging-and-experimentation-sdk.yml @DataDog/feature-flagging-and-experimentation-sdk
 .gitlab/benchmarks/slos/ci-app-libraries.yml             @DataDog/ci-app-libraries
 .gitlab/benchmarks/slos/data-streams-monitoring.yml      @DataDog/data-streams-monitoring
+
+# Integration manifests (last match wins so manifest-only updates only require IDM review)
+ddtrace/contrib/**/*.manifest.yaml                       @DataDog/apm-idm-python
