@@ -12,12 +12,12 @@ TEST(WeakTaskLinks, LinkSurvivesOneSnapshotWithoutChild)
     PyObject child{};
 
     echion.weak_link_task(&parent, &child);
-    echion.prune_weak_task_links({ &parent });
+    echion.prune_task_links({ &parent });
     ASSERT_EQ(echion.weak_task_link_map().count(&child), 1u);
-    EXPECT_EQ(echion.weak_task_link_map()[&child], &parent);
+    EXPECT_EQ(echion.weak_task_link_map()[&child].parent, &parent);
 
-    echion.prune_weak_task_links({ &parent, &child });
-    echion.prune_weak_task_links({ &parent });
+    echion.prune_task_links({ &parent, &child });
+    echion.prune_task_links({ &parent });
     EXPECT_EQ(echion.weak_task_link_map().count(&child), 1u);
 }
 
@@ -28,9 +28,9 @@ TEST(WeakTaskLinks, LinkIsRemovedAfterTwoSnapshotsWithoutChild)
     PyObject child{};
 
     echion.weak_link_task(&parent, &child);
-    echion.prune_weak_task_links({ &parent, &child });
-    echion.prune_weak_task_links({ &parent });
-    echion.prune_weak_task_links({ &parent });
+    echion.prune_task_links({ &parent, &child });
+    echion.prune_task_links({ &parent });
+    echion.prune_task_links({ &parent });
     EXPECT_EQ(echion.weak_task_link_map().count(&child), 0u);
 }
 
@@ -44,9 +44,9 @@ TEST(WeakTaskLinks, NewLinkForReusedAddressGetsFullGracePeriod)
     PyObject child{};
 
     echion.weak_link_task(&old_parent, &child);
-    echion.prune_weak_task_links({ &old_parent, &new_parent });
+    echion.prune_task_links({ &old_parent, &new_parent });
     echion.weak_link_task(&new_parent, &child);
-    echion.prune_weak_task_links({ &old_parent, &new_parent });
+    echion.prune_task_links({ &old_parent, &new_parent });
     ASSERT_EQ(echion.weak_task_link_map().count(&child), 1u);
-    EXPECT_EQ(echion.weak_task_link_map()[&child], &new_parent);
+    EXPECT_EQ(echion.weak_task_link_map()[&child].parent, &new_parent);
 }

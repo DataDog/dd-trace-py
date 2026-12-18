@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: The stack profiler no longer accumulates memory for asyncio tasks created on event loops it
+    does not track, such as loops run with ``loop.run_until_complete()`` without ``asyncio.set_event_loop()``,
+    and an event loop no longer waits on the profiler for a time that grows with the number of tasks it has created.
