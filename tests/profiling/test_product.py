@@ -820,7 +820,8 @@ def test_start_profiler_waits_for_lifecycle_lock(created_profilers: list[dict[st
         assert created_profilers == []
 
     thread.join()
-    assert created_profilers == [{"_gc_collector_enabled": bool(profiling_config.gc_time.enabled)}]
+    # Bootstrap calls Profiler() bare; FakeProfiler records kwargs only.
+    assert created_profilers == [{}]
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
@@ -873,7 +874,8 @@ def test_start_profiler_with_only_native_heap_or_gc_enabled(
 
     sitecustomize.start_profiler()
 
-    assert created_profilers == [{"_gc_collector_enabled": only_enabled == "gc_time"}]
+    # Bootstrap calls Profiler() bare; collector opt-ins come from profiling_config.
+    assert created_profilers == [{}]
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
