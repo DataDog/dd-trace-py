@@ -69,3 +69,13 @@ experiments:
           - name: telemetrydependencies-first-50-deps-sca-off
             thresholds:
               - execution_time < 0.23 ms
+          # tracemethods
+          - name: tracemethods-sync
+            thresholds:
+              - execution_time < 0.013 ms
+          - name: tracemethods-async
+            thresholds:
+              - execution_time < 0.014 ms
+          - name: tracemethods-plain
+            thresholds:
+              - execution_time < 0.000025 ms
