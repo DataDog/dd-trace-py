@@ -21,11 +21,13 @@ from the ``dd-trace-py`` checkout to find the consumers of changed symbols:
         --source-path packages/ddtrace-testing/src \
         --source-path packages/ddtrace-coverage/src > sibling-migration.json
 
-Each report includes the provider's before/after signatures, consumer source
-locations and enclosing scopes, and static call expressions. Use clean checkouts
-so the recorded HEADs identify the scanned source. Re-exports and simple aliases
-are tracked when their defining files are scanned. Unparsed files are listed;
-dynamic calls and uses through untracked aliases may be missing. The report
+Each report includes the provider's before/after signatures, source locations
+for consumer imports and expressions, and enclosing scopes and callee names
+for resolved calls. Use clean checkouts so the recorded HEADs identify the
+scanned source. Re-exports and simple aliases are tracked when their defining
+files are scanned. Wildcard imports are reported as possible uses. Unparsed
+files are listed; dynamic calls and uses through untracked aliases may be
+missing. The report
 flags newly required keyword-only arguments when the call has no ``**kwargs``
 and the old and new APIs have no overloads. Other changes, including return
 annotations, need type checking or manual review.

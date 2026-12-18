@@ -120,28 +120,36 @@ def test_allow_absent_target_scans_consumer_only_scope(tmp_path, monkeypatch, ca
 
 
 def test_api_migration_joins_calls_through_reexports(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path.parent)
     pkg = tmp_path / "consumer"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "facade.py").write_text("from provider.paths import relative_path as relative_path\n", encoding="utf-8")
+    (pkg / "facade.py").write_text("from consumer.paths import relative_path as relative_path\n", encoding="utf-8")
+    (pkg / "wildcard.py").write_text("from consumer.paths import *\n", encoding="utf-8")
     (pkg / "uses.py").write_text(
         "from consumer.facade import relative_path as relative\n"
         "class C:\n"
         "    def report(self, path, root, options):\n"
         "        a = relative(path, root)\n"
         "        b = relative(path, root, **options)\n"
-        "        c = relative(path, root, x='test')\n"
+        "        c = relative(path, root, x='test', y='secret fixture value')\n"
         "        return a, b, c\n",
         encoding="utf-8",
     )
     change = {
-        "symbol": "provider.paths.relative_path",
+        "symbol": "consumer.paths.relative_path",
         "distribution": "provider-dist",
         "kind": "signature_changed",
-        "before": {"parameters": [], "returns": "str | None", "overloads": []},
+        "before": {
+            "parameters": [{"name": "y", "kind": "keyword-only", "default": "None"}],
+            "returns": "str | None",
+            "overloads": [],
+        },
         "after": {
-            "parameters": [{"name": "x", "kind": "keyword-only", "default": None}],
+            "parameters": [
+                {"name": "x", "kind": "keyword-only", "default": None},
+                {"name": "y", "kind": "keyword-only", "default": None},
+            ],
             "returns": "str",
             "overloads": [],
         },
@@ -150,15 +158,19 @@ def test_api_migration_joins_calls_through_reexports(tmp_path, monkeypatch, caps
     artifact.write_text(json.dumps({"schema_version": 1, "changes": [change]}), encoding="utf-8")
     args = ["api-migration", "--changes", str(artifact), "--consumer-root", str(tmp_path), "--source-path", "consumer"]
     assert main(args) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["files_scanned"] == 3
+    output = capsys.readouterr().out
+    assert "secret fixture value" not in output
+    report = json.loads(output)
+    assert report["files_scanned"] == 4
     (result,) = report["changes"]
     assert result["before"]["returns"] == "str | None"
     calls = [use for use in result["usages"] if use["kind"] == "call"]
     assert [use["location"] for use in calls] == ["consumer/uses.py:4", "consumer/uses.py:5", "consumer/uses.py:6"]
     assert all(use["caller"] == "consumer.uses.C.report" for use in calls)
-    assert calls[0]["call"] == "relative(path, root)"
-    assert [use["missing_new_required_keywords"] for use in calls] == [["x"], [], []]
+    assert calls[0]["callee"] == "relative"
+    assert [use["missing_new_required_keywords"] for use in calls] == [["x", "y"], [], []]
+    (wildcard,) = [use for use in result["usages"] if use["wildcard_module"]]
+    assert wildcard["location"] == "consumer/wildcard.py:1"
 
 
 def test_api_migration_rejects_unknown_schema(tmp_path, capsys):

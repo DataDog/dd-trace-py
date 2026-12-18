@@ -27,8 +27,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output",
-        default=DEFAULT_OUTPUT,
-        help="directory for JSON evidence files (default: %(default)s)",
+        default=argparse.SUPPRESS,
+        help=f"directory for api-usage and api-surface evidence (default: {DEFAULT_OUTPUT})",
     )
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")
     source_path_help = "source path to scan, relative to the current directory (repeatable; default: ddtrace)"
@@ -121,7 +121,9 @@ def _api_usage_command(args: argparse.Namespace) -> int:
     # The target module is part of the evidence path: two different
     # --module values with the same source-path scope would otherwise
     # write the same file, silently overwriting each other's results.
-    output_dir = Path(args.output) / "api-usage" / _scope_dir(raw_source_paths) / args.module
+    output_dir = (
+        Path(getattr(args, "output", DEFAULT_OUTPUT)) / "api-usage" / _scope_dir(raw_source_paths) / args.module
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     evidence = output_dir / "api-usage.json"
     evidence.write_text(
@@ -133,7 +135,10 @@ def _api_usage_command(args: argparse.Namespace) -> int:
                 "consumer_files": report.consumer_files,
                 "unparsed": report.unparsed,
                 "symbols": report.symbols(),
-                "usages": [usage.__dict__ for usage in report.usages],
+                "usages": [
+                    {"importer": use.importer, "symbol": use.symbol, "kind": use.kind, "location": use.location}
+                    for use in report.usages
+                ],
             },
             indent=2,
         )
@@ -185,7 +190,7 @@ def _api_surface_command(args: argparse.Namespace) -> int:
     report = analyze_api_surfaces(root, source_paths, import_roots, zones, module_zones)
 
     suggestions = bundling_suggestions(report)
-    output_dir = Path(args.output) / "api-surface" / _scope_dir(raw_source_paths)
+    output_dir = Path(getattr(args, "output", DEFAULT_OUTPUT)) / "api-surface" / _scope_dir(raw_source_paths)
     output_dir.mkdir(parents=True, exist_ok=True)
     evidence = output_dir / "api-surface.json"
     evidence.write_text(
@@ -216,6 +221,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     try:
         if args.command == "api-migration":
+            if hasattr(args, "output"):
+                raise ValueError("api-migration writes JSON to stdout; redirect it instead of using --output")
             from .migration import migration_report
 
             report = migration_report(args.changes, args.consumer_root, args.source_path or DEFAULT_SOURCE_PATHS)
