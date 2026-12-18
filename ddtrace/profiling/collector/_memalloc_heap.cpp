@@ -1,6 +1,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#include <array>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -89,6 +90,66 @@ using HeapMapType = std::unordered_map<K, V>;
    formula if more testing shows us to be too inaccurate.
  */
 
+/* Counting filter over the keys of heap_tracker_t::allocs_m.
+
+   Almost every block the free and realloc hooks see was never sampled, so looking each one up in
+   allocs_m is mostly wasted work. The filter lets the free path skip that lookup: if it says a
+   pointer is not tracked, the pointer is certainly not tracked.
+
+   Each pointer hashes to one uint8_t counter. add() increments the counter of a pointer that was just
+   inserted in allocs_m, and remove() decrements the counter of a pointer that was just erased from it.
+   A counter that reaches UINT8_MAX is saturated: it is never incremented or decremented again, and
+   stays non-zero until clear().
+
+   There are no false negatives. A counter that has never saturated equals the number of tracked
+   pointers that hash to it, and a saturated counter is never zero, so a zero counter proves no tracked
+   pointer hashes to it. A non-zero counter (another tracked pointer in the same slot, or a saturated
+   slot) is a false positive, and only costs the map lookup the filter would have skipped. This holds
+   only while the filter changes exactly when allocs_m does: clear() must be called whenever allocs_m
+   is cleared (postfork_child()), and a new heap tracker (start() after stop()) starts with both empty.
+
+   The free path reads only the filter, without locking. Like the rest of the tracker, it relies on the
+   GIL: memalloc is not built for free-threaded Python. */
+class ptr_count_filter_t
+{
+  public:
+    void add(void* ptr)
+    {
+        uint8_t& counter = counters[slot(ptr)];
+        if (counter != UINT8_MAX) {
+            ++counter;
+        }
+    }
+
+    void remove(void* ptr)
+    {
+        uint8_t& counter = counters[slot(ptr)];
+        if (counter != UINT8_MAX) {
+            assert(counter > 0 && "ptr_count_filter_t::remove: counter underflow");
+            --counter;
+        }
+    }
+
+    /* False means ptr is certainly not tracked. */
+    bool may_contain(void* ptr) const { return counters[slot(ptr)] != 0; }
+
+    void clear() { counters.fill(0); }
+
+  private:
+    /* Number of counters, as a power of two. The table is 1 << SLOT_BITS bytes per heap tracker. */
+    static constexpr unsigned SLOT_BITS = 16;
+
+    /* Fibonacci hashing: the top bits of the product depend on every bit of the pointer, including
+       the low bits that alignment leaves unused. */
+    static size_t slot(void* ptr)
+    {
+        const uint64_t hash = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ptr)) * 0x9E3779B97F4A7C15ULL;
+        return static_cast<size_t>(hash >> (64 - SLOT_BITS));
+    }
+
+    std::array<uint8_t, size_t{ 1 } << SLOT_BITS> counters{};
+};
+
 class heap_tracker_t
 {
   public:
@@ -103,8 +164,24 @@ class heap_tracker_t
     /* Remove an allocation at the given address, if we are tracking it. This
      * function accesses the heap tracker data structures. It must be called with the
      * GIL held and must not make any C Python API calls. The traceback is deleted
-     * internally if found. */
-    void untrack_no_cpython(void* ptr);
+     * internally if found.
+     *
+     * Kept inline, with the lookup out of line, so that the free hook only pays for the filter
+     * check (a multiply, one byte load and a branch) for the untracked pointers that are nearly
+     * all of its calls. */
+    void untrack_no_cpython(void* ptr)
+    {
+        if (allocs_filter.may_contain(ptr)) {
+            untrack_lookup_no_cpython(ptr);
+        }
+#ifdef MEMALLOC_ASSERT_ON_REENTRY
+        else {
+            /* Test builds check every skipped lookup, so the test suite proves the filter has no
+             * false negatives. */
+            abort_if_tracked_no_cpython(ptr);
+        }
+#endif // MEMALLOC_ASSERT_ON_REENTRY
+    }
 
     /* Decide whether we should sample an allocation of the given size. Accesses
      * shared state, and must be called with the GIL held and without making any C
@@ -153,6 +230,15 @@ class heap_tracker_t
   private:
     uint64_t next_sample_size_no_cpython(uint64_t sample_size);
 
+    /* The part of untrack_no_cpython() for pointers the filter may contain: look ptr up in allocs_m
+     * and remove it if found. */
+    __attribute__((noinline)) void untrack_lookup_no_cpython(void* ptr);
+
+#ifdef MEMALLOC_ASSERT_ON_REENTRY
+    /* Abort if ptr is tracked. Called when the filter skipped the lookup for ptr. */
+    void abort_if_tracked_no_cpython(void* ptr);
+#endif // MEMALLOC_ASSERT_ON_REENTRY
+
     /* This function is called from heap_tracker_t::postfork_child() as part of
        the fork handler to reset the sampling state. */
     void reset_sampling_state_no_cpython();
@@ -194,6 +280,11 @@ class heap_tracker_t
 
     /* Initial capacity of the allocations map */
     static constexpr size_t INITAL_ALLOC_MAP_CAPACITY = 512;
+
+    /* Counting filter over the keys of allocs_m, checked before each lookup on the free path. It
+     * must change with every insertion into, erasure from and clear of allocs_m. Last, so that it
+     * doesn't separate the sampling state the allocation path reads. */
+    ptr_count_filter_t allocs_filter;
 };
 
 // Pool implementation
@@ -310,15 +401,30 @@ heap_tracker_t::heap_tracker_t(uint32_t sample_size_val)
 }
 
 void
-heap_tracker_t::untrack_no_cpython(void* ptr)
+heap_tracker_t::untrack_lookup_no_cpython(void* ptr)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
 
     auto node = allocs_m.extract(ptr);
     if (!node.empty()) {
+        allocs_filter.remove(ptr);
         pool_put_no_cpython(std::move(node.mapped()));
     }
 }
+
+#ifdef MEMALLOC_ASSERT_ON_REENTRY
+void
+heap_tracker_t::abort_if_tracked_no_cpython(void* ptr)
+{
+    memalloc_gil_debug_guard_t guard(gil_guard);
+
+    if (allocs_m.find(ptr) != allocs_m.end()) {
+        static constexpr char msg[] = "[memalloc] FATAL: the heap tracker filter skipped a tracked pointer\n";
+        (void)!write(STDERR_FILENO, msg, sizeof(msg) - 1);
+        std::abort();
+    }
+}
+#endif // MEMALLOC_ASSERT_ON_REENTRY
 
 bool
 heap_tracker_t::should_sample_no_cpython(size_t size, uint64_t* allocated_memory_val)
@@ -357,6 +463,9 @@ heap_tracker_t::add_sample_no_cpython(void* ptr, std::unique_ptr<traceback_t> tb
 
     auto [it, inserted] = allocs_m.insert_or_assign(ptr, std::move(tb));
     (void)it; // Unused, but needed for structured binding
+    if (inserted) {
+        allocs_filter.add(ptr);
+    }
 
     /* This should always be a new insertion. If not, we failed to properly untrack a previous allocation. */
     assert(inserted && "add_sample: found existing entry for key that should have been removed");
@@ -416,6 +525,7 @@ heap_tracker_t::postfork_child()
     // Allocations map may contain data from the parent process, and also
     // traceback_t objects may reference invalid Profile state.
     allocs_m.clear();
+    allocs_filter.clear();
 
     cap_drops = 0;
     failed_drops = 0;
