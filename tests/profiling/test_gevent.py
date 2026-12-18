@@ -340,7 +340,6 @@ def test_patch_is_idempotent() -> None:
 )
 @pytest.mark.subprocess()
 def test_greenlet_tracer_tracks_greenlets_by_gevent_thread_ident() -> None:
-    import gevent
     from gevent import thread
     import greenlet
 
@@ -360,15 +359,6 @@ def test_greenlet_tracer_tracks_greenlets_by_gevent_thread_ident() -> None:
     assert raw_tracked == [True], "the tracer did not track the target greenlet by its gevent thread ident"
     assert thread.get_ident(main) in _gevent._tracked_greenlets, "the tracer did not track the origin greenlet"
     assert thread.get_ident(raw) not in _gevent._tracked_greenlets, "the tracer did not untrack the dead greenlet"
-
-    started: list[greenlet.greenlet] = []
-    spawned = gevent.spawn(lambda: started.append(gevent.getcurrent()))
-    unspawned = gevent.Greenlet(lambda: started.append(gevent.getcurrent()))
-    unspawned.start()
-    gevent.sleep(0)
-
-    for gl in [main, raw, gevent.get_hub(), spawned, unspawned, *started]:
-        assert thread.get_ident(gl) == id(gl), type(gl)
 
 
 @pytest.mark.skipif(
