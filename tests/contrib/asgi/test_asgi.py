@@ -31,6 +31,7 @@ from ddtrace.internal._exceptions import BlockingException
 from ddtrace.propagation import http as http_propagation
 from ddtrace.trace import tracer
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
+from tests.contrib.otel_http_server import OTEL_SERVER_ENV
 from tests.contrib.utils import assert_web_and_inferred_aws_api_gateway_span_data
 from tests.utils import override_config
 from tests.utils import override_global_config
@@ -1242,6 +1243,57 @@ async def test_unfinished_non_llm_child_not_finished_when_request_completes(test
     assert worker_span.duration_ns is None
     assert test_spans.pop_traces() == []
     worker_span.finish()
+
+
+@pytest.mark.subprocess(env=OTEL_SERVER_ENV)
+def test_otel_semantics_server_span_attributes():
+    import asyncio
+
+    from asgiref.testing import ApplicationCommunicator
+
+    from ddtrace.contrib.internal.asgi.middleware import TraceMiddleware
+    from tests.contrib.otel_http_server import TEST_CLIENT_ADDRESS
+    from tests.contrib.otel_http_server import TEST_USER_AGENT
+    from tests.contrib.otel_http_server import assert_otel_server_span
+    from tests.utils import TracerSpanContainer
+    from tests.utils import scoped_tracer
+
+    async def app(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": [[b"Content-Type", b"text/plain"]]})
+        await send({"type": "http.response.body", "body": b"*"})
+
+    async def request(spans, path, query=b""):
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "query_string": query,
+            "scheme": "http",
+            "server": ("127.0.0.1", 8080),
+            "client": ("127.0.0.1", 32767),
+            "headers": [
+                [b"user-agent", TEST_USER_AGENT.encode()],
+                [b"x-forwarded-for", TEST_CLIENT_ADDRESS.encode()],
+            ],
+        }
+        communicator = ApplicationCommunicator(TraceMiddleware(app), scope)
+        await communicator.send_input({"type": "http.request", "body": b""})
+        await communicator.receive_output(1)
+        await communicator.receive_output(1)
+        await communicator.wait()
+        return spans.get_root_span()
+
+    async def run():
+        with scoped_tracer() as tracer:
+            spans = TracerSpanContainer(tracer)
+
+            # A generic ASGI app has no route, so the resource is the method alone.
+            span = await request(spans, "/ok", query=b"q=1")
+            assert_otel_server_span(span, method="GET", status=200, path="/ok", query="q=1", resource="GET")
+            assert span.get_metric("server.port") == 8080
+
+    asyncio.run(run())
 
 
 @pytest.mark.asyncio
