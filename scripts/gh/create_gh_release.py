@@ -162,6 +162,8 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import datetime
+from datetime import timezone
 import getpass
 import importlib.util
 import json
@@ -2163,11 +2165,28 @@ def published_stable_tags() -> list[str]:
     return tags
 
 
+def compute_first_line_eol_block(*, start: Optional[datetime] = None) -> str:
+    """EOL line for the first cut of a new X.Y line (start month + 18 months).
+
+    Matches docs/contributing-release.rst: estimated end-of-life is the release
+    line's start month plus eighteen months. Used when no same-line published
+    release exists yet (typical for X.Y.0rc1).
+    """
+    when: datetime = start if start is not None else datetime.now(timezone.utc)
+    # Add 18 calendar months without depending on dateutil.
+    month_index: int = when.month - 1 + 18
+    year: int = when.year + month_index // 12
+    month: int = month_index % 12 + 1
+    return f"Estimated end-of-life date, accurate to within three months: {month:02d}-{year}"
+
+
 def find_eol_block(version: str) -> str:
     """Copy EOL from the newest published ``vX.Y.*`` release that still has it.
 
     Walks newest → oldest so a later patch that omitted the line does not
-    block drafting. Refuses if none is found (lesson 7: never write TBD).
+    block drafting. For the first cut of a new X.Y line (no same-line
+    published release yet), computes start-month + 18 months instead of TBD
+    (lesson 7: never write TBD).
     """
     v: Version = Version(normalize_version_str(version))
     major: int = v.major
@@ -2187,11 +2206,12 @@ def find_eol_block(version: str) -> str:
         except InvalidVersion:
             continue
     if not candidates:
-        raise SystemExit(
-            f"no published v{major}.{minor}.* release found to copy the EOL block from. "
-            "Refuse to draft with TBD — paste EOL from the prior major/minor release manually "
-            "or publish that line's first release first."
+        eol: str = compute_first_line_eol_block()
+        print(
+            f"no published v{major}.{minor}.* yet; computing first-line EOL (start month + 18 months): {eol}",
+            file=sys.stderr,
         )
+        return eol
     candidates.sort(key=lambda item: item[0], reverse=True)
     # Walk newest → oldest: later patch notes sometimes omit the EOL line
     # that the line's first release still carries (e.g. v4.15.7 vs v4.15.0).

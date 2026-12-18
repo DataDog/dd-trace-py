@@ -13,6 +13,8 @@ Run with:
 
 from __future__ import annotations
 
+from datetime import datetime
+from datetime import timezone
 import os
 from pathlib import Path
 import subprocess  # nosec B404 — only to build CalledProcessError fixtures for wait tests
@@ -54,6 +56,7 @@ from create_gh_release import build_version_bump_pr_body  # noqa: E402
 from create_gh_release import classify_ci_failure  # noqa: E402
 from create_gh_release import compose_release_body  # noqa: E402
 from create_gh_release import compute_final_version  # noqa: E402
+from create_gh_release import compute_first_line_eol_block  # noqa: E402
 from create_gh_release import compute_next_minor_rc1  # noqa: E402
 from create_gh_release import compute_next_patch  # noqa: E402
 from create_gh_release import compute_next_rc  # noqa: E402
@@ -269,6 +272,24 @@ class EolComposeTests(unittest.TestCase):
                 eol: str = find_eol_block("4.15.8")
         self.assertTrue(eol.startswith("Estimated end-of-life date"))
         self.assertIn("05-2027", eol)
+
+    def test_compute_first_line_eol_block_adds_eighteen_months(self) -> None:
+        start: datetime = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        eol: str = compute_first_line_eol_block(start=start)
+        self.assertEqual(
+            eol,
+            "Estimated end-of-life date, accurate to within three months: 06-2028",
+        )
+
+    def test_find_eol_block_computes_when_no_same_line_release(self) -> None:
+        with mock.patch("create_gh_release.list_published_release_tags", return_value=[]):
+            with mock.patch(
+                "create_gh_release.compute_first_line_eol_block",
+                return_value="Estimated end-of-life date, accurate to within three months: 06-2028",
+            ) as compute:
+                eol: str = find_eol_block("4.19.0rc1")
+        compute.assert_called_once_with()
+        self.assertIn("06-2028", eol)
 
     def test_review_text_template(self) -> None:
         with mock.patch("create_gh_release.resolve_runner_display", return_value=_FAKE_RUNNER):
