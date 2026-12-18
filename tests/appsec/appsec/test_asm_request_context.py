@@ -51,14 +51,14 @@ def test_context_set_and_reset():
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
         headers_case_sensitive=True,
-        block_request_callable=(lambda: True),
+        blocking_supported=True,
         config=config_asm,
     ):
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
         env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.block_callable is not None
+        assert env is not None and env.blocking_supported
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}
     assert _asm_request_context.get_active_asm_context() is None
@@ -69,7 +69,7 @@ def test_context_set_and_reset():
         config=config_asm,
     ):
         assert not _asm_request_context.get_headers_case_sensitive()
-        assert not _asm_request_context.block_request()
+        assert _asm_request_context.block_request() is None
 
 
 def test_set_get_ip():
@@ -84,36 +84,33 @@ def test_set_get_headers():
         assert _asm_request_context.get_headers() == _TEST_HEADERS
 
 
-def test_call_block_callable_none():
+def test_block_request_unsupported():
     with asm_context(config=config_asm):
-        _asm_request_context.set_block_request_callable(None)
-        assert not _asm_request_context.block_request()
-    assert not _asm_request_context.block_request()
+        _asm_request_context.set_blocking_supported(False)
+        assert _asm_request_context.block_request() is None
+    assert _asm_request_context.block_request() is None
 
 
-def test_call_block_callable_noargs():
-    def _callable():
-        return 42
-
-    with asm_context(config=config_asm):
-        _asm_request_context.set_block_request_callable(_callable)
-        env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.block_callable is not None
-        assert env.block_callable() == 42
+def test_block_request_supported_raises_default_block_config():
+    with asm_context(config=config_asm, blocking_supported=True):
+        with pytest.raises(BlockingException) as exc_info:
+            _asm_request_context.block_request()
+        assert exc_info.value.block_config is not None
+        assert exc_info.value.block_config.status_code == 403
+        assert exc_info.value.args[0] is exc_info.value.block_config
     assert _asm_request_context.get_active_asm_context() is None
 
 
-def test_call_block_callable_curried():
-    class TestException(Exception):
-        pass
-
-    def _callable():
-        raise TestException()
+def test_block_request_supported_preserves_existing_block_config():
+    from ddtrace.appsec._utils import Block_config
 
     with asm_context(config=config_asm):
-        _asm_request_context.set_block_request_callable(_callable)
-        with pytest.raises(TestException):
-            assert _asm_request_context.block_request()
+        _asm_request_context.set_blocking_supported(True)
+        existing = Block_config(status_code=429)
+        _asm_request_context.set_blocked(existing)
+        with pytest.raises(BlockingException) as exc_info:
+            _asm_request_context.block_request()
+        assert exc_info.value.block_config is existing
 
 
 def test_set_get_headers_case_sensitive():
@@ -166,15 +163,14 @@ def test_asm_request_context_manager():
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
         headers_case_sensitive=True,
-        block_request_callable=(lambda: 42),
+        blocking_supported=True,
         config=config_asm,
     ):
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
         env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.block_callable is not None
-        assert env.block_callable() == 42
+        assert env is not None and env.blocking_supported
 
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}

@@ -1,3 +1,4 @@
+from typing import Any
 from typing import Optional
 from typing import TypeVar
 
@@ -16,6 +17,16 @@ class BlockingException(DDBlockException):
     Exception raised when a request is blocked by ASM
     It derives from BaseException (via DDBlockException) to avoid being caught by the general Exception handler
     """
+
+    def __init__(self, block_config: Any = None, *args: Any) -> None:
+        super().__init__(block_config, *args)
+        self.block_config: Any = block_config
+
+    def __str__(self) -> str:
+        status = getattr(self.block_config, "status_code", None)
+        if status is not None:
+            return f"Request blocked (status_code={status})"
+        return super().__str__()
 
 
 E = TypeVar("E", bound=BaseException)

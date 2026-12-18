@@ -46,6 +46,7 @@ async def execute(func, handler, args, kwargs):
             activate_distributed_headers=True,
             distributed_headers_config_override=distributed_tracing,
             headers_case_sensitive=True,
+            blocking_supported=True,
         ) as ctx:
             req_span = span_from_context(ctx)
             request = handler.request
@@ -95,7 +96,7 @@ async def execute(func, handler, args, kwargs):
                 return await func(*args, **kwargs)
             except BlockingException as b:
                 dispatch_res = core.dispatch_with_results(
-                    "tornado.block_request", ("tornado", handler, b.args[0])
+                    "tornado.block_request", ("tornado", handler, b.block_config)
                 ).tornado_future
                 if dispatch_res and dispatch_res.value is not None:
                     return await dispatch_res.value
@@ -103,7 +104,7 @@ async def execute(func, handler, args, kwargs):
                 # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
                 if blocking_exc := find_exception(exc, BlockingException):
                     dispatch_res = core.dispatch_with_results(
-                        "tornado.block_request", ("tornado", handler, blocking_exc.args[0])
+                        "tornado.block_request", ("tornado", handler, blocking_exc.block_config)
                     ).tornado_future
                     if dispatch_res and dispatch_res.value is not None:
                         return await dispatch_res.value

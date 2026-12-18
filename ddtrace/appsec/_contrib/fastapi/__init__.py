@@ -4,13 +4,14 @@ from collections.abc import Mapping
 import json
 from typing import Any
 from typing import Optional
+from typing import Union
 
 from ddtrace.appsec._asm_request_context import _call_waf
 from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import _on_context_ended
 from ddtrace.appsec._asm_request_context import _set_headers_and_response_chunk
-from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
+from ddtrace.appsec._asm_request_context import resolve_block_config
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import build_blocked_response
 from ddtrace.contrib.internal.asgi.utils import bytes_to_str
@@ -82,14 +83,18 @@ async def _on_asgi_request_parse_body(receive: _ASGIReceive, headers: Mapping[st
     return receive, None
 
 
-def _asgi_make_block_content(ctx: ExecutionContext[Event], url: str) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
+def _asgi_make_block_content(
+    ctx: ExecutionContext[Event],
+    url: str,
+    block_config: Union[dict[str, Any], Block_config, None] = None,
+) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
     middleware = ctx.get_item("middleware")
     req_span = ctx.get_item("req_span")
     headers = ctx.get_item("headers")
     environ = ctx.get_item("environ")
     if req_span is None:
         raise ValueError("request span not found")
-    block_config = get_blocked() or Block_config()
+    block_config = resolve_block_config(block_config)
     block_headers, content = build_blocked_response(block_config)
     resp_headers = [(name.encode(), value.encode()) for name, value in block_headers]
     status = block_config.status_code
