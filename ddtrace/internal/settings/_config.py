@@ -273,7 +273,7 @@ def _parse_propagation_styles(styles_str: str) -> Optional[list[str]]:
         if not style or style == _PROPAGATION_STYLE_NONE:
             continue
         if style not in PROPAGATION_STYLE_ALL:
-            log.warning("Unknown DD_TRACE_PROPAGATION_STYLE: {!r}, allowed values are %r", style, PROPAGATION_STYLE_ALL)
+            log.warning("Unknown DD_TRACE_PROPAGATION_STYLE: %r, allowed values are %r", style, PROPAGATION_STYLE_ALL)
             continue
         styles.append(style)
     return styles
@@ -453,6 +453,11 @@ def _default_config() -> dict[str, _ConfigItem]:
             envs=["DD_TRACE_ENABLED"],
             # OTEL_SDK_DISABLED=true takes precedence over OTEL_TRACES_EXPORTER.
             otel_env=["OTEL_TRACES_EXPORTER", "OTEL_SDK_DISABLED"],
+            modifier=asbool,
+        ),
+        "_data_streams_enabled": _ConfigItem(
+            default=False,
+            envs=["DD_DATA_STREAMS_ENABLED"],
             modifier=asbool,
         ),
         "_llmobs_enabled": _ConfigItem(
@@ -797,7 +802,6 @@ class Config:
         self._client_side_stats_obfuscation = _get_config(
             "_DD_TRACE_STATS_COMPUTATION_EXPERIMENTAL_CLIENT_OBFUSCATION_ENABLED", True, asbool
         )
-        self._data_streams_enabled: bool = _get_config("DD_DATA_STREAMS_ENABLED", False, asbool)
         self._http_client_tag_query_string = _get_config("DD_TRACE_HTTP_CLIENT_TAG_QUERY_STRING", "true")
 
         dd_trace_obfuscation_query_string_regexp = _get_config(
@@ -907,6 +911,9 @@ class Config:
         )
 
         self._model_lab_enabled: bool = _get_config("DD_MODEL_LAB_ENABLED", False, asbool)
+
+        # Swap the model on eligible LLM calls per an Online Experiment on the ML app's model flag.
+        self._llmobs_model_ab_enabled: bool = _get_config("DD_LLMOBS_MODEL_AB_ENABLED", True, asbool)
 
         self._llmobs_payload_size_limit = _get_config(
             "DD_LLMOBS_PAYLOAD_SIZE_BYTES", DEFAULT_EVP_PAYLOAD_SIZE_LIMIT, int

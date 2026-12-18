@@ -26,6 +26,7 @@ from ddtrace.appsec._trace_utils import _asm_manual_keep
 from ddtrace.appsec._utils import Binding_error
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import DDWaf_result
+from ddtrace.appsec._waf_headers import normalize_waf_headers
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
 from ddtrace.ext import SpanTypes
@@ -52,27 +53,9 @@ class _DDWafNotInitialized:
 _DDWAF_NOT_INITIALIZED = _DDWafNotInitialized()
 
 
-def _transform_headers(data: Union[dict[str, str], list[tuple[str, str]]]) -> dict[str, Union[str, list[str]]]:
-    normalized: dict[str, Union[str, list[str]]] = {}
-    headers = data if isinstance(data, list) else data.items()
-    for header, value in headers:
-        header = header.lower()
-        if header in ("cookie", "set-cookie"):
-            continue
-        if header in normalized:  # if a header with the same lowercase name already exists, let's make it an array
-            existing = normalized[header]
-            if isinstance(existing, list):
-                existing.append(value)
-            else:
-                normalized[header] = [existing, value]
-        else:
-            normalized[header] = value
-    return normalized
-
-
 def _serialize_address_values(waf_name: str, value: Any) -> Any:
     if waf_name in WAF_DATA_NAMES.HEADER_ADDRESSES:
-        return _transform_headers(value)
+        return normalize_waf_headers(value, strip_cookies=waf_name in WAF_DATA_NAMES.NO_COOKIES_HEADER_ADDRESSES)
     return value
 
 
@@ -354,6 +337,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             try:
                 if rule_type is None:
                     # Request-related data -> main per-request context.
+                    _asm_request_context.suspend_sqli_no_match()
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
                     rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type, rasp_budget)
@@ -363,6 +347,8 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             except Exception:
                 log.debug("appsec::processor::waf::run", exc_info=True)
                 waf_results = Binding_error
+            if rule_type is None:
+                _asm_request_context.reset_sqli_no_match()
         _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
         if waf_results.return_code < 0:
             error_tag = APPSEC.RASP_ERROR if rule_type else APPSEC.WAF_ERROR
@@ -500,6 +486,10 @@ def waf_update(
     """Update the WAF rules with the provided removals and updates."""
     if AppSecSpanProcessor._instance is not None:
         AppSecSpanProcessor._instance._update_rules(removals, updates)
+    else:
+        # Remote config acknowledges these updates even though they are not applied, and
+        # does not send them again until the targets change.
+        log.debug("appsec::processor::waf_update::no_processor removals=%d updates=%d", len(removals), len(updates))
 
 
 core.on("test.config.override", AppSecSpanProcessor._reset)

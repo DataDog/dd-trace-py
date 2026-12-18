@@ -32,7 +32,8 @@ def start() -> None:
         return
 
     # Enabling the CALL event walks the frames of every thread state, which can crash in such a worker.
-    if uwsgi.forked_without_fork_hooks():
+    # Unreachable under the py3.10 mypy target; the guard matters at runtime.
+    if uwsgi.forked_without_fork_hooks():  # type: ignore[unreachable]
         log.warning(
             "Native frame attribution is disabled in this uWSGI worker because the master forked it without "
             "running the Python fork hooks. Enable the lazy-apps or py-call-uwsgi-fork-hooks uWSGI option to "

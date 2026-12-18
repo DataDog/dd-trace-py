@@ -1,4 +1,5 @@
 import base64
+import json
 import time
 from types import SimpleNamespace
 
@@ -37,6 +38,7 @@ from ddtrace.llmobs._integrations.utils import _normalize_prompt_variables
 from ddtrace.llmobs._integrations.utils import _openai_parse_input_response_messages
 from ddtrace.llmobs._integrations.utils import _openai_parse_output_response_messages
 from ddtrace.llmobs._integrations.utils import capture_plain_text_tool_usage
+from ddtrace.llmobs._integrations.utils import format_anthropic_tool_result_content
 from ddtrace.llmobs._integrations.utils import format_image_part
 from ddtrace.llmobs._integrations.utils import format_image_part_with_guard
 from ddtrace.llmobs._integrations.utils import get_final_message_converse_stream_message
@@ -2288,3 +2290,48 @@ def test_get_final_message_converse_stream_message_tool_input(tool_input, expect
     assert result["tool_calls"] == [
         {"name": "get_weather", "tool_id": "tool-1", "arguments": expected_arguments, "type": "toolUse"}
     ]
+
+
+def test_format_anthropic_tool_result_content_web_search():
+    """Web search results keep url and title only; error objects stay JSON."""
+    results = [
+        {"type": "web_search_result", "url": "https://a.example", "title": "A", "encrypted_content": "x" * 100},
+        {"type": "web_search_result", "url": "https://b.example", "page_age": "1 day"},
+    ]
+    assert json.loads(format_anthropic_tool_result_content(results)) == {
+        "sources": [{"url": "https://a.example", "title": "A"}, {"url": "https://b.example"}]
+    }
+    error = {"type": "web_search_tool_result_error", "error_code": "max_uses_exceeded"}
+    assert json.loads(format_anthropic_tool_result_content(error)) == error
+    assert format_anthropic_tool_result_content([{"type": "text", "text": "hi"}]) == "hi"
+
+
+def _web_fetch_result(source):
+    return {
+        "type": "web_fetch_result",
+        "url": "https://a.example/doc",
+        "retrieved_at": "2026-11-25T10:00:00Z",
+        "content": {"type": "document", "title": "Doc", "source": source},
+    }
+
+
+def test_format_anthropic_tool_result_content_web_fetch():
+    """Web fetch results keep url, title and capped page text; binary documents become a marker."""
+    text = _web_fetch_result({"type": "text", "media_type": "text/plain", "data": "y" * 10000})
+    assert json.loads(format_anthropic_tool_result_content(text)) == {
+        "url": "https://a.example/doc",
+        "retrieved_at": "2026-11-25T10:00:00Z",
+        "title": "Doc",
+        "text": "y" * 4096,
+    }
+    pdf = _web_fetch_result({"type": "base64", "media_type": "application/pdf", "data": "J" * 100000})
+    result = format_anthropic_tool_result_content(pdf)
+    assert "JJJJ" not in result
+    assert json.loads(result) == {
+        "url": "https://a.example/doc",
+        "retrieved_at": "2026-11-25T10:00:00Z",
+        "title": "Doc",
+        "document": "[document omitted: application/pdf]",
+    }
+    error = {"type": "web_fetch_tool_error", "error_code": "url_not_accessible"}
+    assert json.loads(format_anthropic_tool_result_content(error)) == error

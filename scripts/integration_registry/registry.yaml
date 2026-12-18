@@ -75,7 +75,7 @@ integrations:
   tested_versions_by_dependency:
     algoliasearch:
       min: 2.6.3
-      max: 4.52.0
+      max: 4.53.1
 
 - integration_name: anthropic
   is_external_package: true
@@ -377,11 +377,11 @@ integrations:
   - opensearch-py
   tested_versions_by_dependency:
     elastic-transport:
-      min: 8.17.1
-      max: 9.4.2
+      min: 8.19.1
+      max: 9.6.0
     elasticsearch:
       min: 7.13.4
-      max: 9.5.1
+      max: 9.6.1
     elasticsearch1:
       min: 1.10.0
       max: 1.10.0
@@ -409,7 +409,7 @@ integrations:
   tested_versions_by_dependency:
     elevenlabs:
       min: 2.70.0
-      max: 2.81.0
+      max: 2.83.0
 
 - integration_name: falcon
   is_external_package: true
@@ -487,7 +487,7 @@ integrations:
   tested_versions_by_dependency:
     google-cloud-pubsub:
       min: 2.10.0
-      max: 2.41.0
+      max: 2.44.0
 
 - integration_name: google_genai
   is_external_package: true
@@ -551,7 +551,7 @@ integrations:
   tested_versions_by_dependency:
     httpx2:
       min: 2.0.0
-      max: 2.18.0
+      max: 2.18.1
 
 - integration_name: jinja2
   is_external_package: true
@@ -571,7 +571,7 @@ integrations:
   tested_versions_by_dependency:
     confluent-kafka:
       min: 1.9.2
-      max: 2.15.1
+      max: 2.16.2
 
 - integration_name: kombu
   is_external_package: true
@@ -591,7 +591,7 @@ integrations:
   tested_versions_by_dependency:
     langchain-core:
       min: 0.1.53
-      max: 1.8.5
+      max: 1.9.1
 
 - integration_name: langgraph
   is_external_package: true
@@ -603,7 +603,7 @@ integrations:
   tested_versions_by_dependency:
     langgraph:
       min: 0.2.23
-      max: 1.2.25
+      max: 1.3.3
     langgraph-checkpoint:
       min: 1.0.12
       max: 4.3.2
@@ -619,7 +619,7 @@ integrations:
   tested_versions_by_dependency:
     litellm:
       min: 1.65.4
-      max: 1.112.2
+      max: 1.113.4
 
 - integration_name: llama_index
   is_external_package: true
@@ -701,7 +701,7 @@ integrations:
   tested_versions_by_dependency:
     mistralai:
       min: 2.0.5
-      max: 3.11.0
+      max: 3.12.0
 
 - integration_name: mlflow
   is_external_package: true
@@ -713,13 +713,13 @@ integrations:
   tested_versions_by_dependency:
     mlflow:
       min: 2.11.5
-      max: 3.18.0
+      max: 3.18.1
     mlflow-skinny:
-      min: 3.18.0
-      max: 3.18.0
+      min: 3.18.1
+      max: 3.18.1
     mlflow-tracing:
-      min: 3.18.0
-      max: 3.18.0
+      min: 3.18.1
+      max: 3.18.1
 
 - integration_name: molten
   is_external_package: true
@@ -759,7 +759,7 @@ integrations:
   tested_versions_by_dependency:
     openai:
       min: 1.0.0
-      max: 3.63.0
+      max: 3.69.1
 
 - integration_name: openai_agents
   is_external_package: true
@@ -769,7 +769,7 @@ integrations:
   tested_versions_by_dependency:
     openai-agents:
       min: 0.0.16
-      max: 0.24.0
+      max: 0.27.0
 
 - integration_name: protobuf
   is_external_package: true
@@ -779,7 +779,7 @@ integrations:
   tested_versions_by_dependency:
     protobuf:
       min: 6.33.6
-      max: 7.36.2
+      max: 7.37.0
 
 - integration_name: psycopg
   is_external_package: true
@@ -790,7 +790,7 @@ integrations:
   tested_versions_by_dependency:
     psycopg:
       min: 3.0.18
-      max: 3.3.9
+      max: 3.3.10
     psycopg2-binary:
       min: 2.9.12
       max: 2.9.13
@@ -803,7 +803,7 @@ integrations:
   tested_versions_by_dependency:
     pydantic-ai-slim:
       min: 0.8.1
-      max: 2.71.0
+      max: 2.77.0
 
 - integration_name: pylibmc
   is_external_package: true
@@ -833,7 +833,7 @@ integrations:
   tested_versions_by_dependency:
     pymongo:
       min: 3.8.0
-      max: 4.20.2
+      max: 4.20.3
 
 - integration_name: pymysql
   is_external_package: true
@@ -919,7 +919,7 @@ integrations:
   tested_versions_by_dependency:
     ray:
       min: 2.48.0
-      max: 2.54.1
+      max: 2.61.0
 
 - integration_name: ray_serve
   is_external_package: true
@@ -939,7 +939,7 @@ integrations:
   tested_versions_by_dependency:
     redis:
       min: 4.6.0
-      max: 8.2.0
+      max: 8.2.1
 
 - integration_name: rediscluster
   is_external_package: true
@@ -969,7 +969,7 @@ integrations:
   tested_versions_by_dependency:
     rq:
       min: 1.8.1
-      max: 3.0.0
+      max: 3.0.1
 
 - integration_name: sanic
   is_external_package: true
@@ -995,7 +995,7 @@ integrations:
   tested_versions_by_dependency:
     snowflake-connector-python:
       min: 2.4.6
-      max: 4.0.0
+      max: 5.2.0
 
 - integration_name: sqlalchemy
   is_external_package: true
@@ -1125,7 +1125,7 @@ integrations:
   tested_versions_by_dependency:
     vllm:
       min: 0.10.2
-      max: 0.34.0
+      max: 0.35.0
 
 - integration_name: webbrowser
   is_external_package: false

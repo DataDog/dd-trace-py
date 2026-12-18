@@ -32,6 +32,10 @@ CACHED_LLMOBS_TRACE_ID_CTX_KEY = "_llmobs.trace_id"
 
 
 SESSION_ID = "_ml_obs.session_id"
+# Span tag the backend turns into the Subject (@usr.id) of evaluations, so they join to experiment exposures.
+SUBJECT_IDENTIFIER_TAG = "subject_identifier"
+CAPTURED_USER = "_ml_obs.captured_user"
+LLMOBS_PROPAGATION_TAG_PREFIXES = ("_dd.p.llmobs_", "_ml_obs.")
 ML_APP = "_ml_obs.meta.ml_app"
 ML_APP_DEFAULT = "unnamed-ml-app"
 PROPAGATED_PARENT_ID_KEY = "_dd.p.llmobs_parent_id"
@@ -279,6 +283,7 @@ class LLMOBS_STRUCT:
     TRACE_ID: Final = "trace_id"
     ML_APP: Final = "ml_app"
     SESSION_ID: Final = "session_id"
+    USR: Final = "usr"
     TAGS: Final = "tags"
     COST_TAGS: Final = "cost_tags"
     INTEGRATION: Final = "integration"
@@ -290,6 +295,8 @@ class LLMOBS_STRUCT:
     SCOPE: Final = "scope"
     SAMPLE_RATE: Final = "sample_rate"
     SAMPLING_DECISION: Final = "sampling_decision"
+    AB_BASE_MODEL: Final = "ab_base_model"
+    AB_ERROR: Final = "ab_error"
     SPAN_LINKS: Final = "span_links"
     META: Final = "meta"
     ERROR: Final = "error"

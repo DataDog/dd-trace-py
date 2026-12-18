@@ -16,9 +16,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use libdd_capabilities_impl::{HttpClientCapability, NativeCapabilities};
-use libdd_common::{parse_uri, Endpoint};
+#[cfg(feature = "rc-agentless")]
+use libdd_remote_config::fetch::AgentlessConfig;
 use libdd_remote_config::fetch::{
-    AgentlessConfig, ConfigApplyState, ConfigInvariants, ConfigOptions, SingleFetcher,
+    ConfigApplyState, ConfigInvariants, ConfigOptions, SingleFetcher,
 };
 use libdd_remote_config::file_change_tracker::{Change, ChangeTracker, FilePath, UpdatedFiles};
 use libdd_remote_config::{
@@ -26,6 +27,9 @@ use libdd_remote_config::{
     RemoteConfigProduct as RemoteConfigProductNative, Target,
 };
 use libdd_shared_runtime::{BlockingRuntime, ForkSafeRuntime};
+#[cfg(feature = "rc-agentless")]
+use libdd_types::parse_uri;
+use libdd_types::Endpoint;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -174,9 +178,10 @@ impl RemoteConfigClient {
         let test_token = test_session_token.map(Cow::Owned);
 
         let mut endpoint = Endpoint::from_slice(&agent_url);
-        endpoint.timeout_ms = timeout_ms;
-        endpoint.test_token = test_token.clone();
+        endpoint.set_timeout_ms(timeout_ms);
+        endpoint.set_test_token(test_token.clone());
 
+        #[cfg(feature = "rc-agentless")]
         let agentless = match api_key {
             Some(api_key) => {
                 let site = site.ok_or_else(|| {
@@ -189,13 +194,11 @@ impl RemoteConfigClient {
                 let url = parse_uri(&format!("https://{site}/")).map_err(|e| {
                     PyValueError::new_err(format!("invalid remote config site '{site}': {e}"))
                 })?;
-                let intake = Endpoint {
-                    url,
-                    api_key: Some(api_key.into()),
-                    timeout_ms,
-                    test_token,
-                    use_system_resolver: true,
-                };
+                let mut intake = Endpoint::from_url(url);
+                intake.set_api_key(Some(api_key.into()));
+                intake.set_timeout_ms(timeout_ms);
+                intake.set_test_token(test_token);
+                intake.set_use_system_resolver(true);
                 let mut agentless = AgentlessConfig::new(hostname.unwrap_or_default(), &intake)
                     .map_err(|e| PyValueError::new_err(e.to_string()))?;
                 // Raw signed TUF root metadata, replacing the root embedded for this site.
@@ -208,6 +211,12 @@ impl RemoteConfigClient {
                 Some(agentless)
             }
             None => None,
+        };
+        // Without rc-agentless (serverless builds) the agentless arguments are ignored.
+        #[cfg(not(feature = "rc-agentless"))]
+        let agentless: Option<std::convert::Infallible> = {
+            let _ = (site, api_key, hostname, config_root, director_root);
+            None
         };
         let is_agentless = agentless.is_some();
 
@@ -482,6 +491,10 @@ impl RemoteConfigReader {
 
 pub fn register_remote_config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RemoteConfigClient>()?;
+    m.add(
+        "REMOTE_CONFIG_AGENTLESS_SUPPORTED",
+        cfg!(feature = "rc-agentless"),
+    )?;
     m.add_class::<RemoteConfigReader>()?;
     m.add_class::<ChangeRecord>()?;
     // These register their class *and* populate one attribute per enum variant.

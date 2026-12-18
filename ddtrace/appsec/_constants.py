@@ -146,6 +146,7 @@ class WAF_DATA_NAMES(metaclass=Constant_Class):
     DOWN_RES_HEADERS: Literal["server.io.net.response.headers"] = "server.io.net.response.headers"
     DOWN_RES_BODY: Literal["server.io.net.response.body"] = "server.io.net.response.body"
 
+    NO_COOKIES_HEADER_ADDRESSES = frozenset((REQUEST_HEADERS_NO_COOKIES, RESPONSE_HEADERS_NO_COOKIES))
     HEADER_ADDRESSES = frozenset(
         (DOWN_REQ_HEADERS, DOWN_RES_HEADERS, REQUEST_HEADERS_NO_COOKIES, RESPONSE_HEADERS_NO_COOKIES)
     )
@@ -216,15 +217,6 @@ class WAF_ACTIONS(metaclass=Constant_Class):
             PARAMETERS: DEFAULT_PARAMETERS,
         }
     }
-
-
-class PRODUCTS(metaclass=Constant_Class):
-    """string identifier for remote config products"""
-
-    ASM: Literal["ASM"] = "ASM"
-    ASM_DATA: Literal["ASM_DATA"] = "ASM_DATA"
-    ASM_DD: Literal["ASM_DD"] = "ASM_DD"
-    ASM_FEATURES: Literal["ASM_FEATURES"] = "ASM_FEATURES"
 
 
 class DEFAULT(metaclass=Constant_Class):

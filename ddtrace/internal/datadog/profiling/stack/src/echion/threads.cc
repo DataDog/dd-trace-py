@@ -11,6 +11,7 @@
 #include <optional>
 #include <random>
 #include <string_view>
+#include <utility>
 
 void
 ThreadInfo::reset_cycle_state() noexcept
@@ -54,12 +55,9 @@ ThreadInfo::unwind(EchionSampler& echion, PyThreadState* tstate, microsecond_t w
 }
 
 // ----------------------------------------------------------------------------
-size_t
+std::optional<size_t>
 ThreadInfo::find_upper_python_stack_size(EchionSampler& echion) const
 {
-    // Defaults to the full Python stack size (and updated if we find the boundary frame)
-    size_t upper_python_stack_size = python_stack.size();
-
     // Check if the Python stack contains the asyncio boundary frame.
     // For regular asyncio, this is "Handle._run" from asyncio/events.py.
     // For uvloop, this is "Runner.run" from asyncio/runners.py (uvloop uses asyncio.Runner internally).
@@ -134,20 +132,31 @@ ThreadInfo::find_upper_python_stack_size(EchionSampler& echion) const
         }
 
         if (is_boundary_frame) {
-            upper_python_stack_size = python_stack.size() - i;
-            break;
+            return python_stack.size() - i;
         }
     }
 
-    return upper_python_stack_size;
+    return std::nullopt;
 }
 
 // ----------------------------------------------------------------------------
 Result<void>
 ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microsecond_t wall_time_us)
 {
+    const auto boundary_python_stack_size = find_upper_python_stack_size(echion);
+
     // The size of the "pure Python" stack (before asyncio Frames).
-    const size_t upper_python_stack_size = find_upper_python_stack_size(echion);
+    const size_t upper_python_stack_size = boundary_python_stack_size.value_or(python_stack.size());
+
+    // Without the boundary frame, no Task is running and the whole thread stack is the event loop waiting for
+    // events. The thread keeps running while its stack is read, though, so a Task can suspend or return during
+    // the walk. The walk then ends at its coroutine, or follows a stale link into frames the loop pushed since,
+    // and either way misses the boundary frame. Such a stack holds frames of the Task that was running, which
+    // belong to none of the Tasks read below. An idle event loop runs no coroutine, so only use a stack without
+    // the boundary frame when the walk reached its end and found no coroutine frame.
+    const bool use_upper_python_stack = boundary_python_stack_size.has_value() ||
+                                        (python_stack_unwind_result.truncation == TruncationStatus::NotTruncated &&
+                                         !python_stack_unwind_result.has_generator_frame);
 
 #if PY_VERSION_HEX >= 0x030e0000
     // Read before the Task snapshots, to stay close to the thread stack.
@@ -227,11 +236,112 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     // that limit, and tasks are stitched leaf first, so deeper frames would be dropped anyway.
     // The on-CPU task stays complete because its depth is needed to split the thread stack.
     const size_t max_frames = echion.stack_max_frames();
-    std::unordered_map<PyObject*, FrameStack> task_coro_stacks;
+    struct TaskCoroStack
+    {
+        FrameStack frames;
+        TruncationStatus truncation;
+    };
+    std::unordered_map<PyObject*, TaskCoroStack> task_coro_stacks;
     for (auto& task : all_tasks) {
         FrameStack task_stack;
-        task->unwind(echion, task_stack, using_uvloop, task->is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
-        task_coro_stacks.emplace(task->origin, std::move(task_stack));
+        auto unwind_result =
+          task->unwind(echion, task_stack, using_uvloop, task->is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
+        task_coro_stacks.emplace(task->origin, TaskCoroStack{ std::move(task_stack), unwind_result.truncation });
+    }
+
+    // An eager Task runs its first step inside create_task, while the Task that called create_task is still running.
+    // Both coroutines are executing, so both Tasks have is_on_cpu set. To avoid attributing CPU and wall time to both
+    // of the tasks, sample the innermost eager Task only. Its stack is the thread stack, which already holds its own
+    // frames and its creators'. Suspended tasks awaiting the outermost creator are not on the thread stack, so their
+    // coroutine frames are added between the outermost creator and Handle._run.
+    TaskInfo* eager_owner = nullptr;
+    TaskInfo* eager_outermost = nullptr;
+#if PY_VERSION_HEX >= 0x030c0000
+    // While a Task runs, its innermost coroutine frame is on the thread's frame chain. Walking the chain down from one
+    // running Task's frame finds the running Tasks below it, innermost first. Frames are matched by address, because
+    // nested steps of one coroutine function can be paused at the same instruction.
+    const auto innermost_coro_frame = [](const TaskInfo& task) {
+        PyObject* frame = nullptr;
+        size_t depth = 0;
+        for (auto* coro = task.coro.get(); coro != nullptr && depth++ < MAX_RECURSION_DEPTH; coro = coro->await.get()) {
+            if (coro->frame != nullptr) {
+                frame = coro->frame;
+            }
+        }
+        return frame;
+    };
+
+    std::unordered_map<PyObject*, TaskInfo*> running_task_frames;
+    const auto n_running =
+      std::count_if(all_tasks.cbegin(), all_tasks.cend(), [](const auto& task) { return task->is_on_cpu; });
+    for (auto& task : all_tasks) {
+        if (n_running > 1 && task->is_on_cpu) {
+            if (auto* frame = innermost_coro_frame(*task)) {
+                running_task_frames.emplace(frame, task.get());
+            }
+        }
+    }
+
+    const auto running_tasks_below = [&](const TaskInfo& task) {
+        std::vector<TaskInfo*> below;
+        auto* frame_addr = reinterpret_cast<_PyInterpreterFrame*>(innermost_coro_frame(task));
+        for (size_t i = 0; frame_addr != nullptr && below.size() + 1 < running_task_frames.size() &&
+                           i < MAX_STACK_UNWIND_SAFETY_LIMIT;
+             i++) {
+            _PyInterpreterFrame* prev_addr = nullptr;
+            if (!Frame::read(echion, frame_addr, &prev_addr)) {
+                break;
+            }
+
+            frame_addr = prev_addr;
+            if (auto it = running_task_frames.find(reinterpret_cast<PyObject*>(frame_addr));
+                it != running_task_frames.end()) {
+                below.push_back(it->second);
+            }
+        }
+        return below;
+    };
+
+    std::vector<TaskInfo*> eager_candidates;
+#if PY_VERSION_HEX >= 0x030e0000
+    // On 3.14+, CPython records the innermost eager Task as running. Native Tasks do not enter the eager Task set.
+    if (maybe_running_task) {
+        for (auto& task : leaf_tasks) {
+            if (running_task_frames.size() > 1 && task.get().is_on_cpu && task.get().origin == *maybe_running_task) {
+                eager_candidates.push_back(&task.get());
+            }
+        }
+    } else
+#endif
+    {
+        // An eager Task started by a plain callback is the only running Task, and is still a candidate.
+        for (auto& task : leaf_tasks) {
+            if (task.get().is_on_cpu && task.get().in_eager_step) {
+                eager_candidates.push_back(&task.get());
+            }
+        }
+    }
+    // The innermost candidate has the most running Tasks below it. It is an eager step only if there is one.
+    size_t most_below = 0;
+    for (auto* candidate : eager_candidates) {
+        auto below = running_tasks_below(*candidate);
+        if (below.size() > most_below) {
+            most_below = below.size();
+            eager_owner = candidate;
+            eager_outermost = below.back();
+        }
+    }
+
+    // A Task in the eager Task set is in an eager step even if the frame chain could not be read.
+    if (eager_owner == nullptr && !eager_candidates.empty() && eager_candidates.front()->in_eager_step) {
+        eager_owner = eager_candidates.front();
+    }
+#endif
+
+    if (eager_owner != nullptr) {
+        std::erase_if(leaf_tasks, [eager_owner](const TaskInfo::Ref& task) {
+            return task.get().is_on_cpu && &task.get() != eager_owner;
+        });
     }
 
     // The thread's CPU time goes to one leaf, the running task. Before 3.14, that is the first leaf whose coroutine
@@ -325,16 +435,23 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
 
         // Safety: prevent infinite loops from cycles in task chain maps
         size_t task_chain_depth = 0;
+        // Set for the outermost running Task of an eager step, whose frames are already in the eager Task's stack.
+        bool frames_pushed = false;
         for (auto current_task = leaf_task;;) {
             if (++task_chain_depth > MAX_RECURSION_DEPTH) {
                 break;
             }
             auto& task = current_task.get();
+            const bool push_frames = !std::exchange(frames_pushed, false);
 
             // Only the emitted leaf task can own the GC marker. Every other task in the chain is
             // context for that leaf, and must not make a suspended leaf look like the collection
             // ran in it.
             const bool leaf_owns_gc_marker = task_chain_depth == 1 && stack_info->on_cpu;
+
+            // The thread stack below the asyncio boundary already holds the eager Task's frames and its creators'.
+            // Push it whole, without the coroutine stack, which would repeat frames.
+            const bool is_eager_owner = task_chain_depth == 1 && &task == eager_owner;
 
             // Look up the pre-computed coroutine stack for this task.
             // FrameStack order is leaf-to-root. For on-CPU tasks, synchronous frames from
@@ -344,14 +461,20 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             const FrameStack* task_stack = nullptr;
             size_t task_stack_size = 0;
             size_t task_frames_to_push = 0;
-            if (auto it = task_coro_stacks.find(task.origin); it != task_coro_stacks.end()) {
-                task_stack = &it->second;
+            if (auto it = task_coro_stacks.find(task.origin);
+                push_frames && !is_eager_owner && it != task_coro_stacks.end()) {
+                task_stack = &it->second.frames;
                 task_stack_size = task_stack->size();
                 if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
                     task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
                 }
+                // Rendering can only tell frames are missing when the stack goes past the frame limit, which it
+                // need not do without event loop or parent Task frames after these.
+                if (it->second.truncation == TruncationStatus::Truncated || task_frames_to_push < task_stack_size) {
+                    stack_info->truncation = TruncationStatus::Truncated;
+                }
             }
-            if (task.is_on_cpu) {
+            if (push_frames && task.is_on_cpu) {
                 // Get the "bottom" part of the Python synchronous Stack, that is to say the
                 // synchronous functions and coroutines called by the Task's outermost coroutine
                 // The number of Frames to push is the total number of Frames in the Python stack, from which we
@@ -379,7 +502,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
                     stack.push_back(python_frame);
                 }
             }
-            if (task_stack != nullptr) {
+            if (push_frames && task_stack != nullptr) {
                 for (size_t i = 0; i < task_frames_to_push; i++) {
                     auto task_frame = (*task_stack)[i];
                     if (!leaf_owns_gc_marker) {
@@ -391,6 +514,16 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
 
             // Task labels are rendered separately from frames; do not add a synthetic
             // frame for the task name here.
+
+            if (is_eager_owner) {
+                // Continue with the parents of the outermost running Task, which are not on the thread stack.
+                if (eager_outermost == nullptr) {
+                    break;
+                }
+                current_task = std::ref(*eager_outermost);
+                frames_pushed = true;
+                continue;
+            }
 
             // Get the next task in the chain
             PyObject* task_origin = task.origin;
@@ -426,21 +559,23 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
         // Finish off with the remaining thread stack
         // If we have seen an on-CPU Task, then upper_python_stack_size will be set and will include the sync entry
         // point and the asyncio machinery Frames. Otherwise, we are in `select` (idle) and we should push all the
-        // Frames.
+        // Frames, unless that stack was read while a Task ran (see use_upper_python_stack).
 
         // There could be a race condition where relevant partial Python Thread Stack ends up being different from the
         // one we saw in TaskInfo::unwind. This is extremely unlikely, I believe, but failing to account for it would
         // cause an underflow, so let's be conservative.
-        size_t start_index = 0;
-        if (python_stack.size() >= upper_python_stack_size) {
-            start_index = python_stack.size() - upper_python_stack_size;
-        }
-        for (size_t i = start_index; i < python_stack.size(); i++) {
-            auto python_frame = python_stack[i];
-            if (!stack_info->on_cpu) {
-                python_frame.is_in_gc = false;
+        if (use_upper_python_stack) {
+            size_t start_index = 0;
+            if (python_stack.size() >= upper_python_stack_size) {
+                start_index = python_stack.size() - upper_python_stack_size;
             }
-            stack.push_back(python_frame);
+            for (size_t i = start_index; i < python_stack.size(); i++) {
+                auto python_frame = python_stack[i];
+                if (!stack_info->on_cpu) {
+                    python_frame.is_in_gc = false;
+                }
+                stack.push_back(python_frame);
+            }
         }
 
         current_tasks.push_back(std::move(stack_info));
@@ -576,7 +711,10 @@ ThreadInfo::get_task_addresses_from_linked_list(uintptr_t head_addr)
 }
 
 Result<void>
-ThreadInfo::for_each_task_address(EchionSampler& echion, PyThreadState* tstate, const TaskAddressCallback& callback)
+ThreadInfo::for_each_task_address(EchionSampler& echion,
+                                  PyThreadState* tstate,
+                                  const TaskAddressCallback& callback,
+                                  std::unordered_set<PyObject*>* eager_task_origins)
 {
     if (this->asyncio_loop == 0)
         return Result<void>::ok();
@@ -632,6 +770,9 @@ ThreadInfo::for_each_task_address(EchionSampler& echion, PyThreadState* tstate, 
 
         auto eager_tasks = std::move(*maybe_eager_tasks);
         for (auto task_addr : eager_tasks) {
+            if (eager_task_origins != nullptr) {
+                eager_task_origins->insert(task_addr);
+            }
             auto result = callback(reinterpret_cast<TaskObj*>(task_addr));
             if (!result) {
                 return result.error();
@@ -644,7 +785,10 @@ ThreadInfo::for_each_task_address(EchionSampler& echion, PyThreadState* tstate, 
 #else
 // Before Python 3.14, asyncio tracks tasks through Python weak sets.
 Result<void>
-ThreadInfo::for_each_task_address(EchionSampler& echion, PyThreadState*, const TaskAddressCallback& callback)
+ThreadInfo::for_each_task_address(EchionSampler& echion,
+                                  PyThreadState*,
+                                  const TaskAddressCallback& callback,
+                                  std::unordered_set<PyObject*>* eager_task_origins)
 {
     if (this->asyncio_loop == 0)
         return Result<void>::ok();
@@ -688,6 +832,9 @@ ThreadInfo::for_each_task_address(EchionSampler& echion, PyThreadState*, const T
 
         auto eager_tasks = std::move(*maybe_eager_tasks);
         for (auto task_addr : eager_tasks) {
+            if (eager_task_origins != nullptr) {
+                eager_task_origins->insert(task_addr);
+            }
             auto result = callback(reinterpret_cast<TaskObj*>(task_addr));
             if (!result) {
                 return result.error();
@@ -703,16 +850,26 @@ Result<std::vector<TaskInfo::Ptr>>
 ThreadInfo::get_all_tasks(EchionSampler& echion, PyThreadState* tstate)
 {
     std::vector<TaskInfo::Ptr> tasks;
-    auto result = for_each_task_address(echion, tstate, [&](TaskObj* task_addr) -> Result<void> {
-        auto maybe_task_info = TaskInfo::create(echion, task_addr);
-        if (maybe_task_info && reinterpret_cast<uintptr_t>((*maybe_task_info)->loop) == this->asyncio_loop) {
-            tasks.push_back(std::move(*maybe_task_info));
-        }
-        // Individual unreadable Tasks are expected in a lock-free snapshot and remain best effort.
-        return Result<void>::ok();
-    });
+    std::unordered_set<PyObject*> eager_task_origins;
+    auto result = for_each_task_address(
+      echion,
+      tstate,
+      [&](TaskObj* task_addr) -> Result<void> {
+          auto maybe_task_info = TaskInfo::create(echion, task_addr);
+          if (maybe_task_info && reinterpret_cast<uintptr_t>((*maybe_task_info)->loop) == this->asyncio_loop) {
+              tasks.push_back(std::move(*maybe_task_info));
+          }
+          // Individual unreadable Tasks are expected in a lock-free snapshot and remain best effort.
+          return Result<void>::ok();
+      },
+      &eager_task_origins);
     if (!result) {
         return result.error();
+    }
+    if (!eager_task_origins.empty()) {
+        for (auto& task : tasks) {
+            task->in_eager_step = eager_task_origins.count(task->origin) > 0;
+        }
     }
 
 #if PY_VERSION_HEX >= 0x030e0000
@@ -731,115 +888,16 @@ ThreadInfo::unwind_greenlets(EchionSampler& echion,
                              unsigned long cur_native_id,
                              microsecond_t wall_time_us)
 {
-    std::vector<GreenletSnapshot> snapshots;
-
     // Phase 1: Snapshot greenlet data under the lock.
     // This minimises the time we hold greenlet_info_map_lock, which is also
     // acquired by record_greenlet_switch() on every greenlet switch. Holding
     // the lock during the expensive unwind (Phase 2) would block ALL greenlet
     // switches and lead to resource exhaustion (e.g. DB connection pools).
-    {
-        const std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+    GreenletSnapshots greenlet_snapshots = snapshot_greenlets(echion, cur_native_id);
+    auto& snapshots = greenlet_snapshots.selected;
+    const size_t n_greenlets_total = greenlet_snapshots.n_leaves;
+    const size_t n_selected_greenlets = snapshots.size();
 
-        auto& greenlet_info_map = echion.greenlet_info_map();
-        auto& greenlet_parent_map = echion.greenlet_parent_map();
-        auto& greenlet_thread_map = echion.greenlet_thread_map();
-
-        if (greenlet_thread_map.find(cur_native_id) == greenlet_thread_map.end())
-            return;
-
-        snapshots.reserve(greenlet_info_map.size());
-
-        std::unordered_set<GreenletInfo::ID> parent_greenlets;
-        parent_greenlets.reserve(greenlet_parent_map.size());
-
-        // Collect all parent greenlets
-        std::transform(greenlet_parent_map.cbegin(),
-                       greenlet_parent_map.cend(),
-                       std::inserter(parent_greenlets, parent_greenlets.begin()),
-                       [](const std::pair<GreenletInfo::ID, GreenletInfo::ID>& kv) { return kv.second; });
-
-        // Reuse visited set for cycle detection across all leaf greenlets to minimize allocations
-        // The limit here is arbitrary, but it should be more than enough for most use cases.
-        const size_t MAX_GREENLET_DEPTH = 512;
-        std::unordered_set<GreenletInfo::ID> visited;
-        visited.reserve(MAX_GREENLET_DEPTH);
-
-        // Snapshot the leaf greenlets and precompute their parent chains
-        for (auto& [gid, greenlet] : greenlet_info_map) {
-            if (parent_greenlets.contains(gid))
-                continue;
-
-            auto frame = greenlet->frame;
-            if (frame == FRAME_NOT_SET) {
-                // The greenlet has not been started yet or has finished
-                continue;
-            }
-
-            GreenletSnapshot snap{ gid, greenlet->name, frame, {} };
-
-            // Precompute parent chain while we still hold the lock
-            auto current_id = gid;
-            visited.clear();
-
-            // Safety: prevent infinite loops from cycles or corrupted parent maps
-            for (size_t iteration_count = 0; iteration_count < MAX_GREENLET_DEPTH; ++iteration_count) {
-                // Check for cycles
-                if (visited.contains(current_id))
-                    break;
-                visited.insert(current_id);
-
-                auto pit = greenlet_parent_map.find(current_id);
-                if (pit == greenlet_parent_map.end())
-                    break;
-
-                auto parent_id = pit->second;
-                auto git = greenlet_info_map.find(parent_id);
-                if (git == greenlet_info_map.end())
-                    break;
-
-                auto parent_frame = git->second->frame;
-                if (parent_frame == FRAME_NOT_SET || parent_frame == Py_None)
-                    break;
-
-                snap.parent_chain.emplace_back(git->second->name, parent_frame);
-
-                // Move up the greenlet chain
-                current_id = parent_id;
-            }
-
-            snapshots.push_back(std::move(snap));
-        }
-    } // Lock released here
-
-    // Move the on-CPU greenlet to slot 0 before reservoir sampling, so the on-CPU entry is always present.
-    bool found_on_cpu = false;
-    for (size_t i = 0; i < snapshots.size(); i++) {
-        if (snapshots[i].frame == Py_None) {
-            if (i > 0) {
-                std::swap(snapshots[i], snapshots[0]);
-            }
-            found_on_cpu = true;
-            break;
-        }
-    }
-
-    // Algorithm R reservoir sampling on the greenlet snapshots
-    const size_t n_greenlets_total = snapshots.size();
-    const unsigned int max_tasks = echion.max_tasks_per_sample();
-    size_t n_selected_greenlets = n_greenlets_total;
-    if (max_tasks > 0 && n_greenlets_total > static_cast<size_t>(max_tasks)) {
-        n_selected_greenlets = max_tasks;
-        auto& rng = echion.rng();
-        for (size_t i = max_tasks; i < n_greenlets_total; i++) {
-            std::uniform_int_distribution<size_t> dist(found_on_cpu ? 1 : 0, i);
-            const size_t j = dist(rng);
-            if (j < max_tasks) {
-                std::swap(snapshots[j], snapshots[i]);
-            }
-        }
-        snapshots.erase(snapshots.begin() + static_cast<std::ptrdiff_t>(n_selected_greenlets), snapshots.end());
-    }
     // Slot 0 keeps the unscaled thread wall time (the first entry on a thread reuses the sample created by
     // render_thread_begin, with no way to override it).
     const int64_t thread_walltime_ns_g = static_cast<int64_t>(1000) * static_cast<int64_t>(wall_time_us);
@@ -923,7 +981,7 @@ ThreadInfo::render_unwound_stacks(EchionSampler& echion)
                   task_name, task_stack_info->on_cpu, task_stack_info->task_id, task_stack_info->walltime_ns);
             });
 
-            task_stack_info->stack.render(echion, TruncationStatus::Unknown);
+            task_stack_info->stack.render(echion, task_stack_info->truncation);
 
             renderer.render_stack_end();
         }

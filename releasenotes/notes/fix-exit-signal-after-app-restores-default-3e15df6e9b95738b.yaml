@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where the process does not exit on ``SIGTERM`` or ``SIGINT`` when the application restores
+    the default signal handler and a ddtrace component, such as the profiler, starts afterwards.
