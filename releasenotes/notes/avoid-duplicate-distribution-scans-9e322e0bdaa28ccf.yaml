@@ -1,0 +1,4 @@
+fixes:
+  - |
+    internal: Reduces memory use during dependency collection when an application registers an import finder
+    that uses Python's standard package discovery.
