@@ -12,8 +12,8 @@ anyio==4.16.0
 async-timeout==5.0.1
 attrs==26.1.0
 backports-asyncio-runner==1.2.0
-boto3==1.45.0
-botocore==1.45.0
+boto3==1.45.2
+botocore==1.45.2
 certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.5.1
@@ -56,7 +56,7 @@ pytest-cov==7.1.0
 pytest-mock==3.17.0
 python-dateutil==3.0.0
 python-dotenv==1.2.4
-pyyaml==6.0.4
+pyyaml==6.0.5
 referencing==0.37.0
 regex==2026.9.29
 requests==2.34.2
@@ -68,12 +68,12 @@ sortedcontainers==2.4.0
 tiktoken==0.14.0
 tokenizers==0.23.3
 tomli==2.5.0
-tqdm==4.70.1
+tqdm==4.70.2
 truststore==0.10.5
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 tzdata==2026.6
-urllib3==2.8.0
+urllib3==2.8.1
 vcrpy==8.5.0
 wrapt==2.5.2
 yarl==1.25.1

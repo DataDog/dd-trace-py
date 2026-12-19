@@ -19,4 +19,4 @@ python-dateutil==4.0.0
 sortedcontainers==2.4.0
 typing-extensions==4.16.0
 tzdata==2026.6
-urllib3==2.8.0
+urllib3==2.8.1

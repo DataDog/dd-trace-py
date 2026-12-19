@@ -13,4 +13,4 @@ pytest-cov==7.1.0
 pytest-mock==3.17.0
 pytest-randomly==5.1.0
 sortedcontainers==2.4.0
-urllib3==2.8.0
+urllib3==2.8.1
