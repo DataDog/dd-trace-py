@@ -61,6 +61,7 @@ def patch_app(app, pin=None):
     signals.after_task_publish.connect(trace_after_publish, weak=False)
     signals.task_failure.connect(trace_failure, weak=False)
     signals.task_retry.connect(trace_retry, weak=False)
+    core.dispatch("celery.app.patched", (app,))
     return app
 
 

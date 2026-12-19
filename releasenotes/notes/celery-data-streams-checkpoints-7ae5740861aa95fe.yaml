@@ -1,0 +1,23 @@
+---
+features:
+  - |
+    celery: Adds Data Streams Monitoring support for Celery tasks on RabbitMQ and Redis brokers, so
+    publishing a task and running it on a worker show as a pathway between the caller and the
+    worker, without patching kombu. Data Streams Monitoring is disabled by default; enable it with
+    ``DD_DATA_STREAMS_ENABLED=true``.
+upgrade:
+  - |
+    kombu: When both the Celery and kombu integrations are enabled, the produce checkpoint for a
+    Celery task now comes from the Celery integration and is tagged with the task's routing key and
+    broker type, so existing Data Streams pathways for those tasks change.
+fixes:
+  - |
+    kombu: Data Streams Monitoring no longer reports Celery's internal event and remote control
+    exchanges while Celery is instrumented.
+  - |
+    kombu: Data Streams Monitoring no longer sets a second produce checkpoint for a Celery task
+    message that the Celery integration already checkpointed.
+  - |
+    DSM: A consumed message whose pathway header is not valid base64 now starts a new pathway. Before,
+    the consume checkpoint was skipped and the next produce checkpoint could link to the previous
+    message.

@@ -375,7 +375,10 @@ class DataStreamsProcessor(PeriodicService):
         else:
             binary_pathway = data
 
-        encoded_pathway = base64.b64decode(binary_pathway)
+        try:
+            encoded_pathway = base64.b64decode(binary_pathway)
+        except (TypeError, ValueError):
+            return self.new_pathway()
         data_streams_context = self.decode_pathway(encoded_pathway)
         return data_streams_context
 
