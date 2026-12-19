@@ -42,7 +42,7 @@ pytest==9.2.0
 pytest-asyncio==1.5.0
 pytest-cov==7.1.0
 pytest-mock==3.17.0
-pyyaml==6.0.4
+pyyaml==6.0.5
 regex==2026.9.29
 requests==2.34.2
 requests-toolbelt==1.0.0
@@ -52,11 +52,11 @@ sqlalchemy==2.0.59
 tenacity==9.2.1
 tiktoken==0.14.0
 tomli==2.5.0
-tqdm==4.70.1
+tqdm==4.70.2
 truststore==0.10.5
 typing-extensions==4.16.0
 typing-inspection==0.4.5
-urllib3==2.8.0
+urllib3==2.8.1
 uuid-utils==0.20.0
 websockets==16.1.1
 xxhash==4.1.0
