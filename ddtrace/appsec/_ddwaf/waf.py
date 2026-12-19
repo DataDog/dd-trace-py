@@ -10,39 +10,39 @@ from typing import Optional
 from typing import Protocol
 from typing import Union
 
-from ddtrace.appsec._constants import DEFAULT
-from ddtrace.appsec._ddwaf.ddwaf_types import DDWAF_RET_CODE
-from ddtrace.appsec._ddwaf.ddwaf_types import DEFAULT_ALLOCATOR
-from ddtrace.appsec._ddwaf.ddwaf_types import DDWafInputType
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder_add_or_update_config
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder_build_instance
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder_destroy
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder_get_config_paths
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder_init
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_builder_remove_config
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context_destroy
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context_eval
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_context_init
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_destroy
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_handle
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_known_addresses
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_object
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_object_free
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_subcontext
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_subcontext_destroy
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_subcontext_eval
-from ddtrace.appsec._ddwaf.ddwaf_types import ddwaf_subcontext_init
-from ddtrace.appsec._metrics import report_error
-from ddtrace.appsec._utils import DDWaf_info
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import _observator
-from ddtrace.internal.remoteconfig import PayloadType
+from .ddwaf_types import DDWAF_RET_CODE
+from .ddwaf_types import DEFAULT_ALLOCATOR
+from .ddwaf_types import DDWaf_info
+from .ddwaf_types import DDWaf_result
+from .ddwaf_types import DDWafInputType
+from .ddwaf_types import _observator
+from .ddwaf_types import ddwaf_builder
+from .ddwaf_types import ddwaf_builder_add_or_update_config
+from .ddwaf_types import ddwaf_builder_build_instance
+from .ddwaf_types import ddwaf_builder_destroy
+from .ddwaf_types import ddwaf_builder_get_config_paths
+from .ddwaf_types import ddwaf_builder_init
+from .ddwaf_types import ddwaf_builder_remove_config
+from .ddwaf_types import ddwaf_context
+from .ddwaf_types import ddwaf_context_destroy
+from .ddwaf_types import ddwaf_context_eval
+from .ddwaf_types import ddwaf_context_init
+from .ddwaf_types import ddwaf_destroy
+from .ddwaf_types import ddwaf_handle
+from .ddwaf_types import ddwaf_known_addresses
+from .ddwaf_types import ddwaf_object
+from .ddwaf_types import ddwaf_object_free
+from .ddwaf_types import ddwaf_subcontext
+from .ddwaf_types import ddwaf_subcontext_destroy
+from .ddwaf_types import ddwaf_subcontext_eval
+from .ddwaf_types import ddwaf_subcontext_init
 
 
 ASM_DD_DEFAULT = "ASM_DD/default"
 OBFUSCATOR_CONFIG = "obfuscator/config"
+DEFAULT_WAF_TIMEOUT_MS = 5.0
+
+OnErrorCallback = Callable[[str, str, Any, str, bool], None]
 
 
 class LockLike(Protocol):
@@ -168,12 +168,14 @@ class DDWaf:
         *,
         lock_factory: LockFactory = _default_lock_factory,
         builder_lock_factory: Optional[LockFactory] = None,
+        on_error: Optional[OnErrorCallback] = None,
     ) -> None:
         diagnostics = ddwaf_object()
         ruleset_map_object = ddwaf_object.from_json_bytes(ruleset_json_str)
         if not ruleset_map_object:
             raise ValueError("Invalid ruleset provided to DDWaf constructor")
         self._lock_factory: LockFactory = lock_factory
+        self._on_error = on_error
         self._builder = py_ddwaf_builder_init()
         self._builder_lock: LockLike = (builder_lock_factory or lock_factory)()
         # libddwaf 2.0 has no ddwaf_config: obfuscator regexes are a builder config. Both keys are
@@ -214,17 +216,13 @@ class DDWaf:
         errors_result = rules.get("errors", {})
         version = info_struct.get("ruleset_version", self._cached_version)
         self._cached_version = version
-        for key, value in info_struct.items():
-            if isinstance(value, dict):
-                if error := value.get("error", False):
-                    report_error(f"appsec.waf.error::{action}::{key}::{error}", self._cached_version, action)
-                elif errors := value.get("errors", False):
-                    report_error(
-                        f"appsec.waf.error::{action}::{key}::{str(errors)}",
-                        self._cached_version,
-                        action,
-                        False,
-                    )
+        if self._on_error is not None:
+            for key, value in info_struct.items():
+                if isinstance(value, dict):
+                    if error := value.get("error", False):
+                        self._on_error(action, key, error, self._cached_version, True)
+                    elif errors := value.get("errors", False):
+                        self._on_error(action, key, errors, self._cached_version, False)
         self._info = DDWaf_info(
             len(rules.get("loaded", [])),
             len(rules.get("failed", [])),
@@ -237,7 +235,7 @@ class DDWaf:
         return self._info
 
     def update_rules(
-        self, removals: Sequence[tuple[str, str]], updates: Sequence[tuple[str, str, PayloadType]]
+        self, removals: Sequence[tuple[str, str]], updates: Sequence[tuple[str, str, DDWafInputType]]
     ) -> bool:
         """update the rules of the WAF instance. return False if an error occurs."""
         # ctypes releases the GIL, and libddwaf requires external synchronization for builder access.
@@ -318,7 +316,7 @@ class DDWaf:
         self,
         target: Union[DDWafContext, DDWafSubContext],
         data: DDWafInputType,
-        timeout_ms: float = DEFAULT.WAF_TIMEOUT,
+        timeout_ms: float = DEFAULT_WAF_TIMEOUT_MS,
     ) -> DDWaf_result:
         # Single data object per call; persistence depends on the eval target chosen by the caller
         # (main context for request data, subcontext for non-persisting RASP data).

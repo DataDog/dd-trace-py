@@ -192,8 +192,8 @@ def test_nested_different_service_web_span_uses_separate_asm_context(tracer):
 
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
 def test_only_owner_finish_flushes_shared_asm_context(mock_run, tracer):
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
     config = {"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
@@ -1019,8 +1019,8 @@ def test_persistent_dedup_and_non_persistent_resend(mock_run, persistent, non_pe
     # dd-trace-py only sends each persistent address to the WAF once per request (it persists in
     # the context), while non-persistent addresses are re-sent on every call. This dedup policy is
     # independent of the libddwaf version. call_args[0][1] is the single `data` argument of DDWaf.run.
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
@@ -1046,8 +1046,8 @@ def test_persistent_dedup_and_non_persistent_resend(mock_run, persistent, non_pe
 
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
 def test_waf_action_none_value_non_persistent_address(mock_run):
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})

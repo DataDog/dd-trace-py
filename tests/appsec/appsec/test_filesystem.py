@@ -13,8 +13,8 @@ from ddtrace.appsec._constants import WAF_ACTIONS
 from ddtrace.appsec._contrib.filesystem import patch as filesystem_patch
 from ddtrace.appsec._contrib.filesystem.patch import wrapped_builtin_open
 from ddtrace.appsec._contrib.filesystem.patch import wrapped_path_open
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import _observator
+from ddtrace.appsec._ddwaf import DDWaf_result
+from ddtrace.appsec._ddwaf import _observator
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.telemetry import telemetry_writer
 import ddtrace.internal.telemetry.writer as telemetry_writer_module

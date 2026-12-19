@@ -16,16 +16,17 @@ from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._constants import WAF_ACTIONS
 from ddtrace.appsec._constants import WAF_DATA_NAMES
+from ddtrace.appsec._ddwaf import Binding_error
 from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWaf_result
 from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._metrics import log_waf_error
+from ddtrace.appsec._metrics import report_error
 from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import set_waf_init_metric
 from ddtrace.appsec._metrics import set_waf_updates_metric
 from ddtrace.appsec._trace_utils import _asm_manual_keep
-from ddtrace.appsec._utils import Binding_error
 from ddtrace.appsec._utils import Block_config
-from ddtrace.appsec._utils import DDWaf_result
 from ddtrace.appsec._waf_headers import normalize_waf_headers
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
@@ -53,6 +54,10 @@ class _DDWafNotInitialized:
 
 
 _DDWAF_NOT_INITIALIZED = _DDWafNotInitialized()
+
+
+def _report_waf_error(action: str, key: str, error: Any, version: str, is_error: bool) -> None:
+    report_error(f"appsec.waf.error::{action}::{key}::{error}", version, action, is_error)
 
 
 def _serialize_address_values(waf_name: str, value: Any) -> Any:
@@ -134,6 +139,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                     self.obfuscation_parameter_value_regexp,
                     lock_factory=threads.Lock,
                     builder_lock_factory=forksafe.Lock,
+                    on_error=_report_waf_error,
                 )
                 self._ddwaf = ddwaf
                 if not ddwaf.initialized or ddwaf.info.failed:
