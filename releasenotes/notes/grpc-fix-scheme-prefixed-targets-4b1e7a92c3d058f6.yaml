@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    grpc: Fixes the ``Non-integer port in target`` warning and the missing host and port tags on client spans
+    for channels created with a scheme prefixed target such as ``dns:127.0.0.1:50001``,
+    ``dns:///host:port``, ``passthrough:///host:port`` or ``ipv4:10.0.0.1:50001``.

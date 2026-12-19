@@ -36,6 +36,18 @@ def test_parse_method_path_without_package():
         (None, dict(target="[::]"), ("::", None), None),
         (("localhost:foo",), dict(), ("localhost", None), ("Non-integer port in target '%s'", "localhost:foo")),
         (("",), dict(), (None, None), None),
+        (("dns:127.0.0.1:50001",), dict(), ("127.0.0.1", 50001), None),
+        (("dns:localhost",), dict(), ("localhost", None), None),
+        (("dns:///localhost:1234",), dict(), ("localhost", 1234), None),
+        (("dns://8.8.8.8/localhost:1234",), dict(), ("localhost", 1234), None),
+        (("dns:[::1]:1234",), dict(), ("::1", 1234), None),
+        (("passthrough:///localhost:1234",), dict(), ("localhost", 1234), None),
+        (("ipv4:10.0.0.1:1234,10.0.0.2:1234",), dict(), ("10.0.0.1", 1234), None),
+        (("ipv6:[::1]:1234",), dict(), ("::1", 1234), None),
+        (None, dict(target="dns:127.0.0.1:50001"), ("127.0.0.1", 50001), None),
+        (("dns:53",), dict(), ("dns", 53), None),
+        (("unix:/tmp/grpc.sock",), dict(), (None, None), None),
+        (("unix:///tmp/grpc.sock",), dict(), (None, None), None),
     ],
 )
 def test_parse_target_from_args(mock_log, args, kwargs, result, log_warning_call):
