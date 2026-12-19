@@ -5,6 +5,8 @@ import pytest
 
 from ddtrace.internal.container import CGroupInfo
 from ddtrace.internal.container import get_container_info
+from ddtrace.internal.container import get_external_env
+from ddtrace.internal.container import update_headers
 
 from .utils import cgroup_line_valid_test_cases
 
@@ -354,3 +356,46 @@ def test_get_container_info_exception(mock_log, mock_from_line):
 
         # Ensure we logged the exception
         mock_log.debug.assert_called_once_with("Failed to parse cgroup file for pid %r", "self", exc_info=True)
+
+
+@pytest.fixture
+def clear_external_env_cache():
+    get_external_env.cache_clear()
+    yield
+    get_external_env.cache_clear()
+
+
+def _key_errors_raised(func):
+    """Return the KeyErrors raised, even if caught, while running func."""
+    raised = []
+
+    def tracer(frame, event, arg):
+        if event == "exception" and issubclass(arg[0], KeyError):
+            raised.append(arg[1])
+        return tracer
+
+    old_tracer = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        func()
+    finally:
+        sys.settrace(old_tracer)
+    return raised
+
+
+def test_update_headers_external_env_unset_raises_no_key_error(clear_external_env_cache, monkeypatch):
+    monkeypatch.delenv("DD_EXTERNAL_ENV", raising=False)
+    headers = {}
+    # The first call reads and caches the variable.
+    update_headers(headers)
+
+    assert _key_errors_raised(lambda: update_headers(headers)) == []
+    assert "Datadog-External-Env" not in headers
+
+
+def test_update_headers_external_env_set(clear_external_env_cache, monkeypatch):
+    monkeypatch.setenv("DD_EXTERNAL_ENV", "it-false,cn-app,pu-1234")
+    headers = {}
+    update_headers(headers)
+
+    assert headers["Datadog-External-Env"] == "it-false,cn-app,pu-1234"
