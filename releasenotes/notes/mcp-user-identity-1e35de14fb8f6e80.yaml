@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    LLM Observability, mcp: Records the user of each MCP server tool call as the span's user (``@usr.id``), from the
+    token that the MCP SDK's or FastMCP's auth verified (mcp 1.27.2 or later), or from the user that the server's own
+    Starlette authentication backend authenticated (any mcp version). Servers that authenticate users in other ways can
+    use ``LLMObs.register_mcp_identify()``. Tool spans also get the ``mcp_auth``, ``mcp_user_source``,
+    ``mcp_auth_client_id``, ``mcp_user_scope`` and ``mcp_user_role`` tags. A user set with ``set_user()`` takes precedence.
+    Set ``DD_MCP_HASH_USER_ID=true`` to hash the user ID and ``mcp_auth_client_id``, and
+    ``DD_MCP_CAPTURE_USER=false`` to turn user capture off.
