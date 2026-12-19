@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    LLM Observability: Adds ``ddtrace.llmobs.throng.create_throng_task`` to compare repository
+    planning instructions with ``LLMObs.async_experiment``. The task runs the installed Throng CLI
+    in plan mode. Set ``install=True`` to allow mise to download the pinned release.
