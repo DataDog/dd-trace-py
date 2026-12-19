@@ -9,6 +9,7 @@ from ddtrace.internal import forksafe
 from ddtrace.internal.entry_points import get_entry_points
 from ddtrace.internal.entry_points import is_trusted
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native_exceptions import is_recoverable_error
 from ddtrace.internal.settings._core import DDConfig
 from ddtrace.internal.telemetry import report_configuration
 from ddtrace.internal.telemetry import telemetry_writer
@@ -58,7 +59,9 @@ class ProductManager:
             # Load the product protocol object
             try:
                 product: Product = product_plugin.load()
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.exception("Failed to load product plugin '%s'", name)
                 self._failed.add(name)
                 continue
@@ -131,7 +134,9 @@ class ProductManager:
                     continue
                 product.start()
                 log.debug("Started product '%s'", name)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.exception("Failed to start product '%s'", name)
                 failed.add(name)
                 continue
@@ -141,7 +146,9 @@ class ProductManager:
             try:
                 activated = getattr(product, "activated", None)
                 telemetry_writer.product_activated(name.replace("-", "_"), bool(activated()) if activated else True)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.debug("Failed to report activation state for product '%s'", name, exc_info=True)
 
     def before_fork(self) -> None:
@@ -151,7 +158,9 @@ class ProductManager:
                     continue
                 hook()
                 log.debug("Before-fork hook for product '%s' executed", name)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.exception("Failed to execute before-fork hook for product '%s'", name)
 
     def restart_products(self, join: bool = False) -> None:
@@ -171,7 +180,9 @@ class ProductManager:
             try:
                 product.restart(join=join)
                 log.debug("Restarted product '%s'", name)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.exception("Failed to restart product '%s'", name)
 
     def stop_products(self, join: bool = False) -> None:
@@ -182,7 +193,9 @@ class ProductManager:
                 product.stop(join=join)
                 log.debug("Stopped product '%s'", name)
                 telemetry_writer.product_activated(name.replace("-", "_"), False)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.exception("Failed to stop product '%s'", name)
 
     def exit_products(self, join: bool = False) -> None:
@@ -195,7 +208,9 @@ class ProductManager:
                     continue
                 product.stop(join=join)
                 log.debug("Stopped product '%s' on exit", name)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 try:
                     log.exception("Failed to stop product '%s' on exit", name)
                 except Exception:  # nosec: B110
@@ -206,7 +221,9 @@ class ProductManager:
             try:
                 product.post_preload()
                 log.debug("Post-preload product '%s' done", name)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.exception("Failed to post_preload product '%s'", name)
 
     def _do_products(self) -> None:
@@ -248,7 +265,9 @@ class ProductManager:
             log.warning("uWSGI configuration deprecation warning", exc_info=True)
             self._do_products()
 
-        except Exception:
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
             log.exception("Failed to check uWSGI configuration")
 
         # Ordinary process
