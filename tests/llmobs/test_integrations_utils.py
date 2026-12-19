@@ -2071,6 +2071,29 @@ class TestBedrockInvokeModelInputMessages:
 
         assert extract(prompt) == [{"content": "hi", "role": "user"}]
 
+    def test_document_blocks_omit_binary_payload(self, extract):
+        payload = "A" * 5_000_000
+        prompt = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "document",
+                        "source": {"type": "base64", "media_type": "application/pdf", "data": payload},
+                    },
+                    {"type": "text", "text": "Summarize this file."},
+                ],
+            }
+        ]
+
+        messages = extract(prompt)
+
+        assert messages == [
+            {"content": "[document omitted: application/pdf]", "role": "user"},
+            {"content": "Summarize this file.", "role": "user"},
+        ]
+        assert payload not in json.dumps(messages)
+
     def test_tool_use_block_is_captured(self, extract):
         prompt = [
             {

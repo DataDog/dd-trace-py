@@ -24,6 +24,7 @@ from ddtrace.llmobs._integrations.bedrock_agents import translate_bedrock_trace
 from ddtrace.llmobs._integrations.bedrock_utils import normalize_input_tokens
 from ddtrace.llmobs._integrations.utils import anthropic_tool_call_from_block
 from ddtrace.llmobs._integrations.utils import anthropic_tool_result_from_block
+from ddtrace.llmobs._integrations.utils import format_anthropic_document_block
 from ddtrace.llmobs._integrations.utils import get_final_message_converse_stream_message
 from ddtrace.llmobs._integrations.utils import get_messages_from_anthropic_content
 from ddtrace.llmobs._integrations.utils import get_messages_from_converse_content
@@ -442,6 +443,8 @@ class BedrockIntegration(BaseLLMIntegration):
                         input_messages.append(Message(content=IMAGE_DETECTED_MARKER, role=role))
                     elif entry_type == "thinking":
                         input_messages.append(Message(content=str(entry.get("thinking", "")), role="reasoning"))
+                    elif entry_type == "document":
+                        input_messages.append(Message(content=format_anthropic_document_block(entry), role=role))
                     elif "tool_use" in entry_type:
                         input_messages.append(
                             Message(
