@@ -114,6 +114,39 @@ async def _async_parse_wrapped_response(resp: Any) -> Any:
         return resp
 
 
+def _parse_wrapped_stream(resp: Any) -> Any:
+    """Return the Stream behind a raw or streaming response wrapper called with stream=True.
+
+    Unlike _parse_wrapped_response it never reads the body, which the Stream consumes.
+    AsyncAPIResponse.parse() returns a coroutine, which the caller awaits.
+    """
+    try:
+        return resp.parse()
+    except Exception:
+        log.debug("Failed to parse anthropic stream wrapper", exc_info=True)
+        return None
+
+
+def _replace_parsed_stream(resp: Any, stream: Any, traced_stream: Any) -> None:
+    """Make the wrapper's cached parse() result the traced stream.
+
+    With stream=True, parse() on a raw or streaming response wrapper builds the Stream
+    without reading the body and caches it, so the caller's own parse() returns
+    traced_stream and its iteration finishes the span. The cache is private SDK state:
+    _parsed_by_type in current releases, _parsed in older ones.
+    """
+    try:
+        cache = getattr(resp, "_parsed_by_type", None)
+        if isinstance(cache, dict):
+            for key, value in cache.items():
+                if value is stream:
+                    cache[key] = traced_stream
+        elif getattr(resp, "_parsed", None) is stream:
+            resp._parsed = traced_stream
+    except Exception:
+        log.debug("Failed to replace the parsed anthropic stream", exc_info=True)
+
+
 def _request_event(func: Callable[..., Any], instance: Any, kwargs: Any) -> LlmRequestEvent:
     model = kwargs.get("model", "")
     return LlmRequestEvent(
@@ -145,6 +178,11 @@ def traced_chat_model_generate(func: Callable[..., Any], instance: Any, args: An
             raise
         if is_streaming_operation(resp):
             return handle_streamed_response(resp, args, kwargs, ctx)
+        if kwargs.get("stream") and _is_wrapped_response(resp):
+            stream = _parse_wrapped_stream(resp)
+            if is_streaming_operation(stream):
+                _replace_parsed_stream(resp, stream, handle_streamed_response(stream, args, kwargs, ctx))
+                return resp
         try:
             parsed_resp = _parse_wrapped_response(resp) if not kwargs.get("stream") else resp
         except BaseException:
@@ -175,6 +213,17 @@ async def traced_async_chat_model_generate(func: Callable[..., Any], instance: A
             raise
         if is_streaming_operation(resp):
             return handle_streamed_response(resp, args, kwargs, ctx)
+        if kwargs.get("stream") and _is_wrapped_response(resp):
+            stream = _parse_wrapped_stream(resp)
+            if inspect.isawaitable(stream):
+                try:
+                    stream = await stream
+                except Exception:
+                    log.debug("Failed to parse anthropic stream wrapper", exc_info=True)
+                    stream = None
+            if is_streaming_operation(stream):
+                _replace_parsed_stream(resp, stream, handle_streamed_response(stream, args, kwargs, ctx))
+                return resp
         try:
             parsed_resp = await _async_parse_wrapped_response(resp) if not kwargs.get("stream") else resp
         except BaseException:

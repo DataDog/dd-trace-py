@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    anthropic: Fixes an issue where ``messages.with_raw_response.create(stream=True)`` and
+    ``messages.with_streaming_response.create(stream=True)`` produced LLM Observability spans with no output
+    messages or token usage. This is the path ``langchain-anthropic`` 1.7 and later takes for every streamed
+    ``ChatAnthropic`` call.
