@@ -98,10 +98,33 @@ aliases. Span lifecycle consumers import directly from `ddtrace.internal.core.sp
 The shared tracing subscriber base and web request subscriber import these contracts
 and tracing-owned HTTP metadata and propagation helpers directly, without depending
 on the contrib compatibility modules. This separates their dependencies from integration
-import side effects. Web request subscribers retain explicit activation through tracing
-product startup or the normal global tracer initialization hook. With global tracer
-initialization disabled, importing the subscriber package alone does not activate the
-web request bundle.
+import side effects. See [product activation](#product-activation) for registration timing.
+
+### Database event contracts
+
+Shared query events, `DatabaseResultEvent` and `DatabaseOperationBaseEvent` live in
+`ddtrace.internal.core.events.database`. Tracing owns `DatabaseOperationEvent` in `ddtrace._trace.events`,
+which extends `DatabaseOperationBaseEvent`.
+Import contracts directly from their owning modules.
+
+Database integrations emit `DatabaseOperationEvent` through `core.context_with_event()`.
+`DatabaseTracingSubscriber` extends the shared `TracingSubscriber` lifecycle and applies
+connection and result metadata. DB-API cursor subclasses override
+`_get_post_execute_result(context)` to add result metadata such as driver query IDs.
+
+`ddtrace.internal.core.events.database` holds only event classes; dispatch helpers live with their callers.
+`DatabaseQueryAdapter` and its default injector are not events, so they live in `ddtrace.internal.database`.
+Declare driver query handling with a `DatabaseQueryAdapter` in the integration config (`_query_adapter`).
+Integrations do not activate DBM: tracing activates it once for all database integrations when propagation is
+enabled, and DBM owns comment rendering and propagation policy. Integrations must work without it.
+
+Emit `DbQueryEvent` for security subscribers before checking whether tracing is enabled.
+`DatabaseQueryPrepareEvent` exposes mutable query arguments after span metadata is ready.
+Keep the original query as the span resource and preserve each driver's injection exclusions
+for fetches, stored procedures, and prepared statements.
+
+See the [DB-API wrappers](../contrib/dbapi.py) and
+[database tracing subscriber](../_trace/subscribers/database.py) for the implementation.
 
 ## Subscriber bundles
 
@@ -157,30 +180,89 @@ completion listeners after `stop()` returns.
 `start()`, or remaining active while `enabled()` is false, must arrange their own
 cleanup because the manager skips `stop()` for disabled products.
 
+### Deferred context completion
+
+An event remains available through its synchronous `context.ended` subscriber dispatch
+and is released immediately afterward. Deferred integrations set `dispatch_end_event=False`,
+attach all final event data, and then call `ctx.dispatch_ended_event()`.
+See [the Core API](core/__init__.py) for event lifetime and context restoration.
+
 Deferred integrations report exceptions synchronously with `ContextExceptionEvent`.
-The event in `ddtrace.contrib._events.exception` carries any execution context and its exception
-information. `SpanExceptionSubscriber` annotates only a span already stored on that context; it
-never creates one or borrows an active parent. It consumes the live exception immediately;
-deferred contexts never store the exception or its traceback. Completion dispatch carries response metadata, while
-exception details are available during the separate notification. Consumers must not retain
+The event in `ddtrace.internal.core.events.exception` carries any execution context and its exception
+information. The previous `ddtrace.contrib._events.exception` path remains a compatibility alias.
+`SpanExceptionSubscriber` annotates only a span already stored on that context; it
+never creates one or borrows an active parent; see [context span lookup](#context-span-lookup).
+It consumes the live exception immediately. Deferred contexts never store the exception
+or its traceback. Completion dispatch carries response metadata, while exception details
+are available during the separate notification. Consumers must not retain
 that notification or its exception tuple. Late errors can update a finished span object, but
 cannot guarantee updating an already exported trace.
 
-Aiohttp coordinates the handler task, final response metadata, and tasks executing response
-preparation/sending. A middleware-created child task ending does not by itself finish the request.
-Each request keeps its captured context for completion, including IAST reporting. Same-task
-completion uses the live context only while the request context is still active; after middleware
-returns, completion re-enters the captured context. Connection
-closure is only an abort fallback; all task callbacks and captured state are removed at completion
-so completed requests do not accumulate on keep-alive connections.
-HTTP 101 protocol upgrades complete at preparation, so WebSocket request spans cover
-only the handshake and message processing does not join the completed request trace.
-Each nested middleware callback retains its own context, and response preparation visits every context
-shared by request clones. The existing `disable_stream_timing_for_mem_leak` option still
-completes at header preparation to release request state sooner.
+### Web framework completion
+
+Aiohttp coordinates handler completion, final response metadata, and response preparation/sending.
+A middleware-created child task ending does not by itself finish the request.
+Complete in the captured request context, including IAST state. Use the live context only
+while the owning request context is still active in the same task; early preparation clears
+ContextVars there. After middleware returns, re-enter the captured context: task identity alone
+is insufficient.
+
+Each nested middleware callback retains its own execution context, and response preparation
+visits every context shared by request clones. For clones created before instrumentation
+attaches request state, resolve active contexts from the app-owned connection registry and
+match the shared `match_info` object to isolate consecutive requests.
+
+Connection closure is only an abort fallback. Keep a task-completion fallback for failures
+or cancellation that never prepare a response. Store callback handles and remove all task
+and abort callbacks at completion so keep-alive connections cannot retain completed requests.
+Release completed task references immediately.
+Report exceptions synchronously without retaining them. Cancellation completes without
+requiring a response or tagging an error. Retain the returned response until deferred
+completion as a fallback if an earlier preparation callback fails, preserving metadata from
+successful preparation.
+
+HTTP 101 upgrades complete at preparation, using the protocol status rather than response-class
+checks. WebSocket spans cover only the handshake; message processing does not join the completed
+request trace. The existing `disable_stream_timing_for_mem_leak` option still completes at header
+preparation to release request state sooner.
+
+Bottle maps request and response metadata into `WebFrameworkRequestEvent` and leaves
+propagation, spans, and HTTP error policy to `WebFrameworkRequestSubscriber`. Raised
+`HTTPResponse` objects set `response_from_exception` so the subscriber applies status-based
+OpenTelemetry error semantics without deferring and re-raising the framework exception.
+Set response classification before fallible header collection; header failures must not
+discard a known status or alter its error classification. Completion stays at the synchronous
+route callback boundary, before response iteration.
+
+By default, `WebFrameworkRequestSubscriber` tags request metadata only when the request ends.
+Products that read it while the handler runs, such as AI Guard's client IP and anomaly-detection
+tags, then see nothing. An integration opts into request-start tagging by setting
+`tag_request_on_start=True` and passing the connection's `peer_ip` (aiohttp uses
+`request.remote`). The subscriber then calls `set_http_meta` with the request method, URL, query,
+headers and peer IP when the span starts, and leaves them out of the end-of-request call, so changes
+made while the handler runs survive completion. With AppSec
+enabled, its own request-start call runs afterwards and replaces the request headers it records
+with its cookie-free copy before the WAF runs.
+
+Integrations whose response outlives the handler (a streamed body) can also set
+`tag_response_on_start=True` and dispatch `WebFrameworkResponseStartedEvent` when the status and
+headers are known, so completion does not overwrite later changes. Event subclasses can set
+`tag_http_meta_on_end = False` to skip completion tagging entirely, and
+`resolve_service_on_end = False` to keep a service changed during the request.
+
+### Product activation
+
+Products own subscriber activation. Integrations emit events without importing product bundle
+declarations or registering subscribers themselves. Unpatching one integration must retain
+shared listeners needed by other integrations and active requests.
+Web request subscribers activate through tracing product startup or when the subscriber package
+loads, including when global tracer initialization is deferred.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
-Its `register_subscribers()` helper activates every declared bundle. Product startup
+Its `register_subscribers()` helper activates every declared bundle, and also the Database
+Monitoring bundle when DBM's config enables propagation, whichever bundles it is passed. DBM's settings
+are read once, at startup. On the `integration.patched` event that `ddtrace._monkey` dispatches, tracing
+warns once if the environment enabled DBM after startup, since that has no effect. Product startup
 calls this helper directly. `ddtrace` initialization, normal or deferred, activates the
 bundles at the end of the subscriber package itself, which loads together with contrib.
 Registering there avoids registering against partially initialized subscriber bases
@@ -227,6 +309,8 @@ context for the response span.
 - Iteration failures and early closure mark only the response span. Only `Exception`
   subclasses are errors; `GeneratorExit` and shutdown signals such as `GreenletExit` are
   not. Failures before the iterable is returned mark both spans.
+- Put WSGI-only behavior in the WSGI event and subscriber subclasses, not behind
+  context-item checks in the shared web subscriber.
 
 ## Remote Configuration Callbacks
 

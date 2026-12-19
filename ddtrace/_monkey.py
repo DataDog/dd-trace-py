@@ -323,6 +323,10 @@ def _on_import_factory(
                 (("integration_name", module), ("error_type", type(e).__name__)),
             )
         else:
+            # Imported here so a bare `import ddtrace` does not load the event hub; patching has loaded it already.
+            from ddtrace.internal import core
+
+            core.dispatch("integration.patched", (module,))
             if hasattr(imported_module, "get_versions"):
                 versions = imported_module.get_versions()
                 for name, v in versions.items():

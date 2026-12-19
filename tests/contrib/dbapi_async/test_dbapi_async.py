@@ -12,6 +12,7 @@ from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.core.events.database import DbQueryEvent
+from ddtrace.internal.database import DatabaseQueryAdapter
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.propagation._database_monitoring import _DBM_Propagator
@@ -69,9 +70,8 @@ class TestTracedAsyncCursor(AsyncioTestCase):
     async def test_dbm_propagation_not_supported(self):
         cursor = self.cursor
         cfg = IntegrationConfig(Config(), "dbapi", service="dbapi_service")
-        # By default _dbm_propagator attribute should not be set or have a value of None.
-        # DBM context propagation should be opt in.
-        assert getattr(cfg, "_dbm_propagator", None) is None
+        # Without a query adapter, the integration does not support DBM context propagation.
+        assert cfg.get("_query_adapter") is None
         traced_cursor = TracedAsyncCursor(cursor, cfg=cfg)
         # Ensure dbm comment is not appended to sql statement
         await traced_cursor.execute("SELECT * FROM db;")
@@ -87,7 +87,7 @@ class TestTracedAsyncCursor(AsyncioTestCase):
     )
     async def test_cursor_execute_with_dbm_injection(self):
         cursor = self.cursor
-        cfg = IntegrationConfig(Config(), "dbapi", service="orders-db", _dbm_propagator=_DBM_Propagator(0, "query"))
+        cfg = IntegrationConfig(Config(), "dbapi", service="orders-db", _query_adapter=DatabaseQueryAdapter(0, "query"))
         traced_cursor = TracedAsyncCursor(cursor, cfg=cfg)
 
         # The following operations should generate DBM comments
@@ -423,7 +423,9 @@ class TestFetchTracedAsyncCursor(AsyncioTestCase):
     async def test_cursor_execute_fetch_with_dbm_injection(self):
         cursor = self.cursor
         dbm_propagator = _DBM_Propagator(0, "query")
-        cfg = IntegrationConfig(Config(), "dbapi", service="dbapi_service", _dbm_propagator=dbm_propagator)
+        cfg = IntegrationConfig(
+            Config(), "dbapi", service="dbapi_service", _query_adapter=DatabaseQueryAdapter(0, "query")
+        )
         traced_cursor = FetchTracedAsyncCursor(cursor, cfg=cfg)
 
         # The following operations should not generate DBM comments

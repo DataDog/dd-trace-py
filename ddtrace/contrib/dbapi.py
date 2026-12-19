@@ -85,8 +85,6 @@ class TracedCursor(wrapt.ObjectProxy):
         self._self_datadog_name = span_name
         self._self_last_execute_operation = None
         self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
-        # Retain the legacy cursor extension interface; propagation remains listener-owned.
-        self._self_dbm_propagator = getattr(self._self_config, "_dbm_propagator", None)
         self._self_db_tags = _normalize_db_tags(db_tags)
         self._self_db_system = sql._normalize_db_system(
             _db_system if _db_system is not None else self._self_db_tags.get(db.SYSTEM)
@@ -104,13 +102,13 @@ class TracedCursor(wrapt.ObjectProxy):
         name: str,
         resource: Any,
         extra_tags: dict[str, Any],
-        dbm_propagator: Any,
+        prepare_query: bool,
         *args: Any,
         **kwargs: Any,
     ) -> Any:
         if not is_tracing_enabled():
             return method(*args, **kwargs)
-        with self._trace_method_context(method, name, resource, extra_tags, dbm_propagator, args, kwargs) as (
+        with self._trace_method_context(method, name, resource, extra_tags, prepare_query, args, kwargs) as (
             args,
             kwargs,
         ):
@@ -123,7 +121,7 @@ class TracedCursor(wrapt.ObjectProxy):
         name: str,
         resource: Any,
         extra_tags: dict[str, Any],
-        dbm_propagator: Any,
+        prepare_query: bool,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> Generator[tuple[tuple[Any, ...], dict[str, Any]], None, None]:
@@ -142,7 +140,7 @@ class TracedCursor(wrapt.ObjectProxy):
             # Security and IAST validations run against the original query.
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
-            if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
+            if prepare_query and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
                 prepare = DatabaseQueryPrepareEvent(
                     context=ctx, args=args, kwargs=kwargs, integration_config=self._self_config
                 )
@@ -182,7 +180,7 @@ class TracedCursor(wrapt.ObjectProxy):
             self._self_datadog_name,
             query,
             {"sql.executemany": "true"},
-            self._self_dbm_propagator,
+            True,
             query,
             *args,
             **kwargs,
@@ -208,7 +206,7 @@ class TracedCursor(wrapt.ObjectProxy):
             self._self_datadog_name,
             query,
             {},
-            self._self_dbm_propagator,
+            True,
             query,
             *args,
             **kwargs,
@@ -217,7 +215,7 @@ class TracedCursor(wrapt.ObjectProxy):
     def callproc(self, proc, *args):
         """Wraps the cursor.callproc method"""
         self._self_last_execute_operation = proc
-        return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, None, proc, *args)
+        return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, False, proc, *args)
 
     def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
         return DatabaseResultEvent(context=context, row_count=getattr(self.__wrapped__, "rowcount", None))
@@ -243,14 +241,14 @@ class FetchTracedCursor(TracedCursor):
         """Wraps the cursor.fetchone method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchone")
         return self._trace_method(
-            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, {}, False, *args, **kwargs
         )
 
     def fetchall(self, *args, **kwargs):
         """Wraps the cursor.fetchall method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchall")
         return self._trace_method(
-            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, {}, False, *args, **kwargs
         )
 
     def fetchmany(self, *args, **kwargs):
@@ -267,7 +265,7 @@ class FetchTracedCursor(TracedCursor):
             extra_tags = {size_tag_key: default_array_size} if default_array_size else {}
 
         return self._trace_method(
-            self.__wrapped__.fetchmany, span_name, self._self_last_execute_operation, extra_tags, None, *args, **kwargs
+            self.__wrapped__.fetchmany, span_name, self._self_last_execute_operation, extra_tags, False, *args, **kwargs
         )
 
 
