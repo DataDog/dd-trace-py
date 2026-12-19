@@ -339,6 +339,33 @@ def test_patch_is_idempotent() -> None:
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
 @pytest.mark.subprocess()
+def test_greenlet_tracer_tracks_greenlets_by_gevent_thread_ident() -> None:
+    from gevent import thread
+    import greenlet
+
+    from ddtrace.profiling import _gevent
+
+    _gevent.patch()
+
+    main = greenlet.getcurrent()
+    raw_tracked: list[bool] = []
+
+    def raw_run() -> None:
+        raw_tracked.append(thread.get_ident(greenlet.getcurrent()) in _gevent._tracked_greenlets)
+
+    # Plain greenlets have no name, so only the tracer itself tracks them.
+    raw = greenlet.greenlet(raw_run)
+    raw.switch()
+    assert raw_tracked == [True], "the tracer did not track the target greenlet by its gevent thread ident"
+    assert thread.get_ident(main) in _gevent._tracked_greenlets, "the tracer did not track the origin greenlet"
+    assert thread.get_ident(raw) not in _gevent._tracked_greenlets, "the tracer did not untrack the dead greenlet"
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess()
 def test_patch_installs_tracer_in_each_native_thread() -> None:
     import threading
     import typing as t
