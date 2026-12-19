@@ -32,6 +32,7 @@ def start_profiler() -> None:
                 profiling_config.memory.enabled,
                 profiling_config.lock.enabled,
                 profiling_config.exception.enabled,
+                profiling_config.gc_time.enabled,
                 profiling_config.pytorch.enabled,
                 # Native heap does not use a collector, but is also started by the
                 # Profiler object, so for the time being we include it here.
@@ -41,7 +42,7 @@ def start_profiler() -> None:
             LOG.debug("[profiling] No collector is enabled, not starting the profiler")
             return
 
-        # Export the profiler so we can introspect it if needed
+        # Profiler() reads collector opt-ins from profiling_config (incl. gc_time).
         new_profiler = profiler.Profiler()
         lifecycle.set_profiler(new_profiler)
         new_profiler.start()

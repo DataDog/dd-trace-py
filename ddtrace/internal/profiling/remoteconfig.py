@@ -100,6 +100,10 @@ def _profilers_from_env() -> dict[str, bool]:
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
 
+# Remote Config does not change heap.sample_size. With size 0 the memory collector cannot run, so heap
+# profiler keys are unavailable the same way stack/exception are when their backends are missing.
+memory_is_available: bool = profiling_config.heap.sample_size > 0
+
 
 def _get_default_config() -> dict[str, t.Any]:
     """Return the configuration from the environment, which applies to the values no remote configuration sets."""
@@ -156,8 +160,6 @@ def _apply_collectors(wanted: dict[str, bool]) -> None:
     The profiler_config tag and the settings uploaded with each profile read the collectors from profiling_config, so
     they describe the profiler remote config started instead of the configuration from the environment.
     """
-    # TODO: DD_PROFILING_HEAP_ENABLED=false sets heap.sample_size to 0. Remote config can enable heapSize or
-    # allocations, but doesn't change heap.sample_size, so the Profiler still won't start the memory collector.
     for argument, enabled in wanted.items():
         setattr(*_setting_owner(_COLLECTOR_ARGUMENTS[argument]), enabled)
 
@@ -318,8 +320,13 @@ class ProfilingRCCallback(RCCallback):
         wanted = _wanted_collectors(merged_config["profilers"])
         settings: dict[str, t.Any] = merged_config["settings"]
         if wanted == _running_collectors() and settings == _applied_settings():
-            log.debug("[profiling-remote-config] The running Profiler already has the wanted configuration, skipping.")
-            return
+            # GC is not in _COLLECTOR_ARGUMENTS, so a GC-only profiler looks like
+            # all-false collectors. An explicit all-off must still fall through and stop it.
+            if any(wanted.values()) or not _gc_collector_running() or not _configs_set_profilers(configs):
+                log.debug(
+                    "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
+                )
+                return
 
         log.debug("[profiling-remote-config] Restarting the Profiler with the new settings: %s", merged_config)
         _restart_profiler(wanted, settings)
@@ -396,12 +403,43 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
     """
     return {
         "_stack_collector_enabled": stack_is_available and bool(profilers.get("cpuTime") or profilers.get("wallTime")),
-        "_memory_collector_enabled": bool(
-            profilers.get("heapObjects") or profilers.get("heapSize") or profilers.get("allocations")
-        ),
+        # Remote Config can ask for heap profiler keys, but heap.sample_size stays at the env value; with
+        # size 0 the memory collector cannot run, so treat those keys as unavailable like stack/exception.
+        "_memory_collector_enabled": memory_is_available
+        and bool(profilers.get("heapObjects") or profilers.get("heapSize") or profilers.get("allocations")),
         "_lock_collector_enabled": bool(profilers.get("locks")),
         "_exception_profiling_enabled": exception_is_available and bool(profilers.get("exceptions")),
     }
+
+
+def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
+    """True when matching policies explicitly disable every available profiler key."""
+    available: set[str] = set()
+    for name in _PROFILERS_FROM_ENV:
+        collectors: dict[str, bool] = _wanted_collectors({name: True})
+        if any(collectors.values()):
+            available.add(name)
+
+    explicitly_disabled: set[str] = set()
+    for config in configs:
+        profilers: t.Any = config.get("profilers")
+        if isinstance(profilers, dict):
+            explicitly_disabled.update(name for name, enabled in profilers.items() if enabled is False)
+
+    return available <= explicitly_disabled
+
+
+def _gc_collector_running() -> bool:
+    """True when the running bootstrap profiler has an active GC collector."""
+    current = lifecycle.current_profiler()
+    if current is None or current._profiler.status != ServiceStatus.RUNNING:
+        return False
+
+    from ddtrace.profiling.collector.gc import GCCollector
+
+    return any(
+        isinstance(col, GCCollector) and col.status == ServiceStatus.RUNNING for col in current._profiler._collectors
+    )
 
 
 def _running_collectors() -> dict[str, bool]:
