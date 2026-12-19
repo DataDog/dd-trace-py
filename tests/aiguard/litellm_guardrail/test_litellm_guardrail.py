@@ -10,7 +10,9 @@ from unittest.mock import patch
 import litellm
 from litellm.exceptions import GuardrailRaisedException
 from litellm.types.llms.openai import ResponsesAPIResponse
+from litellm.types.utils import ChatCompletionMessageToolCall
 from litellm.types.utils import Delta
+from litellm.types.utils import Message as LiteLLMMessage
 from litellm.types.utils import ModelResponseStream
 from litellm.types.utils import StreamingChoices
 from litellm.types.utils import TextCompletionResponse
@@ -194,6 +196,43 @@ class TestConvertRequestMessages:
         ids = [tc["id"] for tc in result[0]["tool_calls"]]
         assert "tc1" in ids
         assert "fc_0" in ids
+
+    def test_tool_call_with_function_none(self):
+        msg = assistant_msg(tool_calls=[{"id": "1", "function": None}])
+        result = DatadogAIGuardGuardrail._convert_request_messages([msg])
+        assert result[0]["tool_calls"] == [ToolCall(id="1", function=Function(name="", arguments="{}"))]
+
+    def test_values_that_are_not_tool_calls_are_skipped(self):
+        msgs = [
+            assistant_msg(tool_calls=[None, "tc1", {"id": "tc2", "function": {"name": "fn", "arguments": "{}"}}]),
+            assistant_msg(function_call="auto"),  # type: ignore[arg-type]
+        ]
+        result = DatadogAIGuardGuardrail._convert_request_messages(msgs)
+        assert result == [
+            Message(role="assistant", tool_calls=[ToolCall(id="tc2", function=Function(name="fn", arguments="{}"))]),
+            Message(role="assistant"),
+        ]
+
+    def test_tool_calls_given_as_objects(self):
+        """An SDK caller can send back the message of an earlier answer, whose tool calls are objects."""
+        tool_call = ChatCompletionMessageToolCall(
+            id="tc1", function={"name": "get_weather", "arguments": '{"city": "Paris"}'}
+        )
+        msgs = [
+            LiteLLMMessage(role="assistant", content=None, tool_calls=[tool_call]),
+            assistant_msg(tool_calls=[tool_call]),
+            LiteLLMMessage(role="assistant", content=None, function_call={"name": "get_time", "arguments": "{}"}),
+            function_msg("12:00"),
+        ]
+        result = DatadogAIGuardGuardrail._convert_request_messages(msgs)
+        weather = ToolCall(id="tc1", function=Function(name="get_weather", arguments='{"city": "Paris"}'))
+        get_time = ToolCall(id="fc_0", function=Function(name="get_time", arguments="{}"))
+        assert result == [
+            Message(role="assistant", tool_calls=[weather]),
+            Message(role="assistant", tool_calls=[weather]),
+            Message(role="assistant", tool_calls=[get_time]),
+            Message(role="tool", content="12:00", tool_call_id="fc_0"),
+        ]
 
 
 class TestConvertResponseMessages:
@@ -2136,6 +2175,27 @@ class TestConversionErrors:
         assert _debug_messages(log).count("Datadog AI Guard: cannot convert the Messages request") == 2
         assert _debug_messages(log).count("Datadog AI Guard: not running guardrail. No messages found in request") == 1
         assert "Datadog AI Guard: not running guardrail. Cannot convert the request" in _debug_messages(log)
+        log.error.assert_not_called()
+
+    @pytest.mark.parametrize("messages", [["Hello"], [user_msg("Hello"), 42]], ids=["string", "after_a_message"])
+    def test_chat_request_that_cannot_be_converted_skips_the_evaluation(self, mock_req, guardrail, messages):
+        # An item that is not a message stops the chat conversion, so no part of the request is evaluated.
+        data = _api_request_data("/chat/completions", messages=messages)
+
+        async def request():
+            result = await _pre_call(guardrail, data)
+            claimed = is_aiguard_context_active()
+            await _moderation(guardrail, data)
+            await _post_call_success(guardrail, data)
+            return result, claimed, is_aiguard_context_active()
+
+        with patch("ddtrace.aiguard.integrations.litellm.verbose_proxy_logger") as log:
+            result, claimed, still_claimed = asyncio.run(request())
+
+        assert result is data
+        assert claimed and not still_claimed
+        mock_req.assert_not_called()
+        assert _debug_messages(log).count("Datadog AI Guard: cannot convert the chat request") == 3
         log.error.assert_not_called()
 
     def test_hosted_mcp_server_error_only_drops_the_mcp_metadata(self, mock_req, guardrail_monitor):
