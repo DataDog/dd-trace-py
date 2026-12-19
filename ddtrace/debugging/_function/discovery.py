@@ -1,6 +1,7 @@
 from collections import defaultdict
 from collections import deque
 from collections.abc import Iterator
+from inspect import getattr_static
 from types import CodeType
 from types import FunctionType
 from types import ModuleType
@@ -355,9 +356,11 @@ class FunctionDiscovery(defaultdict[Any, Any]):
             part = None
             for part in fullname.replace(f"{module.__name__}.", "", 1).split("."):
                 try:
-                    target = getattr(target, part)
+                    target = getattr_static(target, part)
                 except AttributeError:
                     raise e
+                if _isinstance(target, (staticmethod, classmethod)):
+                    target = target.__func__
 
             if target is module:
                 # We didn't move from the module so we don't have a function.
@@ -366,7 +369,7 @@ class FunctionDiscovery(defaultdict[Any, Any]):
             code = pair.code
             assert code is not None  # nosec
             f = undecorated(cast(FunctionType, target), cast(str, part), resolved_code_origin(code))
-            if not (isinstance(f, FunctionType) and f.__code__ is code):
+            if not (_isinstance(f, FunctionType) and f.__code__ is code):
                 raise e
 
             # Cache the lookup result
