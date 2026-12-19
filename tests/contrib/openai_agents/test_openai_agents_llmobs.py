@@ -44,11 +44,19 @@ def _llmobs_metadata(span) -> dict:
 
 
 def _is_runner_span(span) -> bool:
-    """Whether span mirrors an SDK task span (a nested workflow) or turn span (a task with a turn number)."""
+    """Whether span mirrors an SDK task span (a nested workflow) or turn span (a task with a turn number).
+
+    A response span demoted to a workflow (because the openai integration reports the model call) is also a
+    nested workflow, so it is told apart by its "<agent> (LLM)" name.
+    """
     kind = get_llmobs_span_kind(span)
     if kind == "task":
         return "turn" in _llmobs_metadata(span)
-    return kind == "workflow" and get_llmobs_parent_id(span) not in (None, ROOT_PARENT_ID)
+    return (
+        kind == "workflow"
+        and get_llmobs_parent_id(span) not in (None, ROOT_PARENT_ID)
+        and not (get_llmobs_span_name(span) or "").endswith(" (LLM)")
+    )
 
 
 def _pop_all_spans(test_spans) -> list:
@@ -1108,7 +1116,7 @@ async def test_llmobs_response_span_traced_by_openai_is_a_workflow(
     with request_vcr.use_cassette("test_simple_agent.yaml"):
         result = await agents.Runner.run(simple_agent, "What is the capital of France?")
 
-    spans = _pop_agent_loop_spans(test_spans)
+    spans = _pop_all_spans(test_spans)
     response = _span_named(spans, "Simple Agent (LLM)")
     (llm,) = [span for span in spans if get_llmobs_span_kind(span) == "llm"]
 
@@ -1147,14 +1155,14 @@ def test_agent_manifest_records_mcp_servers_by_name_and_type(agents):
     )
     agent = agents.Agent(name="mcp agent", mcp_servers=[stdio, http])
 
-    mcp_servers = OpenAIAgentsIntegration._extract_mcp_servers_from_agent(None, agent)
+    mcp_servers = OpenAIAgentsIntegration._extract_mcp_servers_from_agent(agent)
 
     assert mcp_servers == [
         {"type": "MCPServerStdio", "name": "inventory"},
         {"type": "MCPServerStreamableHttp", "name": "search"},
     ]
     _assert_no_mcp_credentials(mcp_servers)
-    assert OpenAIAgentsIntegration._extract_mcp_servers_from_agent(None, agents.Agent(name="no mcp")) is None
+    assert OpenAIAgentsIntegration._extract_mcp_servers_from_agent(agents.Agent(name="no mcp")) is None
 
 
 class _FakeMCPSession:

@@ -552,7 +552,8 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
 
         return handoffs
 
-    def _extract_mcp_servers_from_agent(self, agent: Any) -> Optional[list[dict[str, Any]]]:
+    @staticmethod
+    def _extract_mcp_servers_from_agent(agent: Any) -> Optional[list[dict[str, Any]]]:
         # Only the name and transport class are recorded: a server's params (command, env, URL, headers) can
         # carry credentials.
         servers = getattr(agent, "mcp_servers", None)
