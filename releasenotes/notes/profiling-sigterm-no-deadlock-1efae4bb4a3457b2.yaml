@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where the profiler could make a process hang instead of exiting on
+    ``SIGTERM`` or ``SIGINT`` when the signal arrived while the main thread was finishing a web request
+    span or importing a module that enables a profiler collector. The last profile is not uploaded in that case.
