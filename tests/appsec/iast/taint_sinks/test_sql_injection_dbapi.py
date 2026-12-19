@@ -62,6 +62,35 @@ class TestTracedCursor(TracerTestCase):
             mock_sql_injection_report.assert_called_once_with(evidence_value=query, dialect="sqlite")
 
     @pytest.mark.skipif(not asm_config._iast_supported, reason="IAST compatible versions")
+    def test_tainted_query_preserves_db_system_dialect(self):
+        from ddtrace.appsec._iast._taint_tracking import OriginType
+        from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
+
+        for vendor, expected_dialect in (
+            ("mysql", "mysql"),
+            ("sqlite", "sqlite"),
+            ("postgresql", "postgresql"),
+            ("oracle", "oracle"),
+            ("db", "django-database"),
+        ):
+            with (
+                override_global_config(dict(_iast_enabled=True)),
+                mock.patch(
+                    "ddtrace.appsec._iast.taint_sinks.sql_injection.SqlInjection.report"
+                ) as mock_sql_injection_report,
+            ):
+                query = f'SELECT "{vendor}-secret" FROM db;'
+                query = taint_pyobject(
+                    query, source_name="query", source_value=query, source_origin=OriginType.PARAMETER
+                )
+
+                cfg = IntegrationConfig(Config(), "django-database", service="dbapi_service")
+                traced_cursor = TracedCursor(self.cursor, cfg=cfg, _db_system=vendor)
+                traced_cursor.execute(query)
+
+                mock_sql_injection_report.assert_called_once_with(evidence_value=query, dialect=expected_dialect)
+
+    @pytest.mark.skipif(not asm_config._iast_supported, reason="IAST compatible versions")
     def test_tainted_query_args(self):
         from ddtrace.appsec._iast._taint_tracking import OriginType
         from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
