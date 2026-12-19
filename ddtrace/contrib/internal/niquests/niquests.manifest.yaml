@@ -1,0 +1,11 @@
+_v: 1
+name: niquests
+display_name: Niquests
+description: Instruments synchronous and asynchronous outbound Niquests session requests, including redirect hops, for tracing,
+  distributed context propagation, and HTTP metadata.
+packages:
+- name: niquests
+category:
+- http.client
+systems: []
+creation_date: '2026-12-11'
