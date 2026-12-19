@@ -14,6 +14,19 @@ from ddtrace.aiguard._initialization import load_ai_guard
 from tests.aiguard.utils import override_ai_guard_config
 
 
+try:
+    from strands.plugins import Plugin  # noqa: F401
+    from strands.plugins import hook  # noqa: F401
+except ImportError:
+    HAS_PLUGIN_API = False
+else:
+    HAS_PLUGIN_API = True
+
+requires_plugin_api = pytest.mark.skipif(
+    not HAS_PLUGIN_API, reason="the Strands Plugin API needs strands-agents 1.29.0"
+)
+
+
 _AI_GUARD_CONFIG = dict(
     _ai_guard_enabled="True",
     _ai_guard_endpoint="https://api.example.com/ai-guard",
@@ -137,9 +150,9 @@ def make_hook(**kwargs):
         return AIGuardStrandsHookProvider(**kwargs)
 
 
-def make_plugin(**kwargs):
-    """Create an AIGuardStrandsPlugin with the given parameters."""
+def make_plugin(plugin_class=None, **kwargs):
+    """Create an AIGuardStrandsPlugin, or plugin_class when given, with the given parameters."""
     from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
 
     with override_ai_guard_config(_AI_GUARD_CONFIG):
-        return AIGuardStrandsPlugin(**kwargs)
+        return (plugin_class or AIGuardStrandsPlugin)(**kwargs)

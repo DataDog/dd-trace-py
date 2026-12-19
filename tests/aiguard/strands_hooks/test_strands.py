@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -28,6 +29,7 @@ from tests.aiguard.strands_hooks.conftest import before_model_event
 from tests.aiguard.strands_hooks.conftest import before_tool_event
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
+from tests.aiguard.strands_hooks.conftest import requires_plugin_api
 from tests.aiguard.utils import mock_evaluate_response
 
 
@@ -809,8 +811,6 @@ class TestInvocationLifecycle:
         That task's Context never saw the claim; releasing by the handle kept on
         invocation_state must still clear it where later provider calls run.
         """
-        import asyncio
-
         mock_execute_request.return_value = mock_evaluate_response("ALLOW")
 
         async def _scenario():
@@ -881,11 +881,35 @@ class TestRegisterHooks:
         assert hasattr(AIGuardStrandsHookProvider, "register_hooks")
 
 
+@pytest.mark.subprocess(err=None)
+def test_hook_provider_registers_nothing_before_strands_1_24():
+    """strands-agents 1.10 to 1.23 fire these events without invocation_state: the provider must be the stub."""
+    import dataclasses
+    import logging.handlers
+
+    import strands.hooks
+
+    for name in ("BeforeModelCallEvent", "AfterInvocationEvent"):
+        setattr(strands.hooks, name, dataclasses.make_dataclass(name, [], bases=(strands.hooks.HookEvent,)))
+    captured = logging.handlers.BufferingHandler(capacity=100)
+    logging.getLogger("ddtrace.aiguard.integrations.strands").addHandler(captured)
+
+    from ddtrace.aiguard.integrations.strands import AIGuardStrandsHookProvider
+
+    registry = strands.hooks.HookRegistry()
+    AIGuardStrandsHookProvider().register_hooks(registry)
+
+    messages = [record.getMessage() for record in captured.buffer]
+    assert not registry.has_callbacks()
+    assert len(messages) == 1 and "strands-agents>=1.24.0" in messages[0], messages
+
+
 # ---------------------------------------------------------------------------
 # Plugin: @hook decorator discovery
 # ---------------------------------------------------------------------------
 
 
+@requires_plugin_api
 class TestPluginHookDiscovery:
     """Verify that the Plugin subclass exposes hooks via @hook decorators."""
 
@@ -923,7 +947,7 @@ class TestPluginHookDiscovery:
             messages=[{"role": "user", "content": [{"text": "Hello"}]}],
         )
 
-        ai_guard_strands_plugin.on_before_model_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_model_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -934,7 +958,7 @@ class TestPluginHookDiscovery:
             response_message={"role": "assistant", "content": [{"text": "Answer"}]},
         )
 
-        ai_guard_strands_plugin.on_after_model_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_after_model_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -946,7 +970,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_before_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_tool_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -959,7 +983,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_after_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_after_tool_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -972,7 +996,7 @@ class TestPluginHookDiscovery:
         )
 
         with pytest.raises(AIGuardAbortError):
-            ai_guard_strands_plugin.on_before_model_call(event)
+            asyncio.run(ai_guard_strands_plugin.on_before_model_call(event))
 
     @pytest.mark.parametrize("decision", ["DENY", "ABORT"], ids=["deny", "abort"])
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
@@ -983,7 +1007,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_before_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_tool_call(event))
 
         assert event.cancel_tool == "[DATADOG AI GUARD] 'shell_exec' has been canceled for security reasons"
 
@@ -997,7 +1021,7 @@ class TestPluginHookDiscovery:
         )
 
         with pytest.raises(AIGuardAbortError):
-            plugin.on_before_tool_call(event)
+            asyncio.run(plugin.on_before_tool_call(event))
 
 
 # ---------------------------------------------------------------------------
@@ -1005,8 +1029,9 @@ class TestPluginHookDiscovery:
 # ---------------------------------------------------------------------------
 
 
+@requires_plugin_api
 class TestPluginEndToEndDispatch:
-    """APMSP-3088 regression: drive ``HookRegistry.invoke_callbacks`` to catch class-identity drift."""
+    """APMSP-3088 regression: drive HookRegistry.invoke_callbacks_async to catch class-identity drift."""
 
     HOOKS_TO_EVENTS = (
         ("on_before_invocation", BeforeInvocationEvent),
@@ -1067,7 +1092,7 @@ class TestPluginEndToEndDispatch:
         mock_execute_request.return_value = mock_evaluate_response("ALLOW")
         registry = self._register_plugin_hooks(ai_guard_strands_plugin)
 
-        registry.invoke_callbacks(event_factory())
+        asyncio.run(registry.invoke_callbacks_async(event_factory()))
 
         mock_execute_request.assert_called_once()
 
@@ -1078,7 +1103,7 @@ class TestPluginEndToEndDispatch:
         event = before_model_event(messages=[{"role": "user", "content": [{"text": "bad"}]}])
 
         with pytest.raises(AIGuardAbortError):
-            registry.invoke_callbacks(event)
+            asyncio.run(registry.invoke_callbacks_async(event))
 
 
 # ---------------------------------------------------------------------------
@@ -1146,10 +1171,12 @@ class TestConstructorParameters:
         assert hook._detailed_error is True
         assert hook._raise_error_on_tool_calls is True
 
+    @requires_plugin_api
     def test_plugin_default_parameters(self, ai_guard_strands_plugin):
         assert ai_guard_strands_plugin._detailed_error is False
         assert ai_guard_strands_plugin._raise_error_on_tool_calls is False
 
+    @requires_plugin_api
     def test_plugin_custom_parameters(self):
         plugin = make_plugin(detailed_error=True, raise_error_on_tool_calls=True)
         assert plugin._detailed_error is True

@@ -1,24 +1,37 @@
-"""AI Guard claims around real strands.Agent runs.
+"""AI Guard claims, evaluations and blocks around real strands.Agent runs.
 
 The model stands in for a Strands model backed by OpenAI: each request dispatches the event the
 OpenAI integration dispatches, so the OpenAI AI Guard listener decides whether to evaluate it.
 """
 
 import asyncio
+import importlib.metadata
+import time
 from unittest.mock import patch
 
 from pydantic import BaseModel
 import pytest
 from strands import Agent
 from strands import tool
+from strands.hooks import AfterModelCallEvent
+from strands.hooks import AfterToolCallEvent
+from strands.hooks import BeforeModelCallEvent
+from strands.hooks import BeforeToolCallEvent
 from strands.models import Model
+from strands.tools.executors import SequentialToolExecutor
 
+from ddtrace.aiguard import AIGuardAbortError
+from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard.integrations.strands import _CLAIM_KEY_PREFIX
 from ddtrace.internal import core
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
+from tests.aiguard.strands_hooks.conftest import requires_plugin_api
 from tests.aiguard.utils import mock_evaluate_response
+
+
+_STRANDS_VERSION = tuple(int(part) for part in importlib.metadata.version("strands-agents").split(".")[:2])
 
 
 class _Answer(BaseModel):
@@ -79,7 +92,7 @@ class _OpenAIBackedModel(Model):
 class _ToolThenAnswerModel(_OpenAIBackedModel):
     """Asks for the add tool on the first call and answers on the next one."""
 
-    def __init__(self, overlap):
+    def __init__(self, overlap=None):
         super().__init__(overlap=overlap)
         self.calls = 0
 
@@ -90,7 +103,8 @@ class _ToolThenAnswerModel(_OpenAIBackedModel):
                 yield event
             return
         self._request(messages)
-        await self.overlap.wait()
+        if self.overlap is not None:
+            await self.overlap.wait()
         yield {"messageStart": {"role": "assistant"}}
         yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "add-1", "name": "add"}}}}
         yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"a": 2, "b": 2}'}}}}
@@ -98,12 +112,13 @@ class _ToolThenAnswerModel(_OpenAIBackedModel):
         yield {"messageStop": {"stopReason": "tool_use"}}
 
 
-@pytest.fixture(params=["plugin", "hook_provider"])
+@pytest.fixture(params=[pytest.param("plugin", marks=requires_plugin_api), "hook_provider"])
 def make_agent(request):
-    def _make(model, tools=None):
+    def _make(model, tools=None, tool_executor=None, **options):
+        kwargs = dict(model=model, tools=tools, tool_executor=tool_executor, callback_handler=None)
         if request.param == "plugin":
-            return Agent(model=model, tools=tools, callback_handler=None, plugins=[make_plugin()])
-        return Agent(model=model, tools=tools, callback_handler=None, hooks=[make_hook()])
+            return Agent(plugins=[make_plugin(**options)], **kwargs)
+        return Agent(hooks=[make_hook(**options)], **kwargs)
 
     return _make
 
@@ -225,6 +240,256 @@ def test_claim_survives_the_end_of_a_sibling_invocation(mock_execute_request, ma
     # The two first model calls, the slow agent's tool after the fast agent ended, then its last model call.
     assert claimed == [True, True, True, True]
     assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
+
+
+def _add_tool(calls):
+    @tool
+    def add(a: int, b: int) -> int:
+        """Add two numbers."""
+        calls.append((a, b))
+        return a + b
+
+    return add
+
+
+async def _run(agent, prompt, stream):
+    """Run one invocation with invoke_async, or by reading every event of stream_async."""
+    if stream:
+        async for _ in agent.stream_async(prompt):
+            pass
+    else:
+        await agent.invoke_async(prompt)
+
+
+def _deny_tool_call(mock_execute_request):
+    def _execute_request(*args, **kwargs):
+        # The prompt is evaluated first, then the tool call.
+        return mock_evaluate_response("DENY" if mock_execute_request.call_count == 2 else "ALLOW")
+
+    return _execute_request
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_slow_evaluations_leave_the_event_loop_free(mock_execute_request, make_agent, stream):
+    """A concurrent coroutine keeps running while each model-call and tool-call evaluation waits on AI Guard."""
+    ticks = 0
+    ticks_during_evaluations = []
+
+    def execute_request(*args, **kwargs):
+        start = ticks
+        time.sleep(0.1)
+        ticks_during_evaluations.append(ticks - start)
+        return mock_evaluate_response("ALLOW")
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0.005)
+
+    async def caller():
+        ticker_task = asyncio.create_task(ticker())
+        try:
+            await _run(agent, "Add 2 and 2", stream)
+        finally:
+            ticker_task.cancel()
+            await asyncio.gather(ticker_task, return_exceptions=True)
+
+    mock_execute_request.side_effect = execute_request
+    calls = []
+    agent = make_agent(_ToolThenAnswerModel(), tools=[_add_tool(calls)])
+
+    asyncio.run(caller())
+
+    assert calls == [(2, 2)]
+    # The prompt, the tool call, its result, the prompt with the tool result and the answer. The claim
+    # still reaches the model calls: the OpenAI listener skips both requests.
+    assert len(ticks_during_evaluations) == 5
+    assert all(count > 1 for count in ticks_during_evaluations), ticks_during_evaluations
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_sync_call_is_evaluated(mock_execute_request, make_agent):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    calls = []
+    agent = make_agent(_ToolThenAnswerModel(), tools=[_add_tool(calls)])
+
+    result = agent("Add 2 and 2")
+
+    assert result.message["content"] == [{"text": "4"}]
+    assert calls == [(2, 2)]
+    assert mock_execute_request.call_count == 5
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_evaluations_keep_the_trace_context(mock_execute_request, make_agent, tracer, test_spans, stream):
+    """The evaluations run in worker threads, and their ai_guard spans still join the caller's trace."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    agent = make_agent(_ToolThenAnswerModel(), tools=[_add_tool([])])
+
+    async def caller():
+        with tracer.trace("request") as request_span:
+            await _run(agent, "Add 2 and 2", stream)
+        return request_span
+
+    request_span = asyncio.run(caller())
+
+    ai_guard_spans = [span for span in test_spans.spans if span.name == AI_GUARD.RESOURCE_TYPE]
+    assert len(ai_guard_spans) == 5
+    parents = {(span.trace_id, span.parent_id) for span in ai_guard_spans}
+    assert parents == {(request_span.trace_id, request_span.span_id)}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_model_call_block_raises(mock_execute_request, make_agent, stream):
+    mock_execute_request.return_value = mock_evaluate_response("DENY")
+    model = _ToolThenAnswerModel()
+    agent = make_agent(model)
+
+    with pytest.raises(AIGuardAbortError):
+        asyncio.run(_run(agent, "Add 2 and 2", stream))
+
+    assert model.calls == 0
+    mock_execute_request.assert_called_once()
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_tool_call_block_cancels_the_tool(mock_execute_request, make_agent):
+    mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
+    calls = []
+    agent = make_agent(_ToolThenAnswerModel(), tools=[_add_tool(calls)])
+
+    asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert calls == []
+    tool_result = agent.messages[2]["content"][0]["toolResult"]
+    assert tool_result["content"] == [{"text": "[DATADOG AI GUARD] 'add' has been canceled for security reasons"}]
+
+
+@pytest.mark.parametrize(
+    "executor_class",
+    [
+        pytest.param(SequentialToolExecutor, id="sequential"),
+        # None keeps the agent's default, ConcurrentToolExecutor.
+        pytest.param(
+            None,
+            id="default",
+            marks=pytest.mark.skipif(
+                _STRANDS_VERSION < (1, 70),
+                reason="before strands-agents 1.70 ConcurrentToolExecutor drops a BaseException raised in a tool task",
+            ),
+        ),
+    ],
+)
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_tool_call_block_raises_with_raise_error_on_tool_calls(mock_execute_request, make_agent, executor_class):
+    mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
+    calls = []
+    agent = make_agent(
+        _ToolThenAnswerModel(),
+        tools=[_add_tool(calls)],
+        tool_executor=executor_class() if executor_class is not None else None,
+        raise_error_on_tool_calls=True,
+    )
+
+    with pytest.raises(AIGuardAbortError):
+        asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert calls == []
+
+
+def _plugin_with_overrides(overrides):
+    """A plugin subclass that overrides the model and tool hooks as the upgrade note says: async, awaiting super()."""
+    # Imported here so the module still loads on strands-agents releases without the Plugin API.
+    from strands.plugins import hook
+
+    from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
+
+    class _OverridingPlugin(AIGuardStrandsPlugin):
+        @hook
+        async def on_before_model_call(self, event: BeforeModelCallEvent) -> None:
+            overrides.append("before_model_call")
+            await super().on_before_model_call(event)
+
+        @hook
+        async def on_after_model_call(self, event: AfterModelCallEvent) -> None:
+            overrides.append("after_model_call")
+            await super().on_after_model_call(event)
+
+        @hook
+        async def on_before_tool_call(self, event: BeforeToolCallEvent) -> None:
+            overrides.append("before_tool_call")
+            await super().on_before_tool_call(event)
+
+        @hook
+        async def on_after_tool_call(self, event: AfterToolCallEvent) -> None:
+            overrides.append("after_tool_call")
+            await super().on_after_tool_call(event)
+
+    return make_plugin(plugin_class=_OverridingPlugin)
+
+
+@requires_plugin_api
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_subclass_overrides_that_await_super_evaluate(mock_execute_request, stream):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    overrides = []
+    calls = []
+    agent = Agent(
+        model=_ToolThenAnswerModel(),
+        tools=[_add_tool(calls)],
+        plugins=[_plugin_with_overrides(overrides)],
+        callback_handler=None,
+    )
+
+    asyncio.run(_run(agent, "Add 2 and 2", stream))
+
+    assert calls == [(2, 2)]
+    assert overrides == [
+        "before_model_call",
+        "after_model_call",
+        "before_tool_call",
+        "after_tool_call",
+        "before_model_call",
+        "after_model_call",
+    ]
+    assert mock_execute_request.call_count == 5
+
+
+@requires_plugin_api
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_subclass_model_call_override_that_awaits_super_blocks(mock_execute_request):
+    mock_execute_request.return_value = mock_evaluate_response("DENY")
+    model = _ToolThenAnswerModel()
+    agent = Agent(model=model, plugins=[_plugin_with_overrides([])], callback_handler=None)
+
+    with pytest.raises(AIGuardAbortError):
+        asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert model.calls == 0
+
+
+@requires_plugin_api
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_subclass_tool_call_override_that_awaits_super_cancels_the_tool(mock_execute_request):
+    mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
+    calls = []
+    agent = Agent(
+        model=_ToolThenAnswerModel(),
+        tools=[_add_tool(calls)],
+        plugins=[_plugin_with_overrides([])],
+        callback_handler=None,
+    )
+
+    asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert calls == []
+    tool_result = agent.messages[2]["content"][0]["toolResult"]
+    assert tool_result["content"] == [{"text": "[DATADOG AI GUARD] 'add' has been canceled for security reasons"}]
 
 
 def _record_claims(claimed):
