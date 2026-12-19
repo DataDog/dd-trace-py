@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes spans that could include an entire base64-encoded document payload, preserving bounded text while replacing binary documents with a concise marker.
