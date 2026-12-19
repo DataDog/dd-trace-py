@@ -544,3 +544,69 @@ def test_join_links_greenlet_started_with_start() -> None:
 
     assert parents == [joiner_id], f"parent link seen by the greenlet: {parents}, joiner: {joiner_id}"
     assert leftover == (False, False), f"(tracked, linked) after the greenlet finished: {leftover}"
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess(
+    env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_main_greenlet_work_is_attributed_to_main_greenlet",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+    ),
+    err=None,
+)
+def test_main_greenlet_work_is_attributed_to_main_greenlet() -> None:
+    from gevent import monkey
+
+    monkey.patch_all()
+
+    import os
+    import time
+    import typing as t
+
+    import gevent
+
+    from ddtrace.profiling import _gevent
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    def main_greenlet_busy_work(cpu_s: float) -> None:
+        # The first gevent.sleep(0) switches to the hub, which tracks both the hub and the main greenlet.
+        cpu_deadline = time.thread_time() + cpu_s
+        next_yield = time.thread_time()
+        while (now := time.thread_time()) < cpu_deadline:
+            if now >= next_yield:
+                gevent.sleep(0)
+                next_yield = time.thread_time() + 0.01
+
+    p = profiler.Profiler()
+    p.start()
+    try:
+        cpu_start = time.thread_time()
+        main_greenlet_busy_work(1.0)
+        busy_work_cpu_ns = (time.thread_time() - cpu_start) * 1e9
+    finally:
+        p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    cpu_time_index = pprof_utils.get_sample_type_index(profile, "cpu-time")
+    cpu_ns_by_task: dict[t.Optional[str], int] = {}
+    for sample in pprof_utils.get_samples_with_function(profile, profile.sample, main_greenlet_busy_work.__name__):
+        task_name = pprof_utils.get_str_label(profile, sample, "task name")
+        cpu_ns_by_task[task_name] = cpu_ns_by_task.get(task_name, 0) + sample.value[cpu_time_index]
+    hub_cpu_ns = sum(
+        sample.value[cpu_time_index]
+        for sample in profile.sample
+        if pprof_utils.get_str_label(profile, sample, "task name") == "Hub"
+    )
+    summary = (
+        f"the busy work used {busy_work_cpu_ns / 1e6:.0f} ms of CPU; CPU (ms) of its samples by task: "
+        f"{ {k: v / 1e6 for k, v in cpu_ns_by_task.items()} }; CPU of all hub samples: {hub_cpu_ns / 1e6:.0f} ms"
+    )
+
+    # Each sample carries the CPU used since the previous one, so the profile has about 1 s of CPU in about 100
+    # samples: nearly all of it under the main greenlet, and almost none under the hub.
+    assert cpu_ns_by_task.get(_gevent.MAIN_GREENLET_NAME, 0) >= 0.5 * busy_work_cpu_ns, summary
+    assert hub_cpu_ns <= 0.25 * busy_work_cpu_ns, summary
