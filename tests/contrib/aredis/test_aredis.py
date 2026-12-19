@@ -190,3 +190,18 @@ async def test_full_command_in_resource_config(tracer, traced_aredis):
             await p.set("pipeline-cmd1", 1)
             await p.set("pipeline-cmd2", 2)
             await p.execute()
+
+
+@pytest.mark.asyncio
+async def test_command_error(tracer, test_spans, traced_aredis):
+    await traced_aredis.rpush("mylist", "a")
+    with pytest.raises(aredis.exceptions.ResponseError):
+        await traced_aredis.get("mylist")
+
+    spans = [s for s in test_spans.pop() if s.resource == "GET"]
+    assert len(spans) == 1, spans
+    span = spans[0]
+    assert span.error == 1
+    assert span.get_tag("error.type") == "aredis.exceptions.ResponseError"
+    # GET returns rows, so a failed GET records zero rows.
+    assert span.get_metric("db.row_count") == 0

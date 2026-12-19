@@ -217,6 +217,17 @@ class TestGrokzenRedisClusterPatch(TracerTestCase):
         span = find_redis_span(self.get_spans(), resource="GET", component="rediscluster")
         assert span.name == "redis.command"
 
+    def test_command_error(self):
+        self.r.rpush("mylist", "a")
+        with pytest.raises(rediscluster.exceptions.ResponseError):
+            self.r.get("mylist")
+
+        span = find_redis_span(self.get_spans(), resource="GET", component="rediscluster")
+        assert span.error == 1
+        assert span.get_tag("error.type").endswith("ResponseError")
+        # GET returns rows, so a failed GET records zero rows.
+        assert span.get_metric("db.row_count") == 0
+
 
 @pytest.mark.snapshot
 def test_cmd_max_length(redis_client):
