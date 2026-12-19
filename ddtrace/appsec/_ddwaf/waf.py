@@ -38,11 +38,7 @@ from ddtrace.appsec._metrics import report_error
 from ddtrace.appsec._utils import DDWaf_info
 from ddtrace.appsec._utils import DDWaf_result
 from ddtrace.appsec._utils import _observator
-from ddtrace.internal.logger import get_logger
 from ddtrace.internal.remoteconfig import PayloadType
-
-
-LOGGER = get_logger(__name__)
 
 
 ASM_DD_DEFAULT = "ASM_DD/default"
@@ -68,11 +64,11 @@ class DDWafHandle:
         self.handle: ddwaf_handle = handle
 
     def __del__(self) -> None:
-        if self.handle:
+        if self.handle and ddwaf_destroy is not None:
             try:
                 ddwaf_destroy(self.handle)
             except TypeError:
-                LOGGER.debug("Failed to free handle", exc_info=True)
+                pass
 
     def __bool__(self) -> bool:
         return bool(self.handle)
@@ -94,11 +90,11 @@ class DDWafContext:
         self._lock: LockLike = lock if lock is not None else _default_lock_factory()
 
     def __del__(self) -> None:
-        if self.ctx:
+        if self.ctx and ddwaf_context_destroy is not None:
             try:
                 ddwaf_context_destroy(self.ctx)
             except TypeError:
-                LOGGER.debug("Failed to free context", exc_info=True)
+                pass
 
     def __bool__(self) -> bool:
         return bool(self.ctx)
@@ -114,11 +110,11 @@ class DDWafSubContext:
         self._lock: LockLike = lock if lock is not None else _default_lock_factory()
 
     def __del__(self) -> None:
-        if self.subctx:
+        if self.subctx and ddwaf_subcontext_destroy is not None:
             try:
                 ddwaf_subcontext_destroy(self.subctx)
             except TypeError:
-                LOGGER.debug("Failed to free subcontext", exc_info=True)
+                pass
 
     def __bool__(self) -> bool:
         return bool(self.subctx)
@@ -129,11 +125,11 @@ class DDWafBuilder:
         self.builder: ddwaf_builder = builder
 
     def __del__(self) -> None:
-        if self.builder:
+        if self.builder and ddwaf_builder_destroy is not None:
             try:
                 ddwaf_builder_destroy(self.builder)
             except TypeError:
-                LOGGER.debug("Failed to free builder", exc_info=True)
+                pass
 
     def __bool__(self) -> bool:
         return bool(self.builder)
@@ -199,16 +195,6 @@ class DDWaf:
         self._cached_version = ""
         self._asm_dd_cache = {ASM_DD_DEFAULT}
         self._set_info(diagnostics, "init")
-        info = self.info
-        if not self._handle or info.failed:
-            # We keep the handle alive in case of errors, as some valid rules can be loaded
-            # at the same time some invalid ones are rejected
-            LOGGER.debug(
-                "DDWAF.__init__: invalid rules\n ruleset: %s\nloaded:%s\nerrors:%s\n",
-                ruleset_map_object.struct,
-                info.failed,
-                info.errors,
-            )
         self._default_ruleset = ruleset_map_object
         self._rc_products: dict[str, set[str]] = {}
         self._rc_products_str: str = ""
@@ -220,7 +206,10 @@ class DDWaf:
         return py_ddwaf_known_addresses(self._handle) if self._handle else []
 
     def _set_info(self, diagnostics: ddwaf_object, action: str) -> None:
-        info_struct: dict[str, Any] = diagnostics.struct or {}  # type: ignore
+        try:
+            info_struct: dict[str, Any] = diagnostics.struct or {}  # type: ignore
+        finally:
+            ddwaf_object_free(diagnostics)
         rules = info_struct.get("rules", {})
         errors_result = rules.get("errors", {})
         version = info_struct.get("ruleset_version", self._cached_version)
@@ -242,7 +231,6 @@ class DDWaf:
             json.dumps(errors_result, separators=(",", ":")) if errors_result else "",
             version,
         )
-        ddwaf_object_free(diagnostics)
 
     @property
     def info(self) -> DDWaf_info:
@@ -307,8 +295,6 @@ class DDWaf:
                 lock=self._lock_factory(),
             )
             ctx.rc_products = f"[{self._rc_products_str}] u:{self._rc_updates} r:{self._lifespan}"
-        if not ctx:
-            LOGGER.debug("DDWaf._at_request_start: failure to create the context.")
         return ctx
 
     def new_subcontext(self, ctx: DDWafContext) -> Optional[DDWafSubContext]:
@@ -325,7 +311,6 @@ class DDWaf:
         with ctx._lock:
             subctx = DDWafSubContext(ddwaf_subcontext_init(ctx.ctx), lock=self._lock_factory())
         if not subctx:
-            LOGGER.debug("DDWaf.new_subcontext: failure to create the subcontext.")
             return None
         return subctx
 
@@ -339,7 +324,6 @@ class DDWaf:
         # (main context for request data, subcontext for non-persisting RASP data).
         start = time.monotonic()
         if not target:
-            LOGGER.debug("DDWaf.run: dry run. no context created.")
             return DDWaf_result(0, [], {}, 0, (time.monotonic() - start) * 1e6, False, self.empty_observator, {})
 
         result_obj = ddwaf_object()
@@ -354,17 +338,16 @@ class DDWaf:
         # Input ownership after eval (ddwaf.h): OK/MATCH -> context owns it (freed on context
         # destroy); INVALID_OBJECT(-2) -> libddwaf already freed it (don't read/free);
         # INVALID_ARGUMENT(-1) -> not taken, free here; INTERNAL(-3) -> undefined, leave alone.
-        if error < 0:
-            # Log the source dict, never wrapper.struct (the wrapper may already be freed).
-            LOGGER.debug("run DDWAF error: %d\ninput %s\nerror %s", error, data, self.info.errors)
-            if error == DDWAF_RET_CODE.DDWAF_ERR_INVALID_ARGUMENT:
-                ddwaf_object_free(wrapper)
-        result = result_obj.struct
+        if error == DDWAF_RET_CODE.DDWAF_ERR_INVALID_ARGUMENT:
+            ddwaf_object_free(wrapper)
+        try:
+            result = result_obj.struct
+        finally:
+            ddwaf_object_free(result_obj)
         if error == DDWAF_RET_CODE.DDWAF_ERR_INTERNAL or not isinstance(result, dict):
             # result is not valid
-            ddwaf_object_free(result_obj)
             return DDWaf_result(error, [], {}, 0, 0, False, self.empty_observator, {})
-        main_res = DDWaf_result(
+        return DDWaf_result(
             error,
             result["events"],  # type: ignore[arg-type]
             result["actions"],  # type: ignore[arg-type]
@@ -375,8 +358,6 @@ class DDWaf:
             result["attributes"],  # type: ignore[arg-type]
             result["keep"],  # type: ignore[arg-type]
         )
-        ddwaf_object_free(result_obj)
-        return main_res
 
     @property
     def initialized(self) -> bool:
