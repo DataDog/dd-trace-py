@@ -345,6 +345,27 @@ def get_content_from_langchain_message(message: Any) -> Union[str, tuple[str, st
 _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS = 4096
 
 
+def format_anthropic_document_block(block: Any) -> str:
+    """Extract bounded text from an Anthropic document block without recording binary data."""
+    source = _get_attr(block, "source", {})
+    source_type = _get_attr(source, "type", "")
+    if source_type == "text":
+        data = _get_attr(source, "data", "")
+        if isinstance(data, str):
+            return data[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+    elif source_type == "content":
+        content = _get_attr(source, "content", [])
+        if isinstance(content, Iterable) and not isinstance(content, (str, bytes, dict)):
+            text = "".join(
+                str(_get_attr(item, "text", "")) for item in content if _get_attr(item, "type", "") == "text"
+            )
+            if text:
+                return text[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+
+    media_type = _get_attr(source, "media_type", "unknown") or "unknown"
+    return f"[document omitted: {media_type}]"
+
+
 def _summarize_web_fetch(content: dict[str, Any]) -> dict[str, Any]:
     """Keep what identifies a fetched page; a PDF or other binary source is replaced by a marker."""
     summary = {k: content[k] for k in ("url", "retrieved_at") if content.get(k)}

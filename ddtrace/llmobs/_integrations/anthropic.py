@@ -23,6 +23,7 @@ from ddtrace.llmobs._integrations.base import BaseLLMIntegration
 from ddtrace.llmobs._integrations.utils import anthropic_cache_write_split
 from ddtrace.llmobs._integrations.utils import anthropic_tool_call_from_block
 from ddtrace.llmobs._integrations.utils import anthropic_tool_result_from_block
+from ddtrace.llmobs._integrations.utils import format_anthropic_document_block
 from ddtrace.llmobs._integrations.utils import format_image_part_with_guard
 from ddtrace.llmobs._integrations.utils import get_messages_from_anthropic_content
 from ddtrace.llmobs._integrations.utils import get_tool_definitions_from_anthropic_tools
@@ -199,6 +200,9 @@ class AnthropicIntegration(BaseLLMIntegration):
                     elif content_type == "thinking":
                         thinking_text = _get_attr(block, "thinking", "")
                         input_messages.append(Message(content=str(thinking_text), role="reasoning"))
+
+                    elif content_type == "document":
+                        input_messages.append(Message(content=format_anthropic_document_block(block), role=str(role)))
 
                     elif "tool_use" in (content_type or ""):
                         text = _get_attr(block, "text", None)
