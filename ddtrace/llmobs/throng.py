@@ -1,14 +1,15 @@
 """Throng planning tasks for LLM Observability experiments."""
 
 import asyncio
-from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Coroutine
 from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+from typing import Any
 from typing import Optional
 
 from ddtrace.llmobs import LLMObs
@@ -17,7 +18,7 @@ from ddtrace.llmobs import LLMObs
 _RELEASE = "aqua:Mattbusel/throng@0.5.20"
 
 
-async def _run(binary: str, *args: str, root: Path, timeout: float, prompt: Optional[str] = None) -> bytes:
+async def _run(binary: str, *args: str, root: Path, timeout: float, prompt: Optional[bytes] = None) -> bytes:
     process = await asyncio.create_subprocess_exec(
         binary,
         *args,
@@ -28,9 +29,7 @@ async def _run(binary: str, *args: str, root: Path, timeout: float, prompt: Opti
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        stdout, _ = await asyncio.wait_for(
-            process.communicate(prompt.encode() if prompt is not None else None), timeout
-        )
+        stdout, _ = await asyncio.wait_for(process.communicate(prompt), timeout)
     except (asyncio.CancelledError, asyncio.TimeoutError, OSError):
         # A tool can still hold stdout after the CLI exits. Terminate the
         # dedicated group even if the direct child already has a return code.
@@ -47,7 +46,7 @@ async def _run(binary: str, *args: str, root: Path, timeout: float, prompt: Opti
 
 def create_throng_task(
     repository: str, *, install: bool = False, timeout: float = 300
-) -> Callable[[object, Optional[Mapping[str, object]]], Awaitable[str]]:
+) -> Callable[[object, Optional[Mapping[str, object]]], Coroutine[Any, Any, str]]:
     """Create a task to compare planning instructions across repository questions.
 
     Pass this function as the task to ``LLMObs.async_experiment``. Each record's ``input_data`` must
@@ -80,6 +79,7 @@ def create_throng_task(
         if not binary or not Path(binary).is_absolute():
             raise RuntimeError("Install the requested CLI on a trusted absolute PATH")
         try:
+            encoded_prompt = prompt.encode()
             if install:
                 await _run(binary, "--no-config", "install", _RELEASE, root=root, timeout=timeout)
                 path = await _run(
@@ -89,7 +89,17 @@ def create_throng_task(
                 if not Path(binary).is_absolute():
                     raise RuntimeError("Could not resolve the installed Throng executable")
             raw = await _run(
-                binary, "--repo", ".", "--mode", "plan", "--json", "-p", "-", prompt=prompt, root=root, timeout=timeout
+                binary,
+                "--repo",
+                ".",
+                "--mode",
+                "plan",
+                "--json",
+                "-p",
+                "-",
+                prompt=encoded_prompt,
+                root=root,
+                timeout=timeout,
             )
         except (OSError, asyncio.TimeoutError, UnicodeError):
             raise RuntimeError("Throng failed. Check the CLI installation and timeout.") from None

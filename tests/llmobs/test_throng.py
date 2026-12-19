@@ -49,6 +49,7 @@ def test_throng_plan_target(tmp_path, monkeypatch, install):
             "aqua:Mattbusel/throng@0.5.20",
             "throng",
         )
+    assert spawn.await_args is not None
     assert spawn.await_args.kwargs["start_new_session"] is True
     assert spawn.await_args.args == (binary, "--repo", ".", "--mode", "plan", "--json", "-p", "-")
     result.communicate.assert_awaited_once_with(("Review only\n\n" + prompt).encode())
@@ -77,6 +78,18 @@ def test_throng_plan_target_validates_before_install(tmp_path, monkeypatch):
     (tmp_path / ".mcp.json").write_text("{}")
     with pytest.raises(ValueError, match="MCP"):
         asyncio.run(task("Review", None))
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("install", [False, True])
+@pytest.mark.parametrize("question,instructions", [("\ud800", ""), ("Review", "\udfff")])
+def test_throng_plan_target_encodes_before_spawn(tmp_path, monkeypatch, install, question, instructions):
+    spawn = AsyncMock()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(shutil, "which", lambda name: str(tmp_path / name))
+    task = create_throng_task(str(tmp_path), install=install)
+    with pytest.raises(RuntimeError, match="Throng failed"):
+        asyncio.run(task(question, {"instructions": instructions}))
     spawn.assert_not_called()
 
 
