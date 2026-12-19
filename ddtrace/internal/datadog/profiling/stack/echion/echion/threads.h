@@ -33,6 +33,7 @@
 #include <echion/timing.h>
 
 class EchionSampler;
+class ThreadInfoLazyTaskUnwindTest;
 class ThreadInfoTaskTraversalTest;
 
 class ThreadInfo
@@ -123,6 +124,7 @@ class ThreadInfo
   private:
     using TaskAddressCallback = std::function<Result<void>(TaskObj*)>;
 
+    friend class ThreadInfoLazyTaskUnwindTest;
     friend class ThreadInfoTaskTraversalTest;
 
     void reset_cycle_state() noexcept;

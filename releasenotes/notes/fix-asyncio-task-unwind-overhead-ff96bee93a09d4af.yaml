@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes high profiler CPU overhead in applications with many
+    concurrent ``asyncio`` tasks by only collecting stacks for sampled tasks.

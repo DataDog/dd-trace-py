@@ -210,17 +210,6 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
         }
     }
 
-    // Pre-compute per-task coroutine stacks so that each task's coroutine chain is walked exactly once.
-    // Without this, a parent task's coroutine chain would be walked once for each child task that
-    // references it in its task chain (e.g. 10 children from asyncio.gather = 10 redundant unwinds
-    // of the parent's coroutine chain).
-    std::unordered_map<PyObject*, FrameStack> task_coro_stacks;
-    for (auto& task : all_tasks) {
-        FrameStack task_stack;
-        task->unwind(echion, task_stack, using_uvloop);
-        task_coro_stacks.emplace(task->origin, std::move(task_stack));
-    }
-
     // Swap the on-CPU task to slot 0 so it is always retained by reservoir sampling.
     bool found_on_cpu = false;
     for (size_t i = 0; i < leaf_tasks.size(); i++) {
@@ -270,6 +259,20 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
           thread_walltime_ns * static_cast<int64_t>(n_total - 1) / static_cast<int64_t>(n_selected - 1);
     }
 
+    // Lazily unwind and memoize per-task coroutine stacks after reservoir sampling so that:
+    // - Unselected tasks are never unwound.
+    // - Shared ancestors (e.g. a parent task awaiting asyncio.gather over multiple selected children)
+    //   are unwound at most once.
+    std::unordered_map<PyObject*, FrameStack> task_coro_stacks;
+    task_coro_stacks.reserve(leaf_tasks.size());
+    const auto get_or_unwind_task_coro_stack = [&](TaskInfo& task) -> const FrameStack& {
+        auto [it, inserted] = task_coro_stacks.try_emplace(task.origin);
+        if (inserted) {
+            task.unwind(echion, it->second, using_uvloop);
+        }
+        return it->second;
+    };
+
     size_t leaf_task_idx = 0;
     for (auto& leaf_task : leaf_tasks) {
         // Must match _task.task_object_address() so lock and stack samples correlate.
@@ -294,20 +297,16 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             // ran in it.
             const bool leaf_owns_gc_marker = task_chain_depth == 1 && stack_info->on_cpu;
 
-            // Look up the pre-computed coroutine stack for this task.
+            // Lazily unwind (or reuse the cached) coroutine stack for this task.
             // FrameStack order is leaf-to-root. For on-CPU tasks, synchronous frames from
             // python_stack must be appended before coroutine frames.
             // Decide how many coroutine frames to keep before appending the on-CPU sync frames below.
             // This preserves the previous task-stack truncation behavior while avoiding front insertion.
-            const FrameStack* task_stack = nullptr;
-            size_t task_stack_size = 0;
+            const FrameStack* task_stack = &get_or_unwind_task_coro_stack(task);
+            size_t task_stack_size = task_stack->size();
             size_t task_frames_to_push = 0;
-            if (auto it = task_coro_stacks.find(task.origin); it != task_coro_stacks.end()) {
-                task_stack = &it->second;
-                task_stack_size = task_stack->size();
-                if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
-                    task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
-                }
+            if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
+                task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
             }
             if (task.is_on_cpu) {
                 // Get the "bottom" part of the Python synchronous Stack, that is to say the
