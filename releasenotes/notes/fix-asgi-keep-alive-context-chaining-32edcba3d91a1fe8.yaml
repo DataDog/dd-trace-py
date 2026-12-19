@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    ASGI: Fixes an issue where requests on a keep-alive connection are traced as children of the previous request's span. The same issue kept every earlier request's data in memory for the life of the connection.
