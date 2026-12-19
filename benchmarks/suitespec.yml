@@ -427,6 +427,7 @@ suites:
       - '@bootstrap'
       - '@core'
       - '@tracing'
+      - '@opentelemetry'
       - '@flask'
       - '@django'
       - ddtrace/llmobs/_integrations/base.py
