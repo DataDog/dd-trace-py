@@ -27,6 +27,7 @@ from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
 from ddtrace.llmobs._utils import get_llmobs_parent_id
+from ddtrace.llmobs._utils import get_llmobs_span_kind
 from ddtrace.llmobs._utils import get_llmobs_span_name
 from ddtrace.llmobs._utils import get_tool_version_from_llm_span
 from ddtrace.llmobs._utils import load_data_value
@@ -50,6 +51,14 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         # a map of OpenAI trace ids to LLMObsTraceInfo which stores metadata about the trace
         # used to set attributes on the root span of the trace.
         self.llmobs_traces: dict[str, LLMObsTraceInfo] = {}
+        # LLMObs span id -> LLMObs parent id of each open task or turn span. The SDK nests these between the
+        # trace, its agents and their model calls, so parent checks look through them to the agent loop.
+        self._runner_span_parents: dict[str, Optional[str]] = {}
+        # LLMObs span id of each open response span -> whether a provider integration traced its model call
+        # as a child LLM span.
+        self._response_spans_backed: dict[str, bool] = {}
+        # OpenAI span id of each function span whose MCP tool returned an error result -> the error text.
+        self._mcp_tool_errors: dict[str, str] = {}
 
     def realtime_integration(self) -> OpenAIIntegration:
         """Reuse provider extraction while attributing spans to the Agents integration."""
@@ -82,6 +91,11 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
             )
         elif oai_span:
             self.oai_to_llmobs_span[oai_span.span_id] = llmobs_span
+            # Only LLMObs tags spans (and drops these entries when they end), so only it tracks them.
+            if self.llmobs_enabled and oai_span.is_runner_span:
+                self._runner_span_parents[str(llmobs_span.span_id)] = get_llmobs_parent_id(llmobs_span)
+            elif self.llmobs_enabled and oai_span.span_type == "response":
+                self._response_spans_backed[str(llmobs_span.span_id)] = False
             self._llmobs_update_trace_info_input(oai_span, llmobs_span)
 
             # Stamp the agent kind at start (child spans resolve agent attribution against it).
@@ -121,6 +135,7 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         span_kind = oai_span.llmobs_span_kind
         _annotate_llmobs_span_data(span, kind=span_kind)
 
+        mcp_tool_error = self._mcp_tool_errors.pop(oai_span.span_id, None)
         if oai_span.error:
             error_msg = oai_span.get_error_message()
             error_data = oai_span.get_error_data()
@@ -135,6 +150,13 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
                 span.set_tag("error.type", error_msg)
             if error_data and error_msg:
                 span.set_tag("error.message", json.dumps(error_data))
+        elif mcp_tool_error is not None:
+            # The SDK hands an MCP tool's error result (isError) to the model as a normal output and leaves its
+            # span without an error.
+            span.error = 1
+            span.set_tag("error.type", "MCP tool error")
+            if mcp_tool_error:
+                span.set_tag("error.message", mcp_tool_error)
 
         if span_type == "response":
             self._llmobs_set_response_attributes(span, oai_span)
@@ -148,6 +170,35 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
             core.dispatch(DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH, ())
         elif span_type == "custom":
             _annotate_llmobs_span_data(span, metadata=oai_span.formatted_custom_data or None)
+        elif oai_span.is_runner_span:
+            _annotate_llmobs_span_data(span, metadata=oai_span.llmobs_metadata or None)
+            self._runner_span_parents.pop(str(span.span_id), None)
+
+    def _agent_loop_parent_id(self, span: _LLMObsSpan) -> Optional[str]:
+        """Return the LLMObs parent id of a span, looking through task and turn spans."""
+        parent_id = get_llmobs_parent_id(span)
+        seen = 0
+        while parent_id in self._runner_span_parents and seen < len(self._runner_span_parents):
+            parent_id = self._runner_span_parents[parent_id]
+            seen += 1
+        return parent_id
+
+    def _agent_loop_ancestor(self, span: _LLMObsSpan) -> Optional[_LLMObsSpan]:
+        """Return the nearest LLMObs ancestor of a span that is not a task or turn span."""
+        parent = _get_nearest_llmobs_ancestor(span)
+        while parent is not None and str(parent.span_id) in self._runner_span_parents:
+            parent = _get_nearest_llmobs_ancestor(parent)
+        return parent
+
+    def on_llm_span_finish(self, span: _LLMObsSpan) -> None:
+        """Note that a provider integration traced the model call of a response span as its child LLM span."""
+        parent_id = get_llmobs_parent_id(span)
+        if parent_id in self._response_spans_backed:
+            self._response_spans_backed[parent_id] = True
+
+    def record_mcp_tool_error(self, oai_span_id: str, message: str) -> None:
+        """Mark the function span of an MCP tool call whose result the server flagged as an error."""
+        self._mcp_tool_errors[oai_span_id] = message
 
     def _llmobs_update_trace_info_input(self, oai_span: OaiSpanAdapter, llmobs_span: _LLMObsSpan) -> None:
         """
@@ -158,7 +209,7 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         trace_info = self._llmobs_get_trace_info(oai_span)
         if not trace_info:
             return
-        parent_id = get_llmobs_parent_id(llmobs_span)
+        parent_id = self._agent_loop_parent_id(llmobs_span)
         if oai_span.span_type == "agent" and parent_id == trace_info.span_id:
             trace_info.current_top_level_agent_span_id = str(llmobs_span.span_id)
         if (
@@ -184,7 +235,10 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
             return
 
         current_top_level_agent_span_id = trace_info.current_top_level_agent_span_id
-        if current_top_level_agent_span_id and get_llmobs_parent_id(llmobs_span) == current_top_level_agent_span_id:
+        if (
+            current_top_level_agent_span_id
+            and self._agent_loop_parent_id(llmobs_span) == current_top_level_agent_span_id
+        ):
             trace_info.output_oai_span = oai_span
 
     def _llmobs_set_trace_attributes(self, span: _LLMObsSpan, oai_trace: OaiTraceAdapter) -> None:
@@ -211,13 +265,14 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
 
     def _llmobs_set_response_attributes(self, span: _LLMObsSpan, oai_span: OaiSpanAdapter) -> None:
         """Sets attributes for response type spans."""
+        provider_backed = self._response_spans_backed.pop(str(span.span_id), False)
         if not oai_span.response:
             return
 
         name = None
-        parent = _get_nearest_llmobs_ancestor(span)
+        parent = self._agent_loop_ancestor(span)
         trace_info = self._llmobs_get_trace_info(oai_span)
-        if parent and trace_info and get_llmobs_parent_id(span) == trace_info.current_top_level_agent_span_id:
+        if parent and trace_info and self._agent_loop_parent_id(span) == trace_info.current_top_level_agent_span_id:
             name = (get_llmobs_span_name(parent) or parent.name) + " (LLM)"
 
         input_messages = None
@@ -243,6 +298,19 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
                         get_tool_version_from_llm_span(span, tool_call_output.get("name", "")),
                     ),
                 )
+
+        if provider_backed:
+            # The provider integration (e.g. openai) already reports this model call as an LLM span with its token
+            # usage, so this span becomes a workflow around it, as LangChain does, to not count the call twice.
+            _annotate_llmobs_span_data(
+                span,
+                kind="workflow",
+                name=name,
+                input_value=input_messages,
+                output_value=output_messages,
+                metadata=oai_span.llmobs_metadata or None,
+            )
+            return
 
         _annotate_llmobs_span_data(
             span,
@@ -299,6 +367,9 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
     def clear_state(self) -> None:
         self.oai_to_llmobs_span.clear()
         self.llmobs_traces.clear()
+        self._runner_span_parents.clear()
+        self._response_spans_backed.clear()
+        self._mcp_tool_errors.clear()
 
     # MLOB-7584 — the agent's position varies by wheel (0.0.x-0.17.x): ``agent=`` kwarg
     # (0.8-0.13), ``bindings=`` kwarg (>=0.14), or positional arg[1] when streamed (arg[0] is the
@@ -327,6 +398,12 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         agent = self._extract_agent_from_call(args, kwargs)
         if agent is None:
             return
+        # From openai-agents 0.14 a turn span is the current span while a turn runs: tag its agent span.
+        if str(span.span_id) in self._runner_span_parents:
+            agent_span = self._agent_loop_ancestor(span)
+            if agent_span is None or get_llmobs_span_kind(agent_span) != "agent":
+                return
+            span = agent_span
         self._tag_agent_manifest_from_agent(span, agent)
 
     def _tag_agent_manifest_from_agent(self, span: _LLMObsSpan, agent: Any) -> None:
@@ -360,6 +437,10 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         guardrails = self._extract_guardrails_from_agent(agent)
         if guardrails:
             manifest["guardrails"] = guardrails
+
+        mcp_servers = self._extract_mcp_servers_from_agent(agent)
+        if mcp_servers:
+            manifest["dependencies"] = {"mcp_servers": mcp_servers}
 
         _annotate_llmobs_span_data(span, agent_manifest=manifest)
 
@@ -470,6 +551,21 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
                 handoffs.append(handoff_dict)
 
         return handoffs
+
+    def _extract_mcp_servers_from_agent(self, agent: Any) -> Optional[list[dict[str, Any]]]:
+        # Only the name and transport class are recorded: a server's params (command, env, URL, headers) can
+        # carry credentials.
+        servers = getattr(agent, "mcp_servers", None)
+        if not servers or not isinstance(servers, (list, tuple)):
+            return None
+        mcp_servers: list[dict[str, Any]] = []
+        for server in servers:
+            server_dict: dict[str, Any] = {"type": type(server).__name__}
+            server_name = getattr(server, "name", None)
+            if isinstance(server_name, str) and server_name:
+                server_dict["name"] = server_name
+            mcp_servers.append(server_dict)
+        return mcp_servers
 
     def _extract_guardrails_from_agent(self, agent: Any) -> list[Any]:
         guardrails: list[Any] = []
