@@ -44,6 +44,11 @@ class Usage:
     symbol: str  # dotted path under the target module, "*" for star imports
     kind: str  # import | call | subclassed | exception-caught | raised | read
     location: str  # file:line
+    caller: str | None = None
+    column: int | None = None
+    callee: str | None = None
+    keywords: tuple[str, ...] | None = None  # None for non-calls and calls with **kwargs
+    wildcard_module: str | None = None
 
 
 @dataclass
@@ -106,7 +111,9 @@ class _UsageCollector(ast.NodeVisitor):
         report: ApiUsageReport,
         roots: set[str] | None = None,
         origins: dict[str, dict[str, set[str]]] | None = None,
+        detail: bool = False,
     ) -> None:
+        self.detail = detail
         self.importer = importer
         self.file = file
         self.target = target
@@ -173,16 +180,25 @@ class _UsageCollector(ast.NodeVisitor):
                 # star itself so the reviewer knows the surface is open.
                 if self._matches(target_module):
                     star_symbol = "%s.*" % target_module if self.target is None else "*"
-                    self.report.usages.append(Usage(self.importer, star_symbol, "import", self._location(node)))
+                    self.report.usages.append(
+                        Usage(
+                            self.importer,
+                            star_symbol,
+                            "import",
+                            self._location(node),
+                            wildcard_module=target_module if self.detail else None,
+                        )
+                    )
                 self._bind("*", target_module)
                 continue
             binding = "%s.%s" % (target_module, alias.name) if target_module else alias.name
             self._bind(alias.asname or alias.name, binding)
-            if self._matches(binding):
+            in_scope = self._matches(binding)
+            if in_scope:
                 # The import itself is the baseline usage fact: the symbol is
                 # consumed even if no qualified use site is detected.
                 self.report.usages.append(Usage(self.importer, self._symbol(binding), "import", self._location(node)))
-            else:
+            if self.detail or not in_scope:
                 # Re-export chains: `from m import x` where m binds x via
                 # `from a.b import x` transitively consumes a.b.x. Follow the
                 # chain, attribute the import fact to the origin, and bind
@@ -203,7 +219,37 @@ class _UsageCollector(ast.NodeVisitor):
     def _record(self, resolved: str, node: ast.AST) -> None:
         if not self._matches(resolved):
             return
-        self.report.usages.append(Usage(self.importer, self._symbol(resolved), self._kind(node), self._location(node)))
+        caller = callee = None
+        column = None
+        keywords = None
+        if self.detail and isinstance(node, (ast.Name, ast.Attribute)):
+            scope = []
+            parent = self.parents.get(node)
+            ancestor = parent
+            while ancestor is not None:
+                if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    scope.append(ancestor.name)
+                ancestor = self.parents.get(ancestor)
+            caller = ".".join((self.importer, *reversed(scope)))
+            column = node.col_offset + 1
+            if isinstance(parent, ast.Call) and parent.func is node:
+                # Argument expressions may contain literals that should not be copied into a report.
+                callee = ast.unparse(node)
+                names = [keyword.arg for keyword in parent.keywords]
+                if None not in names:
+                    keywords = tuple(name for name in names if name is not None)
+        self.report.usages.append(
+            Usage(
+                self.importer,
+                self._symbol(resolved),
+                self._kind(node),
+                self._location(node),
+                caller=caller,
+                column=column,
+                callee=callee,
+                keywords=keywords,
+            )
+        )
 
     def _kind(self, node: ast.AST) -> str:
         """Classify a usage by its syntactic context (nearest few parents).
@@ -420,7 +466,12 @@ def parse_source(path: Path) -> ast.Module:
 
 
 def analyze_api_usage(
-    root: Path, source_paths: Iterable[Path], target: str, require_target: bool = True
+    root: Path,
+    source_paths: Iterable[Path],
+    target: str,
+    require_target: bool = True,
+    *,
+    for_migration: bool = False,
 ) -> ApiUsageReport:
     """Compute the used-API report for target across the source paths.
 
@@ -429,6 +480,9 @@ def analyze_api_usage(
     itself is not scanned, so only its consumers are reported. Note that
     re-export attribution needs the re-exporting module inside the scanned
     scope; when in doubt, scan the target's source paths too.
+
+    Migration scans have an explicit consumer scope, which may share an import
+    namespace with the provider. They also collect additional call-site metadata.
     """
     modules = module_names_for(root, source_paths)
     if require_target and not any(module == target or module.startswith(target + ".") for module in modules):
@@ -443,6 +497,10 @@ def analyze_api_usage(
     # One parse per module, shared by both passes below.
     trees: dict[str, ast.Module | None] = {}
     for module, path in sorted(modules.items()):
+        if for_migration and not path.resolve().is_relative_to(root):
+            trees[module] = None
+            report.unparsed.append(f"{path.relative_to(root)}: symlink outside consumer root")
+            continue
         if path.suffix == ".pyx":
             # Cython sources are indexed for target matching but cannot be
             # parsed as Python: skip the consumer scan, record as unparsed.
@@ -476,12 +534,14 @@ def analyze_api_usage(
     for module in sorted(modules):
         # The target's own modules consume themselves by definition; only
         # external consumers define the extraction surface.
-        if module == target or module.startswith(target + "."):
+        if not for_migration and (module == target or module.startswith(target + ".")):
             continue
         tree = trees[module]
         if tree is None:
             continue  # already recorded as unparsed
-        collector = _UsageCollector(module, str(modules[module].relative_to(root)), target, report, origins=origins)
+        collector = _UsageCollector(
+            module, str(modules[module].relative_to(root)), target, report, origins=origins, detail=for_migration
+        )
         # Pass 1: bindings (imports). Pass 2 must see assignments inside
         # function bodies too, so a plain two-visit order is not enough --
         # bindings are collected first, usages scanned after.
