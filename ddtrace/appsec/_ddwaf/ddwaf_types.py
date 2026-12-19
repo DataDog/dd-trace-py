@@ -11,7 +11,6 @@ from typing import Union
 
 from ddtrace.appsec._utils import _observator
 from ddtrace.internal import _libddwaf_platform
-from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
 
 
@@ -27,8 +26,6 @@ class DDWafSqlTokenizer(str, Enum):
     POSTGRESQL = "postgresql"
     SQLITE = "sqlite"
 
-
-log = get_logger(__name__)
 
 #
 # Dynamic loading of libddwaf: either the library bundled in the package, or, when the build
@@ -153,7 +150,6 @@ class ddwaf_object(ctypes.Union):
         """Create a ddwaf_object from a JSON string as bytes."""
         obj = cls.__new__(cls)
         if not ddwaf_object_from_json(obj, data, len(data), DEFAULT_ALLOCATOR):
-            log.debug("Failed to create ddwaf_object from JSON: %s", data)
             # Free any partial allocation (no-op on the zero-initialised INVALID object).
             ddwaf_object_destroy(obj, DEFAULT_ALLOCATOR)
             return None
@@ -192,8 +188,7 @@ class ddwaf_object(ctypes.Union):
             return self.value.f64.val
         if t == DDWAF_OBJ_TYPE.DDWAF_OBJ_NULL or t == DDWAF_OBJ_TYPE.DDWAF_OBJ_INVALID:
             return None
-        log.debug("ddwaf_object struct: unknown object type: %s", repr(t))
-        return None
+        raise ValueError(f"Unknown ddwaf_object type: {t!r}")
 
     def __repr__(self) -> str:
         return repr(self.struct)
