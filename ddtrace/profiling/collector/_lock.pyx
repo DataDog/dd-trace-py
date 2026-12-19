@@ -39,6 +39,29 @@ from ddtrace.profiling.collector._task cimport (
 )
 from ddtrace.internal.logger import get_logger
 
+from types import GetSetDescriptorType as _GETSET_DESCRIPTOR_TYPE
+from types import MappingProxyType as _MAPPING_PROXY_TYPE
+from types import MemberDescriptorType as _MEMBER_DESCRIPTOR_TYPE
+
+# C-level descriptors for type.__dict__ and type.__mro__.  Using these directly
+# bypasses metaclass __getattribute__ / __dict__ overrides, so the MRO walk and
+# class-dict lookups in _find_name never execute application code.
+_type_dict_descriptor = type.__dict__['__dict__']
+_type_mro_descriptor = type.__dict__['__mro__']
+
+# The __getattribute__ descriptor from _thread._local (local_getattro).
+# This is the only tp_getattro known to bypass __dict__ descriptors and
+# supply the per-thread dictionary directly.  Captured once at import so
+# that _find_name can use an identity check instead of a type check.
+_local_ga_descriptor = None
+try:
+    import _thread as _local_thread_mod
+    _local_dict = _type_dict_descriptor.__get__(getattr(_local_thread_mod, '_local', type))
+    _local_ga_descriptor = _local_dict.get('__getattribute__')
+    del _local_thread_mod, _local_dict
+except Exception:
+    pass
+
 
 log = get_logger(__name__)
 
@@ -394,6 +417,55 @@ class _ProfiledLock:
             pass  # nosec
 
     def _find_name(self, var_dict: dict[str, Any]) -> Optional[str]:
+        """Search var_dict for the variable name that holds this lock.
+
+        Called from _update_name while the profiled lock is already held by
+        _acquire.  Every operation must be safe against re-entrant lock
+        acquisition: no application-level __getattr__, __getattribute__,
+        __dict__ property, metaclass hook, or descriptor __get__ may execute.
+
+        For each (name, value) pair in var_dict (frame locals or globals):
+
+        1. Skip dunder names and modules.
+        2. If value is this lock, return name immediately (direct reference).
+        3. If lock.name_inspect_dir is enabled, try to find this lock as an
+           attribute of value.  The search has three tiers, tried in order:
+           a) Instance dict scan — look for this lock in value's __dict__:
+              - Walk type(value).__mro__ via C-level type descriptors
+                (_type_mro_descriptor, _type_dict_descriptor) to find the
+                __dict__ entry without invoking metaclass hooks.
+              - If the __dict__ entry is a getset_descriptor or
+                member_descriptor (C-level, standard for regular classes and
+                types.SimpleNamespace), use getattr(value, "__dict__") to
+                retrieve the instance dict.  The C descriptor satisfies the
+                lookup before __getattr__ is considered.
+              - If the __dict__ entry is a Python descriptor (has __get__,
+                e.g. property): reject, unless the value inherits
+                _thread._local's local_getattro (identity-checked against
+                _local_ga_descriptor), which bypasses __dict__ descriptors and
+                returns the per-thread dict directly.
+              - If the __dict__ entry is a non-descriptor (e.g. __dict__ = None
+                on a __slots__ class): getattr returns it; isinstance(dict)
+                fails; fall through to the slot scan.
+              - If no __dict__ entry exists in any MRO class: only call getattr
+                if the type inherits _thread._local's local_getattro (same
+                identity check).  Otherwise skip — getattr would invoke
+                __getattr__ on slots-only types.
+              - If the retrieved dict contains this lock, return the attribute
+                name.
+           b) Slot scan — for each __slots__ entry in each MRO class:
+              - Get the slot descriptor from the class dict that defined it.
+              - Only invoke it if it is a member_descriptor (C-level struct
+                offset read).  This bypasses __getattr__ and any property that
+                shadows an inherited slot name.
+              - Catch AttributeError for unset slots.
+              - If the slot value IS this lock, return the attribute name.
+              The slot scan always runs (even when the dict scan was rejected),
+              because member_descriptor.__get__ never executes application code.
+        4. If no match is found across all var_dict entries, return None.
+           _update_name calls _find_name on f_locals then f_globals; if both
+           return None, the lock name is set to empty string.
+        """
         cdef str name
         cdef str attribute
         cdef object value
@@ -411,24 +483,82 @@ class _ProfiledLock:
                 # Use __dict__ rather than dir + getattr to avoid invoking
                 # arbitrary descriptors. Some third-party descriptors (e.g. Ray's get_actor_name)
                 # crash the process when accessed from a non-actor worker context.
-                instance_dict = getattr(value, "__dict__", None)
-                if instance_dict is None:
-                    # No __dict__ (built-in or __slots__-only). Slot attributes are backed
-                    # by C-level member_descriptors, not arbitrary user descriptors, so
-                    # getattr is safe here.
-                    for klass in type(value).__mro__:
-                        available_attributes = (
-                            a for a in getattr(klass, "__slots__", ()) if not a.startswith("__")
-                        )
-                        for attribute in available_attributes:
-                            if getattr(value, attribute, None) is self:
+                instance_dict = None
+                dict_rejected = False
+                dict_found = False
+                for klass in _type_mro_descriptor.__get__(type(value)):
+                    class_dict = _type_dict_descriptor.__get__(klass)
+                    if '__dict__' not in class_dict:
+                        continue
+                    dict_found = True
+                    dict_descriptor = class_dict['__dict__']
+                    desc_type = type(dict_descriptor)
+                    if desc_type is not _GETSET_DESCRIPTOR_TYPE and desc_type is not _MEMBER_DESCRIPTOR_TYPE:
+                        for desc_klass in _type_mro_descriptor.__get__(desc_type):
+                            if '__get__' in _type_dict_descriptor.__get__(desc_klass):
+                                dict_rejected = True
+                                break
+                    break
+                if dict_rejected and _local_ga_descriptor is not None:
+                    for klass in _type_mro_descriptor.__get__(type(value)):
+                        class_dict = _type_dict_descriptor.__get__(klass)
+                        if '__getattribute__' in class_dict:
+                            if class_dict['__getattribute__'] is _local_ga_descriptor:
+                                dict_rejected = False
+                            break
+                if not dict_rejected:
+                    if dict_found:
+                        # Safe C descriptor exists; getattr respects
+                        # __getattribute__ overrides (wrapt) and thread-
+                        # local resolution.  The data descriptor satisfies
+                        # the lookup before __getattr__ is considered.
+                        instance_dict = getattr(value, "__dict__", None)
+                    else:
+                        # No __dict__ descriptor at all.  getattr is safe
+                        # when __getattr__ is absent (returns None) or the
+                        # type inherits _thread._local's local_getattro
+                        # (supplies the per-thread dict natively).
+                        has_getattr = False
+                        for klass in _type_mro_descriptor.__get__(type(value)):
+                            if '__getattr__' in _type_dict_descriptor.__get__(klass):
+                                has_getattr = True
+                                break
+                        if not has_getattr:
+                            instance_dict = getattr(value, "__dict__", None)
+                        elif _local_ga_descriptor is not None:
+                            for klass in _type_mro_descriptor.__get__(type(value)):
+                                class_dict = _type_dict_descriptor.__get__(klass)
+                                if '__getattribute__' in class_dict:
+                                    if class_dict['__getattribute__'] is _local_ga_descriptor:
+                                        instance_dict = getattr(value, "__dict__", None)
+                                    break
+                    # Accept both dict (instance) and mappingproxy (class
+                    # object, e.g. cls.lock in a classmethod).
+                    if isinstance(instance_dict, (dict, _MAPPING_PROXY_TYPE)):
+                        for attribute, attr_val in instance_dict.items():
+                            if not attribute.startswith("__") and attr_val is self:
                                 return attribute
+                        # Dict found and scanned; skip the slot scan to
+                        # avoid iterating a potentially custom __slots__
+                        # iterable that could execute application code.
+                        continue
 
-                    continue
-
-                for attribute, attr_val in instance_dict.items():
-                    if not attribute.startswith("__") and attr_val is self:
-                        return attribute
+                # Slot scan: enumerate member_descriptors from each class
+                # dict directly rather than iterating __slots__ (which
+                # could be a custom iterable).  member_descriptor.__get__
+                # is a C-level struct offset read.
+                for klass in _type_mro_descriptor.__get__(type(value)):
+                    class_dict = _type_dict_descriptor.__get__(klass)
+                    for attribute, slot_desc in class_dict.items():
+                        if attribute.startswith("__"):
+                            continue
+                        if type(slot_desc) is not _MEMBER_DESCRIPTOR_TYPE:
+                            continue
+                        try:
+                            if slot_desc.__get__(value) is self:
+                                return attribute
+                        except AttributeError:
+                            pass
         return None
 
     def _update_name(self) -> None:
