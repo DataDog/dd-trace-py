@@ -91,11 +91,12 @@ async def execute(func, handler, args, kwargs):
             dispatch_res = core.dispatch_with_results("tornado.start_request", ("tornado", handler)).tornado_future
             if dispatch_res and dispatch_res.value is not None:
                 return await dispatch_res.value
+            ctx.set_item("blocking_supported", True)
             try:
                 return await func(*args, **kwargs)
             except BlockingException as b:
                 dispatch_res = core.dispatch_with_results(
-                    "tornado.block_request", ("tornado", handler, b.args[0])
+                    "tornado.block_request", ("tornado", handler, b.block_config)
                 ).tornado_future
                 if dispatch_res and dispatch_res.value is not None:
                     return await dispatch_res.value
@@ -103,12 +104,14 @@ async def execute(func, handler, args, kwargs):
                 # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
                 if blocking_exc := find_exception(exc, BlockingException):
                     dispatch_res = core.dispatch_with_results(
-                        "tornado.block_request", ("tornado", handler, blocking_exc.args[0])
+                        "tornado.block_request", ("tornado", handler, blocking_exc.block_config)
                     ).tornado_future
                     if dispatch_res and dispatch_res.value is not None:
                         return await dispatch_res.value
                 else:
                     raise
+            finally:
+                ctx.set_item("blocking_supported", False)
 
 
 # Regex group prefixes that mark a group as non-capturing (kept verbatim in the route).

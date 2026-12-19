@@ -1,4 +1,3 @@
-import functools
 from types import FunctionType
 from types import ModuleType
 from typing import Any
@@ -6,11 +5,9 @@ from typing import Optional
 from typing import cast
 
 # This module should only be imported after django is imported
-from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
 
 from ddtrace import config
-from ddtrace._trace.http_tags import http_block_metadata
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib.internal import trace_utils
@@ -35,7 +32,6 @@ from ddtrace.internal.utils import Block_config
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils import get_blocked
 from ddtrace.internal.utils import http as http_utils
-from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.wrapping import is_wrapped_with
 from ddtrace.internal.wrapping import unwrap
 from ddtrace.internal.wrapping import wrap
@@ -47,30 +43,6 @@ log = get_logger(__name__)
 
 # PERF: cache the getattr lookup for the Django config
 config_django: IntegrationConfig = cast(IntegrationConfig, config.django)
-
-
-def _gather_block_metadata(request, request_headers, ctx: core.ExecutionContext):
-    url: Optional[str] = None
-    query: str = ""
-    user_agent: Optional[str] = None
-    try:
-        url = utils.get_request_uri(request)
-        query = request.META.get("QUERY_STRING", "")
-        user_agent = trace_utils._get_request_header_user_agent(request_headers)
-    except Exception as e:
-        log.warning("Could not gather some metadata on blocked request: %s", str(e))
-    metadata = http_block_metadata(
-        request.method, 403, query=query if config_django.trace_query_string else None, user_agent=user_agent
-    )
-    core.dispatch("django.block_request_callback", (ctx, metadata, config_django, url, query))
-
-
-def _block_request_callable(request, request_headers, ctx: core.ExecutionContext):
-    # This is used by user-id blocking to block responses. It could be called
-    # at any point so it's a callable stored in the ASM context.
-    set_blocked()
-    _gather_block_metadata(request, request_headers, ctx)
-    raise PermissionDenied()
 
 
 def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
@@ -113,7 +85,6 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
         core.dispatch(
             "django.traced_get_response.pre",
             (
-                functools.partial(_block_request_callable, request, request_headers, ctx),
                 ctx,
                 request,
                 utils._before_request_tags,
@@ -121,17 +92,21 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
         )
 
         response = None
+        blocked = False
 
-        def blocked_response(block_config: Block_config):
-            if block_config.type == "none":
+        def blocked_response(block_config: Optional[Block_config]):
+            nonlocal blocked
+            blocked = True
+            if block_config is not None and block_config.type == "none":
                 response = HttpResponse("", status=block_config.status_code)
                 if block_config.location:
                     response["location"] = block_config.location
             else:
-                content = http_utils._get_blocked_template(block_config.content_type, block_config.block_id)
-                response = HttpResponse(
-                    content, content_type=block_config.content_type, status=block_config.status_code
-                )
+                content_type = block_config.content_type if block_config is not None else "application/json"
+                block_id = block_config.block_id if block_config is not None else "default"
+                status_code = block_config.status_code if block_config is not None else 403
+                content = http_utils._get_blocked_template(content_type, block_id)
+                response = HttpResponse(content, content_type=content_type, status=status_code)
                 response.content = content
                 response["Content-Length"] = len(content.encode())
             utils._after_request_tags(span_from_context(ctx), request, response)
@@ -155,19 +130,20 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
                 if block_config := get_blocked():
                     response = blocked_response(block_config)
                 else:
+                    ctx.set_item("blocking_supported", True)
                     try:
                         response = func(*args, **kwargs)
                     except BlockingException as e:
-                        set_blocked(e.args[0])
-                        response = blocked_response(e.args[0])
+                        response = blocked_response(e.block_config)
                         return response
                     except BaseException as exc:
                         # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
                         if blocking_exc := find_exception(exc, BlockingException):
-                            set_blocked(blocking_exc.args[0])
-                            response = blocked_response(blocking_exc.args[0])
+                            response = blocked_response(blocking_exc.block_config)
                             return response
                         raise
+                    finally:
+                        ctx.set_item("blocking_supported", False)
 
                     if block_config := get_blocked():
                         response = blocked_response(block_config)
@@ -178,7 +154,7 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
             # keeps repeated calls O(1) for already-seen resolvers.
             _collect_routes_once(get_resolver(getattr(request, "urlconf", None)))
             core.dispatch("django.finalize_response.pre", (ctx, utils._after_request_tags, request, response))
-            if not get_blocked():
+            if not blocked and not get_blocked():
                 core.dispatch("django.finalize_response", ("Django",))
                 if block_config := get_blocked():
                     response = blocked_response(block_config)

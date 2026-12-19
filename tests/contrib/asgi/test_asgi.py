@@ -1106,7 +1106,9 @@ async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outco
             "ddtrace.contrib.internal.asgi.middleware.Time", mock.Mock(time=mock.Mock(side_effect=response_times))
         )
         if outcome in ("blocked", "blocked_active"):
-            blocked = {"type": "auto", "status_code": 403}
+            from ddtrace.appsec._utils import Block_config
+
+            blocked = Block_config(type="auto", status_code=403)
             if outcome == "blocked_active":
                 monkeypatch.setattr("ddtrace.contrib.internal.asgi.middleware.get_blocked", lambda: blocked)
             raise BlockingException(blocked)

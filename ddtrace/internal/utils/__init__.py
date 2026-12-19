@@ -27,7 +27,7 @@ class Block_config(Protocol):
     location: str
     content_type: str
 
-    def get(self, key: str, default: Any = None) -> Union[str, int]: ...
+    def get(self, key: str, default: Optional[Union[str, int]] = None) -> Optional[Union[str, int]]: ...
 
     def __getitem__(self, key: str) -> Optional[Union[str, int]]: ...
 
@@ -42,14 +42,6 @@ def get_blocked() -> Optional[Block_config]:
     if res and res.block_config:
         return cast(Block_config, res.block_config.value)
     return None
-
-
-def set_blocked(block_settings: Optional[dict[str, Any]] = None) -> None:
-    # local imports to avoid circular dependency
-    from ddtrace.internal import core
-    from ddtrace.internal.constants import STATUS_403_TYPE_AUTO
-
-    core.dispatch("asm.set_blocked", (block_settings or STATUS_403_TYPE_AUTO,))
 
 
 def _human_size(nbytes: float) -> str:

@@ -5,8 +5,8 @@ import pytest
 
 from ddtrace import config
 from ddtrace.appsec._contrib.fastapi import _asgi_make_block_content
-from ddtrace.appsec._contrib.flask import _on_flask_blocked_request
 from ddtrace.appsec._contrib.flask import _wsgi_make_block_content
+from ddtrace.appsec._utils import Block_config
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
@@ -75,77 +75,6 @@ def _assert_block_tags(span: Span, otel_enabled: bool) -> None:
 
 
 @pytest.mark.parametrize("otel_enabled", [False, True])
-def test_flask_blocked_request_tags(otel_enabled):
-    span = _new_span()
-    request = SimpleNamespace(base_url=_URL, query_string=_QUERY, method="GET", headers=_HEADERS)
-    with (
-        override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
-        override_http_config("flask", {"trace_query_string": True}),
-        core.context_with_data("flask.block.test", flask_request=request, flask_config=config.flask),
-    ):
-        _on_flask_blocked_request(span)
-
-    _assert_block_tags(span, otel_enabled)
-
-
-@pytest.mark.parametrize("otel_enabled", [False, True])
-def test_flask_blocked_request_tags_bytes_query_string(otel_enabled):
-    # Werkzeug exposes request.query_string as bytes.
-    span = _new_span()
-    request = SimpleNamespace(base_url=_URL, query_string=_QUERY.encode(), method="GET", headers=_HEADERS)
-    with (
-        override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
-        override_http_config("flask", {"trace_query_string": True}),
-        core.context_with_data("flask.block.test", flask_request=request, flask_config=config.flask),
-    ):
-        _on_flask_blocked_request(span)
-
-    query_key = otel_http.URL_QUERY if otel_enabled else http.QUERY_STRING
-    assert span.get_tag(query_key) in (_QUERY, _QUERY.encode())
-    _assert_block_tags(span, otel_enabled)
-
-
-@pytest.mark.parametrize("otel_enabled", [False, True])
-def test_flask_blocked_request_without_query_string(otel_enabled):
-    # Flask sets URL tags on a blocked request only when a query string is present; the regular
-    # request-start tagging covers the no-query case.
-    span = _new_span()
-    request = SimpleNamespace(base_url=_URL, query_string=b"", method="GET", headers=_HEADERS)
-    with (
-        override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
-        override_http_config("flask", {"trace_query_string": True}),
-        core.context_with_data("flask.block.test", flask_request=request, flask_config=config.flask),
-    ):
-        _on_flask_blocked_request(span)
-
-    if otel_enabled:
-        assert span.get_metric(otel_http.RESPONSE_STATUS_CODE) == 403
-        assert span.get_tag(otel_http.REQUEST_METHOD) == "GET"
-        assert span.get_tag(otel_http.USER_AGENT_ORIGINAL) == _USER_AGENT
-        for key in _DATADOG_KEYS:
-            assert span.get_tag(key) is None, key
-    else:
-        assert span.get_tag(http.STATUS_CODE) == "403"
-        assert span.get_tag(http.METHOD) == "GET"
-        assert span.get_tag(http.USER_AGENT) == _USER_AGENT
-
-
-@pytest.mark.parametrize("otel_enabled", [False, True])
-def test_flask_blocked_request_tags_keep_status_when_request_unreadable(otel_enabled):
-    span = _new_span()
-    with (
-        override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
-        core.context_with_data("flask.block.test", flask_request=None, flask_config=config.flask),
-    ):
-        _on_flask_blocked_request(span)
-
-    if otel_enabled:
-        assert span.get_metric(otel_http.RESPONSE_STATUS_CODE) == 403
-    else:
-        assert span.get_tag(http.STATUS_CODE) == "403"
-
-
-@pytest.mark.parametrize("otel_enabled", [False, True])
 def test_wsgi_block_content_tags(otel_enabled):
     span = _new_span()
     middleware = SimpleNamespace(_config=config.flask)
@@ -165,7 +94,7 @@ def test_wsgi_block_content_tags(otel_enabled):
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("flask", {"trace_query_string": True}),
     ):
-        status, _, _ = _wsgi_make_block_content(ctx, lambda environ: _URL)
+        status, _, _ = _wsgi_make_block_content(ctx, lambda environ: _URL, Block_config())
 
     assert status == 403
     _assert_block_tags(span, otel_enabled)
@@ -181,7 +110,7 @@ def test_asgi_block_content_tags(otel_enabled):
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("fastapi", {"trace_query_string": True}),
     ):
-        status, _, _ = _asgi_make_block_content(ctx, _URL)
+        status, _, _ = _asgi_make_block_content(ctx, _URL, Block_config())
 
     assert status == 403
     _assert_block_tags(span, otel_enabled)

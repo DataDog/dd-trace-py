@@ -25,7 +25,7 @@ This example shows how ``core.context_with_data`` might be used to create a node
         with core.context_with_data(
             "flask._patched_request",
             flask_request=flask.request,
-            block_request_callable=_block_request_callable,
+            blocking_supported=True,
         ) as ctx, span_from_context(ctx):
             return wrapped(*args, **kwargs)
 
@@ -36,10 +36,10 @@ the Tracing code in ``ddtrace/tracing`` can create a span directly from it (that
 is in this example).
 
 The ``ExecutionContext`` object in this example also holds some data that you wouldn't typically find on
-spans, like ``flask_request`` and ``block_request_callable``. These illustrate the context's utility as a
-generic container for data that Datadog products need related to the current execution. ``block_request_callable``
-happens to be used in ``ddtrace/appsec`` by the AppSec product code to make request-blocking decisions, and
-``flask_request`` is a reference to a library-specific function that Tracing uses.
+spans, like ``flask_request`` and ``blocking_supported``. These illustrate the context's utility as a
+generic container for data that Datadog products need related to the current execution. ``blocking_supported``
+happens to be used in ``ddtrace/appsec`` by the AppSec product code to know whether the integration catches
+``BlockingException``, and ``flask_request`` is a reference to a library-specific object that Tracing uses.
 
 The first argument to ``context_with_data`` is the unique name of the context. When choosing this name,
 consider how to differentiate it from other similar contexts while making its purpose clear. An easy default
