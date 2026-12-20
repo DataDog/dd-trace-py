@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import ctypes
 import gc
 import inspect
 import itertools
@@ -283,7 +284,7 @@ def _shrink_after_alloc(nbytes: int, keep: int) -> bytearray:
 
 @pytest.mark.parametrize("keep", [16, 3 * 1024 * 1024])
 def test_memory_collector_realloc_shrink_reweighs_live_sample(tmp_path: Path, keep: int) -> None:
-    """A sampled block that a realloc shrinks is reported live at its new size, not its old one, and not dropped."""
+    """A sampled block that a realloc shrinks is reported live at about its new size, never its old one."""
     output_filename = _setup_profiling_prelude(
         tmp_path, "test_memory_collector_realloc_shrink_reweighs_live_sample_%d" % keep
     )
@@ -300,6 +301,33 @@ def test_memory_collector_realloc_shrink_reweighs_live_sample(tmp_path: Path, ke
         assert live < 1024 * 1024, live
     else:
         assert keep / 2 < live < keep * 2, live
+
+
+def test_memory_collector_realloc_shrunk_buffers_are_counted_once(tmp_path: Path) -> None:
+    """Shrunk blocks are reported live at about their total size: a block a shrink resamples doesn't count twice."""
+    output_filename = _setup_profiling_prelude(
+        tmp_path, "test_memory_collector_realloc_shrunk_buffers_are_counted_once"
+    )
+
+    # A block allocated by malloc, whose size the realloc doesn't know (bytearray's first buffer comes from realloc).
+    api = ctypes.pythonapi
+    api.PyObject_Malloc.restype = api.PyObject_Realloc.restype = ctypes.c_void_p
+    api.PyObject_Malloc.argtypes = [ctypes.c_size_t]
+    api.PyObject_Realloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    api.PyObject_Free.argtypes = [ctypes.c_void_p]
+
+    nbuffers, keep = 1000, 64 * 1024
+    mc = memalloc.MemoryCollector(heap_sample_size=1024 * 1024)
+    with mc:
+        kept = [api.PyObject_Realloc(api.PyObject_Malloc(8 * 1024 * 1024), keep) for _ in range(nbuffers)]
+        profile = mc.snapshot_and_parse_pprof(output_filename)
+        live = _live_heap_space(profile, "test_memory_collector_realloc_shrunk_buffers_are_counted_once")
+        for ptr in kept:
+            api.PyObject_Free(ptr)
+
+    # About 60 of the blocks are sampled, so this is within 4 standard deviations.
+    expected = nbuffers * keep
+    assert expected / 2 < live < expected * 3 / 2, (live, expected)
 
 
 def test_memory_collector_ignore_profiler(tmp_path: Path) -> None:

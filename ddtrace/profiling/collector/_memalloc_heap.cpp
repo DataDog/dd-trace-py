@@ -98,15 +98,15 @@ using HeapMapType = std::unordered_map<K, V>;
 class realloc_size_cache_t
 {
   public:
-    /* The bytes a realloc of `old_ptr` to `new_size` at `new_ptr` added, remembering the block's new size. */
-    size_t growth(void* old_ptr, void* new_ptr, size_t new_size)
+    /* The size a realloc of `old_ptr` to `new_size` at `new_ptr` found the block at, or 0 if unknown, remembering
+       the block's new size. A block remembered with size 0 counts as unknown, which comes to the same. */
+    size_t swap(void* old_ptr, void* new_ptr, size_t new_size)
     {
         set_t& new_set = set_of(new_ptr);
         set_t& old_set = old_ptr == new_ptr ? new_set : set_of(old_ptr);
-        /* A block remembered with size 0 is charged as if unknown, which comes to the same: all of new_size. */
         size_t old_size = old_ptr != nullptr ? old_set.take(old_ptr) : 0;
         new_set.put(new_ptr, new_size);
-        return new_size > old_size ? new_size - old_size : 0;
+        return old_size;
     }
 
     /* Forget a freed block, so that a reused address starts afresh. */
@@ -180,9 +180,9 @@ class heap_tracker_t
      * the GIL held and must not make any C Python API calls. */
     void move_no_cpython(void* from, void* to);
 
-    /* The bytes a realloc of `old_ptr` to `new_size` at `new_ptr` allocated, which is what it adds to the sampling
-     * counter. Must be called with the GIL held and must not make any C Python API calls. */
-    size_t realloc_growth_no_cpython(void* old_ptr, void* new_ptr, size_t new_size);
+    /* The size a realloc of `old_ptr` to `new_size` at `new_ptr` found the block at, or 0 if unknown. Must be
+     * called with the GIL held and must not make any C Python API calls. */
+    size_t realloc_old_size_no_cpython(void* old_ptr, void* new_ptr, size_t new_size);
 
     /* Decide whether we should sample an allocation of the given size. Accesses
      * shared state, and must be called with the GIL held and without making any C
@@ -190,10 +190,10 @@ class heap_tracker_t
      * to the current allocated_memory value. */
     bool should_sample_no_cpython(size_t size, uint64_t* allocated_memory_val, void* replaces = nullptr);
 
-    /* Reweigh the live sample tracked at `ptr`, if any, when a realloc left the block smaller than it was when
-     * sampled: the sample still stands for heap_count blocks, now of `size` bytes each. Must be called with the GIL
-     * held and must not make any C Python API calls. */
-    void reweigh_if_shrunk_no_cpython(void* ptr, size_t size);
+    /* Refit the live sample tracked at `ptr`, if any, to a realloc that took no sample and left the block `size`
+     * bytes. `size_known` says whether the realloc knew the block's old size. Must be called with the GIL held and
+     * must not make any C Python API calls. */
+    void refit_live_sample_no_cpython(void* ptr, size_t size, bool size_known);
 
     /* Track an allocation that we decided to sample. This updates shared state and
      * must be called with the GIL held and without making any C Python API calls.
@@ -216,6 +216,9 @@ class heap_tracker_t
      * live allocations of that size it represents. Draws from the PRNG, so must be called with the GIL
      * held and without making any C Python API calls. */
     int64_t heap_live_count_no_cpython(size_t size);
+
+    /* The probability p that an allocation of the given size is sampled (see heap_live_count_no_cpython). */
+    double sample_probability(size_t size) const;
 
     /* Traceback pool operations */
     std::unique_ptr<traceback_t> pool_get_with_alloc_data_invokes_cpython(size_t size,
@@ -332,22 +335,30 @@ heap_tracker_t::next_sample_size_no_cpython(uint64_t sample_size)
     return dd_sampling_next_gap(&rng, static_cast<double>(sample_size), UINT64_MAX / 2);
 }
 
+double
+heap_tracker_t::sample_probability(size_t size) const
+{
+    /* p = 1 - (1 - 1/R)^S. expm1 and log1p keep p accurate when S is much smaller than R; with R <= 1 every
+       allocation is sampled. */
+    if (sample_size <= 1) {
+        return 1.0;
+    }
+    const double s = static_cast<double>(size > 0 ? size : 1);
+    const double r = static_cast<double>(sample_size);
+    return -std::expm1(s * std::log1p(-1.0 / r));
+}
+
 int64_t
 heap_tracker_t::heap_live_count_no_cpython(size_t size)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
 
-    /* The weight is w = 1 / p with p = 1 - (1 - 1/R)^S (see memalloc_heap_track_invokes_cpython).
-       expm1 and log1p keep p accurate when S is much smaller than R; with R <= 1 every allocation is
-       sampled. */
+    /* The weight is w = 1 / p, with p = sample_probability(S) (see memalloc_heap_track_invokes_cpython). */
     if (sample_size <= 1) {
         return 1;
     }
-    const double s = static_cast<double>(size > 0 ? size : 1);
-    const double r = static_cast<double>(sample_size);
-    const double p = -std::expm1(s * std::log1p(-1.0 / r));
     /* p is in (0, 1], so w >= 1. "Not greater than 1" also catches NaN. */
-    const double w = 1.0 / p;
+    const double w = 1.0 / sample_probability(size);
     if (!(w > 1.0)) {
         return 1;
     }
@@ -408,17 +419,37 @@ heap_tracker_t::untrack_no_cpython(void* ptr)
 }
 
 void
-heap_tracker_t::reweigh_if_shrunk_no_cpython(void* ptr, size_t size)
+heap_tracker_t::refit_live_sample_no_cpython(void* ptr, size_t size, bool size_known)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
 
     auto it = allocs_m.find(ptr);
-    if (it != allocs_m.end() && size < it->second->live_size) {
-        traceback_t& tb = *it->second;
-        tb.sample.reset_heap();
-        tb.sample.push_heap(static_cast<int64_t>(size) * tb.heap_count, tb.heap_count);
-        tb.live_size = size;
+    if (it == allocs_m.end()) {
+        return;
     }
+    traceback_t& tb = *it->second;
+    /* A live block is sampled with probability p(its size), and weighed 1/p, like a fresh allocation of that size.
+       A grown block that was sampled stays sampled: an unsampled one became sampled with probability
+       p(growth) = (p(new) - p(old)) / (1 - p(old)), as the growth was charged. A shrunk one stays sampled with
+       probability p(new) / p(old). A realloc that did not know the old size charged the whole block, as if the
+       block were new, so the block stays sampled only if that sampled it, as a fresh allocation would. */
+    bool keep;
+    if (!size_known) {
+        keep = false;
+    } else if (size < tb.live_size) {
+        keep = dd_sampling_uniform(&rng) * sample_probability(tb.live_size) < sample_probability(size);
+    } else {
+        keep = true;
+    }
+    if (!keep) {
+        auto node = allocs_m.extract(it);
+        pool_put_no_cpython(std::move(node.mapped()));
+        return;
+    }
+    const int64_t heap_count = heap_live_count_no_cpython(size);
+    tb.live_size = size;
+    tb.sample.reset_heap();
+    tb.sample.push_heap(static_cast<int64_t>(size) * heap_count, heap_count);
 }
 
 void
@@ -426,18 +457,22 @@ heap_tracker_t::move_no_cpython(void* from, void* to)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
 
+    /* Rekey the extracted node rather than insert its value anew, which would allocate a node in the
+       std::unordered_map fallback, and could throw out of the allocator hook. */
     auto node = allocs_m.extract(from);
     if (!node.empty()) {
-        allocs_m.insert_or_assign(to, std::move(node.mapped()));
+        allocs_m.erase(to);
+        node.key() = to;
+        allocs_m.insert(std::move(node));
     }
 }
 
 size_t
-heap_tracker_t::realloc_growth_no_cpython(void* old_ptr, void* new_ptr, size_t new_size)
+heap_tracker_t::realloc_old_size_no_cpython(void* old_ptr, void* new_ptr, size_t new_size)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
 
-    return realloc_sizes.growth(old_ptr, new_ptr, new_size);
+    return realloc_sizes.swap(old_ptr, new_ptr, new_size);
 }
 
 bool
@@ -632,7 +667,7 @@ memalloc_heap_untrack_no_cpython(void* ptr)
  * it added to the block. A realloc's live sample stands for the whole block, also on the first realloc of a block
  * the size cache never saw, so `is_realloc` rather than the sizes picks its weight. Kept out of line so the hooks' fast
  * path, the should_sample check, stays as small as it was. */
-__attribute__((noinline)) static void
+__attribute__((noinline)) static bool
 memalloc_heap_sample_invokes_cpython(uint16_t max_nframe,
                                      void* ptr,
                                      size_t alloc_size,
@@ -646,7 +681,7 @@ memalloc_heap_sample_invokes_cpython(uint16_t max_nframe,
      * Reentrant tracking would corrupt the heap tracker's data structures. */
     memalloc_reentrant_guard_t guard;
     if (!guard) {
-        return;
+        return false;
     }
 
     /* PR #14550 — realloc+GC use-after-free crash.
@@ -682,7 +717,7 @@ memalloc_heap_sample_invokes_cpython(uint16_t max_nframe,
 
     // Check that instance is valid before creating traceback
     if (!heap_tracker_t::instance) {
-        return;
+        return false;
     }
 
     std::unique_ptr<traceback_t> tb;
@@ -720,12 +755,11 @@ memalloc_heap_sample_invokes_cpython(uint16_t max_nframe,
           is_realloc ? static_cast<int64_t>(live_size) * heap_count : static_cast<int64_t>(allocated_memory_val);
         tb->sample.push_heap(heap_bytes, heap_count);
         tb->live_size = live_size;
-        tb->heap_count = heap_count;
     } catch (...) {
         if (heap_tracker_t::instance) {
             heap_tracker_t::instance->abandon_failed_sample_no_cpython();
         }
-        return;
+        return false;
     }
 
     // Check that instance is still valid after GIL release in constructor
@@ -736,8 +770,10 @@ memalloc_heap_sample_invokes_cpython(uint16_t max_nframe,
         // corrupt the heap tracker. Debug and DD_FAST_BUILD builds use std::unordered_map, which could
         // recover, but behave the same so they don't hide this failure.
         heap_tracker_t::instance->add_sample_no_cpython(ptr, std::move(tb));
+        return true;
     }
     // If instance is gone, tb's unique_ptr automatically deletes the traceback
+    return false;
 }
 
 /* Track a memory allocation in the heap profiler. */
@@ -770,15 +806,21 @@ memalloc_heap_retrack_invokes_cpython(uint16_t max_nframe,
         tracker->move_no_cpython(old_ptr, new_ptr);
     }
 
-    /* Allocation events: the realloc allocated only what the block grew by, and a realloc that allocated nothing is
-     * no event. A sample replaces the block's live sample once it exists. */
-    size_t growth = tracker->realloc_growth_no_cpython(old_ptr, new_ptr, new_size);
+    /* Allocation events: the realloc allocated only what the block grew by, or the whole block if its old size is
+     * unknown, and a realloc that allocated nothing is no event. A sample replaces the block's live sample; without
+     * one, the live sample is refitted to the new size. */
+    size_t old_size = tracker->realloc_old_size_no_cpython(old_ptr, new_ptr, new_size);
+    size_t charge = old_size == 0 ? new_size : (new_size > old_size ? new_size - old_size : 0);
     uint64_t allocated_memory_val = 0;
-    if (growth == 0 || !tracker->should_sample_no_cpython(growth, &allocated_memory_val, new_ptr)) {
-        tracker->reweigh_if_shrunk_no_cpython(new_ptr, new_size);
+    if (charge != 0 && tracker->should_sample_no_cpython(charge, &allocated_memory_val, new_ptr) &&
+        memalloc_heap_sample_invokes_cpython(
+          max_nframe, new_ptr, charge, new_size, allocated_memory_val, domain, true)) {
         return;
     }
-    memalloc_heap_sample_invokes_cpython(max_nframe, new_ptr, growth, new_size, allocated_memory_val, domain, true);
+    /* The tracker may be gone if sampling released the GIL. */
+    if (heap_tracker_t::instance) {
+        heap_tracker_t::instance->refit_live_sample_no_cpython(new_ptr, new_size, old_size != 0);
+    }
 }
 
 void
