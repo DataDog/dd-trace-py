@@ -180,7 +180,7 @@ _MISSING = object()
 
 
 class _RouteMatchCache:
-    __slots__ = ("route_ids", "route_refs", "stale", "cacheable", "uses_host", "results")
+    __slots__ = ("route_ids", "route_matches", "route_refs", "stale", "cacheable", "uses_host", "results")
 
     # Each result is stored with the number of top-level routes the walk checked
     # and whether it checked all of them. A walk that stopped at a full match
@@ -197,6 +197,9 @@ class _RouteMatchCache:
         stale: list[bool] = []
         self.stale = stale
         self.route_ids = list(map(id, routes))
+        # The matches() each top-level route had when the cache was built, so a
+        # matcher installed later (on the route or its class) is noticed on a hit.
+        self.route_matches = [_unbound_matches(route) for route in routes]
         self.uses_host = False
         self.results: dict[tuple, tuple[Optional[tuple[str, bool]], int, bool]] = {}
         try:
@@ -220,8 +223,7 @@ class _RouteMatchCache:
                 continue
             # Check the callable the matcher will actually call: a matches() set on
             # the route instance overrides the one on its class.
-            route_matches = getattr(route, "matches", None)
-            if getattr(route_matches, "__func__", route_matches) not in known_matches:
+            if _unbound_matches(route) not in known_matches:
                 return False
             if is_host_route:
                 self.uses_host = True
@@ -240,8 +242,13 @@ class _RouteMatchCache:
             return False
         route_ids = self.route_ids
         if exhausted:
-            return len(routes) == len(route_ids) and list(map(id, routes)) == route_ids
-        return len(routes) >= checked and list(map(id, routes[:checked])) == route_ids[:checked]
+            if len(routes) != len(route_ids) or list(map(id, routes)) != route_ids:
+                return False
+            checked = len(route_ids)
+        elif len(routes) < checked or list(map(id, routes[:checked])) != route_ids[:checked]:
+            return False
+        # Same routes: also confirm they still use the matcher that was vetted.
+        return list(map(_unbound_matches, routes[:checked])) == self.route_matches[:checked]
 
     def key(self, scope: Mapping[str, Any]) -> tuple:
         host = None
@@ -264,6 +271,11 @@ class _RouteMatchCache:
 
 
 _route_match_caches: IdentityWeakKeyDictionary[Any, _RouteMatchCache] = IdentityWeakKeyDictionary()
+
+
+def _unbound_matches(route: Any) -> Any:
+    route_matches = getattr(route, "matches", None)
+    return getattr(route_matches, "__func__", route_matches)
 
 
 def _is_stock_matches(func: Any, module_name: str) -> bool:
@@ -299,6 +311,8 @@ def _capture_starlette_stock_matches() -> None:
 def _known_route_matches() -> tuple:
     """matches() implementations whose result depends only on type, method, path, root_path and host."""
     global _fastapi_stock_matches
+    # FastAPI-only instrumentation never runs Starlette's patch(), so capture here too.
+    _capture_starlette_stock_matches()
     # FastAPI's APIRoute.matches only reads its effective route context from the
     # scope. Fallback matching runs only when there is none (see _resolve_route_resource).
     # FastAPI may be imported after this module, so its matcher is captured the

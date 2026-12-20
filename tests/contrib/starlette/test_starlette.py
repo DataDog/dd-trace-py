@@ -1120,6 +1120,36 @@ def test_cors_preflight_route_match_cache_hit_skips_later_routes(tracer, test_sp
     assert resources == ["OPTIONS /users/{user_id}"] * 3
 
 
+def test_cors_preflight_route_match_cache_sees_matches_installed_after_warm_hit(tracer, test_spans, count_route_walks):
+    """A header-dependent matches() installed on a route after a result was cached must not serve the old result."""
+    from starlette.routing import Match
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    item_route = Route("/items/{item_id}", endpoint=handler)
+    app = _cors_app([item_route, Route("/{rest:path}", handler)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/items/1")
+        _preflight(client, "/items/1")
+        assert count_route_walks == ["/items/1"]
+
+        stock_matches = item_route.matches
+
+        def header_matches(scope):
+            match, child_scope = stock_matches(scope)
+            if (b"x-version", b"2") not in scope.get("headers", []):
+                return Match.NONE, {}
+            return match, child_scope
+
+        item_route.matches = header_matches
+        _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /items/{item_id}"] * 2 + ["OPTIONS /{rest:path}"]
+
+
 def test_cors_preflight_route_match_cache_sees_routes_after_early_match(tracer, test_spans):
     """Routes added after the matched route keep the cached match, and still reach paths they match."""
 
