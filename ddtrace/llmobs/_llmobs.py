@@ -83,6 +83,7 @@ from ddtrace.llmobs._constants import DEFAULT_PROJECT_NAME
 from ddtrace.llmobs._constants import DEFAULT_PROMPTS_CACHE_TTL
 from ddtrace.llmobs._constants import DEFAULT_PROMPTS_TIMEOUT
 from ddtrace.llmobs._constants import DISPATCH_ON_GUARDRAIL_SPAN_START
+from ddtrace.llmobs._constants import DISPATCH_ON_LLM_SPAN_EVENT
 from ddtrace.llmobs._constants import DISPATCH_ON_LLM_SPAN_FINISH
 from ddtrace.llmobs._constants import DISPATCH_ON_LLM_TOOL_CHOICE
 from ddtrace.llmobs._constants import DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH
@@ -806,6 +807,9 @@ class LLMObs(Service):
             # clear meta_struct if no event to export (dropped by user processor / error during preparation/assembly)
             span._remove_struct_tag(LLMOBS_STRUCT.KEY)
             return
+
+        if span_kind == "llm":
+            core.dispatch(DISPATCH_ON_LLM_SPAN_EVENT, (span,))
 
         if self._evaluator_runner and span_kind == "llm":
             self._evaluator_runner.enqueue(span_event, span)
