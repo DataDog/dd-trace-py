@@ -91,7 +91,6 @@ async def test_publish_callback_and_process(rabbitmq_connection, aio_pika_distri
 @pytest.mark.snapshot(ignores=["meta.tracestate"])
 @pytest.mark.subprocess(
     env={
-        "DD_TRACE_AIO_PIKA_ENABLED": "true",
         "DD_AIO_PIKA_SERVICE": "aio-pika-service",
         "DD_SERVICE": "application-service",
         "DD_AIO_PIKA_DISTRIBUTED_TRACING": "true",
@@ -111,7 +110,6 @@ def test_schema_v0_and_service_override():
 @pytest.mark.snapshot(ignores=["meta.tracestate"])
 @pytest.mark.subprocess(
     env={
-        "DD_TRACE_AIO_PIKA_ENABLED": "true",
         "DD_AIO_PIKA_SERVICE_NAME": "aio-pika-service-alias",
         "DD_SERVICE": "application-service",
         "DD_AIO_PIKA_DISTRIBUTED_TRACING": "true",
@@ -130,7 +128,6 @@ def test_schema_v1_and_service_name_alias():
 
 @pytest.mark.subprocess(
     env={
-        "DD_TRACE_AIO_PIKA_ENABLED": "true",
         "DD_AIO_PIKA_DISTRIBUTED_TRACING": "true",
         "DD_TRACE_SPAN_ATTRIBUTE_SCHEMA": "v1",
     },

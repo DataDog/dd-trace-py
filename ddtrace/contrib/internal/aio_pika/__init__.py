@@ -1,11 +1,8 @@
 """
 The aio-pika integration traces RabbitMQ messaging performed with ``aio_pika``.
 
-The integration is disabled by default. To enable it automatically when using
-:ref:`ddtrace-run <ddtracerun>` or :ref:`import ddtrace.auto <ddtraceauto>`,
-set ``DD_TRACE_AIO_PIKA_ENABLED=true``::
-
-    DD_TRACE_AIO_PIKA_ENABLED=true ddtrace-run python app.py
+The integration is enabled automatically when using
+:ref:`ddtrace-run <ddtracerun>` or :ref:`import ddtrace.auto <ddtraceauto>`.
 
 It can also be enabled manually::
 
@@ -19,7 +16,7 @@ Configuration
 Use the following environment variables to configure the integration:
 
 ``DD_TRACE_AIO_PIKA_ENABLED``
-   Whether to automatically patch ``aio_pika``. Defaults to ``False``.
+   Whether to automatically patch ``aio_pika``. Defaults to ``True``.
 
 ``DD_AIO_PIKA_SERVICE``
    The service name for ``aio-pika`` spans. By default, spans inherit the

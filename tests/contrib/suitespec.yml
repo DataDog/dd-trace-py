@@ -3,7 +3,7 @@ components:
     - ddtrace/contrib/internal/aio_pika/*
     - ddtrace/contrib/_events/aio_pika.py
     - ddtrace/_trace/subscribers/aio_pika.py
-    - ddtrace/ext/aio_pika.py
+    - ddtrace/ext/rabbitmq.py
     - ddtrace/internal/datastreams/aio_pika.py
   aiohttp:
     - ddtrace/contrib/aiohttp.py

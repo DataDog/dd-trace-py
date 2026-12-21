@@ -21,7 +21,7 @@ from ddtrace.contrib._events.aio_pika import AioPikaConsumeEvent
 from ddtrace.contrib._events.aio_pika import AioPikaProducerEvent
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
-from ddtrace.ext import aio_pika as aio_pikax
+from ddtrace.ext import rabbitmq as rabbitmqx
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
@@ -134,8 +134,8 @@ async def _traced_publish(
     host, port, vhost = _connection_details(instance)
     raw_message_id = getattr(message, "message_id", None)
     event = AioPikaProducerEvent(
-        messaging_operation=aio_pikax.PUBLISH_OP,
-        provider=aio_pikax.PROVIDER,
+        messaging_operation=rabbitmqx.PUBLISH_OP,
+        provider=rabbitmqx.PROVIDER,
         component=config.aio_pika.integration_name,
         integration_config=config.aio_pika,
         service=trace_utils.int_service(None, config.aio_pika),
@@ -160,6 +160,7 @@ async def _traced_publish(
 
 @contextmanager
 def _mark_processing(message: Any) -> Generator[None, None, None]:
+    """Track the active message and task to avoid duplicate nested message.process() spans."""
     marker: list[Any] = [message, asyncio.current_task()]
     token = _PROCESSING_MESSAGE.set(marker)
     try:
@@ -188,7 +189,7 @@ def _consume_event(
     host, port, vhost = _connection_details(message if message is not None else connection_owner)
     return AioPikaConsumeEvent(
         messaging_operation=operation_name,
-        provider=aio_pikax.PROVIDER,
+        provider=rabbitmqx.PROVIDER,
         direction=direction,
         component=config.aio_pika.integration_name,
         integration_config=config.aio_pika,
@@ -213,7 +214,7 @@ def _consume_event(
 def _process_event(message: Any, queue: str = "") -> AioPikaConsumeEvent:
     destination = str(getattr(message, "exchange", None) or getattr(message, "routing_key", None) or "")
     return _consume_event(
-        aio_pikax.CONSUME_OP,
+        rabbitmqx.CONSUME_OP,
         SpanDirection.PROCESSING,
         "process",
         destination,
@@ -226,7 +227,7 @@ def _receive_event(
     instance: Any, message: Any, destination: str, start_ns: Optional[int] = None
 ) -> AioPikaConsumeEvent:
     return _consume_event(
-        aio_pikax.GET_OP,
+        rabbitmqx.GET_OP,
         SpanDirection.INBOUND,
         "receive",
         destination,
@@ -337,20 +338,19 @@ async def _traced_anext(
 
 
 @asynccontextmanager
-async def _traced_process_context(original: Any, message: Any) -> AsyncGenerator[Any, None]:
+async def _traced_process(
+    wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> AsyncGenerator[Any, None]:
+    original = wrapped(*args, **kwargs)
     covering = _PROCESSING_MESSAGE.get()
-    if covering and covering[0] is message and covering[1] is asyncio.current_task():
+    if covering and covering[0] is instance and covering[1] is asyncio.current_task():
         async with original as incoming:
             yield incoming
         return
 
-    with _mark_processing(message), core.context_with_event(_process_event(message)):
+    with _mark_processing(instance), core.context_with_event(_process_event(instance)):
         async with original as incoming:
             yield incoming
-
-
-def _traced_process(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-    return _traced_process_context(wrapped(*args, **kwargs), instance)
 
 
 def patch() -> None:
@@ -362,7 +362,7 @@ def patch() -> None:
     wrap("aio_pika.queue", "Queue.consume", _traced_queue_consume)
     wrap("aio_pika.queue", "Queue.get", _traced_get)
     wrap("aio_pika.queue", "QueueIterator.__anext__", _traced_anext)
-    # RobustQueueIterator overrides __anext__ in aio-pika >= 9.6.0 instead of inheriting QueueIterator.__anext__.
+    # On >= 9.6.0 RobustQueueIterator overrides __anext__ without calling super(), so both iterators must be wrapped.
     if _HAS_ROBUST_ANEXT:
         wrap("aio_pika.robust_queue", "RobustQueueIterator.__anext__", _traced_anext)
     wrap("aio_pika.message", "IncomingMessage.process", _traced_process)
