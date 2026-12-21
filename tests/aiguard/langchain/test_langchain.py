@@ -515,17 +515,25 @@ class _Ticker:
             await asyncio.gather(task, return_exceptions=True)
 
 
-def _slow_tool_call_check(mock_execute_request, tracer, ticker: _Ticker, decision: str, seen: dict) -> Any:
-    """The response evaluation fails, so the hook checks the call: a 0.3 s third evaluation, recorded in seen."""
+def _slow_tool_call_check(tracer, ticker: _Ticker, decision: str, seen: dict) -> Any:
+    """The response evaluation fails, so the hook checks the call: a 0.3 s evaluation, recorded in seen."""
+    tool_call_evaluations = []
 
-    def execute_request(*args, **kwargs):
-        if mock_execute_request.call_count == 2:
-            raise ConnectionError("AI Guard unreachable")
-        if mock_execute_request.call_count != 3:
+    def execute_request(path, payload, *args, **kwargs):
+        last = payload["data"]["attributes"]["messages"][-1]
+        if not last.get("tool_calls"):
             return mock_evaluate_response("ALLOW")
+        tool_call_evaluations.append(last)
+        if len(tool_call_evaluations) == 1:
+            raise ConnectionError("AI Guard unreachable")
         start = ticker.ticks
         time.sleep(0.3)
-        seen.update(ticks=ticker.ticks - start, span=tracer.current_span(), item=core.find_item(_REQUEST_ITEM))
+        seen.update(
+            ticks=ticker.ticks - start,
+            span=tracer.current_span(),
+            item=core.find_item(_REQUEST_ITEM),
+            checked=last["tool_calls"][0]["function"],
+        )
         return mock_evaluate_response(decision)
 
     return execute_request
@@ -543,6 +551,8 @@ async def _run_agent_in_request(tracer, ticker: _Ticker, run_agent: Any, decisio
 
 
 def _assert_checked_off_loop_in_request(seen: dict, request_span: Any) -> None:
+    assert seen, "no tool-call check reached AI Guard after the failed response evaluation"
+    assert seen["checked"] == {"name": "add", "arguments": '{"a": 1, "b": 1}'}
     assert seen["ticks"] > 1, "the event loop was blocked during the tool-call check"
     assert (seen["span"].trace_id, seen["span"].parent_id) == (request_span.trace_id, request_span.span_id)
     assert seen["item"] == "found"
@@ -558,7 +568,7 @@ async def test_agent_aplan_check_runs_off_event_loop(
     """A slow aplan check leaves the event loop free and keeps the request context; a block still stops the tool."""
     ticker = _Ticker()
     seen: dict = {}
-    mock_execute_request.side_effect = _slow_tool_call_check(mock_execute_request, tracer, ticker, decision, seen)
+    mock_execute_request.side_effect = _slow_tool_call_check(tracer, ticker, decision, seen)
     mock_agenerate.side_effect = [
         _mock_openai_tool_response("add", {"a": 1, "b": 1}),
         ChatResult(generations=[ChatGeneration(message=AIMessage(content="2"))]),
@@ -574,8 +584,6 @@ async def test_agent_aplan_check_runs_off_event_loop(
     )
 
     assert tracker.tool_calls == (["add"] if decision == "ALLOW" else [])
-    checked = _evaluated_messages(mock_execute_request, 2)[-1]["tool_calls"][0]["function"]
-    assert checked == {"name": "add", "arguments": '{"a": 1, "b": 1}'}
     _assert_checked_off_loop_in_request(seen, request_span)
 
 
@@ -917,7 +925,7 @@ async def test_create_agent_tool_call_check_runs_off_event_loop(mock_execute_req
 
     ticker = _Ticker()
     seen: dict = {}
-    mock_execute_request.side_effect = _slow_tool_call_check(mock_execute_request, tracer, ticker, decision, seen)
+    mock_execute_request.side_effect = _slow_tool_call_check(tracer, ticker, decision, seen)
     agent = scripted_agent([add], [tool_call_reply("add", {"a": 1, "b": 1}), AIMessage(content="2")])
 
     request_span = await _run_agent_in_request(
@@ -925,9 +933,33 @@ async def test_create_agent_tool_call_check_runs_off_event_loop(mock_execute_req
     )
 
     assert calls == ([(1, 1)] if decision == "ALLOW" else [])
-    checked = _evaluated_messages(mock_execute_request, 2)[-1]["tool_calls"][0]["function"]
-    assert checked == {"name": "add", "arguments": '{"a": 1, "b": 1}'}
     _assert_checked_off_loop_in_request(seen, request_span)
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_cleared_tool_call_stays_on_event_loop(mock_execute_request, langchain):
+    """A call the reply evaluation already cleared is not checked again, so the hook never hops to a thread."""
+    from tests.aiguard.langchain._agent_helpers import scripted_agent
+    from tests.aiguard.langchain._agent_helpers import tool_call_reply
+
+    calls = []
+
+    @tool
+    def add(a: int, b: int) -> int:
+        """Adds a and b."""
+        calls.append((a, b))
+        return a + b
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    agent = scripted_agent([add], [tool_call_reply("add", {"a": 1, "b": 1}), AIMessage(content="2")])
+
+    with patch("ddtrace.aiguard.integrations._langchain.asyncio.to_thread", wraps=asyncio.to_thread) as to_thread:
+        await agent.ainvoke({"messages": [HumanMessage(content="1 + 1")]})
+
+    assert calls == [(1, 1)]
+    assert to_thread.call_count == 0
 
 
 @requires_create_agent

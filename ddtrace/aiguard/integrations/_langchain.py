@@ -201,8 +201,11 @@ async def _langchain_agent_aplan(
     client: AIGuardClient, func: Callable[..., Any], instance: Any, args: Any, kwargs: Any
 ) -> Any:
     action = await func(*args, **kwargs)
-    # Off the event loop: the evaluation is a blocking HTTP call.
-    return await asyncio.to_thread(_handle_agent_action_result, client, action, args, kwargs)
+    pending = _pending_agent_actions(action)
+    if pending:
+        # Off the event loop: the evaluation is a blocking HTTP call.
+        await asyncio.to_thread(_check_agent_actions, client, pending, args, kwargs)
+    return action
 
 
 def _langchain_toolnode_run_one(
@@ -229,8 +232,9 @@ async def _langchain_toolnode_arun_one(
         call = args[0] if args else kwargs.get("call")
         arguments = try_format_json(call.get("args", {}))
         evaluated = (mcp_coroutine, arguments)
-    # Off the event loop: the evaluation is a blocking HTTP call.
-    await asyncio.to_thread(_evaluate_langchain_tool_call, client, instance, args, kwargs, arguments)
+    if _tool_call_needs_check(instance, args, kwargs):
+        # Off the event loop: the evaluation is a blocking HTTP call.
+        await asyncio.to_thread(_evaluate_langchain_tool_call, client, instance, args, kwargs, arguments)
     token = _TOOLNODE_MCP_TOOL.set(evaluated)
     try:
         return await func(*args, **kwargs)
@@ -656,14 +660,14 @@ def _langchain_llm_generate_after(client: AIGuardClient, prompts: Any, result: A
             )
 
 
-def _handle_agent_action_result(client: AIGuardClient, result: Any, args: Any, kwargs: Any) -> Any:
+def _pending_agent_actions(result: Any) -> list[Any]:
+    """The agent actions of a plan result that still need an AI Guard check."""
     try:
         from langchain_core.agents import AgentAction
-        from langchain_core.agents import AgentActionMessageLog
     except ImportError:
         from langchain.agents import AgentAction
-        from langchain.agents import AgentActionMessageLog
 
+    pending = []
     for action in result if isinstance(result, Sequence) else [result]:
         if isinstance(action, AgentAction) and action.tool:
             # An AgentActionMessageLog carries the AIMessage it was parsed from.
@@ -676,48 +680,63 @@ def _handle_agent_action_result(client: AIGuardClient, result: Any, args: Any, k
             ):
                 logger.debug("AI Guard langchain: agent action already evaluated with the model response")
                 continue
-            try:
-                chat_history = kwargs["chat_history"] if "chat_history" in kwargs else []
-                messages = _convert_messages(chat_history)
-                prompt = kwargs["input"] if "input" in kwargs else None
-                if prompt:
-                    # TODO we are assuming user prompt
-                    messages.append(Message(role="user", content=prompt))
-                intermediate_steps = get_argument_value(args, kwargs, 0, "intermediate_steps")
-                if intermediate_steps:
-                    for intermediate_step, output in intermediate_steps:
-                        if isinstance(intermediate_step, AgentActionMessageLog):
-                            tool_call_id = uuid4()
-                            tool_call = ToolCall(
-                                id=tool_call_id,
-                                function=Function(
-                                    name=intermediate_step.tool,
-                                    arguments=try_format_json(intermediate_step.tool_input),
-                                ),
-                            )
-                            messages.append(Message(role="assistant", tool_calls=[tool_call]))
+            pending.append(action)
+    return pending
 
-                            tool_output = str(output) if output else ""
-                            if tool_output:
-                                messages.append(Message(role="tool", tool_call_id=tool_call_id, content=tool_output))
-                messages.append(
-                    Message(
-                        role="assistant",
-                        tool_calls=[
-                            ToolCall(
-                                id="",
-                                function=Function(name=action.tool, arguments=try_format_json(action.tool_input)),
-                            )
-                        ],
-                    )
-                )
-                evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN)
-            except AIGuardAbortError:
-                raise
-            except Exception:
-                logger.debug("Failed to evaluate tool call", exc_info=True)
 
+def _handle_agent_action_result(client: AIGuardClient, result: Any, args: Any, kwargs: Any) -> Any:
+    _check_agent_actions(client, _pending_agent_actions(result), args, kwargs)
     return result
+
+
+def _check_agent_actions(client: AIGuardClient, actions: list[Any], args: Any, kwargs: Any) -> None:
+    """Evaluate each agent action before its tool runs; a block raises AIGuardAbortError."""
+    try:
+        from langchain_core.agents import AgentActionMessageLog
+    except ImportError:
+        from langchain.agents import AgentActionMessageLog
+
+    for action in actions:
+        try:
+            chat_history = kwargs["chat_history"] if "chat_history" in kwargs else []
+            messages = _convert_messages(chat_history)
+            prompt = kwargs["input"] if "input" in kwargs else None
+            if prompt:
+                # TODO we are assuming user prompt
+                messages.append(Message(role="user", content=prompt))
+            intermediate_steps = get_argument_value(args, kwargs, 0, "intermediate_steps")
+            if intermediate_steps:
+                for intermediate_step, output in intermediate_steps:
+                    if isinstance(intermediate_step, AgentActionMessageLog):
+                        tool_call_id = uuid4()
+                        tool_call = ToolCall(
+                            id=tool_call_id,
+                            function=Function(
+                                name=intermediate_step.tool,
+                                arguments=try_format_json(intermediate_step.tool_input),
+                            ),
+                        )
+                        messages.append(Message(role="assistant", tool_calls=[tool_call]))
+
+                        tool_output = str(output) if output else ""
+                        if tool_output:
+                            messages.append(Message(role="tool", tool_call_id=tool_call_id, content=tool_output))
+            messages.append(
+                Message(
+                    role="assistant",
+                    tool_calls=[
+                        ToolCall(
+                            id="",
+                            function=Function(name=action.tool, arguments=try_format_json(action.tool_input)),
+                        )
+                    ],
+                )
+            )
+            evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN)
+        except AIGuardAbortError:
+            raise
+        except Exception:
+            logger.debug("Failed to evaluate tool call", exc_info=True)
 
 
 def _get_tool_runtime_messages(tool_runtime: Any) -> tuple[list[Any], Optional[Any]]:
@@ -761,20 +780,11 @@ def _evaluate_langchain_tool_call(
     """
     try:
         call = get_argument_value(args, kwargs, 0, "call")
-        if not isinstance(call, dict):
+        if not isinstance(call, dict) or not _tool_call_needs_check(instance, args, kwargs):
             return
-        tool_name = call.get("name")
-        if not tool_name:
-            return
-        tool_runtime = get_argument_value(args, kwargs, 2, "tool_runtime")
-        history, source_message = _get_tool_runtime_messages(tool_runtime)
+        tool_name = call["name"]
+        history, source_message = _get_tool_runtime_messages(get_argument_value(args, kwargs, 2, "tool_runtime"))
         mcp = _mcp_tool_metadata((getattr(instance, "tools_by_name", None) or {}).get(tool_name))
-        # The response evaluation cannot tell MCP tools apart, so an MCP call is evaluated here with its server.
-        if mcp is None and _tool_call_already_evaluated(source_message, tool_name, call.get("args", {})):
-            # Same tool, same arguments as the response listener already scanned.
-            # An edited call does not match and is evaluated here as usual.
-            logger.debug("AI Guard langchain: tool call already evaluated with the model response")
-            return
         provider_servers: dict[str, MCPServer] = {}
         messages = _convert_messages(history, provider_servers)
         if source_message is not None:
@@ -801,6 +811,29 @@ def _evaluate_langchain_tool_call(
         raise
     except Exception:
         logger.debug("Failed to evaluate tool call", exc_info=True)
+
+
+def _tool_call_needs_check(instance: Any, args: Any, kwargs: Any) -> bool:
+    """Whether a ToolNode call goes to AI Guard: cheap enough to decide on the event loop.
+
+    True when unsure, so the evaluation decides and fails open on its own.
+    """
+    try:
+        call = get_argument_value(args, kwargs, 0, "call")
+        if not isinstance(call, dict) or not call.get("name"):
+            return False
+        # The response evaluation cannot tell MCP tools apart, so an MCP call is evaluated here with its server.
+        if _mcp_tool_metadata((getattr(instance, "tools_by_name", None) or {}).get(call["name"])) is not None:
+            return True
+        _, source_message = _get_tool_runtime_messages(get_argument_value(args, kwargs, 2, "tool_runtime"))
+        if _tool_call_already_evaluated(source_message, call["name"], call.get("args", {})):
+            # Same tool, same arguments as the response listener already scanned.
+            # An edited call does not match and is evaluated here as usual.
+            logger.debug("AI Guard langchain: tool call already evaluated with the model response")
+            return False
+    except Exception:
+        logger.debug("AI Guard langchain: failed to read the tool call", exc_info=True)
+    return True
 
 
 def _mcp_client_server(connection: Any, server_name: Any, session: Any) -> Optional[MCPServer]:
