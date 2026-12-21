@@ -7,7 +7,7 @@ include:
   tags: !reference [.testrunner, tags]
   timeout: 10m
   needs: []
-  before_script: cd src/native
+  before_script: cd src/native_heap_gotter
   script:
     - |
       echo -e "\e[0Ksection_start:`date +%s`:cargo_fmt[collapsed=true]\r\e[0Kcargo fmt"
@@ -21,21 +21,6 @@ include:
       echo -e "\e[0Ksection_start:`date +%s`:cargo_test[collapsed=true]\r\e[0Kcargo test"
       cargo test --no-fail-fast --locked
       echo -e "\e[0Ksection_end:`date +%s`:cargo_test\r\e[0K"
-    # The standalone heap-gotter cdylib crate lives outside src/native, so run
-    # the same fmt/clippy/test gate against it here to keep it under native CI.
-    - |
-      cd ../native_heap_gotter
-      echo -e "\e[0Ksection_start:`date +%s`:gotter_cargo_fmt[collapsed=true]\r\e[0Kheap-gotter cargo fmt"
-      cargo fmt --all -- --check
-      echo -e "\e[0Ksection_end:`date +%s`:gotter_cargo_fmt\r\e[0K"
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:gotter_cargo_clippy[collapsed=true]\r\e[0Kheap-gotter cargo clippy"
-      cargo clippy --locked --all-features -- -D warnings
-      echo -e "\e[0Ksection_end:`date +%s`:gotter_cargo_clippy\r\e[0K"
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:gotter_cargo_test[collapsed=true]\r\e[0Kheap-gotter cargo test"
-      cargo test --no-fail-fast --locked
-      echo -e "\e[0Ksection_end:`date +%s`:gotter_cargo_test\r\e[0K"
 
 # The libdatadog crates are released together. Make sure that all Cargo.toml and
 # Cargo.lock files use one libdatadog release tag. See scripts/check_libdatadog_pins.py.
@@ -46,32 +31,3 @@ include:
   timeout: 5m
   script:
     - python3 scripts/check_libdatadog_pins.py
-
-"clang-tidy profiling":
-  stage: tests
-  image: registry.ddbuild.io/dd-trace-py:v148356102-1e18d4b-profiling_native
-  tags: ["arch:amd64"]
-  timeout: 20m
-  needs: []
-  variables:
-    KUBERNETES_CPU_REQUEST: "12"
-    KUBERNETES_CPU_LIMIT: "12"
-    KUBERNETES_MEMORY_REQUEST: "8Gi"
-    KUBERNETES_MEMORY_LIMIT: "8Gi"
-    # Without DD_DISABLE_VPA, VPA overrides the KUBERNETES_* values and sets
-    # a lower memory limit, which causes OOMKills.
-    DD_DISABLE_VPA: "true"
-    # nproc shows all the CPUs of the node, not the CPU limit of the pod.
-    # Keep the number of clang-tidy processes equal to the CPU limit.
-    CMAKE_BUILD_PARALLEL_LEVEL: "12"
-  before_script:
-    - pyenv global 3.12
-    # Same as profiling_native: keep the active pyenv libpython findable when
-    # the image ld.so.conf lags the installed patch version.
-    - export LD_LIBRARY_PATH="$(pyenv prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-  script:
-    - |
-      echo -e "\e[0Ksection_start:`date +%s`:clang_tidy_build[collapsed=true]\r\e[0Kclang-tidy on profiling C++ code"
-      # Run clang-tidy on profiling C++ code (builds only profiling, skips pip install of full package)
-      ddtrace/internal/datadog/profiling/run_clang_tidy.sh
-      echo -e "\e[0Ksection_end:`date +%s`:clang_tidy_build\r\e[0K"

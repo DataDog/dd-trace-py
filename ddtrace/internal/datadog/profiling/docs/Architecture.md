@@ -5,7 +5,7 @@ The Python layer starts and stops the profiler, installs the hooks that collecto
 The native layer samples stacks and memory allocations, stores every sample in one profile, and passes the profile to libdatadog, which encodes and uploads it.
 
 Full paths are relative to the repository root.
-Short native paths such as `dd_wrapper/...`, `stack/...` and `cmake/...` are relative to `ddtrace/internal/datadog/profiling/`.
+Native paths such as `dd_wrapper/...` and `stack/...` refer to the profiling sources in `ddtrace-native`.
 
 ## Components
 
@@ -46,10 +46,15 @@ flowchart TD
 | Collectors | `ddtrace/profiling/collector/` | See [Collectors](#collectors). |
 | Thread, task and greenlet tracking | `ddtrace/profiling/collector/threading.py`, `ddtrace/profiling/_asyncio.py`, `ddtrace/profiling/_gevent.py`, `ddtrace/profiling/_threading.pyx` | Tell the stack sampler about threads, event loops, links between asyncio tasks, and greenlet switches. |
 | dd_wrapper | `dd_wrapper/` | C++ shared library on top of the libdatadog profiling FFI. Holds the process-global profile. |
-| ddup | `ddup/` | Cython bindings to dd_wrapper: `config`, `start`, `upload`, `reset` and `SampleHandle`. |
+| ddup | `ddup/` | The Python adapter supplies tracer metadata to `ddtrace-native`; the packaged Cython binding calls dd_wrapper. |
 | stack | `stack/` | Native stack sampler, built on a vendored copy of echion (`stack/echion/`, `stack/src/echion/`). |
-| Code provenance | `code_provenance.py`, `dd_wrapper/src/code_provenance.cpp` | Writes a JSON file that maps source paths to the libraries they belong to. Every upload includes it. |
+| Code provenance | `code_provenance.py`, `dd_wrapper/src/code_provenance.cpp` | Writes a JSON file that maps source paths to the libraries they belong to. Uploads include it when code provenance is enabled. |
 | Native heap | `heap_gotter/`, `src/native_heap_gotter/` | Patches the global offset table (GOT) so that allocator calls fire `ddheap` USDT probes, which an external eBPF profiler reads. Python does not collect or upload these samples. |
+
+Historic native import paths remain aliases to the packaged modules. The Python `ddup`
+adapter retains tracer-facing `config`, `upload`, and `reset` calls; the private
+`ddup._ddup` binding accepts explicit metadata instead of a tracer. Module file locations
+and some native type module names change with the extraction.
 
 ## Lifecycle
 
@@ -94,8 +99,9 @@ Each sample is built in a `Datadog::Sample` (`dd_wrapper/include/sample.hpp`):
 memalloc does not use the pool: each sampled allocation keeps its own `Sample`.
 
 All samples go into one `ddog_prof_Profile`, held by `ProfilerState` (`dd_wrapper/src/profiler_state.cpp`).
-At upload, `UploaderBuilder::build()` holds the profile lock only while it swaps out the profiler stats and serializes the profile.
-Serializing also empties the profile for the next interval.
+At upload, `UploaderBuilder::build()` holds the profile lock only while it serializes the profile and takes the internal metadata JSON from the profiler stats.
+Serializing also empties the profile for the next interval, and taking the JSON resets the profiler stats.
+Process-wide values (the sampling interval, the fast-copy flags and the count of profiles that failed to serialize) live in `ProcessStats` on `ProfilerState`, which is lock-free and outlives each profile's stats.
 `Uploader` then sends the encoded profile to the Agent with a blocking libdatadog call on the scheduler thread.
 If `DD_PROFILING_OUTPUT_PPROF` is set, it writes the profile to a file instead.
 During the send, it holds the upload lock but not the profile lock, so sampling continues.
@@ -142,9 +148,9 @@ If another library replaces those signal handlers, it goes back to the system ca
 `ddtrace/profiling/_faulthandler.py` wraps `faulthandler.enable()` and `faulthandler.disable()`, and pauses the sampler while it puts our handler back.
 
 **One libdd_wrapper.**
-`_ddup`, `_stack` and `_memalloc` all link the same prebuilt `libdd_wrapper`, which `setup.py` builds first.
+`_ddup`, `_stack` and `_memalloc` all link the same `libdd_wrapper` in the `ddtrace-native` wheel.
 So the process has one profile and one set of fork handlers, and the wheel stays small.
-dd_wrapper uses the libdatadog code in `_native` (`src/native`, `profiling` feature), which the tracer also uses, so the wheel contains libdatadog only once.
+The wrapper links the libdatadog FFI in the same `_native` extension the tracer uses, so the wheel contains libdatadog only once.
 
 **manylinux2014.**
 The native code uses C++20 (`cmake/AnalysisFunc.cmake`), but Linux wheels must pass `auditwheel repair` for manylinux2014.
@@ -170,6 +176,12 @@ memalloc's hooks run inside CPython's allocator, where Python code could release
 So the hooks read frames through direct struct field reads and thread IDs through C APIs.
 A thread-local guard skips nested calls, and on Python 3.10 and 3.11 the GC is disabled while a traceback is collected.
 
+**Allocator hooks are uninstalled only while they are on top.**
+PEP 445 hooks form a chain in which each wrapper forwards to the allocator it saved, so restoring an allocator out of order drops the wrappers installed after it, such as tracemalloc.
+`_memalloc.stop()` disables tracking and restores the saved allocator only if the hooks are still the current allocator.
+Otherwise the hooks stay installed and keep forwarding to the saved allocator.
+A later `start()` doesn't re-install the hooks left installed, since saving the allocator on top of them could make them call themselves; if a third party removed them from the chain, the memory profile misses allocations until the process restarts.
+
 ## CPython internals
 
 The stack sampler and memalloc read CPython internal structures (`Py_BUILD_CORE`), so each new CPython version needs a check.
@@ -177,4 +189,4 @@ Use the `find-cpython-usage` and `compare-cpython-versions` skills in `.agents/s
 
 ## Building and testing
 
-See [Testing.md](Testing.md) for all build, local, and CI checks, and [Standalone.md](Standalone.md) for `build_standalone.sh`.
+See [Testing.md](Testing.md) for all build, local, and CI checks, and [Standalone.md](Standalone.md) for native build ownership.

@@ -1,3 +1,10 @@
+from elevenlabs import realtime_tts
+from elevenlabs.realtime.connection import RealtimeConnection
+from elevenlabs.realtime.scribe import ScribeRealtime
+from elevenlabs.speech_to_text.raw_client import AsyncRawSpeechToTextClient
+from elevenlabs.speech_to_text.raw_client import RawSpeechToTextClient
+from elevenlabs.text_to_speech.raw_client import AsyncRawTextToSpeechClient
+from elevenlabs.text_to_speech.raw_client import RawTextToSpeechClient
 import websockets
 
 from ddtrace.contrib.internal.elevenlabs.patch import get_version
@@ -24,6 +31,16 @@ class TestElevenLabsPatch(PatchTestCase.Base):
             conversation.AsyncConversation.end_session,
             conversation.ClientTools.handle,
             conversation.connect,
+            ScribeRealtime.connect,
+            RealtimeConnection.__init__,
+            realtime_tts.RealtimeTextToSpeechClient.convert_realtime,
+            RawSpeechToTextClient.convert,
+            AsyncRawSpeechToTextClient.convert,
+            *(
+                getattr(cls, method)
+                for cls in (RawTextToSpeechClient, AsyncRawTextToSpeechClient)
+                for method in ("convert", "convert_with_timestamps", "stream", "stream_with_timestamps")
+            ),
         ]
 
     def assert_module_patched(self, elevenlabs):

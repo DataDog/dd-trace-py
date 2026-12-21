@@ -1,7 +1,7 @@
 variables:
   IMAGE_BASE_URL: "registry.ddbuild.io/dd-trace-py"
-  MANYLINUX_AMD64_IMAGE_TAG: "v133965508-8f84bce-manylinux2014_x86_64"
-  ALPINE_BUILD_IMAGE_TAG: "v126532003-233089d-alpine_build"
+  MANYLINUX_AMD64_IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
+  ALPINE_BUILD_IMAGE_TAG: "v160797549-863049e-alpine_build"
 
 .PYTHON_VERSIONS: &PYTHON_VERSIONS
   - "3.9"
@@ -22,12 +22,12 @@ variables:
   - "cp315-cp315"
 
 .AARCH64_IMAGES: &AARCH64_IMAGES
-  - "v133965501-8f84bce-manylinux2014_aarch64"
-  - "v133965516-8f84bce-musllinux_1_2_aarch64"
+  - "v160797541-863049e-manylinux2014_aarch64"
+  - "v160797545-863049e-musllinux_1_2_aarch64"
 
 .X86_64_IMAGES: &X86_64_IMAGES
-  - "v133965508-8f84bce-manylinux2014_x86_64"
-  - "v133965497-8f84bce-musllinux_1_2_x86_64"
+  - "v160797555-863049e-manylinux2014_x86_64"
+  - "v160797546-863049e-musllinux_1_2_x86_64"
 
 .build_base:
   stage: package
@@ -105,12 +105,8 @@ variables:
     - key: v1-download-cache-${CURRENT_YEAR}-${CURRENT_BIWEEK}
       paths:
         - .download_cache
-    # Finished .so artifacts, keyed by a content hash of their sources. A hit skips the
-    # Rust fat-LTO link, which neither sccache nor a cargo target dir can cache and which
-    # dominates the job. IMAGE_TAG must be in the key: the content hash covers source bytes
-    # and cargo features but not libc, so manylinux and musllinux would otherwise collide.
-    # DD_SERVERLESS_BUILD must be in it too: both flavors build the same paths, so sharing a
-    # key would have each flavor's push overwrite the other's archive and miss every time.
+    # Include the image so manylinux and musllinux artifacts cannot collide.
+    # Keep flavors separate so each job can restore its own archive.
     # Only "build linux" runs ext_cache.py. macOS and the sdist job never populate .ext_cache,
     # so this entry stays off .build_base and they skip the unused upload.
     - key: v1-ext-cache-${IMAGE_TAG}-${PYTHON_TAG}-${DD_SERVERLESS_BUILD}
@@ -136,7 +132,6 @@ variables:
     - export UV_PYTHON="/opt/python/${PYTHON_TAG}/bin/python"
     - export DD_SERVERLESS_BUILD="${DD_SERVERLESS_BUILD:-0}"
     - |
-      find src/native -type f -exec touch -t 202401010000 {} \;
       find ddtrace/ -type f -name "*.pyx" -exec touch -t 202401010000 {} \;
       find ddtrace/ -type f -name "*.c" -exec touch -t 202401010000 {} \;
       find ddtrace/ -type f -name "*.cpp" -exec touch -t 202401010000 {} \;
@@ -185,7 +180,7 @@ variables:
 
 "build macos amd64":
   extends: .build_macos_base
-  tags: [ "macos:sonoma-amd64", "specific:true" ]
+  tags: [ "macos:sequoia-amd64", "specific:true" ]
   variables:
     ARCH_TAG: "amd64"
   artifacts:
@@ -237,7 +232,7 @@ variables:
         matrix:
           - ARCH_TAG: "amd64"
             PYTHON_TAG: *PYTHON_TAGS
-            IMAGE_TAG: "v133965508-8f84bce-manylinux2014_x86_64"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
     - job: "package version"
   variables:
     UPLOAD_SUFFIX: "manylinux2014_x86_64"
@@ -304,10 +299,10 @@ variables:
         matrix:
           - ARCH_TAG: "amd64"
             PYTHON_TAG: *PYTHON_TAGS
-            IMAGE_TAG: "v133965508-8f84bce-manylinux2014_x86_64"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
           - ARCH_TAG: "arm64"
             PYTHON_TAG: *PYTHON_TAGS
-            IMAGE_TAG: "v133965501-8f84bce-manylinux2014_aarch64"
+            IMAGE_TAG: "v160797541-863049e-manylinux2014_aarch64"
     - job: "package version"
 
 "patch macos wheel versions":
@@ -329,10 +324,10 @@ variables:
         matrix:
           - ARCH_TAG: "amd64"
             PYTHON_TAG: *PYTHON_TAGS
-            IMAGE_TAG: "v133965508-8f84bce-manylinux2014_x86_64"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
           - ARCH_TAG: "arm64"
             PYTHON_TAG: *PYTHON_TAGS
-            IMAGE_TAG: "v133965501-8f84bce-manylinux2014_aarch64"
+            IMAGE_TAG: "v160797541-863049e-manylinux2014_aarch64"
     - job: "package version"
   variables:
     UPLOAD_SUFFIX: "manylinux2014"
@@ -400,10 +395,9 @@ variables:
       - PYTHON_VERSION: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
         WINDOWS_ARCH: ["amd64", "x86"]
   variables:
-    WINDOWS_BUILD_IMAGE: "registry.ddbuild.io/images/mirror/dd-trace-py/windows-build:d4d18a67d43d400d3ecc6bda777a5e233a24f434@sha256:58c3e28646ddf8a1021a079a380c8840e51f0b88c1489a522beee6ec99413019"
+    WINDOWS_BUILD_IMAGE: "registry.ddbuild.io/images/mirror/dd-trace-py/windows-build:d3db5a68099fadd19a463ddf0a08c7999ca0ee55@sha256:16652657142b508675345c991428af88cebd52ef403b76bf5aabdebe34178eb4"
     # Legacy Windows builds left loaded Rust proc-macro DLLs here, which makes
     # the runner's pre-job git clean fail before the build script can execute.
-    GIT_CLEAN_FLAGS: "-ffdx -e src/native/target*/"
   script:
     - bash .gitlab/scripts/build-wheel-windows.sh
   # Best-effort cleanup that also runs when the job is canceled: the runner can fail

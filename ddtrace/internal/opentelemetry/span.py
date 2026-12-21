@@ -97,7 +97,7 @@ class _DDSpanProtocol(Protocol):
     def _add_event(self, name: str, attributes: Optional[Any] = None, time_unix_nano: Optional[int] = None) -> None: ...
 
 
-class Span(OtelSpan):
+class Span(OtelSpan):  # type: ignore[misc]
     """Initializes an OpenTelemetry compatible shim for a Datadog span
 
     TODO: Add mapping table from otel to datadog

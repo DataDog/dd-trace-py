@@ -187,6 +187,13 @@
         "default": "true"
       }
     ],
+    "DD_AI_GUARD_LITELLM_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_AI_GUARD_MAX_CONTENT_SIZE": [
       {
         "implementation": "A",
@@ -858,6 +865,13 @@
       {
         "implementation": "A",
         "type": "string",
+        "default": null
+      }
+    ],
+    "DD_CIVISIBILITY_CODE_COVERAGE_ENABLED": [
+      {
+        "implementation": "B",
+        "type": "boolean",
         "default": null
       }
     ],
@@ -2512,6 +2526,13 @@
         "implementation": "A",
         "type": "string",
         "default": null
+      }
+    ],
+    "DD_LLMOBS_MODEL_AB_ENABLED": [
+      {
+        "implementation": "B",
+        "type": "boolean",
+        "default": "true"
       }
     ],
     "DD_LLMOBS_PAYLOAD_SIZE_BYTES": [
@@ -6027,6 +6048,14 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true",
+        "internal": true
+      }
+    ],
+    "_DD_APPSEC_RASP_TIMEOUT": [
+      {
+        "implementation": "A",
+        "type": "decimal",
+        "default": "250.0",
         "internal": true
       }
     ],

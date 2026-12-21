@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    App and API Protection: API Security now analyzes response bodies compressed with ``gzip`` or
+    ``deflate``, such as responses compressed by a GZip middleware. ``zstd`` compressed response
+    bodies are also analyzed when the interpreter provides ``compression.zstd`` (Python 3.14+).
+fixes:
+  - |
+    App and API Protection: Fixes an issue where API Security does not analyze FastAPI and
+    Starlette response bodies sent in several parts, such as JSON streaming responses.

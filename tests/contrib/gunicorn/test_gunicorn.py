@@ -178,7 +178,8 @@ def test_span_schematization(python_process):
         for service_name in [None, "mysvc"]:
             with snapshot_context(
                 token=f"tests.contrib.gunicorn.test_gunicorn.test_span_schematization[{service_name}-{schema_version}]",
-                ignores=["meta.result_class"],
+                # The User-Agent depends on the installed requests version.
+                ignores=["meta.result_class", "meta.http.useragent"],
             ):
                 gunicorn_settings = _gunicorn_settings_factory(
                     worker_class="gevent",

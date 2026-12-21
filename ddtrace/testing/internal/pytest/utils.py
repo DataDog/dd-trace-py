@@ -18,6 +18,7 @@ log = logging.getLogger(logger_name(__name__))
 _NODEID_REGEX = re.compile("^(((?P<module>.*)/)?(?P<suite>[^/]*?))::(?P<name>.*?)$", re.DOTALL)
 _CACHED_TEST_REF_ATTR = "_ddtrace_test_ref"
 _CACHED_HAS_CUSTOM_NAME_HOOKS_ATTR = "_ddtrace_has_custom_name_hooks"
+ITR_UNSKIPPABLE_REASON = "datadog_itr_unskippable"
 
 
 def _hook_has_impls(hookcaller: t.Any) -> bool:
@@ -84,8 +85,25 @@ def item_to_test_ref(item: pytest.Item) -> TestRef:
     return test_ref
 
 
+def _is_set(value: t.Any) -> bool:
+    # Exact types only, because a subclass can override __repr__. Comparing by identity never hashes the class.
+    return type(value) is set or type(value) is frozenset
+
+
 def _encode_test_parameter(parameter: t.Any) -> str:
-    param_repr = repr(parameter)
+    # The iteration order of a set depends on the string hash seed, so it changes from one process to the next.
+    # Sets, and sets directly inside a list or tuple, are written with their elements sorted by their text,
+    # because elements of different types can't be compared. Set elements are copied first, as repr does, because
+    # the repr of an element can change the set, and a set raises if it changes during iteration.
+    kind = type(parameter)
+    if _is_set(parameter) and parameter:
+        elements = ", ".join(sorted(_encode_test_parameter(element) for element in list(parameter)))
+        return ("{%s}" if kind is set else "frozenset({%s})") % elements
+    if (kind is list or kind is tuple) and any(_is_set(element) for element in parameter):
+        items = [_encode_test_parameter(item) if _is_set(item) else repr(item) for item in parameter]
+        param_repr = ("[%s]" if kind is list else "(%s,)" if len(items) == 1 else "(%s)") % ", ".join(items)
+    else:
+        param_repr = repr(parameter)
     # if the representation includes an id() we'll remove it
     # because it isn't constant across executions
     return re.sub(r" at 0[xX][0-9a-fA-F]+", "", param_repr)
@@ -112,3 +130,22 @@ def _get_test_parameters_json(item: pytest.Item) -> t.Optional[str]:
     except TypeError:
         log.warning("Failed to serialize parameters for test %s", item, exc_info=True)
         return None
+
+
+def _get_skipif_condition(marker: pytest.Mark) -> t.Any:
+    # DEV: pytest allows the condition to be a string to be evaluated. We currently don't support this.
+    if marker.args:
+        condition = marker.args[0]
+    elif marker.kwargs:
+        condition = marker.kwargs.get("condition")
+    else:
+        condition = True  # `skipif` with no condition is equivalent to plain `skip`.
+
+    return condition
+
+
+def _is_test_unskippable(item: pytest.Item) -> bool:
+    return any(
+        (_get_skipif_condition(marker) is False and marker.kwargs.get("reason") == ITR_UNSKIPPABLE_REASON)
+        for marker in item.iter_markers(name="skipif")
+    )

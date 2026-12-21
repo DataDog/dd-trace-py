@@ -5,11 +5,15 @@ import threading
 import time
 from typing import Optional
 
+from libc.stdint cimport uint64_t
+
+from ddtrace.profiling.collector._fast_sampling cimport GeometricSampler
+
+from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi as _uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import collector
-from ddtrace.profiling.collector._fast_poisson import PoissonSampler
 
 
 LOG = logging.getLogger(__name__)
@@ -47,16 +51,23 @@ cdef class _SamplerState:
     """
     cdef int sampling_interval
     cdef bint collect_message
-    cdef int counter
-    cdef int next_sample
-    cdef object sampler  # PoissonSampler
+    cdef uint64_t counter
+    cdef uint64_t next_sample
+    cdef GeometricSampler sampler
 
     def __init__(self, int sampling_interval, bint collect_message) -> None:
         self.sampling_interval = sampling_interval
         self.collect_message = collect_message
         self.counter = 0
-        self.next_sample = sampling_interval
-        self.sampler = PoissonSampler()
+        self.sampler = GeometricSampler()
+        # Draw the first gap like every later one so a fresh collector does not always skip its first
+        # sampling_interval - 1 exceptions.
+        self.next_sample = self.draw_gap()
+
+    cdef uint64_t draw_gap(self):
+        # At least 1: the collector never stops sampling. The shared draw returns 0 only for an invalid
+        # mean, which config validation rules out, and returns 1 when every exception is sampled.
+        return max(self.sampler.sample(self.sampling_interval), 1)
 
 
 # Single module-level global: None when inactive, set by ExceptionCollector. This
@@ -68,6 +79,31 @@ cdef _SamplerState _state = None
 # (via str(exc_value) raising, or ddup internals). Without this guard,
 # the callback would recurse.
 cdef bint _collecting = False
+
+# Telemetry counters for exception profiler overhead, reset on each read.
+cdef long long _telemetry_events_seen = 0
+cdef long long _telemetry_events_sampled = 0
+
+
+@forksafe.register
+def _reset_telemetry_after_fork():
+    global _telemetry_events_seen, _telemetry_events_sampled
+    _telemetry_events_seen = 0
+    _telemetry_events_sampled = 0
+
+
+def _get_and_reset_exception_telemetry():
+    """Return accumulated exception telemetry counters and reset them.
+
+    Called once per flush cycle from the scheduler.
+    Returns (events_seen, events_sampled).
+    """
+    global _telemetry_events_seen, _telemetry_events_sampled
+    cdef long long seen = _telemetry_events_seen
+    cdef long long sampled = _telemetry_events_sampled
+    _telemetry_events_seen = 0
+    _telemetry_events_sampled = 0
+    return seen, sampled
 
 
 cdef void _collect_exception(_SamplerState state, object exc_type, object exc_value, object frame, int count) except *:
@@ -113,9 +149,12 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
     # __class__ or __traceback__ lookup would fire another RAISE callback; without
     # the guard that secondary exception could recurse and leak back into user
     # code, replacing the original exception being raised.
+    global _telemetry_events_seen, _telemetry_events_sampled
     cdef _SamplerState state
     _collecting = True
     try:
+        _telemetry_events_seen += 1
+
         # Skip control-flow exceptions (iterator/generator termination).
         if isinstance(exception, (StopIteration, GeneratorExit, StopAsyncIteration)):
             return
@@ -133,24 +172,19 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
         state = _state
         if state is None:
             return
-
         state.counter += 1
 
         if state.counter < state.next_sample:
             return
 
-        # sampling_interval=1 means sample every exception. Skip Poisson so
-        # variance cannot insert gaps of 2+.
-        if state.sampling_interval == 1:
-            state.next_sample = 1
-        else:
-            state.next_sample = max(state.sampler.sample(state.sampling_interval), 1)
+        state.next_sample = state.draw_gap()
         state.counter = 0
 
         # Each sampled exception is weighted by sampling_interval (R) so the
         # reported count is an unbiased estimator of the true exception volume
         # E[k * R] = (N/R) * R = N.
         _collect_exception(state, type(exception), exception, tb.tb_frame, state.sampling_interval)
+        _telemetry_events_sampled += 1
     except Exception:
         LOG.debug("[profiling] Failed to collect exception", exc_info=True)
     finally:

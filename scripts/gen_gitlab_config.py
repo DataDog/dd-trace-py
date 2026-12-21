@@ -280,16 +280,26 @@ def collect_all_suite_venv_info(suite_configs: dict[str, dict]) -> dict[str, Sui
 
 
 def calculate_parallelism_from_venvs(
-    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 25
+    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 30
 ) -> int:
-    """Calculate parallelism given a venv count and venvs_per_job packing density."""
+    """Calculate parallelism given a venv count and venvs_per_job packing density.
+
+    A suite that needs more than max_parallelism jobs is an error. Capping it silently would pack the
+    extra venvs onto some shards and make those shards run much longer than the rest.
+    """
     import math
 
     # AIDEV-NOTE: Suitespec owns shard density. Avoid a global minimum job count,
     # which makes small CI runs allocate runners unrelated to their suite timings.
     if venvs_per_job is None:
         return 1
-    return min(math.ceil(venv_count / venvs_per_job), max_parallelism)
+    jobs = math.ceil(venv_count / venvs_per_job)
+    if jobs > max_parallelism:
+        raise ValueError(
+            f"{venv_count} venvs at {venvs_per_job} per job need {jobs} jobs, more than the limit of "
+            f"{max_parallelism} jobs per suite. Increase venvs_per_job."
+        )
+    return jobs
 
 
 def gen_required_suites() -> None:
@@ -529,7 +539,10 @@ def _gen_tests(suites: dict, required_suites: list[str]) -> None:
         config = suites[suite]
         venvs_per_job = config.get("venvs_per_job")
         if suite in suite_venv_info:
-            final_jobs[suite] = calculate_parallelism_from_venvs(suite_venv_info[suite].venv_count, venvs_per_job)
+            try:
+                final_jobs[suite] = calculate_parallelism_from_venvs(suite_venv_info[suite].venv_count, venvs_per_job)
+            except ValueError as e:
+                raise ValueError(f"{suite}: {e}") from None
         else:
             final_jobs[suite] = 1
 
@@ -641,6 +654,7 @@ def gen_build_docs() -> None:
 
 def gen_pre_checks() -> None:
     """Generate the list of pre-checks that need to be run."""
+    from needs_testrun import is_merge_queue
     from needs_testrun import pr_matches_patterns
 
     checks: list[tuple[str, str]] = []
@@ -659,6 +673,13 @@ def gen_pre_checks() -> None:
         command="scripts/lint typing",
         paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "mypy.ini", "scripts/lint"},
     )
+    # Queue candidates use the required, commit-scoped job in .gitlab-ci.yml.
+    if not is_merge_queue():
+        check(
+            name="Typing: ty",
+            command="scripts/lint ty",
+            paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "ty-baseline.json", "scripts/lint"},
+        )
     check(
         name="Spelling",
         command="scripts/lint spelling",
@@ -710,17 +731,9 @@ def gen_pre_checks() -> None:
         paths={"ddtrace/*", "scripts/check_constant_log_message.py", "scripts/lint"},
     )
     check(
-        name="Check profiling native coverage",
-        command="scripts/lint profiling-native-check",
-        paths={
-            ".gitlab-ci.yml",
-            "ddtrace/internal/datadog/profiling/*",
-            "ddtrace/profiling/*",
-            "scripts/check_profiling_native_coverage.py",
-            "scripts/gen_gitlab_config.py",
-            "scripts/lint",
-            "src/native/*",
-        },
+        name="Check regex linearity",
+        command="scripts/lint regex-linearity",
+        paths={"ddtrace/*", "scripts/check_regex_linearity.py", "scripts/lint"},
     )
     check(
         name="Check project dependencies",

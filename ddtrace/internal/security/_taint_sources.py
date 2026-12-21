@@ -1,6 +1,6 @@
 """Switch that lets AAP stop IAST from creating taint sources, without either product importing the other."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 import contextlib
 import contextvars
 
@@ -14,7 +14,7 @@ _IAST_TAINT_SOURCES_SUPPRESSED: contextvars.ContextVar[bool] = contextvars.Conte
 
 
 @contextlib.contextmanager
-def iast_suppress_context() -> Iterator[None]:
+def iast_suppress_context() -> Generator[None, None, None]:
     """Temporarily disable IAST taint source generation for the current context."""
     token = _IAST_TAINT_SOURCES_SUPPRESSED.set(True)
     try:

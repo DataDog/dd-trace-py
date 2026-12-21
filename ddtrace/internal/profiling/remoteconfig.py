@@ -12,6 +12,7 @@ from ddtrace.internal.service import ServiceStatus
 from ddtrace.internal.settings._config import config as global_config
 from ddtrace.internal.settings.profiling import config as profiling_config
 from ddtrace.internal.settings.profiling import exception_is_available
+from ddtrace.internal.settings.profiling import heap_sample_size_for_total_memory
 from ddtrace.internal.settings.profiling import stack_is_available
 
 
@@ -156,10 +157,15 @@ def _apply_collectors(wanted: dict[str, bool]) -> None:
     The profiler_config tag and the settings uploaded with each profile read the collectors from profiling_config, so
     they describe the profiler remote config started instead of the configuration from the environment.
     """
-    # TODO: DD_PROFILING_HEAP_ENABLED=false sets heap.sample_size to 0, and nothing here changes it, so a memory
-    # collector started for heapSize collects no heap profile. heapSize and allocations share that sample size.
     for argument, enabled in wanted.items():
         setattr(*_setting_owner(_COLLECTOR_ARGUMENTS[argument]), enabled)
+
+    # The memory collector samples nothing with a heap sample size of 0, which DD_PROFILING_HEAP_ENABLED=false sets, so
+    # the memory collector remote config enables uses the default size instead.
+    if profiling_config.heap.parsed.sample_size == 0:
+        profiling_config.heap.sample_size = (
+            heap_sample_size_for_total_memory() if wanted["_memory_collector_enabled"] else 0
+        )
 
 
 def _normalize(name: t.Optional[str]) -> t.Optional[str]:

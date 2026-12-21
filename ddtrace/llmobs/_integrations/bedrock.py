@@ -4,6 +4,7 @@ from typing import Optional
 
 from ddtrace.contrib.internal.botocore.constants import BEDROCK_AGENT_TRACES
 from ddtrace.contrib.internal.botocore.constants import BEDROCK_CONVERSE_STREAM_CONSUMER
+from ddtrace.contrib.internal.botocore.services.bedrock import get_cache_write_tokens_by_ttl
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import get_argument_value
@@ -361,6 +362,7 @@ class BedrockIntegration(BaseLLMIntegration):
                     usage_metrics[CACHE_READ_INPUT_TOKENS_METRIC_KEY] = cache_read_tokens
                 if cache_write_tokens is not None:
                     usage_metrics[CACHE_WRITE_INPUT_TOKENS_METRIC_KEY] = cache_write_tokens
+                usage_metrics.update(get_cache_write_tokens_by_ttl(usage))
 
             if "messageStart" in chunk:
                 message_data = chunk["messageStart"]

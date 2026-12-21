@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where streamed LLM request spans report success when an AI Guard abort
+    raised inside an ``asyncio.TaskGroup`` within the stream's ``async with`` block reaches the caller
+    as an exception group.
