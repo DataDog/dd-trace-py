@@ -534,6 +534,24 @@ check_requirements_lockfiles:
     - uv run --no-project --with toml==0.10.2 python scripts/requirements_to_csv.py
     - scripts/check-diff 'requirements.csv' 'Tracer dependency requirements in requirements.csv is out of date. Run `python scripts/requirements_to_csv.py` and commit the result.'
 
+# A queue candidate can change when its base moves, even if the PR head is unchanged.
+check_merge_queue_typing:
+  extends: .testrunner
+  stage: setup
+  needs: []
+  allow_failure: false
+  rules:
+    - if: !reference [.is_gh_merge_queue]
+    - if: !reference [.is_devflow_merge_queue]
+  script:
+    - |
+      if [ "$(git rev-parse HEAD)" != "${CI_COMMIT_SHA}" ]; then
+        echo "Type checking requires the merge queue candidate checkout."
+        exit 1
+      fi
+      echo "Type checking merge queue candidate ${CI_COMMIT_SHA}"
+    - scripts/lint ty
+
 check_ci_dependencies:
   stage: tests
   needs: []
