@@ -10,6 +10,7 @@ from unittest.mock import patch
 from pydantic import BaseModel
 import pytest
 from strands import Agent
+from strands import ToolContext
 from strands import tool
 from strands.models import Model
 
@@ -77,11 +78,13 @@ class _OpenAIBackedModel(Model):
 
 
 class _ToolThenAnswerModel(_OpenAIBackedModel):
-    """Asks for the add tool on the first call and answers on the next one."""
+    """Asks for a tool (add by default) on the first call and answers on the next one."""
 
-    def __init__(self, overlap):
+    def __init__(self, overlap=None, tool_name="add", tool_input='{"a": 2, "b": 2}'):
         super().__init__(overlap=overlap)
         self.calls = 0
+        self.tool_name = tool_name
+        self.tool_input = tool_input
 
     async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
         self.calls += 1
@@ -90,10 +93,12 @@ class _ToolThenAnswerModel(_OpenAIBackedModel):
                 yield event
             return
         self._request(messages)
-        await self.overlap.wait()
+        if self.overlap is not None:
+            await self.overlap.wait()
+        tool_use = {"toolUseId": f"{self.tool_name}-1", "name": self.tool_name}
         yield {"messageStart": {"role": "assistant"}}
-        yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "add-1", "name": "add"}}}}
-        yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"a": 2, "b": 2}'}}}}
+        yield {"contentBlockStart": {"start": {"toolUse": tool_use}}}
+        yield {"contentBlockDelta": {"delta": {"toolUse": {"input": self.tool_input}}}}
         yield {"contentBlockStop": {}}
         yield {"messageStop": {"stopReason": "tool_use"}}
 
@@ -224,6 +229,56 @@ def test_claim_survives_the_end_of_a_sibling_invocation(mock_execute_request, ma
 
     # The two first model calls, the slow agent's tool after the fast agent ended, then its last model call.
     assert claimed == [True, True, True, True]
+    assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_nested_agent_sharing_invocation_state_leaves_no_claim(mock_execute_request, make_agent):
+    """A tool runs a sub-agent on the outer invocation_state; no claim outlives the outer invocation."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    claimed = []
+    expert = make_agent(_OpenAIBackedModel())
+
+    @tool(context=True)
+    async def ask_expert(question: str, tool_context: ToolContext) -> str:
+        """Ask the expert agent."""
+        return str(await expert.invoke_async(question, invocation_state=tool_context.invocation_state))
+
+    agent = make_agent(
+        _ToolThenAnswerModel(tool_name="ask_expert", tool_input='{"question": "What is 2 + 2?"}'), tools=[ask_expert]
+    )
+
+    async def _caller():
+        invocation_state = {}
+        with patch.object(_OpenAIBackedModel, "_request", autospec=True, side_effect=_record_claims(claimed)):
+            await agent.invoke_async("Ask the expert what 2 + 2 is", invocation_state=invocation_state)
+        return is_aiguard_context_active(), invocation_state
+
+    claimed_after, invocation_state = asyncio.run(_caller())
+
+    # The agent's first model call, the sub-agent's model call, then the agent's last model call.
+    assert claimed == [True, True, True]
+    assert claimed_after is False
+    assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_plugin_and_hook_provider_on_one_agent_leave_no_claim(mock_execute_request):
+    """Both entry points on one agent: the request is claimed, and no claim outlives the invocation."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    claimed = []
+    agent = Agent(model=_OpenAIBackedModel(), callback_handler=None, plugins=[make_plugin()], hooks=[make_hook()])
+
+    async def _caller():
+        invocation_state = {}
+        with patch.object(_OpenAIBackedModel, "_request", autospec=True, side_effect=_record_claims(claimed)):
+            await agent.invoke_async("What is 2 + 2?", invocation_state=invocation_state)
+        return is_aiguard_context_active(), invocation_state
+
+    claimed_after, invocation_state = asyncio.run(_caller())
+
+    assert claimed == [True]
+    assert claimed_after is False
     assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
 
 
