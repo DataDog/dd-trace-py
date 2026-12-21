@@ -222,8 +222,11 @@ marked sections. Response addresses are sent to the WAF
 once per request, so AppSec submits response status and headers only at depth 1, the
 outermost section; inner sections still honor an existing block decision.
 Integrations supply request extraction and response construction callbacks; they do
-not import AppSec or register product listeners. The existing span processor owns
-the ASM context and its finalization; these inspection listeners create no context.
+not import AppSec or register product listeners. Inspection events carry the request as
+`HttpServerRequestEvent` (`ddtrace.internal.core.events.http`), which `WebFrameworkRequestEvent`
+extends, so subscribers read request data without depending on tracing event types.
+The existing span processor owns the ASM context and its finalization; these
+inspection listeners create no context.
 This protocol is synchronous and does not inspect or consume streaming bodies.
 Adapter tests exercise synthetic responses and real Flask dispatch without
 installing production hooks. Existing integrations must adopt the inspection
