@@ -160,8 +160,8 @@ suites:
       variants:
         - name: ai_guard_strands
           dependencies: ['strands-agents>=1.29.0']
-        # strands-agents 1.70.0, the newest release tested: 1.66 changed how hook callbacks are awaited, and 1.70 how
-        # the concurrent tool executor reports errors.
+        # strands-agents 1.70.0: 1.66 changed how hook callbacks are awaited, and 1.70 how the concurrent tool
+        # executor reports errors.
         - name: ai_guard_strands
           python: ['3.10', '3.14']
           dependencies: ['strands-agents==1.70.0']

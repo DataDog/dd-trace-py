@@ -244,15 +244,7 @@ def _convert_strands_messages(
 
 
 class AIGuardStrandsIntegration:
-    """Shared AI Guard evaluation logic for Strands Agents.
-
-    AIGuardStrandsPlugin (Plugin API) and AIGuardStrandsHookProvider (legacy HookProvider API) are thin
-    wrappers that wire the invocation events to the _on_*_base methods defined here, and the model-call and
-    tool-call events to the _on_*_async methods, which evaluate off the event loop.
-
-    Subclasses only need to forward Strands lifecycle events the same way. This class is not intended for
-    direct use.
-    """
+    """Shared AI Guard evaluation logic for the Strands plugin and hook provider; not intended for direct use."""
 
     def __init__(self, *, detailed_error: bool = False, raise_error_on_tool_calls: bool = False):
         self._client: AIGuardClient = new_ai_guard_client()
