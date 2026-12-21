@@ -10,7 +10,6 @@ from typing import Optional
 from ddtrace.internal import forksafe
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.datadog.profiling import gc_pause
-from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import _threading
 from ddtrace.profiling import collector
 
@@ -27,6 +26,8 @@ _GC_CONFIG_FRAME: str = "gc.config"
 _GC_FILE: str = "gc"
 # "gc event"="pause": one pause sample, not a window total (Timeline filter).
 _GC_EVENT_PAUSE: str = "pause"
+# Timeline pause events: keep pauses at or above this length; shorter ones stay in window totals.
+_DEFAULT_PAUSE_EVENT_THRESHOLD_MS: float = 1.0
 
 
 class GCCollector(collector.Collector):
@@ -37,8 +38,7 @@ class GCCollector(collector.Collector):
 
     - Window totals (push_gc_time on gc.collect[gen=N]): sum with count=1, then
       remaining pause counts at zero duration so gc-samples matches the pause count.
-    - Per-pause samples for pauses at or above
-      DD_PROFILING_GC_TIME_PAUSE_EVENT_THRESHOLD_MS: end timestamp, thread labels,
+    - Per-pause samples for pauses of at least 1 ms: end timestamp, thread labels,
       "gc generation", and "gc event"="pause". Those pauses are excluded from the
       window totals. Near the per-interval cap, only ≥10 ms pauses fill remaining
       slots; past the cap they fall back to totals. Clock/thread ids are captured
@@ -52,10 +52,9 @@ class GCCollector(collector.Collector):
 
     def __init__(self, pause_event_threshold_ms: Optional[float] = None, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
+        # Optional override is for tests (0 = every pause; inf = totals only).
         threshold_ms: float = (
-            pause_event_threshold_ms
-            if pause_event_threshold_ms is not None
-            else config.gc_time.pause_event_threshold_ms
+            pause_event_threshold_ms if pause_event_threshold_ms is not None else _DEFAULT_PAUSE_EVENT_THRESHOLD_MS
         )
         # inf → None: start() keeps every pause in window totals only.
         self._event_threshold_ns: Optional[int] = None if math.isinf(threshold_ms) else int(threshold_ms * 1_000_000)

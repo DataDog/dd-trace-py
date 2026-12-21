@@ -12,7 +12,6 @@ import pytest
 @pytest.mark.subprocess(
     env=dict(
         DD_PROFILING_GC_TIME_ENABLED="true",
-        DD_PROFILING_GC_TIME_PAUSE_EVENT_THRESHOLD_MS="5",
         DD_PROFILING_TIMELINE_ENABLED="true",
         DD_PROFILING_STACK_ENABLED="false",
         DD_PROFILING_LOCK_ENABLED="false",
@@ -35,7 +34,7 @@ def test_gc_time_profile_contract() -> None:
     from tests.profiling.collector.pprof_utils import pprof_pb2
 
     generation_frames: dict[str, int] = {"gc.collect[gen=0]": 0, "gc.collect[gen=1]": 1, "gc.collect[gen=2]": 2}
-    threshold_ns: int = 5_000_000
+    threshold_ns: int = 1_000_000
     long_pause_ns: int = 30_000_000
     clock_slack_ns: int = 1_000_000_000
 

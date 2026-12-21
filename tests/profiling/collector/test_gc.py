@@ -21,7 +21,6 @@ from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
 from ddtrace.internal.runtime.gc_monitor import GCPauseMonitor
 from ddtrace.internal.runtime.gc_monitor import gc_pause_monitor
-from ddtrace.internal.settings.profiling import ProfilingConfig
 from ddtrace.internal.settings.profiling import config as profiling_config
 import ddtrace.profiling.collector.gc as gc_collector
 from ddtrace.profiling.collector.gc import GCCollector
@@ -312,28 +311,18 @@ def test_overlapping_snapshots_emit_each_pause_once(gc_disabled: None) -> None:
     assert sorted(h.push_gc_generation.call_args[0][0] for h in events) == [1, 2]
 
 
-def test_pause_event_threshold_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("DD_PROFILING_GC_TIME_PAUSE_EVENT_THRESHOLD_MS", raising=False)
-    assert ProfilingConfig().gc_time.pause_event_threshold_ms == 1.0
-    monkeypatch.setenv("DD_PROFILING_GC_TIME_PAUSE_EVENT_THRESHOLD_MS", "2.5")
-    assert ProfilingConfig().gc_time.pause_event_threshold_ms == 2.5
-    monkeypatch.setattr(profiling_config.gc_time, "pause_event_threshold_ms", 2.5)
+def test_default_pause_event_threshold() -> None:
     col: GCCollector = GCCollector()
-    assert col._event_threshold_ns == 2_500_000
+    assert col._event_threshold_ns == 1_000_000
     col.start()
     try:
-        assert _gc_pause._state()["threshold_ns"] == 2_500_000
+        assert _gc_pause._state()["threshold_ns"] == 1_000_000
     finally:
         col.stop()
 
 
-def test_infinite_pause_event_threshold_keeps_every_pause_in_the_totals(
-    monkeypatch: pytest.MonkeyPatch, gc_disabled: None
-) -> None:
-    monkeypatch.setenv("DD_PROFILING_GC_TIME_PAUSE_EVENT_THRESHOLD_MS", "inf")
-    threshold_ms: float = ProfilingConfig().gc_time.pause_event_threshold_ms
-    assert threshold_ms == float("inf")
-    col: GCCollector = GCCollector(pause_event_threshold_ms=threshold_ms)
+def test_infinite_pause_event_threshold_keeps_every_pause_in_the_totals(gc_disabled: None) -> None:
+    col: GCCollector = GCCollector(pause_event_threshold_ms=float("inf"))
     assert col._event_threshold_ns is None
     col.start()
     try:
@@ -549,7 +538,6 @@ def test_rejected_gc_sample_types_clear_tag_and_settings() -> None:
     import json
 
     from ddtrace.internal.datadog.profiling import ddup
-    from ddtrace.internal.settings.profiling import config as profiling_config
     from ddtrace.profiling import profiler
     from ddtrace.profiling.collector import gc as gc_mod
 
@@ -591,7 +579,6 @@ def test_suppressed_gc_still_reserves_sample_types() -> None:
     import json
 
     from ddtrace.internal.datadog.profiling import ddup
-    from ddtrace.internal.settings.profiling import config as profiling_config
     from ddtrace.profiling import profiler
     from ddtrace.profiling.collector import gc as gc_mod
 
