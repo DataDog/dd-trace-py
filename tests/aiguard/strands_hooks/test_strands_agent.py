@@ -526,6 +526,7 @@ def test_nested_agent_sharing_invocation_state_leaves_no_claim(mock_execute_requ
     assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
 
 
+@requires_plugin_api
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_plugin_and_hook_provider_on_one_agent_leave_no_claim(mock_execute_request):
     """Both entry points on one agent: the request is claimed, and no claim outlives the invocation."""
@@ -544,6 +545,27 @@ def test_plugin_and_hook_provider_on_one_agent_leave_no_claim(mock_execute_reque
     assert claimed == [True]
     assert claimed_after is False
     assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
+
+
+@pytest.mark.skipif(
+    _STRANDS_VERSION != (1, 28), reason="only strands-agents 1.28 takes Agent(plugins=...) without the hook decorator"
+)
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_plugin_stub_lets_the_agent_run_on_strands_1_28(mock_execute_request):
+    """The 1.28 plugin registry reads name and calls init_agent: the stub must allow both and register nothing."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    with patch("ddtrace.aiguard.integrations.strands.logger") as mock_logger:
+        plugin = make_plugin()
+    calls = []
+    agent = Agent(model=_ToolThenAnswerModel(), tools=[_add_tool(calls)], plugins=[plugin], callback_handler=None)
+
+    asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert calls == [(2, 2)]
+    # No Strands hook claims the calls, so only the OpenAI listener evaluates: once per model request.
+    assert mock_execute_request.call_count == 2
+    mock_logger.warning.assert_called_once()
+    assert "strands-agents>=1.29.0" in mock_logger.warning.call_args.args[0]
 
 
 def _record_claims(claimed):

@@ -442,8 +442,9 @@ Strands keeps the handle on `invocation_state`, keyed by agent because parallel 
 Its model-call and tool-call hooks are async and evaluate with `asyncio.to_thread`, off the event loop; the
 claim is taken on the loop first, because a worker thread runs in a copy of the context. The hook provider
 needs strands-agents 1.24.0, the first release whose events carry `invocation_state`, and the plugin needs 1.29.0.
-Below 1.24.0 the hook provider is a stub that logs a warning when it is created and registers no hooks; the
-`ai_guard_strands` suite also runs on 1.24.0.
+Below 1.24.0 the hook provider is a stub that logs a warning when it is created and registers no hooks. Below
+1.29.0 the plugin is a stub too, with the `name` and the no-op `init_agent` that strands-agents 1.28 reads from
+every plugin passed to `Agent(plugins=...)`. The `ai_guard_strands` suite also runs on 1.24.0 and 1.28.0.
 A LangChain generate keeps the handle on its `_CallScope`, and a stream on the per-stream state the contrib passes to
 both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
 litellm call made inside another one never releases the outer claim. `on_ended` does not run when

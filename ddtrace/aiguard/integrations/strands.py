@@ -480,11 +480,17 @@ else:
     class AIGuardStrandsPlugin:  # type: ignore[no-redef]
         """Stub used when the Strands Plugin API is unavailable (strands-agents missing or < 1.29.0)."""
 
+        # strands-agents 1.28 takes Agent(plugins=...) without the hook decorator: it reads name and calls init_agent.
+        name = "ai-guard"
+
         def __init__(self, *args: Any, **kwargs: Any):
             logger.warning(
                 "AIGuardStrandsPlugin could not be loaded. "
                 "Please install strands-agents>=1.29.0: pip install 'strands-agents>=1.29.0'"
             )
+
+        def init_agent(self, agent: Any) -> None:
+            pass
 
 
 if _HAS_INVOCATION_STATE:
