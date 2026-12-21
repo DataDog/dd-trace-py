@@ -1,5 +1,7 @@
 """Tests for the multi-environment loop in scripts/run-tests."""
 
+from __future__ import annotations
+
 from importlib.machinery import SourceFileLoader
 import importlib.util
 import io
@@ -335,12 +337,18 @@ def _run_ddtest_with_stub_docker(tmp_dir: pathlib.Path, *, ctx: str, endpoint: s
     raise AssertionError(f"DOCKER_HOST marker missing from ddtest output: {result.stdout!r} / {result.stderr!r}")
 
 
+def _short_socket_tempdir():
+    # Darwin's sockaddr_un.sun_path limit is 104 bytes; /var/folders/.../T/ can exceed it with nested socket paths.
+    root = "/tmp" if pathlib.Path("/tmp").is_dir() else None
+    return tempfile.TemporaryDirectory(prefix="dt-", dir=root)
+
+
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or os.geteuid() == 0, reason="requires non-root POSIX AF_UNIX")
 def test_ddtest_preserves_selected_colima_context_endpoint():
-    with tempfile.TemporaryDirectory(prefix="ddtest-colima-") as raw_tmp:
+    with _short_socket_tempdir() as raw_tmp:
         tmp_dir = pathlib.Path(raw_tmp)
         stale_sock_path = tmp_dir / "home" / ".colima" / "default" / "docker.sock"
-        custom_sock_path = tmp_dir / "custom-colima" / "default" / "docker.sock"
+        custom_sock_path = tmp_dir / "colima" / "default" / "docker.sock"
         stale_sock_path.parent.mkdir(parents=True)
         custom_sock_path.parent.mkdir(parents=True)
 
@@ -371,9 +379,9 @@ def test_ddtest_preserves_selected_colima_context_endpoint():
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or os.geteuid() == 0, reason="requires non-root POSIX AF_UNIX")
 def test_ddtest_scans_custom_colima_home_when_default_context_inactive():
-    with tempfile.TemporaryDirectory(prefix="ddtest-colima-") as raw_tmp:
+    with _short_socket_tempdir() as raw_tmp:
         tmp_dir = pathlib.Path(raw_tmp)
-        custom_home = tmp_dir / "custom-colima"
+        custom_home = tmp_dir / "colima"
         custom_sock_path = custom_home / "default" / "docker.sock"
         custom_sock_path.parent.mkdir(parents=True)
 
