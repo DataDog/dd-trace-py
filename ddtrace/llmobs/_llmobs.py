@@ -3408,6 +3408,7 @@ class LLMObs(Service):
         tool_definitions: Optional[list[dict[str, Any]]] = None,
         cost_tags: Optional[list[str]] = None,
         agent: Optional[Union[dict[str, Any], Agent]] = None,
+        intent: Optional[str] = None,
         _name: Optional[str] = None,
         _linked_spans: Optional[list[ExportedLLMObsSpan]] = None,
         _suppress_span_kind_error: bool = False,
@@ -3486,6 +3487,8 @@ class LLMObs(Service):
                       manifest, on agent spans only. All keys are optional; unreportable values are
                       dropped, not raised, and an unset value leaves what an earlier annotation
                       declared in place.
+        :param intent: The intent the agent gave for a tool call, for example from a tool argument. Use it only on
+                       tool spans, usually MCP server tool calls.
         """
         error = None
         try:
@@ -3553,6 +3556,11 @@ class LLMObs(Service):
                 validated_tool_definitions = extract_tool_definitions(tool_definitions)
                 if validated_tool_definitions:
                     _annotate_llmobs_span_data(span, tool_definitions=validated_tool_definitions)
+            if intent is not None:
+                if isinstance(intent, str) and intent:
+                    _annotate_llmobs_span_data(span, intent=intent)
+                else:
+                    log.debug("Ignoring intent that is not a non-empty string: %r", intent)
             span_kind = get_llmobs_span_kind(span)
             if _name is not None:
                 span.name = _name

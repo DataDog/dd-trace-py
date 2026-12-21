@@ -55,17 +55,17 @@ Use the resolved SHA for GitHub file/line links. Match CPython and native depend
 release-wheel symbols and layout may differ from an editable build.
 
 These are starting points for locating native frames, not an attribution table. Verify mappings
-in `setup.py`, the relevant CMake files, and `src/native/Cargo.toml` at the crashing revision;
+in `setup.py` or in the producer source for the installed `ddtrace-native` wheel;
 extension suffixes vary by platform and Python version.
 
 | Binary or symbol clue | Source starting point |
 |-----------------------|-----------------------|
-| `_threads`; `PeriodicThread_*`, `GILGuard`, `AllowThreads` | `ddtrace/internal/native/_threads.cpp`; lifecycle callers in `ddtrace/internal/threads.py` |
-| `_native` under `ddtrace/internal/native/`; `TraceExporterPy`, crashtracker symbols | Rust in `src/native/`, especially `data_pipeline/mod.rs` and `crashtracker.rs`; dependency symbols may belong to a pinned crate |
-| `_memalloc`; `memalloc_*` | `ddtrace/profiling/collector/_memalloc.cpp`, `_memalloc_tb.cpp`, and adjacent allocator helpers |
-| `_ddup`; `ddup_*` | `ddtrace/internal/datadog/profiling/ddup/` and the C++ interface in `ddtrace/internal/datadog/profiling/dd_wrapper/` |
-| `_stack`; sampler, renderer, or Echion frames | `ddtrace/internal/datadog/profiling/stack/`, including `src/echion/` |
-| `libdd_wrapper`; `Datadog::Profile`, `Datadog::Sample`, `Datadog::Uploader` | `ddtrace/internal/datadog/profiling/dd_wrapper/` |
+| `_threads`; `PeriodicThread_*`, `GILGuard`, `AllowThreads` | `ext/_threads.cpp` in `ddtrace-native`; lifecycle callers in `ddtrace/internal/threads.py` |
+| `_ddtrace_native._native` (aliased at `ddtrace.internal.native._native`); `TraceExporterPy`, crashtracker symbols | Rust in `ddtrace-native`, especially `data_pipeline/mod.rs` and `crashtracker.rs`; dependency symbols may belong to a pinned crate |
+| `_memalloc`; `memalloc_*` | `src/_ddtrace_native/profiling/collector/_memalloc*.cpp` and adjacent allocator helpers in `ddtrace-native` |
+| `_ddup`; `ddup_*` | `ddup/_ddup.pyx` and `dd_wrapper/` in the `ddtrace-native` profiling sources; Python adapter in `ddtrace/internal/datadog/profiling/ddup/` |
+| `_stack`; sampler, renderer, or Echion frames | `src/_ddtrace_native/profiling/stack/`, including `src/echion/`, in `ddtrace-native` |
+| `libdd_wrapper`; `Datadog::Profile`, `Datadog::Sample`, `Datadog::Uploader` | `dd_wrapper/` in the `ddtrace-native` profiling sources |
 | `_native` under `ddtrace/appsec/_iast/_taint_tracking/`; taint operations | `ddtrace/appsec/_iast/_taint_tracking/` |
 | `_stacktrace` under `ddtrace/appsec/_shared/` | `ddtrace/appsec/_shared/_stacktrace.c` |
 | `__pyx_*` in `_threading`, `_exception`, `_sampler`, `_lock`, `_task`, or `_encoding` | Cython sources under `ddtrace/profiling/`, `ddtrace/profiling/collector/`, or `ddtrace/internal/_encoding.pyx`; resolve the owning module before mapping generated C/C++ lines to `.pyx` |

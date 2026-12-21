@@ -775,6 +775,19 @@ def test_annotate_metadata_wrong_type_raises(llmobs):
         assert str(excinfo.value) == "metadata must be a dictionary"
 
 
+def test_annotate_intent(llmobs):
+    with llmobs.tool(name="search") as span:
+        llmobs.annotate(span=span, intent="Find the order the user asked about")
+        assert _get_llmobs_data_metastruct(span)["meta"]["intent"] == "Find the order the user asked about"
+
+
+@pytest.mark.parametrize("intent", [123, ""])
+def test_annotate_intent_ignores_invalid_value(llmobs, intent):
+    with llmobs.tool(name="search") as span:
+        llmobs.annotate(span=span, intent=intent)
+        assert "intent" not in _get_llmobs_data_metastruct(span).get("meta", {})
+
+
 def test_annotate_tag(llmobs):
     with llmobs.llm(model_name="test_model", name="test_llm_call", model_provider="test_provider") as span:
         llmobs.annotate(span=span, tags={"test_tag_name": "test_tag_value", "test_numeric_tag": 10})

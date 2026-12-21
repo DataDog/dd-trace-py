@@ -1,3 +1,4 @@
+import gc
 import pickle
 from typing import Optional
 
@@ -506,3 +507,35 @@ def test_context_baggage_cycle_is_collectable():
     finally:
         if gc_was_enabled:
             gc.enable()
+
+
+def test_contextvar_set_under_gc_pressure() -> None:
+    """This test exercises the activate path under heavy GC pressure by creating
+    reference cycles and triggering collections around each contextvar set.
+    """
+    from ddtrace._trace.provider import DefaultContextProvider
+
+    provider = DefaultContextProvider()
+
+    # Lower the GC threshold
+    old_thresholds = gc.get_threshold()
+    gc.set_threshold(1, 1, 1)
+    try:
+        for i in range(500):
+            # Create a reference cycle that becomes garbage each iteration,
+            # so GC has work to do during the HAMT rebuild.
+            cycle = {"self": None}
+            cycle["self"] = cycle
+
+            ctx = Context(trace_id=i + 1, span_id=i + 1)
+            provider.activate(ctx)
+            active = provider.active()
+            assert active is not None, f"iteration {i}: activate did not set the context"
+
+            provider.activate(None)
+            del cycle
+
+            # Explicitly collect to increase pressure on the HAMT nodes.
+            gc.collect()
+    finally:
+        gc.set_threshold(*old_thresholds)

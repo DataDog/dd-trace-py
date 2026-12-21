@@ -777,6 +777,13 @@ class AIGuardClient:
                             f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
                             status=response.status,
                         )
+                    if not isinstance(blocking_enabled, bool):
+                        # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
+                        error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                        raise AIGuardClientError(
+                            "AI Guard service returned a non-boolean is_blocking_enabled value",
+                            status=response.status,
+                        )
 
                     span.set_tag(AI_GUARD.ACTION_TAG, action)
                     redacted_messages = messages
@@ -815,7 +822,8 @@ class AIGuardClient:
                     raise AIGuardClientError(
                         message=self._transport.describe_bad_status(sent),
                         status=response.status,
-                        errors=result["errors"] if "errors" in result else None,
+                        # A gateway can answer with any JSON value, such as a string or a list.
+                        errors=result.get("errors") if isinstance(result, dict) else None,
                     )
 
                 should_block = self._is_blocking_enabled(options, blocking_enabled) and action != ALLOW

@@ -11,11 +11,16 @@ from websockets.exceptions import ConnectionClosedOK
 import wrapt
 
 from ddtrace import config
+from ddtrace.contrib.internal.elevenlabs._scribe import patch_scribe
+from ddtrace.contrib.internal.elevenlabs._scribe import unpatch_scribe
+from ddtrace.contrib.internal.elevenlabs._speech import patch_speech
+from ddtrace.contrib.internal.elevenlabs._speech import unpatch_speech
 from ddtrace.contrib.internal.elevenlabs._state import _CURRENT_STATE
 from ddtrace.contrib.internal.elevenlabs._state import ConversationState
 from ddtrace.contrib.trace_utils import unwrap
 from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
+from ddtrace.internal import integration_hooks
 from ddtrace.internal.logger import get_logger
 from ddtrace.trace import tracer
 
@@ -324,12 +329,18 @@ def patch() -> None:
     wrap(module, "connect", traced_connect)
     # Replace only the SDK's binding; the global websockets module is unchanged.
     conversation.websockets = _Websockets(_original_websockets)
+    patch_speech()
+    patch_scribe()
+    integration_hooks.on_patch("elevenlabs")
 
 
 def unpatch() -> None:
     if not getattr(elevenlabs, "_datadog_patch", False):
         return
     elevenlabs._datadog_patch = False
+    integration_hooks.on_unpatch("elevenlabs")
+    unpatch_scribe()
+    unpatch_speech()
     for cls in (conversation.Conversation, conversation.AsyncConversation):
         for name in ("start_session", "_run", "end_session"):
             unwrap(cls, name)
