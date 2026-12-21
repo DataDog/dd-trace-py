@@ -122,7 +122,7 @@ def _window(
     pause_count: tuple[int, int, int] = (0, 0, 0),
     pause_total_ns: tuple[int, int, int] = (0, 0, 0),
 ) -> gc_pause.Window:
-    return _gc_pause.Window((pause_count, pause_total_ns, (), 0, 0, 0))
+    return _gc_pause.Window((pause_count, pause_total_ns, (), 0, 0, 0))  # type: ignore[no-any-return]
 
 
 def _snapshot_handles(col: GCCollector, window: Optional[gc_pause.Window]) -> list[mock.MagicMock]:
@@ -319,9 +319,11 @@ def test_suppressed_gc_clears_settings_enabled() -> None:
 @pytest.mark.subprocess(err=None)
 def test_profiler_starts_without_gc_collector_where_the_extension_is_missing() -> None:
     # The profiler imports the collector everywhere, and _gc_pause only builds where ddup does.
+    # Block the native module name: gc_pause/__init__ imports
+    # `_ddtrace_native.profiling.gc_pause._gc_pause` and overwrites the compat alias.
     import sys
 
-    sys.modules["ddtrace.internal.datadog.profiling.gc_pause._gc_pause"] = None  # type: ignore[assignment]
+    sys.modules["_ddtrace_native.profiling.gc_pause._gc_pause"] = None  # type: ignore[assignment]
 
     import pytest
 
