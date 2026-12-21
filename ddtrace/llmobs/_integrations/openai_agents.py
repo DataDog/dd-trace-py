@@ -36,6 +36,9 @@ from ddtrace.llmobs._utils import safe_json
 
 logger = get_logger(__name__)
 
+# Prefixes of the names openai-agents generates for MCP servers created without a name.
+_GENERATED_MCP_NAME_PREFIXES = ("stdio: ", "sse: ", "streamable_http: ")
+
 
 class _AgentsRealtimeOpenAIIntegration(OpenAIIntegration):
     _integration_name = "openai_agents"
@@ -135,7 +138,7 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         span_kind = oai_span.llmobs_span_kind
         _annotate_llmobs_span_data(span, kind=span_kind)
 
-        mcp_tool_error = self._mcp_tool_errors.pop(oai_span.span_id, None)
+        mcp_tool_error = self._mcp_tool_errors.get(oai_span.span_id)
         if oai_span.error:
             error_msg = oai_span.get_error_message()
             error_data = oai_span.get_error_data()
@@ -172,7 +175,6 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
             _annotate_llmobs_span_data(span, metadata=oai_span.formatted_custom_data or None)
         elif oai_span.is_runner_span:
             _annotate_llmobs_span_data(span, metadata=oai_span.llmobs_metadata or None)
-            self._runner_span_parents.pop(str(span.span_id), None)
 
     def _agent_loop_parent_id(self, span: _LLMObsSpan) -> Optional[str]:
         """Return the LLMObs parent id of a span, looking through task and turn spans."""
@@ -195,6 +197,17 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         parent_id = get_llmobs_parent_id(span)
         if parent_id in self._response_spans_backed:
             self._response_spans_backed[parent_id] = True
+
+    def release_span_state(self, span: _LLMObsSpan, oai_span: OaiSpanAdapter) -> None:
+        """Drop what was tracked for a finished span.
+
+        Runs whether or not LLMObs is enabled, since tagging (which reads this state) is skipped while it is disabled
+        and the state recorded before disabling must not outlive the span.
+        """
+        span_id = str(span.span_id)
+        self._runner_span_parents.pop(span_id, None)
+        self._response_spans_backed.pop(span_id, None)
+        self._mcp_tool_errors.pop(oai_span.span_id, None)
 
     def record_mcp_tool_error(self, oai_span_id: str, message: str) -> None:
         """Mark the function span of an MCP tool call whose result the server flagged as an error."""
@@ -265,7 +278,7 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
 
     def _llmobs_set_response_attributes(self, span: _LLMObsSpan, oai_span: OaiSpanAdapter) -> None:
         """Sets attributes for response type spans."""
-        provider_backed = self._response_spans_backed.pop(str(span.span_id), False)
+        provider_backed = self._response_spans_backed.get(str(span.span_id), False)
         if not oai_span.response:
             return
 
@@ -563,7 +576,12 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         for server in servers:
             server_dict: dict[str, Any] = {"type": type(server).__name__}
             server_name = getattr(server, "name", None)
-            if isinstance(server_name, str) and server_name:
+            # Without an explicit name the SDK derives one from the launch command or URL, which can hold secrets.
+            if (
+                isinstance(server_name, str)
+                and server_name
+                and not server_name.startswith(_GENERATED_MCP_NAME_PREFIXES)
+            ):
                 server_dict["name"] = server_name
             mcp_servers.append(server_dict)
         return mcp_servers

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -307,17 +308,19 @@ def _get_nearest_llmobs_ancestor(span: _LLMObsSpan) -> Optional[_LLMObsSpan]:
     return None
 
 
-def _guardrail_covers_llm_span(guardrail_span: _LLMObsSpan, llm_span: _LLMObsSpan) -> bool:
+def _guardrail_covers_llm_span(
+    guardrail_span: _LLMObsSpan, llm_span: _LLMObsSpan, guardrail_spans: Collection[_LLMObsSpan]
+) -> bool:
     """Whether a guardrail checks the input or output of an LLM span.
 
     The guardrail's parent must be the LLM span's parent or one of its ancestors, so a guardrail run at the agent
-    level still covers model calls nested in that agent's turns. LLM spans inside the guardrail itself (a guardrail
-    that calls a model) are excluded.
+    level still covers model calls nested in that agent's turns. LLM spans inside a guardrail (one that calls a model
+    to validate) are excluded, whether inside this guardrail or a sibling one in guardrail_spans.
     """
     guardrail_scope = _get_nearest_llmobs_ancestor(guardrail_span)
     ancestor = _get_nearest_llmobs_ancestor(llm_span)
     while ancestor is not None:
-        if ancestor is guardrail_span:
+        if ancestor is guardrail_span or ancestor in guardrail_spans:
             return False
         if ancestor is guardrail_scope:
             return True
@@ -1119,7 +1122,7 @@ class LinkTracker:
         spans_to_remove = set()
         for guardrail_span in self._active_guardrail_spans:
             # some guardrail spans may have LLM spans as children which we don't want to link to
-            if _guardrail_covers_llm_span(guardrail_span, span):
+            if _guardrail_covers_llm_span(guardrail_span, span, self._active_guardrail_spans):
                 add_span_link(
                     span,
                     str(guardrail_span.span_id),
@@ -1136,7 +1139,9 @@ class LinkTracker:
         spans and link the output of the last LLM span to the input of the guardrail span.
         """
         self._active_guardrail_spans.add(span)
-        if self._last_llm_span is not None and _guardrail_covers_llm_span(span, self._last_llm_span):
+        if self._last_llm_span is not None and _guardrail_covers_llm_span(
+            span, self._last_llm_span, self._active_guardrail_spans
+        ):
             add_span_link(
                 span,
                 str(self._last_llm_span.span_id),

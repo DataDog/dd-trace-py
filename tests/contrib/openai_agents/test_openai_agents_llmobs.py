@@ -1,6 +1,7 @@
 import asyncio
 from importlib.metadata import version
 import json
+from types import SimpleNamespace
 from typing import Optional
 from unittest import mock
 
@@ -18,6 +19,7 @@ try:
 except ImportError:  # openai versions without container network policies
     CodeInterpreter = FunctionShellTool = None
 
+from ddtrace.ext import SpanTypes
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._constants import ROOT_PARENT_ID
@@ -25,9 +27,11 @@ from ddtrace.llmobs._integrations.openai_agents import OpenAIAgentsIntegration
 from ddtrace.llmobs._integrations.utils import OaiSpanAdapter
 from ddtrace.llmobs._integrations.utils import safe_mcp_tool_config
 from ddtrace.llmobs._integrations.utils import safe_tool_config
+from ddtrace.llmobs._utils import LinkTracker
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import get_llmobs_parent_id
 from ddtrace.llmobs._utils import get_llmobs_span_kind
+from ddtrace.llmobs._utils import get_llmobs_span_links
 from ddtrace.llmobs._utils import get_llmobs_span_name
 from tests.llmobs._utils import _assert_span_link
 from tests.llmobs._utils import assert_llmobs_span_data
@@ -1155,13 +1159,16 @@ def test_agent_manifest_records_mcp_servers_by_name_and_type(agents):
         params={"url": f"https://mcp.example.com/mcp?key={_MCP_QUERY_KEY}", "headers": {"x-key": _MCP_HEADER_TOKEN}},
         name="search",
     )
-    agent = agents.Agent(name="mcp agent", mcp_servers=[stdio, http])
+    # Without a name, the SDK names the server after its URL ("streamable_http: <url>").
+    unnamed = mcp.MCPServerStreamableHttp(params={"url": f"https://svc:{_MCP_PASSWORD}@mcp.example.com/mcp"})
+    agent = agents.Agent(name="mcp agent", mcp_servers=[stdio, http, unnamed])
 
     mcp_servers = OpenAIAgentsIntegration._extract_mcp_servers_from_agent(agent)
 
     assert mcp_servers == [
         {"type": "MCPServerStdio", "name": "inventory"},
         {"type": "MCPServerStreamableHttp", "name": "search"},
+        {"type": "MCPServerStreamableHttp"},
     ]
     _assert_no_mcp_credentials(mcp_servers)
     assert OpenAIAgentsIntegration._extract_mcp_servers_from_agent(agents.Agent(name="no mcp")) is None
@@ -1177,7 +1184,7 @@ class _FakeMCPSession:
         return self.result
 
 
-def _run_mcp_tool_call(agents, is_error: bool) -> None:
+def _run_mcp_tool_call(agents, is_error: bool, include_sensitive_data: bool = True) -> None:
     mcp_types = pytest.importorskip("mcp.types")
     from agents.mcp import MCPServerStdio
     from agents.mcp.util import MCPUtil
@@ -1199,6 +1206,8 @@ def _run_mcp_tool_call(agents, is_error: bool) -> None:
         from agents.run_context import RunContextWrapper
 
         context = RunContextWrapper(context=None)
+    if not include_sensitive_data:
+        context.run_config = SimpleNamespace(trace_include_sensitive_data=False)
 
     async def _run():
         with agents.trace("MCP workflow"):
@@ -1218,8 +1227,63 @@ def test_llmobs_mcp_tool_error_result_marks_the_tool_span(agents, openai_agents_
     assert tool.get_tag("error.message") == "unknown sku BAD-1"
 
 
+def test_llmobs_mcp_tool_error_result_omits_its_text_without_sensitive_data(agents, openai_agents_llmobs, test_spans):
+    """With trace_include_sensitive_data off, the SDK leaves tool output off the span: so does the error message."""
+    _run_mcp_tool_call(agents, is_error=True, include_sensitive_data=False)
+
+    tool = _span_named(_pop_all_spans(test_spans), "check_stock")
+    assert tool.error == 1
+    assert tool.get_tag("error.type") == "MCP tool error"
+    assert tool.get_tag("error.message") is None
+
+
 def test_llmobs_mcp_tool_result_keeps_the_tool_span_ok(agents, openai_agents_llmobs, test_spans):
     _run_mcp_tool_call(agents, is_error=False)
 
     tool = _span_named(_pop_all_spans(test_spans), "check_stock")
     assert tool.error == 0
+
+
+def test_llmobs_span_state_is_released_when_llmobs_is_disabled_mid_run(agents, openai_agents_llmobs, test_spans):
+    """Spans tracked while LLMObs was enabled are released when they end, even if it was disabled meanwhile."""
+    from agents.tracing import response_span
+
+    from ddtrace.llmobs._contrib import openai_agents as llmobs_openai_agents
+
+    integration = llmobs_openai_agents._integration
+    llmobs_disabled = mock.patch("ddtrace.llmobs._integrations.base.is_enabled", return_value=False)
+    try:
+        with agents.trace("workflow"):
+            with response_span():
+                assert integration._response_spans_backed
+                llmobs_disabled.start()
+    finally:
+        llmobs_disabled.stop()
+
+    assert not integration._response_spans_backed
+    assert not integration._runner_span_parents
+    assert not integration._mcp_tool_errors
+
+
+def _llm_tree_span(tracer, name, parent=None):
+    return tracer.start_span(name, child_of=parent, span_type=SpanTypes.LLM, activate=False)
+
+
+def test_guardrail_links_skip_model_calls_made_by_a_sibling_guardrail(tracer):
+    """A guardrail that calls a model must not take the links meant for the agent's own model call."""
+    agent = _llm_tree_span(tracer, "agent")
+    turn = _llm_tree_span(tracer, "turn", agent)
+    plain_guardrail = _llm_tree_span(tracer, "plain guardrail", turn)
+    model_guardrail = _llm_tree_span(tracer, "model guardrail", turn)
+    validation_call = _llm_tree_span(tracer, "validation call", model_guardrail)
+    agent_call = _llm_tree_span(tracer, "agent call", turn)
+
+    tracker = LinkTracker()
+    tracker.on_guardrail_span_start(plain_guardrail)
+    tracker.on_guardrail_span_start(model_guardrail)
+    tracker.on_llm_span_finish(validation_call)
+    tracker.on_llm_span_finish(agent_call)
+
+    assert not get_llmobs_span_links(validation_call)
+    linked = {link["span_id"] for link in get_llmobs_span_links(agent_call) or []}
+    assert linked == {str(plain_guardrail.span_id), str(model_guardrail.span_id)}

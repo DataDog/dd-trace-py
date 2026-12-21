@@ -185,13 +185,14 @@ async def _patched_invoke_mcp_tool(
     # Agent-driven MCP tool run: the model-visible tool and its call context are only known here.
     server = get_argument_value(args, kwargs, 0, "server", optional=True)
     tool = get_argument_value(args, kwargs, 1, "tool", optional=True)
+    context = get_argument_value(args, kwargs, 2, "context", optional=True)
     input_json = get_argument_value(args, kwargs, 3, "input_json", optional=True)
     await _dispatch_mcp_event(
         "openai_agents.mcp.invoke_tool.before",
         (
             server,
             tool,
-            get_argument_value(args, kwargs, 2, "context", optional=True),
+            context,
             input_json,
             kwargs.get("tool_display_name"),
         ),
@@ -205,8 +206,17 @@ async def _patched_invoke_mcp_tool(
         _agent_mcp_call.reset(token)
     # The SDK passes an error result to the model as a normal output: report it from the function span's context.
     if agent_call.error_text is not None and core.has_listeners(MCP_TOOL_ERROR_RESULT_EVENT):
-        core.dispatch(MCP_TOOL_ERROR_RESULT_EVENT, (agent_call.error_text,))
+        # Like the SDK, which leaves the tool output off the span when the run opts out of sensitive data, keep only
+        # the error status then.
+        error_text = agent_call.error_text if _trace_includes_sensitive_data(context) else ""
+        core.dispatch(MCP_TOOL_ERROR_RESULT_EVENT, (error_text,))
     return result
+
+
+def _trace_includes_sensitive_data(context: Any) -> bool:
+    """Whether the run of a tool call lets traces carry tool inputs and outputs (trace_include_sensitive_data)."""
+    run_config = getattr(context, "run_config", None)
+    return run_config is None or bool(getattr(run_config, "trace_include_sensitive_data", True))
 
 
 def _patched_to_function_tool(
