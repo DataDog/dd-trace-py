@@ -2395,30 +2395,6 @@
         "startColumn": 42,
         "endColumn": 94,
         "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 15,
-        "endColumn": 36,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 24,
-        "endColumn": 39,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 32,
-        "endColumn": 53,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 32,
-        "endColumn": 47,
-        "lineCount": 1
       }
     ],
     "ddtrace/contrib/internal/langchain/patch.py": [
