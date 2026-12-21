@@ -653,7 +653,11 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
     monkeypatch.setattr(profiler_module, "Profiler", FakeProfiler)
     monkeypatch.delattr(bootstrap, "profiler", raising=False)
     # Restore the settings and collectors _restart_profiler applies to profiling_config.
-    for path in [*(path for path, _ in remoteconfig._SETTINGS.values()), *remoteconfig._COLLECTOR_ARGUMENTS.values()]:
+    for path in [
+        *(path for path, _ in remoteconfig._SETTINGS.values()),
+        *remoteconfig._COLLECTOR_ARGUMENTS.values(),
+        "heap.sample_size",
+    ]:
         owner, name = remoteconfig._setting_owner(path)
         monkeypatch.setattr(owner, name, getattr(owner, name))
     yield created
@@ -776,6 +780,59 @@ def test_restart_profiler_marks_wanted_collectors_enabled(created_profilers: lis
     # The profiler_config tag of the uploaded profiles reads them.
     assert "stack_v2" not in config_str(profiling_config)
     assert "lock" in config_str(profiling_config)
+
+
+def test_restart_profiler_sets_heap_sample_size_when_env_disables_heap(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]]
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", 0)
+    monkeypatch.setattr(remoteconfig, "heap_sample_size_for_total_memory", lambda: 4096)
+
+    remoteconfig._restart_profiler(_collectors(memory=True), remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == 4096
+    assert "mem" in config_str(profiling_config)
+
+
+@pytest.mark.parametrize("collectors", [_collectors(stack=True), _collectors()])
+def test_restart_profiler_resets_heap_sample_size_when_memory_disabled(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], collectors: dict[str, bool]
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", 0)
+    monkeypatch.setattr(remoteconfig, "heap_sample_size_for_total_memory", lambda: 4096)
+    remoteconfig._restart_profiler(_collectors(memory=True), remoteconfig._settings_from_env())
+
+    remoteconfig._restart_profiler(collectors, remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == 0
+    assert "mem" not in config_str(profiling_config)
+
+
+@pytest.mark.parametrize(
+    "env_sample_size,collectors",
+    [
+        # A heap sample size from the environment is used as-is.
+        (2048, _collectors(memory=True)),
+        (2048, _collectors(stack=True)),
+        # The heap sample size only changes when remote config enables the memory collector.
+        (0, _collectors(stack=True)),
+        (0, _collectors()),
+    ],
+)
+def test_restart_profiler_keeps_heap_sample_size(
+    monkeypatch: pytest.MonkeyPatch,
+    created_profilers: list[dict[str, bool]],
+    env_sample_size: int,
+    collectors: dict[str, bool],
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", env_sample_size)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", env_sample_size)
+
+    remoteconfig._restart_profiler(collectors, remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == env_sample_size
 
 
 def test_restart_profiler_applies_settings_without_enabled_collectors(created_profilers: list[dict[str, bool]]) -> None:
