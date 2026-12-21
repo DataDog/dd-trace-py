@@ -1797,60 +1797,6 @@
     ],
     "ddtrace/contrib/internal/flask_cache/patch.py": [
       {
-        "rule": "missing-attribute",
-        "startColumn": 38,
-        "endColumn": 59,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 25,
-        "endColumn": 36,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 23,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 37,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 42,
         "endColumn": 52,
@@ -1858,26 +1804,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
         "startColumn": 42,
         "endColumn": 52,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 47,
         "lineCount": 1
       },
       {
