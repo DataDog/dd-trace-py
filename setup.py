@@ -314,8 +314,10 @@ def get_cmake_command() -> Path:
     Prefer the binary shipped by the cmake PyPI distribution; fall back to a
     system-provided cmake when the distribution is not installed.
     """
-    if cmake is not None:
-        return (Path(cmake.CMAKE_BIN_DIR) / "cmake").resolve()  # type: ignore[attr-defined]
+    # The repository's cmake/ directory is importable as a namespace package.
+    cmake_bin_dir = getattr(cmake, "CMAKE_BIN_DIR", None)
+    if cmake_bin_dir is not None:
+        return (Path(cmake_bin_dir) / "cmake").resolve()
     system_cmake = shutil.which("cmake")
     if system_cmake is None:
         raise EnvironmentError("cmake not found: install the cmake PyPI distribution or a system-wide cmake")
