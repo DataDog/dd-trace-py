@@ -438,7 +438,7 @@ def _restart_profiler(wanted: dict[str, bool], settings: dict[str, t.Any]) -> No
 
     from ddtrace.profiling.profiler import Profiler
 
-    active: t.Optional[Profiler] = Profiler._active_instance
+    active = Profiler._active_instance
     if active is not None and active._profiler.status == ServiceStatus.RUNNING:
         log.warning("[profiling-remote-config] A profiler not owned by remote config is running, not starting one.")
         return

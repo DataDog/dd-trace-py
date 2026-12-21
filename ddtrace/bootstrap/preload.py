@@ -3,6 +3,7 @@ Bootstrapping code that is run when using the `ddtrace-run` Python entrypoint
 Add all monkey-patching that needs to run by default here
 """
 
+import sys
 import typing as t
 
 from ddtrace import config  # noqa:F401
@@ -12,8 +13,12 @@ from ddtrace.internal.packages import prefetch_distributions
 from ddtrace.internal.products import manager  # noqa:F401
 from ddtrace.internal.runtime.runtime_metrics import RuntimeWorker  # noqa:F401
 from ddtrace.internal.settings.crashtracker import config as crashtracker_config
-from ddtrace.internal.settings.profiling import config as profiling_config  # noqa:F401
 from ddtrace.trace import tracer
+
+
+# datadog-profiling, which provides the profiling settings, has no Windows wheels.
+if sys.platform != "win32":
+    from ddtrace.internal.settings.profiling import config as profiling_config  # noqa:F401
 
 
 # Register operations to be performned after the preload is complete. In

@@ -1,10 +1,16 @@
 """Bootstrapping code that is run when using `ddtrace.profiling.auto`."""
 
+import sys
+
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.profiling import lifecycle
-from ddtrace.internal.settings.profiling import _is_platform_supported
-from ddtrace.internal.settings.profiling import config as profiling_config
 import ddtrace.profiling as profiling
+
+
+# datadog-profiling, which provides the profiling settings, has no Windows wheels.
+if sys.platform != "win32":
+    from ddtrace.internal.settings.profiling import _is_platform_supported
+    from ddtrace.internal.settings.profiling import config as profiling_config
 
 
 LOG = get_logger(__name__)
@@ -47,7 +53,11 @@ def start_profiler() -> None:
         new_profiler.start()
 
 
-_platform_unsupported_msg, _platform_is_supported = _is_platform_supported()
+if sys.platform == "win32":
+    # The message _is_platform_supported returns on Windows.
+    _platform_unsupported_msg, _platform_is_supported = "profiling is not supported on Windows", False
+else:
+    _platform_unsupported_msg, _platform_is_supported = _is_platform_supported()
 
 if not _platform_is_supported:
     LOG.error(

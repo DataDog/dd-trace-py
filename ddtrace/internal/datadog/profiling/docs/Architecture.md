@@ -36,15 +36,18 @@ flowchart TD
     libdatadog --> agent["Datadog Agent"]
 ```
 
+The Python and Cython profiler code is in the `datadog-profiling` package (`_datadog_profiling`), built from `DataDog/datadog-apm-python`.
+Its old `ddtrace.profiling` and `ddtrace.internal.datadog.profiling` import paths resolve to the same modules.
+
 | Component | Path | Role |
 |-----------|------|------|
 | Product plugin | `ddtrace/internal/profiling/product.py` | Entry point (`profiler` in `pyproject.toml`). Installs the thread, asyncio and gevent hooks at startup when needed, and starts the profiler when it is enabled. |
 | Lifecycle | `ddtrace/internal/profiling/lifecycle.py` | Holds the profiler that bootstrap or Remote Config started, and the lock that both take before they replace it. |
 | Remote Config | `ddtrace/internal/profiling/remoteconfig.py` | Merges the profiling configurations that target this process (a more specific target wins) and restarts the profiler with the resulting collectors and settings. |
-| Profiler | `ddtrace/profiling/profiler.py` | `Profiler` allows one running instance per process. `_ProfilerInstance` creates the collectors and the scheduler. |
-| Scheduler | `ddtrace/profiling/scheduler.py` | Every `DD_PROFILING_UPLOAD_INTERVAL` (60 s), calls `snapshot()` on each collector, then `ddup.upload()`. On AWS Lambda, `ServerlessScheduler` wakes every second and uploads after 60 wakeups. |
-| Collectors | `ddtrace/profiling/collector/` | See [Collectors](#collectors). |
-| Thread, task and greenlet tracking | `ddtrace/profiling/collector/threading.py`, `ddtrace/profiling/_asyncio.py`, `ddtrace/profiling/_gevent.py`, `ddtrace/profiling/_threading.pyx` | Tell the stack sampler about threads, event loops, links between asyncio tasks, and greenlet switches. |
+| Profiler | `_datadog_profiling/profiler.py`, `ddtrace/profiling/profiler.py` | `Profiler` allows one running instance per process. `_ProfilerInstance` creates the collectors and the scheduler. The ddtrace subclasses pass the tracer's callables (`ddtrace/internal/profiling/tracer_hooks.py`) and `ddtrace.config` defaults. |
+| Scheduler | `_datadog_profiling/scheduler.py` | Every `DD_PROFILING_UPLOAD_INTERVAL` (60 s), calls `snapshot()` on each collector, then `ddup.upload()`. On AWS Lambda, `ServerlessScheduler` wakes every second and uploads after 60 wakeups. |
+| Collectors | `_datadog_profiling/collector/` | See [Collectors](#collectors). |
+| Thread, task and greenlet tracking | `_datadog_profiling/collector/threading.py`, `_datadog_profiling/_asyncio.py`, `_datadog_profiling/_gevent.py`, `_datadog_profiling/_threading.pyx` | Tell the stack sampler about threads, event loops, links between asyncio tasks, and greenlet switches. |
 | dd_wrapper | `dd_wrapper/` | C++ shared library on top of the libdatadog profiling FFI. Holds the process-global profile. |
 | ddup | `ddup/` | The Python adapter supplies tracer metadata to `ddtrace-native`; the packaged Cython binding calls dd_wrapper. |
 | stack | `stack/` | Native stack sampler, built on a vendored copy of echion (`stack/echion/`, `stack/src/echion/`). |
@@ -74,11 +77,11 @@ The collectors stop after that, because the last upload calls their `snapshot()`
 
 ## Collectors
 
-Collector files are in `ddtrace/profiling/collector/`.
+Collector files are in `_datadog_profiling/collector/`.
 
 | Collector | How it works | Notes |
 |-----------|--------------|-------|
-| Stack (`stack.py`) | A native thread reads the stacks of threads, asyncio tasks and greenlets. It starts at a 10 ms interval and adjusts the interval to keep its CPU use near a target overhead. | Never takes the GIL. Tags samples with the active span, which it learns from tracer `core` events. On Python 3.12+, it also shows C functions called from Python (`ddtrace/internal/datadog/profiling/native_call_monitor.py`). |
+| Stack (`stack.py`) | A native thread reads the stacks of threads, asyncio tasks and greenlets. It starts at a 10 ms interval and adjusts the interval to keep its CPU use near a target overhead. | Never takes the GIL. Tags samples with the active span, which it learns from tracer `core` events. On Python 3.12+, it also shows C functions called from Python (`_datadog_profiling/internal/native_call_monitor.py`). |
 | Memory (`memalloc.py`, `_memalloc*.cpp`) | Replaces the `PYMEM_DOMAIN_OBJ` allocator and, by default on Python 3.12+, the `PYMEM_DOMAIN_MEM` allocator. Takes about one sample per `DD_PROFILING_HEAP_SAMPLE_SIZE` bytes allocated, at random intervals. | Pushes each allocation sample immediately. Keeps sampled objects until they are freed, and pushes the live ones as heap samples in `snapshot()`. |
 | Lock (`threading.py`, `asyncio.py`, `_lock.pyx`) | Replaces `Lock`, `RLock`, `Semaphore`, `BoundedSemaphore` and `Condition` in `threading`, and `Lock`, `Semaphore`, `BoundedSemaphore` and `Condition` in `asyncio`, with wrappers that create profiled locks. | Records the wait time to acquire and the hold time for `DD_PROFILING_CAPTURE_PCT` percent of lock operations. Installs the wrappers again after `gevent.monkey.patch_all()`. |
 | Exception (`_exception.pyx`) | Registers a `sys.monitoring` RAISE callback through `ddtrace.internal.monitoring`. Samples about one in `DD_PROFILING_EXCEPTION_SAMPLING_INTERVAL` raised exceptions, at random intervals. | Python 3.12+ only. Off on free-threaded builds. |
@@ -145,7 +148,7 @@ Other threads change this memory while the sampler reads it, so a read can hit a
 `copy_memory` (`stack/echion/echion/vm.h`) uses `process_vm_readv` on Linux and `mach_vm_read_overwrite` on macOS.
 It can also use a faster `memcpy` ("fast copy"), with a SIGSEGV/SIGBUS handler that recovers from a bad read.
 If another library replaces those signal handlers, it goes back to the system call.
-`ddtrace/profiling/_faulthandler.py` wraps `faulthandler.enable()` and `faulthandler.disable()`, and pauses the sampler while it puts our handler back.
+`_datadog_profiling/_faulthandler.py` wraps `faulthandler.enable()` and `faulthandler.disable()`, and pauses the sampler while it puts our handler back.
 
 **One libdd_wrapper.**
 `_ddup`, `_stack` and `_memalloc` all link the same `libdd_wrapper` in the `ddtrace-native` wheel.

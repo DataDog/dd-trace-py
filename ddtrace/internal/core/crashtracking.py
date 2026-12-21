@@ -20,8 +20,12 @@ from ddtrace.internal.native_exceptions import is_panic_exception
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.crashtracker import config as crashtracker_config
-from ddtrace.internal.settings.profiling import config as profiling_config
-from ddtrace.internal.settings.profiling import config_str
+
+
+# datadog-profiling, which provides the profiling settings, has no Windows wheels.
+if sys.platform != "win32":
+    from ddtrace.internal.settings.profiling import config as profiling_config
+    from ddtrace.internal.settings.profiling import config_str
 
 
 log = get_logger(__name__)
@@ -82,7 +86,7 @@ def _get_tags(additional_tags: Optional[dict[str, str]]) -> dict[str, str]:
             if k and v:
                 tags[k] = v
 
-    if profiling_config.enabled:
+    if sys.platform != "win32" and profiling_config.enabled:
         tags["profiler_config"] = config_str(profiling_config)
 
     # Another thing to note is that these tag keys and values can be bytes
@@ -269,7 +273,7 @@ def start(additional_tags: Optional[dict[str, str]] = None) -> bool:
         # (profiler -> crashtracker -> default) with no cycle. We only touch the
         # stack module if it is already imported: importing it here would load the
         # native extension and install signal handlers even when profiling is off.
-        stack_mod = sys.modules.get("ddtrace.internal.datadog.profiling.stack")
+        stack_mod = sys.modules.get("_datadog_profiling.internal.stack")
         if stack_mod is not None:
             try:
                 stack_mod.uninstall_segv_handler()

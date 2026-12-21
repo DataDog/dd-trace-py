@@ -597,6 +597,13 @@ def _remove_extracted_extensions(package_dir: Path) -> None:
         "internal/datadog/profiling/gc_pause/_gc_pause",
         "profiling/collector/_memalloc",
         "internal/datadog/profiling/libdd_wrapper",
+        # Moved to datadog-profiling.
+        "profiling/_threading",
+        "profiling/collector/_task",
+        "profiling/collector/_exception",
+        "profiling/collector/_fast_sampling",
+        "profiling/collector/_sampler",
+        "profiling/collector/_lock",
     )
     for module in modules:
         stem = package_dir / module
@@ -1605,39 +1612,6 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
             ),
         ]
 
-        if sys.version_info < (3, 16):
-            _cython_sources += [
-                CythonExtension(  # type: ignore[no-untyped-call]
-                    "ddtrace.profiling._threading",
-                    sources=["ddtrace/profiling/_threading.pyx"],
-                    language="c",
-                ),
-                CythonExtension(  # type: ignore[no-untyped-call]
-                    "ddtrace.profiling.collector._task",
-                    sources=["ddtrace/profiling/collector/_task.pyx"],
-                    language="c",
-                ),
-                CythonExtension(  # type: ignore[no-untyped-call]
-                    "ddtrace.profiling.collector._exception",
-                    sources=["ddtrace/profiling/collector/_exception.pyx"],
-                    language="c",
-                ),
-                CythonExtension(  # type: ignore[no-untyped-call]
-                    "ddtrace.profiling.collector._fast_sampling",
-                    sources=["ddtrace/profiling/collector/_fast_sampling.pyx"],
-                    language="c",
-                ),
-                CythonExtension(  # type: ignore[no-untyped-call]
-                    "ddtrace.profiling.collector._sampler",
-                    sources=["ddtrace/profiling/collector/_sampler.pyx"],
-                    language="c",
-                ),
-                CythonExtension(  # type: ignore[no-untyped-call]
-                    "ddtrace.profiling.collector._lock",
-                    sources=["ddtrace/profiling/collector/_lock.pyx"],
-                    language="c",
-                ),
-            ]
         cython_exts = cythonize(  # type: ignore[no-untyped-call]
             _cython_sources,
             compile_time_env={

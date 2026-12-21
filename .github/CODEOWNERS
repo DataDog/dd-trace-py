@@ -238,7 +238,6 @@ scripts/iast/*                      @DataDog/k9-appsec-python
 ddtrace/profiling                                 @DataDog/profiling-python
 ddtrace/internal/profiling                        @DataDog/profiling-python
 ddtrace/internal/settings/profiling.py            @DataDog/profiling-python
-ddtrace/internal/settings/profiling.pyi           @DataDog/profiling-python
 ddtrace/internal/datadog/profiling                @DataDog/profiling-python
 tests/profiling                                   @DataDog/profiling-python
 .github/workflows/prof-correctness.yml            @DataDog/profiling-python
