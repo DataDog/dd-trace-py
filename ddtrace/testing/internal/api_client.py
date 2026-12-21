@@ -4,10 +4,12 @@ import gzip
 import json
 import logging
 from pathlib import Path
+import time
 import typing as t
 import uuid
 
 from ddtrace.internal.coverage.util import is_file_level_coverage_enabled
+from ddtrace.internal.logger import logger_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.time import StopWatch
 from ddtrace.testing.internal.constants import EMPTY_NAME
@@ -27,7 +29,7 @@ from ddtrace.testing.internal.test_data import TestRef
 from ddtrace.testing.internal.test_data import TestTag
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 _DEFAULT_KNOWN_TESTS_MAX_PAGES = 10000
 
@@ -62,12 +64,15 @@ class APIClient:
         configurations: dict[str, str],
         connector_setup: BackendConnectorSetup,
         telemetry_api: TelemetryAPI,
+        *,
+        skippable_tests_timeout_seconds: t.Optional[float] = None,
     ) -> None:
         self.service = service
         self.env = env
         self.env_tags = env_tags
         self.itr_skipping_level = itr_skipping_level
         self.configurations = configurations
+        self.skippable_tests_timeout_seconds = skippable_tests_timeout_seconds
         self.connector = connector_setup.get_connector_for_subdomain(Subdomain.API)
         self.coverage_connector = connector_setup.get_connector_for_subdomain(Subdomain.CICOVREPRT)
         self.telemetry_api = telemetry_api
@@ -96,7 +101,7 @@ class APIClient:
                         "env": self.env,
                         "repository_url": self.env_tags[GitTag.REPOSITORY_URL],
                         "sha": self.env_tags[GitTag.COMMIT_SHA],
-                        "branch": self.env_tags[GitTag.BRANCH],
+                        "branch": self.env_tags.get(GitTag.BRANCH) or self.env_tags.get(GitTag.TAG) or "",
                         "configurations": self.configurations,
                     },
                 }
@@ -201,20 +206,23 @@ class APIClient:
                         for test in tests:
                             known_test_ids.add(TestRef(suite_ref, test))
 
-                page_info = attributes.get("page_info")
-                if not page_info:
+                # Reuse a distinct name: the request-side page_info above is a
+                # dict, so shadowing it here would hide this defensive check from
+                # the type checker.
+                response_page_info = attributes.get("page_info")
+                if not response_page_info:
                     break
-                if not isinstance(page_info, dict):
+                if not isinstance(response_page_info, dict):
                     log.warning("Known tests response page_info is not a dict")
                     telemetry.record_error(ErrorType.BAD_JSON)
                     self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_KNOWN_TESTS] = "true"
                     return set()
 
-                has_next = page_info.get("has_next")
+                has_next = response_page_info.get("has_next")
                 if not has_next:
                     break
 
-                page_state = page_info.get("cursor")
+                page_state = response_page_info.get("cursor")
                 if not page_state:
                     log.warning("Known tests response missing pagination cursor on page %d", page_number + 1)
                     telemetry.record_error(ErrorType.BAD_JSON)
@@ -256,9 +264,12 @@ class APIClient:
             if statuses is not None:
                 attributes["statuses"] = list(statuses)
             else:
-                commit_message = self.env_tags.get(GitTag.COMMIT_HEAD_MESSAGE) or self.env_tags[GitTag.COMMIT_MESSAGE]
+                commit_message = self.env_tags.get(GitTag.COMMIT_HEAD_MESSAGE) or self.env_tags.get(
+                    GitTag.COMMIT_MESSAGE
+                )
                 commit_sha = self.env_tags.get(GitTag.COMMIT_HEAD_SHA) or self.env_tags[GitTag.COMMIT_SHA]
-                attributes["commit_message"] = commit_message
+                if commit_message is not None:
+                    attributes["commit_message"] = commit_message
                 attributes["sha"] = commit_sha
 
             request_data: dict[str, t.Any] = {
@@ -406,6 +417,8 @@ class APIClient:
         return len(content)
 
     def get_skippable_tests(self) -> tuple[set[t.Union[SuiteRef, TestRef]], t.Optional[str]]:
+        timeout = self.skippable_tests_timeout_seconds
+        deadline = time.perf_counter() + timeout if timeout is not None else None
         telemetry = self.telemetry_api.with_request_metric_names(
             count="itr_skippable_tests.request",
             duration="itr_skippable_tests.request_ms",
@@ -447,6 +460,7 @@ class APIClient:
                 request_data,
                 headers=SKIPPABLE_ITR_CODE_COVERAGE_HEADER if is_file_level_coverage_enabled() else None,
                 telemetry=telemetry,
+                deadline=deadline,
             )
             result.on_error_raise_exception()
 
@@ -477,6 +491,12 @@ class APIClient:
             log.warning("Failed to parse skippable tests data from API: %s", e)
             telemetry.record_error(ErrorType.BAD_JSON)
             self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SKIPPABLE_TESTS] = "true"
+            return set(), None
+
+        if deadline is not None and time.perf_counter() >= deadline:
+            log.warning("Skippable test lookup timed out")
+            self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SKIPPABLE_TESTS] = "true"
+            telemetry.record_error(ErrorType.TIMEOUT)
             return set(), None
 
         self.telemetry_api.record_skippable_count(count=len(skippable_items), level=self.itr_skipping_level)

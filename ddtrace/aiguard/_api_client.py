@@ -2,10 +2,13 @@
 
 from collections.abc import Iterator
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 import re
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
+from typing import Protocol
 from typing import TypedDict
 from urllib.parse import urlparse
 
@@ -20,6 +23,9 @@ from ddtrace.aiguard._types import Function
 from ddtrace.aiguard._types import ImageURL
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import Message
+from ddtrace.aiguard._types import Policy
+from ddtrace.aiguard._types import PolicyEvaluation
+from ddtrace.aiguard._types import ResourceTarget
 from ddtrace.aiguard._types import ToolCall
 from ddtrace.aiguard.middleware import _MIDDLEWARES
 from ddtrace.aiguard.middleware import AIGuardContext
@@ -36,10 +42,14 @@ from ddtrace.constants import VERSION_KEY
 from ddtrace.contrib.internal.trace_utils_base import set_client_address_tags
 from ddtrace.ext import http
 from ddtrace.ext import net
+from ddtrace.internal import agent
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
 from ddtrace.internal import span_bus
 from ddtrace.internal import telemetry
+from ddtrace.internal import threads
 from ddtrace.internal._exceptions import DDBlockException
+from ddtrace.internal.agent import AGENT_CHECK_INTERVAL
 from ddtrace.internal.http import HTTPConnection
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.native import ConnectionFailedError
@@ -49,11 +59,16 @@ from ddtrace.internal.native import InvalidConfigError
 from ddtrace.internal.native import TimedOutError
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.otel_semantics import http as otel_http
+from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.telemetry import TELEMETRY_NAMESPACE
-from ddtrace.internal.telemetry.constants import MetricTagType
 from ddtrace.internal.utils.http import Response
+from ddtrace.internal.utils.time import HourGlass
 from ddtrace.version import __version__
+
+
+if TYPE_CHECKING:
+    import threading
 
 
 __all__ = ["ToolCall", "Message", "Function", "ContentPart", "ImageURL", "Evaluation", "MCP", "MCPServer"]
@@ -73,6 +88,7 @@ _RESERVED_EXTRA_TAGS = frozenset(
         AI_GUARD.ACTION_TAG,
         AI_GUARD.REASON_TAG,
         AI_GUARD.TARGET_TAG,
+        AI_GUARD.REQUESTS_TYPE,
         AI_GUARD.DIRECTION_TAG,
         AI_GUARD.SOURCE_TAG,
         AI_GUARD.INTEGRATION_TAG,
@@ -141,6 +157,10 @@ class AIGuardClientError(Exception):
         super().__init__(message)
 
 
+class _NoAgentRouteError(AIGuardClientError):
+    """No transport is available: no credentials, and no Agent advertising the AI Guard route."""
+
+
 class AIGuardAbortError(DDBlockException):
     """Exception to abort current execution due to security policy.
 
@@ -195,13 +215,32 @@ def _status_tag(status: Optional[int]) -> str:
     return str(status) if status in AI_GUARD.STATUSES else AI_GUARD.STATUS_OTHER
 
 
+# Error types that are transport outcomes; any other classification is tagged as other.
+_AGENT_ERROR_TYPES = frozenset((AI_GUARD.ERROR_TIMEOUT, AI_GUARD.ERROR_CONNECTION, AI_GUARD.ERROR_NETWORK))
+
+
+def _agent_status_tag(status: Optional[int]) -> str:
+    """Report the status of an Agent request, including success, clamped to a bounded allowlist."""
+    if status is None:
+        return AI_GUARD.STATUS_NONE
+    return str(status) if status in AI_GUARD.AGENT_STATUSES else AI_GUARD.AGENT_STATUS_OTHER
+
+
+def _agent_error_type(error_type: Optional[str]) -> str:
+    if error_type is None:
+        return AI_GUARD.AGENT_ERROR_NONE
+    return error_type if error_type in _AGENT_ERROR_TYPES else AI_GUARD.AGENT_ERROR_OTHER
+
+
 # What replaces an endpoint anywhere it would otherwise be reported.
 _REDACTED = "<endpoint>"
 
 # A URL in any shape an endpoint override reaches the transport as: absolute, scheme-relative, or
 # the bare authority left when the scheme is missing. The last character cannot be punctuation, so
-# a URL ending a sentence does not swallow what closes it.
-_URL_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
+# a URL ending a sentence does not swallow what closes it. The lookbehind only lets a scheme start
+# where a run of scheme characters starts; otherwise each position inside a long run rescans the
+# rest of it (quadratic).
+_URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
 
 
 def _scrub_urls(text: str) -> str:
@@ -213,30 +252,176 @@ def _scrub_urls(text: str) -> str:
     return _URL_RE.sub(_REDACTED, text)
 
 
+@dataclass(frozen=True)
+class _TransportResponse:
+    response: Response
+    agent_error_code: Optional[str] = None
+    route_gone: bool = False
+
+
+class _AIGuardTransport(Protocol):
+    name: str
+    endpoint: str
+
+    def send(self, url: str, payload: Any) -> _TransportResponse: ...
+
+    def describe_bad_status(self, result: _TransportResponse) -> str: ...
+
+
+def _request_headers() -> dict[str, str]:
+    return {
+        "Content-Type": "application/json",
+        "DD-AI-GUARD-VERSION": __version__,
+        "DD-AI-GUARD-SOURCE": "SDK",
+        "DD-AI-GUARD-LANGUAGE": "python",
+    }
+
+
+def _post_json(
+    base_url: str, target: str, payload: Any, headers: dict[str, str], timeout: int, response_headers: tuple[str, ...]
+) -> tuple[Response, dict[str, Optional[str]]]:
+    conn = HTTPConnection(base_url, timeout=timeout)
+    try:
+        json_body = json.dumps(payload, ensure_ascii=True, skipkeys=True, default=str)
+        conn.request("POST", target, json_body, headers)
+        resp = conn.getresponse()
+        return Response.from_http_response(resp), {name: resp.getheader(name) for name in response_headers}
+    finally:
+        conn.close()
+
+
+class _DirectTransport:
+    """Calls the AI Guard API with the service's own credentials."""
+
+    name: str = AI_GUARD.TRANSPORT_DIRECT
+
+    def __init__(self, endpoint: str, api_key: Optional[str], app_key: Optional[str]):
+        self.endpoint = endpoint
+        self._timeout = aiguard_config._ai_guard_timeout // 1000
+        self._headers = _request_headers()
+        # Each supplied credential is sent independently; a missing one sends no header.
+        if api_key:
+            self._headers["DD-API-KEY"] = api_key
+        if app_key:
+            self._headers["DD-APPLICATION-KEY"] = app_key
+
+    def send(self, url: str, payload: Any) -> _TransportResponse:
+        parsed = urlparse(url)
+        # Userinfo is dropped rather than forwarded: AI Guard authenticates with headers, and the
+        # transport logs and quotes the base URL it is given.
+        base_url = f"{parsed.scheme}://{parsed.netloc.rpartition('@')[2]}"
+        target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        response, _ = _post_json(base_url, target, payload, self._headers, self._timeout, ())
+        return _TransportResponse(response)
+
+    def describe_bad_status(self, result: _TransportResponse) -> str:
+        return f"AI Guard service call failed, status: {result.response.status}"
+
+
+class _AgentTransport:
+    """Sends evaluations through the local Agent proxy route; the Agent attaches the credentials."""
+
+    name: str = AI_GUARD.TRANSPORT_AGENT
+    endpoint: str = f"{AI_GUARD.AGENT_PROXY_ENDPOINT}{AI_GUARD.AGENT_PROXY_API_PATH}"
+
+    def __init__(self, base_url: Optional[str] = None):
+        """base_url pins the Agent instead of using the process-wide discovery."""
+        self._base_url = base_url
+        self._timeout = aiguard_config._ai_guard_timeout // 1000
+        self._headers = _request_headers()
+
+    def resolve_base_url(self) -> str:
+        if self._base_url is not None:
+            return self._base_url
+        base_url, reason = _agent_route.resolve()
+        if base_url is None:
+            raise _NoAgentRouteError(
+                message=(
+                    "No way to reach AI Guard: provide DD_API_KEY and DD_APP_KEY, "
+                    f"or run an Agent configured with an application key ({reason})"
+                )
+            )
+        return base_url
+
+    def send(self, url: str, payload: Any) -> _TransportResponse:
+        # The native client keeps the path of an HTTP base URL, and for a Unix socket the base
+        # names the socket, so the target is the request path alone.
+        response, headers = _post_json(
+            self.resolve_base_url(),
+            url,
+            payload,
+            self._headers,
+            self._timeout,
+            (AI_GUARD.AGENT_ERROR_HEADER, AI_GUARD.AGENT_VERSION_HEADER),
+        )
+        # Only the Agent route sets its version header, so a 404 without it means the route is gone.
+        # A pinned Agent does not own the shared discovery state.
+        route_gone = (
+            response.status == 404 and headers[AI_GUARD.AGENT_VERSION_HEADER] is None and self._base_url is None
+        )
+        if route_gone:
+            _agent_route.invalidate("the Agent no longer advertises the AI Guard proxy route")
+        return _TransportResponse(response, headers[AI_GUARD.AGENT_ERROR_HEADER], route_gone)
+
+    def describe_bad_status(self, result: _TransportResponse) -> str:
+        status = result.response.status
+        if status in (401, 403):
+            return (
+                f"AI Guard rejected the Agent's credentials, status: {status}. The Agent's API key "
+                "and application key must be valid and allowed to evaluate AI Guard requests."
+            )
+        if result.route_gone:
+            return "The Agent no longer serves the AI Guard proxy route, status: 404"
+        return f"AI Guard service call failed, status: {status}"
+
+
+def _copy_request_tags(span: Any, root_span: Any) -> None:
+    """Set the client IPs on the root span, and copy its anomaly-detection tags to the ai_guard span."""
+    # Populate client IPs on the service-entry span only when an ai_guard span
+    # is actually created, mirroring the AppSec spec. The candidate IPs were
+    # stashed earlier by set_http_meta when DD_AI_GUARD_ENABLED=true.
+    # Discard the key after use so a later evaluate() call can't inherit a
+    # stale IP from an earlier request that shared this context tree.
+    client_ips = core.find_item(AI_GUARD.CLIENT_IP_CORE_KEY)
+    core.discard_item(AI_GUARD.CLIENT_IP_CORE_KEY)
+    if client_ips:
+        client_ip, peer_ip = client_ips
+        set_client_address_tags(root_span, client_ip, peer_ip)
+    # Copy anomaly-detection attributes from the root span onto the
+    # ai_guard span with the `ai_guard.` prefix, so intake processing has them
+    # even when the root span arrives in a later trace chunk.
+    source_tags = _OTEL_ANOMALY_SOURCE_TAGS if config._otel_trace_semantics_enabled else {}
+    for tag_name in AI_GUARD.ANOMALY_DETECTION_TAGS:
+        tag_value = root_span.get_tag(source_tags.get(tag_name, tag_name))
+        if tag_value is None:
+            # Inferred proxy roots keep the Datadog attribute names under OTel semantics.
+            tag_value = root_span.get_tag(tag_name)
+        if tag_value is not None:
+            span.set_tag(f"{AI_GUARD.TAG}.{tag_name}", tag_value)
+
+
 class AIGuardClient:
     """HTTP client for communicating with AI Guard security service."""
 
-    def __init__(self, endpoint: str, api_key: str, app_key: str):
+    def __init__(
+        self,
+        endpoint: str = "",
+        api_key: Optional[str] = None,
+        app_key: Optional[str] = None,
+        transport: Optional[_AIGuardTransport] = None,
+    ):
         """Initialize AI Guard client.
 
         Args:
             endpoint: AI Guard service endpoint URL
             api_key: Datadog API key
             app_key: Datadog application key
+            transport: how evaluations reach AI Guard; defaults to calling endpoint directly
+                with the given keys
         """
-        self._endpoint = endpoint
-        self._headers = {
-            "Content-Type": "application/json",
-            "DD-API-KEY": api_key,
-            "DD-APPLICATION-KEY": app_key,
-            "DD-AI-GUARD-VERSION": __version__,
-            "DD-AI-GUARD-SOURCE": "SDK",
-            "DD-AI-GUARD-LANGUAGE": "python",
-        }
-
+        self._transport = transport or _DirectTransport(endpoint, api_key, app_key)
+        self._endpoint = self._transport.endpoint
         self._meta = {"service": config.service, "env": config.env}
-
-        self._timeout = aiguard_config._ai_guard_timeout // 1000
 
     @staticmethod
     def _call_path_tags(source: str, integration: str) -> tuple[tuple[str, str], ...]:
@@ -252,8 +437,34 @@ class AIGuardClient:
         return (("source", source), ("integration", integration))
 
     @staticmethod
-    def _add_request_to_telemetry(tags: MetricTagType) -> None:
-        telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.AI_GUARD, AI_GUARD.REQUESTS_METRIC, 1, tags)
+    def _add_request_to_telemetry(
+        tags: tuple[tuple[str, str], ...], request_type: str = AI_GUARD.REQUEST_TYPE_EVALUATE
+    ) -> None:
+        telemetry.telemetry_writer.add_count_metric(
+            TELEMETRY_NAMESPACE.AI_GUARD, AI_GUARD.REQUESTS_METRIC, 1, tags + (("type", request_type),)
+        )
+
+    def _add_transport_to_telemetry(self) -> None:
+        telemetry.telemetry_writer.add_gauge_metric(
+            TELEMETRY_NAMESPACE.AI_GUARD,
+            AI_GUARD.TRANSPORT_METRIC,
+            1,
+            ((AI_GUARD.TRANSPORT_TAG, self._transport.name),),
+        )
+
+    def _add_agent_request_to_telemetry(
+        self, status: Optional[int], error_type: Optional[str], agent_error: Optional[str] = None
+    ) -> None:
+        if self._transport.name != AI_GUARD.TRANSPORT_AGENT:
+            return
+        tags = (
+            (AI_GUARD.STATUS_CODE_TAG, _agent_status_tag(status)),
+            (AI_GUARD.ERROR_TYPE_TAG, _agent_error_type(error_type)),
+            (AI_GUARD.AGENT_ERROR_TAG, agent_error or AI_GUARD.AGENT_ERROR_NONE),
+        )
+        telemetry.telemetry_writer.add_count_metric(
+            TELEMETRY_NAMESPACE.AI_GUARD, AI_GUARD.AGENT_REQUESTS_METRIC, 1, tags
+        )
 
     @staticmethod
     def _add_error_to_telemetry(error_type: str, tags: tuple[tuple[str, str], ...], count: int = 1) -> None:
@@ -335,8 +546,8 @@ class AIGuardClient:
             if not target_id:
                 return None
             for msg in reversed(messages):
-                tool_calls = msg.get("tool_calls", [])
-                for tool_call in tool_calls:
+                # Serialized OpenAI messages carry tool_calls=None when they have no tool calls.
+                for tool_call in msg.get("tool_calls") or []:
                     if (
                         "id" in tool_call
                         and tool_call["id"] == target_id
@@ -485,6 +696,7 @@ class AIGuardClient:
                     request_attributes["mcp_servers"] = mcp_servers
                 payload = {"data": {"attributes": request_attributes}}
                 span.set_tag(AI_GUARD.TARGET_TAG, target.value)
+                span.set_tag(AI_GUARD.REQUESTS_TYPE, AI_GUARD.REQUEST_TYPE_EVALUATE)
                 if target is EvaluationTarget.TOOL:
                     # The tool name is best effort: a tool result whose call is not in the
                     # conversation is still a tool target, it just has no name to report.
@@ -500,19 +712,28 @@ class AIGuardClient:
                     for middleware in _MIDDLEWARES:
                         _call_hook(middleware.pre_evaluate, context)
 
-                transport_error = None
+                self._add_transport_to_telemetry()
+                transport_error: Optional[AIGuardClientError] = None
                 try:
-                    response = self._execute_request(f"{self._endpoint}/evaluate", payload)
+                    sent = self._execute_request(f"{self._endpoint}/evaluate", payload)
+                except _NoAgentRouteError as e:
+                    # Nothing was sent, so there is no Agent request to count.
+                    error_type = AI_GUARD.ERROR_CONNECTION
+                    transport_error = e
                 except Exception as e:
                     error_type = _classify_transport_error(e)
                     transport_error = AIGuardClientError(message=self._describe_transport_error(e))
+                    self._add_agent_request_to_telemetry(None, error_type)
+                else:
+                    self._add_agent_request_to_telemetry(sent.response.status, None, sent.agent_error_code)
                 if transport_error is not None:
                     # Raised outside the handler on purpose: that leaves __cause__ and __context__
                     # empty, so nothing can render the transport failure or its endpoint again.
                     raise transport_error
+                response = sent.response
 
                 try:
-                    result = response.get_json() or {}  # type: ignore[no-untyped-call]
+                    result = response.get_json() or {}
                 except Exception as e:
                     # A body we cannot decode is a response problem, not a transport one, unless
                     # the status code already explains the failure.
@@ -556,6 +777,13 @@ class AIGuardClient:
                             f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
                             status=response.status,
                         )
+                    if not isinstance(blocking_enabled, bool):
+                        # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
+                        error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                        raise AIGuardClientError(
+                            "AI Guard service returned a non-boolean is_blocking_enabled value",
+                            status=response.status,
+                        )
 
                     span.set_tag(AI_GUARD.ACTION_TAG, action)
                     redacted_messages = messages
@@ -578,8 +806,6 @@ class AIGuardClient:
                     # Resolves the mcp.server_id of the tool calls in messages to the server it names.
                     if mcp_servers:
                         meta_struct["mcp_servers"] = deepcopy(mcp_servers)
-                    span._set_struct_tag(AI_GUARD.STRUCT, meta_struct)
-
                     if attack_categories:
                         meta_struct.update({"attack_categories": attack_categories})
                     if reason:
@@ -589,13 +815,15 @@ class AIGuardClient:
                     if tag_probs is not None:
                         meta_struct.update({"tag_probs": tag_probs})
                     self._apply_extra_tags(span, meta_struct, extra_tags, extra_metastruct)
+                    span._set_struct_tag(AI_GUARD.STRUCT, meta_struct)
                 else:
                     error_type = AI_GUARD.ERROR_BAD_STATUS
                     error_status = response.status
                     raise AIGuardClientError(
-                        message=f"AI Guard service call failed, status: {response.status}",
+                        message=self._transport.describe_bad_status(sent),
                         status=response.status,
-                        errors=result["errors"] if "errors" in result else None,
+                        # A gateway can answer with any JSON value, such as a string or a list.
+                        errors=result.get("errors") if isinstance(result, dict) else None,
                     )
 
                 should_block = self._is_blocking_enabled(options, blocking_enabled) and action != ALLOW
@@ -614,27 +842,7 @@ class AIGuardClient:
                 if root_span:
                     _aiguard_manual_keep(root_span)
                     root_span.set_tag(AI_GUARD.EVENT_TAG, "true")
-                    # Populate client IPs on the service-entry span only when an ai_guard span
-                    # is actually created, mirroring the AppSec spec. The candidate IPs were
-                    # stashed earlier by set_http_meta when DD_AI_GUARD_ENABLED=true.
-                    # Discard the key after use so a later evaluate() call can't inherit a
-                    # stale IP from an earlier request that shared this context tree.
-                    client_ips = core.find_item(AI_GUARD.CLIENT_IP_CORE_KEY)
-                    core.discard_item(AI_GUARD.CLIENT_IP_CORE_KEY)
-                    if client_ips:
-                        client_ip, peer_ip = client_ips
-                        set_client_address_tags(root_span, client_ip, peer_ip)
-                    # Copy anomaly-detection attributes from the root span onto the
-                    # ai_guard span with the `ai_guard.` prefix, so intake processing has them
-                    # even when the root span arrives in a later trace chunk.
-                    source_tags = _OTEL_ANOMALY_SOURCE_TAGS if config._otel_trace_semantics_enabled else {}
-                    for tag_name in AI_GUARD.ANOMALY_DETECTION_TAGS:
-                        tag_value = root_span.get_tag(source_tags.get(tag_name, tag_name))
-                        if tag_value is None:
-                            # Inferred proxy roots keep the Datadog attribute names under OTel semantics.
-                            tag_value = root_span.get_tag(tag_name)
-                        if tag_value is not None:
-                            span.set_tag(f"{AI_GUARD.TAG}.{tag_name}", tag_value)
+                    _copy_request_tags(span, root_span)
                 evaluation = Evaluation(
                     action=action,
                     reason=reason,
@@ -686,6 +894,155 @@ class AIGuardClient:
                     for middleware in _MIDDLEWARES:
                         _call_hook(middleware.post_evaluate, context)
 
+    def _evaluate_policies(
+        self,
+        target: ResourceTarget,
+        options: Optional[Options] = None,
+        source: str = AI_GUARD.SOURCE_SDK,
+        integration: str = AI_GUARD.INTEGRATION_NONE,
+    ) -> PolicyEvaluation:
+        """Evaluate one target, for example an MCP server connection, against the AI Guard policies.
+
+        Raises AIGuardAbortError if the decision must block, and AIGuardClientError if the evaluation fails.
+        The caller builds the target from sanitized metadata: the method sends and reports it as it is.
+        """
+        tracer = core.root.get_item("tracer")
+        if tracer is None:
+            raise AIGuardClientError("AI Guard requires the global tracer, but no tracer has been initialized")
+
+        # As in evaluate: a failure that no step below classifies is a failure in our own code.
+        error_type: str = AI_GUARD.ERROR_INTERNAL
+        error_status: Optional[int] = None
+        call_path_tags = self._call_path_tags(source, integration)
+        (_, clamped_source), (_, clamped_integration) = call_path_tags
+
+        with tracer.trace(AI_GUARD.RESOURCE_TYPE) as span:
+            try:
+                span.set_tag(AI_GUARD.TARGET_TAG, target["type"])
+                span.set_tag(AI_GUARD.REQUESTS_TYPE, AI_GUARD.REQUEST_TYPE_POLICY)
+                span.set_tag(AI_GUARD.SOURCE_TAG, clamped_source)
+                span.set_tag(AI_GUARD.INTEGRATION_TAG, clamped_integration)
+                attributes = {
+                    "targets": [target],
+                    # The profile selects the policy set, so it goes in meta with the other scope fields.
+                    "meta": {**self._meta, "profile": AI_GUARD.POLICY_PROFILE_CUSTOM_AGENTS},
+                }
+
+                transport_error: Optional[AIGuardClientError] = None
+                try:
+                    sent = self._execute_request(
+                        f"{self._endpoint}/policies/evaluate", {"data": {"attributes": attributes}}
+                    )
+                except _NoAgentRouteError as e:
+                    error_type = AI_GUARD.ERROR_CONNECTION
+                    transport_error = e
+                except Exception as e:
+                    error_type = _classify_transport_error(e)
+                    transport_error = AIGuardClientError(message=self._describe_transport_error(e))
+                if transport_error is not None:
+                    # As in evaluate, the raise is outside the handler, so that no exception chain
+                    # includes the transport failure.
+                    raise transport_error
+                response = sent.response
+
+                try:
+                    body = response.get_json() or {}
+                except Exception as e:
+                    if response.status == 200:
+                        error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    else:
+                        error_type = AI_GUARD.ERROR_BAD_STATUS
+                        error_status = response.status
+                    raise AIGuardClientError(
+                        message=f"AI Guard service returned an undecodable response body: {e}",
+                        status=response.status,
+                    ) from e
+
+                if response.status != 200:
+                    error_type = AI_GUARD.ERROR_BAD_STATUS
+                    error_status = response.status
+                    raise AIGuardClientError(
+                        message=self._transport.describe_bad_status(sent),
+                        status=response.status,
+                        errors=body.get("errors") if isinstance(body, dict) else None,
+                    )
+
+                try:
+                    response_attributes = body["data"]["attributes"]
+                    # The backend combines the results into the global action, so its rules can change without
+                    # a tracer release.
+                    action = response_attributes["action"]
+                    # The setting covers the whole response, as in evaluate: the results do not carry it.
+                    blocking_enabled = response_attributes.get("is_blocking_enabled", False)
+                except Exception as e:
+                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    # No response body in the message: the policy reasons must not reach span errors and logs.
+                    raise AIGuardClientError(
+                        message="AI Guard service returned no policy verdict", status=response.status
+                    ) from e
+                if action not in ACTIONS:
+                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    raise AIGuardClientError(
+                        f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
+                        status=response.status,
+                    )
+                if not isinstance(blocking_enabled, bool):
+                    # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
+                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    raise AIGuardClientError(
+                        "AI Guard service returned a non-boolean is_blocking_enabled value", status=response.status
+                    )
+
+                span.set_tag(AI_GUARD.ACTION_TAG, action)
+                # The global action decides: the results only describe the policies that applied.
+                results = response_attributes.get("results")
+                policies = [Policy(r) for r in results if isinstance(r, dict)] if isinstance(results, list) else []
+                evaluation = PolicyEvaluation(action, policies)
+                reason = evaluation._get_policies_reason_str()
+                if reason:
+                    span.set_tag(AI_GUARD.REASON_TAG, reason)
+                policy_ids = ",".join(policy.id for policy in policies if policy.id is not None)
+                if policy_ids:
+                    span.set_tag(AI_GUARD.POLICY_ID_TAG, policy_ids)
+                policy_versions = ",".join(policy.version for policy in policies if policy.version is not None)
+                if policy_versions:
+                    span.set_tag(AI_GUARD.POLICY_VERSION_TAG, policy_versions)
+                # A copy, so that a later change to the target cannot change what the span reports.
+                span._set_struct_tag(AI_GUARD.STRUCT, {"targets": [deepcopy(target)]})
+
+                should_block = self._is_blocking_enabled(options, blocking_enabled) and action != ALLOW
+                self._add_request_to_telemetry(
+                    (
+                        ("action", action),
+                        ("block", "true" if should_block else "false"),
+                        ("error", "false"),
+                        ("skipped", "false"),
+                    )
+                    + call_path_tags,
+                    AI_GUARD.REQUEST_TYPE_POLICY,
+                )
+                root_span = span_bus.get_root_span()
+                if root_span:
+                    _aiguard_manual_keep(root_span)
+                    root_span.set_tag(AI_GUARD.EVENT_TAG, "true")
+                    _copy_request_tags(span, root_span)
+                if should_block:
+                    span.set_tag(AI_GUARD.BLOCKED_TAG, "true")
+                    raise AIGuardAbortError(action=action, reason=reason)
+                return evaluation
+
+            # AIGuardAbortError is a BaseException, so a block is not reported as a failure.
+            except Exception:
+                self._add_request_to_telemetry(
+                    (("error", "true"), ("skipped", "false")) + call_path_tags, AI_GUARD.REQUEST_TYPE_POLICY
+                )
+                error_tags = call_path_tags
+                if error_status is not None:
+                    error_tags += (("http_status", _status_tag(error_status)),)
+                self._add_error_to_telemetry(error_type, error_tags)
+                logger.debug("AI Guard policy evaluation failed (%s)", error_type, exc_info=True)
+                raise
+
     def _scrub(self, text: str) -> str:
         """Remove the configured endpoint from text this client is about to report."""
         # The literal value goes first: an endpoint too malformed to match a URL still reaches the
@@ -709,20 +1066,120 @@ class AIGuardClient:
             logger.debug("Could not render AI Guard transport error message (%s)", type(exc).__name__)
             return header
 
-    def _execute_request(self, url: str, payload: Any) -> Response:
-        parsed = urlparse(url)
-        # Userinfo is dropped rather than forwarded: AI Guard authenticates with the DD-API-KEY and
-        # DD-APPLICATION-KEY headers, and the transport logs and quotes the base URL it is given.
-        base_url = f"{parsed.scheme}://{parsed.netloc.rpartition('@')[2]}"
-        conn = HTTPConnection(base_url, timeout=self._timeout)
+    def _execute_request(self, url: str, payload: Any) -> _TransportResponse:
+        return self._transport.send(url, payload)
+
+
+class _AgentRouteDiscovery:
+    """Process-wide discovery of the Agent AI Guard proxy route.
+
+    The route can appear after startup, so absence is re-checked at most once per
+    AGENT_CHECK_INTERVAL; transient failures are retried by the next evaluation. Probes run on
+    the evaluating application thread: concurrent evaluations share one probe.
+    """
+
+    def __init__(self) -> None:
+        self._lock = forksafe.Lock()
+        self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
+        self._base_url: Optional[str] = None
+        self._generation = 0
+        self._pending: Optional[threading.Event] = None
+        self._reason = "the Agent has not been checked for the AI Guard proxy route yet"
+
+    def _probe(self, generation: int, completed: "threading.Event") -> None:
+        """Check the Agent outside the lock; a stale generation discards the result.
+
+        The pending probe is cleared and its waiters woken even when the probe is cancelled
+        (gevent.Timeout, KeyboardInterrupt), so the next evaluation probes again.
+        """
+        # (unsupported, base_url, reason), replaced only by a complete answer.
+        outcome: tuple[bool, Optional[str], str] = (False, None, "the Agent /info endpoint could not be read")
         try:
-            json_body = json.dumps(payload, ensure_ascii=True, skipkeys=True, default=str)
-            target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
-            conn.request("POST", target, json_body, self._headers)
-            resp = conn.getresponse()
-            return Response.from_http_response(resp)
+            info = agent.info(raise_on_404=True)
+            if info is not None:
+                endpoints = {endpoint.lstrip("/") for endpoint in (info.get("endpoints") or [])}
+                if AI_GUARD.AGENT_PROXY_ENDPOINT.lstrip("/") in endpoints:
+                    outcome = (False, agent_config.trace_agent_url.rstrip("/"), "")
+                else:
+                    outcome = (True, None, "the Agent does not advertise the AI Guard proxy route")
+        except agent.AgentInfoNotFoundError:
+            outcome = (True, None, "the Agent does not expose the /info endpoint")
+        except Exception as e:
+            # No traceback: it can quote the Agent URL, credentials included.
+            logger.debug("Could not read the Agent /info endpoint (%s)", type(e).__name__)
         finally:
-            conn.close()
+            unsupported, base_url, reason = outcome
+            with self._lock:
+                if generation == self._generation:
+                    self._base_url = base_url
+                    self._reason = reason
+                    self._pending = None
+                    if unsupported:
+                        self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
+                        self._throttle.turn()
+            completed.set()
+
+    def resolve(self) -> tuple[Optional[str], str]:
+        """Return the Agent connection base, or None and why there is none."""
+        with self._lock:
+            if self._base_url is not None:
+                return self._base_url, ""
+            completed = self._pending
+            if completed is None and self._throttle.trickling():
+                return None, self._reason
+            probe = completed is None
+            if completed is None:
+                # The application's own Event: only application threads probe and wait.
+                completed = self._pending = threads.Event()
+                self._reason = "the Agent AI Guard proxy discovery is still in progress"
+            generation = self._generation
+
+        if probe:
+            self._probe(generation, completed)
+        else:
+            completed.wait(agent_config.trace_agent_timeout_seconds)
+
+        with self._lock:
+            return self._base_url, self._reason
+
+    def _forget(self) -> Optional["threading.Event"]:
+        """Forget everything discovered so far, including the throttle; return the pending probe."""
+        self._base_url = None
+        self._generation += 1
+        self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
+        completed, self._pending = self._pending, None
+        self._reason = "the Agent has not been checked for the AI Guard proxy route yet"
+        return completed
+
+    def reset(self) -> None:
+        """Forget everything and wake callers waiting on a pending probe. For tests."""
+        with self._lock:
+            completed = self._forget()
+        if completed is not None:
+            completed.set()
+
+    def _after_fork_in_child(self) -> None:
+        """Start the child over. It has no waiters, and an inherited Event must not be signaled:
+        its internal lock may have been held by a thread that does not exist in the child.
+        """
+        self._forget()
+
+    def invalidate(self, reason: str) -> None:
+        """Forget the route and go back to discovery, as after the Agent was replaced."""
+        with self._lock:
+            self._base_url = None
+            self._generation += 1
+            completed, self._pending = self._pending, None
+            self._reason = reason
+            # A fresh glass: turn() on a running one flips it back and skips the delay.
+            self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
+            self._throttle.turn()
+        if completed is not None:
+            completed.set()
+
+
+_agent_route = _AgentRouteDiscovery()
+forksafe.register(_agent_route._after_fork_in_child)
 
 
 def new_ai_guard_client(
@@ -730,13 +1187,17 @@ def new_ai_guard_client(
 ) -> AIGuardClient:
     api_key = config._dd_api_key
     app_key = config._dd_app_key
-    if not api_key or not app_key:
-        raise ValueError("Authentication credentials required: provide DD_API_KEY and DD_APP_KEY")
 
-    if not endpoint:
-        endpoint = aiguard_config._ai_guard_endpoint
-    if not endpoint:
-        site = f"app.{config._dd_site}" if config._dd_site.count(".") == 1 else config._dd_site
-        endpoint = f"https://{site}/api/v2/ai-guard"
+    # Credentials on the service win over the Agent route.
+    if api_key and app_key:
+        if not endpoint:
+            endpoint = aiguard_config._ai_guard_endpoint
+        if not endpoint:
+            site = f"app.{config._dd_site}" if config._dd_site.count(".") == 1 else config._dd_site
+            endpoint = f"https://{site}/api/v2/ai-guard"
+        return AIGuardClient(endpoint, api_key, app_key)
 
-    return AIGuardClient(endpoint, api_key, app_key)
+    # Without both keys, the Agent proxies AI Guard with its own credentials. An endpoint override
+    # names a direct endpoint, so it does not apply. The route is resolved on the first evaluation,
+    # so an Agent that is not ready yet does not prevent setup.
+    return AIGuardClient(transport=_AgentTransport())

@@ -26,15 +26,20 @@ from urllib.parse import unquote_plus
 from urllib.parse import urlsplit
 from urllib.parse import urlunsplit
 
+from ddtrace import config as ddconfig
 from ddtrace.internal.constants import _HTTPLIB_NO_TRACE_REQUEST
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.openfeature._agentless import decode_response_body
 from ddtrace.internal.openfeature._agentless import parse_ufc_configuration
 from ddtrace.internal.openfeature._config import _get_ffe_snapshot
+from ddtrace.internal.openfeature._flag_selection import FLAG_SELECTION_IGNORED_HEADER
+from ddtrace.internal.openfeature._flag_selection import count_inherited_drop
+from ddtrace.internal.openfeature._flag_selection import report_ignored
 from ddtrace.internal.openfeature._native import DEPENDENT_FLAG_VARIANT_KEY_V1
 from ddtrace.internal.openfeature._native import get_evaluator_capabilities
 from ddtrace.internal.periodic import PeriodicService
 from ddtrace.internal.threads import Lock
+from ddtrace.internal.threads import current_thread
 from ddtrace.internal.utils.http import get_connection
 from ddtrace.internal.utils.retry import RetryError
 from ddtrace.internal.utils.retry import retry
@@ -72,9 +77,18 @@ _WAIT_EPSILON_S = 1e-6
 # It is inside the optional group so a bare "//" is still redacted anywhere.
 _URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*:)?//\S*[^\s'\"(),.;]")
 
+_USAGE_SERVICE_REJECTED_MESSAGE = "Feature Flags: service %r has an empty normalized name; DD-Service header not sent"
+# The ASCII characters that the Agent keeps in a service name, after it lowercases ASCII letters.
+_SERVICE_KEPT_ASCII = frozenset("abcdefghijklmnopqrstuvwxyz0123456789:./-")
+_SERVICE_MAX_BYTES = 100
+
 
 # A single poll outcome. ``status`` is None for a network error / timeout.
-_PollResponse = namedtuple("_PollResponse", ["status", "etag", "content_encoding", "body", "error"])
+_PollResponse = namedtuple(
+    "_PollResponse",
+    ["status", "etag", "content_encoding", "body", "error", "flag_selection_ignored"],
+    defaults=(None,),
+)
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -89,6 +103,85 @@ def _describe_error(error: BaseException) -> str:
     except Exception:
         return name
     return f"{name}: {message}" if message else name
+
+
+def with_evaluator_capabilities(url: str) -> str:
+    """Return ``url`` with the capability query parameters the loaded evaluator supports.
+
+    A capability parameter already in ``url`` is replaced, so a custom URL cannot
+    advertise a feature the evaluator does not support.
+    """
+    parts = urlsplit(url)
+    capability_param = "cap_dependent-flags-variant-key"
+    items = parts.query.split("&") if parts.query else []
+    items = [item for item in items if unquote_plus(item.partition("=")[0]) != capability_param]
+    if DEPENDENT_FLAG_VARIANT_KEY_V1 in get_evaluator_capabilities():
+        items.append(capability_param + "=v1")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "&".join(items), parts.fragment))
+
+
+def _normalize_service(service: str) -> str:
+    """Return the service name that APM shows. This is a port of the Agent's ``NormalizeService``.
+
+    - Cut the name to 100 bytes of UTF-8. Do not split a character.
+    - Lowercase ASCII letters. Do not change other characters.
+    - Keep letters, digits and ``:./-``.
+    - Replace each run of other characters (``_``, spaces, punctuation, emoji) with one ``_``.
+    - Drop a run at the end. Keep a run at the start: ``" svc"`` becomes ``"_svc"``.
+
+    For an empty result, the Agent uses a placeholder name. This function returns ``""``.
+    The Agent also lowercases some non-ASCII letters, and this function does not. metering-api
+    lowercases each usage tag again, so usage for ``École`` still goes to ``école``.
+
+    Raises UnicodeEncodeError if the name has a lone surrogate.
+    """
+    truncated = service.encode("utf-8")[:_SERVICE_MAX_BYTES].decode("utf-8", "ignore")
+    normalized = []
+    pending_separator = False
+    for c in truncated:
+        if "A" <= c <= "Z":
+            c = chr(ord(c) + 32)
+        if c in _SERVICE_KEPT_ASCII or (not c.isascii() and (c.isalpha() or c.isdecimal())):
+            if pending_separator:
+                normalized.append("_")
+                pending_separator = False
+            normalized.append(c)
+        else:
+            pending_separator = True
+    return "".join(normalized)
+
+
+def _span_service() -> Any:
+    """Return the service of the spans: ``config.service`` with ``DD_SERVICE_MAPPING`` applied.
+
+    ``Tracer.start_span`` applies the mapping the same way. For example, with
+    ``DD_SERVICE=checkout`` and ``DD_SERVICE_MAPPING=checkout:store``, spans use ``store``.
+    """
+    service = ddconfig.service
+    if service is not None:
+        service = ddconfig.service_mapping.get(service, service)
+    return service
+
+
+def _usage_service_header(service: Any) -> Optional[str]:
+    """Return the DD-Service header value for a tracer service, or None to omit the header.
+
+    The value is the normalized name. For example, ``My Service`` becomes ``my_service``, and
+    ``café-api`` stays ``café-api``. If the normalized name is empty, omit the header.
+    The native HTTP client sends a non-ASCII name as UTF-8 bytes. Normalization replaces line
+    breaks and other control characters with ``_``, so the value never makes the request fail.
+    """
+    if not service or not isinstance(service, str):
+        return None
+    try:
+        normalized = _normalize_service(service)
+    except UnicodeEncodeError:
+        # A lone surrogate has no UTF-8 form, so the APM name is not known.
+        normalized = ""
+    if normalized:
+        return normalized
+    log.debug(_USAGE_SERVICE_REJECTED_MESSAGE, service)
+    return None
 
 
 def _is_retryable_status(status: Optional[int]) -> bool:
@@ -108,6 +201,7 @@ class AgentlessConfigurationSource(PeriodicService):
         poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         env: Optional[str] = None,
+        flag_selection_sent: bool = False,
     ) -> None:
         # A non-positive interval would make PeriodicThread schedule the next run
         # immediately, turning polling into a tight loop against the CDN, so fall
@@ -136,33 +230,33 @@ class AgentlessConfigurationSource(PeriodicService):
         super().__init__(interval=poll_interval, no_wait_at_start=True)
 
         self._apply_configuration = apply_configuration
+        # The thread inside periodic(), so a shutdown from a callback during a poll does not join that thread.
+        self._polling_thread: Optional[object] = None
+        self._exit_callbacks: list[Callable[[], None]] = []
         self._api_key = api_key
         # Only reported in debug logs, to diagnose an SDK env that does not match
         # the environment the flags were configured for.
         self._env = env
         self._request_timeout = request_timeout
+        self._flag_selection_sent = flag_selection_sent
 
         # Split the endpoint into an origin (for the connection) and a request
         # target (path + query). get_connection drops the query, so the target
         # must carry it.
-        parts = urlsplit(endpoint)
-        self._conn_url = urlunsplit((parts.scheme, parts.netloc, "/", "", ""))
         # Negotiate once for the loaded evaluator, keeping conditional polls on
-        # the same URL variant. Without support, preserve the configured query,
-        # including an explicitly supplied capability parameter, as Node.js does.
-        query = parts.query
-        if DEPENDENT_FLAG_VARIANT_KEY_V1 in get_evaluator_capabilities():
-            capability_param = "cap_dependent-flags-variant-key"
-            items = query.split("&") if query else []
-            items = [item for item in items if unquote_plus(item.partition("=")[0]) != capability_param]
-            items.append(capability_param + "=v1")
-            query = "&".join(items)
-        self._request_target = urlunsplit(("", "", parts.path, query, "")) or "/"
+        # the same URL variant.
+        parts = urlsplit(with_evaluator_capabilities(endpoint))
+        self._conn_url = urlunsplit((parts.scheme, parts.netloc, "/", "", ""))
+        self._request_target = urlunsplit(("", "", parts.path, parts.query, "")) or "/"
         # The environment the endpoint is actually asked for. A custom endpoint does
         # not receive DD_ENV unless its own URL carries dd_env.
         self._requested_env = parse_qs(parts.query).get("dd_env", [None])[0]
 
         self._etag: Optional[str] = None
+        # Compute the DD-Service value once here, not on each poll.
+        # This changes only the header value. ddtrace.config.service does not change.
+        self._service = _span_service()
+        self._service_header = _usage_service_header(self._service)
         self._failure_warnings: set[str] = set()
         self._malformed_payload_logged = False
         self._application_failure_logged = False
@@ -191,10 +285,11 @@ class AgentlessConfigurationSource(PeriodicService):
         self._stopping = False
         log.debug(
             "Feature Flags: agentless configuration source settings: sdk_env=%s, requested_env=%s, "
-            "DD-API-KEY header %s, poll interval %.1fs, request timeout %.1fs",
+            "DD-API-KEY header %s, flag selection %s, poll interval %.1fs, request timeout %.1fs",
             self._env or "unset",
             self._requested_env or "not sent",
             "sent" if self._api_key else "not sent",
+            "sent" if self._flag_selection_sent else "not sent",
             self.interval,
             self._request_timeout,
         )
@@ -209,6 +304,34 @@ class AgentlessConfigurationSource(PeriodicService):
         # socket call still to come (connect, then each read).
         self._cancel_in_flight_request()
         super()._stop_service(*args, **kwargs)
+
+    def polling_on_current_thread(self) -> bool:
+        """Whether the current thread is inside this source's poll, where joining the worker would wait forever."""
+        return self._polling_thread is current_thread()
+
+    def call_on_exit(self, callback: Callable[[], None]) -> None:
+        """Run callback on the worker thread once its last poll has returned.
+
+        It runs before a join() from another thread returns, so code on the worker thread, which cannot join it,
+        can still act once the worker's final poll is over.
+        """
+        self._exit_callbacks.append(callback)
+
+    def on_shutdown(self) -> None:  # type: ignore[override]
+        callbacks, self._exit_callbacks = self._exit_callbacks, []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                log.debug("Feature Flags: agentless configuration source exit callback failed", exc_info=True)
+
+    def discard_in_child(self) -> None:
+        """Keep the poller from restarting in a forked child that does not own it.
+
+        Stopping it there instead would half-close a socket the parent still uses.
+        """
+        if self._worker is not None:
+            self._worker.__autorestart__ = False
 
     def _cancel_in_flight_request(self) -> None:
         """Unblock a poll waiting on the network so shutdown does not wait for it.
@@ -255,6 +378,18 @@ class AgentlessConfigurationSource(PeriodicService):
 
     def periodic(self) -> None:
         """Run one poll with in-tick retries; never let an error escape."""
+        self._polling_thread = current_thread()
+        try:
+            self._poll_once()
+        except BaseException:
+            # The worker skips on_shutdown when its target raises, so a poller stopped in this poll exits here.
+            self.on_shutdown()
+            raise
+        finally:
+            self._polling_thread = None
+
+    def _poll_once(self) -> None:
+        count_inherited_drop()
         if self._stagger_first_poll_after_fork():
             return
 
@@ -330,9 +465,26 @@ class AgentlessConfigurationSource(PeriodicService):
         }
         if self._api_key:
             headers["DD-API-KEY"] = self._api_key
+        service = self._dd_service_header()
+        if service:
+            # The CDN uses this header to attribute the usage of this request to the service.
+            headers["DD-Service"] = service
         if self._etag:
             headers["If-None-Match"] = self._etag
         return headers
+
+    def _dd_service_header(self) -> Optional[str]:
+        """Return the DD-Service header value, or None to omit the header.
+
+        The value is computed when the source is built. Code can change the service or the
+        mapping later (``ddtrace.config.service = "checkout"``). Then the next poll computes the
+        new value once, and later polls use it again.
+        """
+        service = _span_service()
+        if service != self._service:
+            self._service = service
+            self._service_header = _usage_service_header(service)
+        return self._service_header
 
     def _request(self) -> _PollResponse:
         conn = None
@@ -351,12 +503,18 @@ class AgentlessConfigurationSource(PeriodicService):
             conn.request("GET", self._request_target, None, self._headers())
             resp = conn.getresponse()
             body = resp.read()
+            flag_selection_ignored = None
+            if self._flag_selection_sent and resp.status == 200:
+                # getheader() returns only the first value; join repeats as http.client does, so they report unknown.
+                values = resp.headers.get_all(FLAG_SELECTION_IGNORED_HEADER)
+                flag_selection_ignored = ", ".join(values) if values else None
             return _PollResponse(
                 status=resp.status,
                 etag=resp.getheader("ETag"),
                 content_encoding=resp.getheader("Content-Encoding"),
                 body=body,
                 error=None,
+                flag_selection_ignored=flag_selection_ignored,
             )
         except Exception as e:
             return _PollResponse(status=None, etag=None, content_encoding=None, body=None, error=e)
@@ -444,6 +602,8 @@ class AgentlessConfigurationSource(PeriodicService):
         etag = (response.etag or "").strip()
         self._etag = etag or None
         self._record_recovery()
+        if response.flag_selection_ignored is not None:
+            report_ignored(response.flag_selection_ignored)
 
         # The SDK environment, the environment requested from the endpoint and the
         # environment the configuration was built for can each differ.
@@ -485,7 +645,14 @@ class AgentlessConfigurationSource(PeriodicService):
             return
         self._failure_warnings.add(category)
 
-        if status:
+        if status in (400, 414) and self._flag_selection_sent:
+            log.warning(
+                "Feature Flagging agentless endpoint returned HTTP %d. Possible causes: the flag_selection query, "
+                "missing or invalid API key, API key not permitted to read this environment, wrong site or endpoint "
+                "URL, unknown environment, or a temporary service problem",
+                status,
+            )
+        elif status:
             log.warning(
                 "Feature Flagging agentless endpoint returned HTTP %d. Possible causes: missing or invalid API key, "
                 "API key not permitted to read this environment, wrong site or endpoint URL, unknown environment, "

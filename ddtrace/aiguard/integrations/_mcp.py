@@ -1,23 +1,19 @@
-"""MCP helpers for model SDK integrations: mcp_servers entries and their server_id fingerprint,
-the decisions taken on OpenAI hosted MCP approval requests, and the MCP SDK client transport capture.
+"""MCP helpers for model SDK integrations: mcp_servers entries, the decisions taken on OpenAI hosted MCP
+approval requests, and the MCP SDK client transport capture.
 """
 
 from collections import OrderedDict
+from collections.abc import Iterable
 from collections.abc import Sequence
-import enum
-import hashlib
 import ipaddress
-import os.path
+from pathlib import PurePath
 import re
 from types import ModuleType
 from typing import Any
-from typing import Literal
 from typing import NamedTuple
 from typing import Optional
-from typing import Union
 import unicodedata
 from urllib import parse
-from weakref import WeakKeyDictionary
 
 from ddtrace.aiguard._types import MCP
 from ddtrace.aiguard._types import Action
@@ -25,45 +21,57 @@ from ddtrace.aiguard._types import MCPManagedBy
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import MCPTransport
 from ddtrace.aiguard._types import Message
+from ddtrace.aiguard._types import ToolCall
 from ddtrace.internal import forksafe
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils.http import url_origin
 from ddtrace.internal.wrapping import is_wrapped_with
-from ddtrace.internal.wrapping import unwrap
 from ddtrace.internal.wrapping import wrap
 
 
 logger = ddlogger.get_logger(__name__)
 
 
-# Schemes whose host the WHATWG URL Standard parses as a domain or an IP address.
-_SPECIAL_SCHEMES = frozenset(("http", "https", "ws", "wss", "ftp", "file"))
+# The only URL schemes that the backend accepts.
+_HTTP_SCHEMES = frozenset(("http", "https"))
 # The full stops that IDNA treats as label separators.
 # The only non-ASCII host characters that are mapped: the WHATWG mapping of every other one cannot be
-# reproduced exactly here (for example IDNA deviations such as ß), so such a host gets no url key.
+# reproduced exactly here (for example IDNA deviations such as ß), so such a host gets no url.
 _MAPPED_TO_DOT = frozenset("\u3002\uff0e\uff61")
 _SOFT_HYPHEN = "\u00ad"
-# Characters that make the WHATWG host parser fail, after percent-decoding.
-_FORBIDDEN_HOST_CHARS = frozenset("\x00\t\n\r #%/:<>?@[\\]^|\x7f") | frozenset(map(chr, range(0x20)))
+# Characters that make the WHATWG host parser fail, after percent-decoding, and ` { } that the backend rejects.
+_FORBIDDEN_HOST_CHARS = frozenset("\x00\t\n\r #%/:<>?@[\\]^`{|}\x7f") | frozenset(map(chr, range(0x20)))
+# The WHATWG parser strips leading and trailing C0 controls and spaces, and removes tabs and newlines.
+_C0_CONTROL_OR_SPACE = "".join(map(chr, range(0x21)))
+_TAB_OR_NEWLINE = {ord("\t"): None, ord("\n"): None, ord("\r"): None}
+# Printable ASCII outside the WHATWG path percent-encode set, and the dot segments of a path.
+_PATH_SAFE = "".join(chr(code) for code in range(0x21, 0x7F) if chr(code) not in '"#<>?^`{}')
+_SINGLE_DOT = frozenset((".", "%2e"))
+_DOUBLE_DOT = frozenset(("..", ".%2e", "%2e.", "%2e%2e"))
+# WHATWG keeps a "%" that starts no escape, such as %zz, and the backend rejects it.
+_STRAY_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
+# Lone surrogates (undecodable POSIX file names), which UTF-8 can't encode; other URL parts already fail without them.
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
-def mcp_url_origin(url: str) -> Optional[str]:
-    """Origin of a server URL for mcp_servers and the url key of the server ID; None to use the next key.
+def mcp_url(url: str) -> Optional[str]:
+    """URL of an http or https server, by the WHATWG URL Standard, without userinfo, query or fragment.
 
-    All tracers compute the same ID, so the host follows the WHATWG URL Standard: it is
-    percent-decoded, an IPv4 literal in any number form becomes its dotted quad and an IPv6 literal
-    its compressed form. Fullwidth ASCII forms, the ideographic full stops and the soft hyphen are mapped
-    to ASCII. Any other non-ASCII host, a host with an IDN (xn--) label and a host that the WHATWG
-    parser rejects give None.
+    None for another scheme, an IDN host, or a URL that is ambiguous or invalid or that the backend rejects.
     """
+    url = url.strip(_C0_CONTROL_OR_SPACE).translate(_TAB_OR_NEWLINE)
     origin = url_origin(url)
     if origin is None:
         return None
+    parts = parse.urlsplit(url)
     scheme, _, netloc = origin.partition("://")
-    if scheme not in _SPECIAL_SCHEMES:
-        return origin
+    if scheme not in _HTTP_SCHEMES:
+        return None
+    if "\\" in parts.netloc:
+        # WHATWG ends the authority at a backslash and HTTP clients such as httpx do not: they reach different hosts.
+        return None
     # url_origin already lowercased the host, dropped a default port and bracketed an IPv6 host.
     host: Optional[str]
     if netloc.startswith("["):
@@ -77,7 +85,28 @@ def mcp_url_origin(url: str) -> Optional[str]:
         host = _canonical_domain(raw_host)
     if host is None:
         return None
-    return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+    netloc = f"{host}:{port}" if port else host
+    if _LONE_SURROGATE.search(parts.path):
+        return None
+    path = _whatwg_path(parts.path)
+    return None if _STRAY_PERCENT.search(path) else f"{scheme}://{netloc}{path}"
+
+
+def _whatwg_path(path: str) -> str:
+    """Path of a special-scheme URL: backslashes as slashes, dot segments resolved, percent-encoded, "/" if empty."""
+    segments: list[str] = []
+    parts = path.replace("\\", "/").split("/")[1:] or [""]
+    for index, part in enumerate(parts, 1):
+        lowered = part.lower()
+        if lowered not in _SINGLE_DOT and lowered not in _DOUBLE_DOT:
+            segments.append(parse.quote(part, safe=_PATH_SAFE))
+            continue
+        if lowered in _DOUBLE_DOT and segments:
+            segments.pop()
+        if index == len(parts):
+            # A dot segment at the end keeps the trailing slash.
+            segments.append("")
+    return "/" + "/".join(segments)
 
 
 def _canonical_domain(host: str) -> Optional[str]:
@@ -100,7 +129,7 @@ def _canonical_domain(host: str) -> Optional[str]:
 
 def _ascii_mapped(host: str) -> str:
     """The ASCII host that the WHATWG domain mapping gives for fullwidth ASCII forms, the ideographic
-    full stops and the soft hyphen; an empty string for any other non-ASCII host, which has no url key.
+    full stops and the soft hyphen; an empty string for any other non-ASCII host, which gets no url.
     """
     mapped = []
     for char in host:
@@ -185,29 +214,8 @@ def _canonical_ipv6(host: str) -> Optional[str]:
     return f"[{head}::{tail}]"
 
 
-def mcp_server_id(
-    url: Optional[str] = None,
-    connector_id: Optional[str] = None,
-    command: Optional[str] = None,
-    args: Sequence[str] = (),
-    name: Optional[str] = None,
-) -> Optional[str]:
-    """Deterministic server ID from the first known key among url, connector, stdio command and name.
-
-    The url key is its origin; transport, session and item IDs are left out so the ID stays stable.
-    """
-    origin = mcp_url_origin(url) if url else None
-    if origin:
-        key = f"url|{origin}"
-    elif connector_id:
-        key = f"connector|{connector_id}"
-    elif command:
-        key = "|".join(("stdio", command, *args))
-    elif name:
-        key = f"name|{name}"
-    else:
-        return None
-    return "mcp_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+# The transports that the backend accepts only with a url.
+_URL_TRANSPORTS = frozenset(("sse", "streamable_http"))
 
 
 def mcp_server(
@@ -215,18 +223,26 @@ def mcp_server(
     transport: MCPTransport,
     name: Optional[str] = None,
     url: Optional[str] = None,
-    connector_id: Optional[str] = None,
     command: Optional[str] = None,
     args: Sequence[str] = (),
+    server_id: str = "mcp_1",
 ) -> Optional[MCPServer]:
-    """Build an mcp_servers entry with no tools yet; url is reported as its origin only.
+    """An mcp_servers entry with no tools yet; None without what the backend needs to tell the server apart.
 
-    args must only hold safe identifiers (see safe_stdio_args); they are ignored without command.
+    That is a url for sse and streamable_http, a command for stdio, else a url, command or name. args come from
+    safe_stdio_args; server_id only joins the entry to the tool calls of its request (mcp_1 when alone).
     """
-    url = mcp_url_origin(url) if url else None
-    args = list(args) if command else []
-    server_id = mcp_server_id(url=url, connector_id=connector_id, command=command, args=args, name=name)
-    if server_id is None:
+    # The backend trims the name, so a blank one names nothing.
+    name = name if isinstance(name, str) and name.strip() else None
+    url = mcp_url(url) if url else None
+    command = (stdio_program(command) or None) if command else None
+    if transport in _URL_TRANSPORTS:
+        identity = url
+    elif transport == "stdio":
+        identity = command
+    else:
+        identity = url or command or name
+    if not identity:
         return None
     server = MCPServer(id=server_id, managed_by=managed_by, transport=transport, tools={})
     if name:
@@ -236,36 +252,68 @@ def mcp_server(
     if command:
         server["command"] = command
         if args:
-            server["args"] = args
+            server["args"] = list(args)
     return server
 
 
 # Package runners whose first positional argument is the package to run, and their flags with no value.
 _PACKAGE_RUNNERS = frozenset(("npx", "bunx", "pnpx", "uvx"))
 _RUNNER_FLAGS = frozenset(("-y", "--yes", "-q", "--quiet"))
-_PACKAGE_ID = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(@[a-z0-9][a-z0-9._+-]*)?$", re.IGNORECASE)
-_PYTHON = re.compile(r"^python(\d+(\.\d+)?)?$")
-_PYTHON_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_PACKAGE_ID = re.compile(r"(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(@[a-z0-9][a-z0-9._+-]*)?", re.IGNORECASE)
+# Script runners: node, nodejs, and python, python3 or python3.N, which also run a module with -m.
+_NODE = frozenset(("node", "nodejs"))
+_PYTHON = re.compile(r"python(3(\.[0-9]+)?)?")
+_PYTHON_MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+# Unicode Cc, which the backend rejects, and lone surrogates (undecodable POSIX file names), which UTF-8 can't encode.
+_UNSENDABLE_CHAR = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
-def safe_stdio_args(command: str, args: Sequence[str]) -> list[str]:
-    """The package or module a stdio launcher runs (npx/bunx/pnpx/uvx <package>, python -m <module>).
+def _last_path_segment(path: str) -> str:
+    """The last segment of path on a slash or a backslash, so Windows and POSIX paths split alike on every OS."""
+    return path[max(path.rfind("/"), path.rfind("\\")) + 1 :]
 
-    Anything else returns no args: arbitrary arguments can hold paths, tokens or other secrets.
+
+def stdio_program(command: str) -> str:
+    """Program name of a stdio command: its last path segment on a slash or backslash, lowercase, minus one .exe/.cmd.
+
+    Empty when blank, with a control character (the backend rejects it) or with a lone surrogate (not UTF-8). A full
+    path can hold the user name, so it is never sent; no drive-letter rule, so all tracers and OSes agree.
     """
-    program = os.path.basename(command).lower()
+    program = _last_path_segment(command).lower()
     for suffix in (".exe", ".cmd"):
         if program.endswith(suffix):
             program = program[: -len(suffix)]
+            break
+    return program if program.strip() and not _UNSENDABLE_CHAR.search(program) else ""
+
+
+def safe_stdio_args(command: str, args: Sequence[str]) -> list[str]:
+    """The target of a stdio launch, as the backend keys its policies; no args for any other launch.
+
+    npx/bunx/pnpx/uvx give the package, python -m gives -m and the module, a node or python script its file name.
+    """
+    program = stdio_program(command)
     if program in _PACKAGE_RUNNERS:
         for arg in args:
             if arg in _RUNNER_FLAGS:
                 continue
-            return [arg] if isinstance(arg, str) and _PACKAGE_ID.match(arg) else []
-    elif _PYTHON.match(program) and len(args) >= 2 and args[0] == "-m":
+            return [arg] if isinstance(arg, str) and _PACKAGE_ID.fullmatch(arg) else []
+    elif _PYTHON.fullmatch(program) and len(args) >= 2 and args[0] == "-m":
         module = args[1]
-        return [module] if isinstance(module, str) and _PYTHON_MODULE.match(module) else []
+        return ["-m", module] if isinstance(module, str) and _PYTHON_MODULE.fullmatch(module) else []
+    elif program in _NODE or _PYTHON.fullmatch(program):
+        return _script_file_name(args)
     return []
+
+
+def _script_file_name(args: Sequence[str]) -> list[str]:
+    """The file name of the script, the first argument after one optional --; never its folder or a flag."""
+    if args and args[0] == "--":
+        args = args[1:]
+    if not args or not isinstance(args[0], str) or args[0].startswith("-"):
+        return []
+    name = _last_path_segment(args[0])
+    return [name] if name.strip() and not _UNSENDABLE_CHAR.search(name) else []
 
 
 def mcp_reference(server: MCPServer, tool_name: str, original_name: str) -> MCP:
@@ -274,28 +322,30 @@ def mcp_reference(server: MCPServer, tool_name: str, original_name: str) -> MCP:
     return MCP(server_id=server["id"])
 
 
-def referenced_mcp_servers(messages: list[Message], servers: Sequence[MCPServer]) -> Optional[list[MCPServer]]:
-    """The servers the tool calls of messages reference, with only the tools they call; None if none.
+def mcp_servers_for_tool_call(tool_call: ToolCall, server: MCPServer, original_name: str) -> list[MCPServer]:
+    """Link a single call to a request-local server entry containing only its tool."""
+    entry = server.copy()
+    entry["tools"] = {}
+    tool_call["mcp"] = mcp_reference(entry, tool_call["function"]["name"], original_name)
+    return [entry]
 
-    Restricting to referenced servers keeps every entry resolvable and every tools map non-empty.
-    """
+
+def referenced_mcp_servers(messages: list[Message], servers: Iterable[MCPServer]) -> Optional[list[MCPServer]]:
+    """The servers the tool calls of messages reference, with only the tools they call; None if none."""
     by_id = {server["id"]: server for server in servers}
-    called: dict[str, dict[str, str]] = {}
+    called: dict[str, MCPServer] = {}
     for message in messages:
         for tool_call in message.get("tool_calls") or []:
-            mcp = tool_call.get("mcp")
-            server = by_id.get(mcp["server_id"]) if mcp else None
+            server = by_id.get(tool_call["mcp"]["server_id"]) if "mcp" in tool_call else None
             name = tool_call["function"]["name"]
-            if server is not None and name in server["tools"]:
-                called.setdefault(server["id"], {})[name] = server["tools"][name]
-    if not called:
-        return None
-    result = []
-    for server_id, tools in called.items():
-        server = by_id[server_id].copy()
-        server["tools"] = tools
-        result.append(server)
-    return result
+            if server is None or name not in server["tools"]:
+                continue
+            entry = called.get(server["id"])
+            if entry is None:
+                entry = called[server["id"]] = server.copy()
+                entry["tools"] = {}
+            entry["tools"][name] = server["tools"][name]
+    return list(called.values()) or None
 
 
 def local_tool_call_id() -> str:
@@ -350,43 +400,34 @@ _TRANSPORTS = {
 }
 
 
-class _Unidentified(enum.Enum):
-    SERVER = 0
+# Attribute that carries the server on the read stream a transport yielded, which the ClientSession built on it keeps.
+_SERVER_ATTR = "_dd_ai_guard_mcp_server"
 
 
-# A server that a known transport reached, but that no ID key identifies (for example an IDN host). Its
-# tool calls still get the check, as ordinary tool calls without MCP metadata.
-UNIDENTIFIED_SERVER: Literal[_Unidentified.SERVER] = _Unidentified.SERVER
-SessionServer = Union[MCPServer, Literal[_Unidentified.SERVER]]
-
-# Server of the read stream a transport yielded, which the ClientSession built on it keeps.
-_servers_by_stream: "WeakKeyDictionary[Any, SessionServer]" = WeakKeyDictionary()
-_wrapped_transports: list[tuple[Any, Any]] = []
-
-
-def _stream_key(stream: Any) -> Any:
-    # mcp>=2 HTTP transports yield slotted wrappers that cannot be weakly referenced; key on their inner stream.
+def _tagged_stream(stream: Any) -> Any:
+    # mcp>=2 HTTP transports yield slotted wrappers that take no attribute; use their inner stream.
     return getattr(stream, "_inner", stream)
 
 
 def client_mcp_server(
     transport: MCPTransport, name: Any = None, url: Any = None, command: Any = None, args: Any = None
 ) -> Optional[MCPServer]:
-    """The mcp_servers entry of a client-managed server from its configuration; None if it cannot be identified.
+    """The mcp_servers entry of a client-managed server, the only server of its request; None if nothing tells it apart.
 
-    Remote servers report their URL origin and stdio servers their command and safe args; never headers or env.
+    Remote servers report their URL and stdio servers their command and safe args; never headers or env.
     """
-    name = name if isinstance(name, str) and name else None
     if transport == "stdio":
         command = command if isinstance(command, str) and command else None
-        stdio_args = args if isinstance(args, (list, tuple)) and all(isinstance(arg, str) for arg in args) else ()
+        args = args if isinstance(args, (list, tuple)) else ()
+        # A path argument reads as written; any other non-string is never the target.
+        stdio_args = [str(arg) if isinstance(arg, (str, PurePath)) else "" for arg in args]
         safe_args = safe_stdio_args(command, stdio_args) if command else []
         return mcp_server("client", transport, name=name, command=command, args=safe_args)
     return mcp_server("client", transport, name=name, url=url if isinstance(url, str) else None)
 
 
 def _transport_server(transport: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Optional[MCPServer]:
-    """Server of a transport call: the stdio command and safe args, or the URL origin. Never headers or env."""
+    """Server of a transport call: the stdio command and safe args, or the URL. Never headers or env."""
     if transport == "stdio_client":
         params = args[0] if args else kwargs.get("server")
         return client_mcp_server("stdio", command=getattr(params, "command", None), args=getattr(params, "args", None))
@@ -399,14 +440,14 @@ class _StreamsRecorder:
 
     __slots__ = ("_agen", "_server")
 
-    def __init__(self, agen: Any, server: SessionServer) -> None:
+    def __init__(self, agen: Any, server: MCPServer) -> None:
         self._agen = agen
         self._server = server
 
     async def __anext__(self) -> Any:
         streams = await self._agen.__anext__()
         try:
-            _servers_by_stream[_stream_key(streams[0])] = self._server
+            setattr(_tagged_stream(streams[0]), _SERVER_ATTR, self._server)
         except Exception:
             logger.debug("AI Guard MCP: failed to record the transport streams", exc_info=True)
         return streams
@@ -426,10 +467,9 @@ def _transport_capture(transport: str) -> Any:
         context_manager = f(*args, **kwargs)
         try:
             server = _transport_server(transport, args, kwargs)
-            # The generator asynccontextmanager drives; the transport itself runs unchanged.
-            context_manager.gen = _StreamsRecorder(
-                context_manager.gen, UNIDENTIFIED_SERVER if server is None else server
-            )
+            if server is not None:
+                # The generator asynccontextmanager drives; the transport itself runs unchanged.
+                context_manager.gen = _StreamsRecorder(context_manager.gen, server)
         except Exception:
             logger.debug("AI Guard MCP: failed to capture the %s parameters", transport, exc_info=True)
         return context_manager
@@ -448,41 +488,31 @@ def _wrap_transports(module: ModuleType) -> None:
             function, capture = getattr(module, attr), _CAPTURES[attr]
             if not is_wrapped_with(function, capture):
                 wrap(function, capture)
-                _wrapped_transports.append((function, capture))
         except Exception:
             logger.debug("AI Guard MCP: failed to wrap %s.%s", module.__name__, attr, exc_info=True)
 
 
 def capture_mcp_transports() -> None:
-    """Record the server reached by the MCP SDK client transports when their modules are imported."""
+    """Record the server reached by the MCP SDK client transports when their modules are imported.
+
+    Called once when AI Guard starts. The wrappers stay: they only tag the streams they yield.
+    """
     for module in _TRANSPORTS:
         ModuleWatchdog.register_module_hook(module, _wrap_transports)
 
 
-def release_mcp_transports() -> None:
-    for module in _TRANSPORTS:
-        ModuleWatchdog.unregister_module_hook(module, _wrap_transports)
-    while _wrapped_transports:
-        function, capture = _wrapped_transports.pop()
-        try:
-            unwrap(function, capture)
-        except Exception:
-            logger.debug("AI Guard MCP: failed to unwrap %r", function, exc_info=True)
-
-
-def client_session_server(session: Any) -> Optional[SessionServer]:
-    """Server of an MCP ClientSession, from the transport that produced its read stream.
-
-    UNIDENTIFIED_SERVER when a known transport produced the stream but no key identifies its server, and
-    None when the session does not come from a known transport.
-    """
+def client_session_server(session: Any) -> Optional[MCPServer]:
+    """Server of an MCP ClientSession, from the transport that produced its read stream; None if it is unknown."""
     stream = getattr(session, "_read_stream", None)
     if stream is None:
         # mcp>=2 sessions keep their streams on their dispatcher.
         stream = getattr(getattr(session, "_dispatcher", None), "_read_stream", None)
     if stream is None:
         return None
-    try:
-        return _servers_by_stream.get(_stream_key(stream))
-    except TypeError:
-        return None
+    server = getattr(_tagged_stream(stream), _SERVER_ATTR, None)
+    # A mock or proxy synthesizes any attribute: only a recorded entry counts.
+    if isinstance(server, dict):
+        from typing import cast
+
+        return cast(MCPServer, server)
+    return None

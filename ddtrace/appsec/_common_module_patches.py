@@ -4,6 +4,7 @@ import io
 import json
 from types import TracebackType
 from typing import Any
+from typing import Callable
 from typing import Optional
 from typing import Union
 from urllib.parse import urlsplit
@@ -30,6 +31,7 @@ from ddtrace.appsec._contrib.subprocess.patch import patch as patch_subprocess_f
 from ddtrace.appsec._contrib.subprocess.patch import unpatch as unpatch_subprocess_for_appsec
 from ddtrace.appsec._contrib.webbrowser.patch import patch as patch_webbrowser_for_appsec
 from ddtrace.appsec._contrib.webbrowser.patch import unpatch as unpatch_webbrowser_for_appsec
+from ddtrace.appsec._http_utils import get_content_type
 from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._rasp import _must_block
 from ddtrace.appsec._rasp import get_rasp_capability
@@ -118,7 +120,7 @@ def _build_headers(lst: Iterable[tuple[str, str]]) -> dict[str, Union[str, list[
 
 def _parse_http_response_body(response):
     try:
-        if response.length and response.headers.get("content-type", None) == "application/json":
+        if response.length and classify_media_type(response.headers.get("content-type", None)) is MediaType.JSON:
             length = response.length
             body = response.read()
             response.fp = io.BytesIO(body)
@@ -374,8 +376,7 @@ class _SsrfHttpConnectionRequest(_RaspContext):
                 "DOWN_REQ_METHOD": method,
                 "DOWN_REQ_HEADERS": headers,
             }
-            content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-            if use_body and content_type == "application/json":
+            if use_body and classify_media_type(get_content_type(headers)) is MediaType.JSON:
                 try:
                     addresses["DOWN_REQ_BODY"] = json.loads(body)
                 except Exception:
@@ -504,8 +505,7 @@ class _SsrfUrllib3MakeRequest(_ScopedRaspContext):
             "DOWN_REQ_METHOD": self._arg("method"),
             "DOWN_REQ_HEADERS": headers,
         }
-        content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-        if core.find_item("use_body", False) and content_type == "application/json":
+        if core.find_item("use_body", False) and classify_media_type(get_content_type(headers)) is MediaType.JSON:
             try:
                 addresses["DOWN_REQ_BODY"] = json.loads(self._arg("body"))
             except Exception:
@@ -755,7 +755,9 @@ def wrapped_request_D8CB81E472AF98A2(
     return original_request_callable(*args, **kwargs)
 
 
-def wrapped_http_client_request(original_request_callable, instance, args, kwargs):
+def wrapped_http_client_request(
+    original_request_callable: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     """The same analysis for http.client.HTTPConnection.request, used by the httplib integration.
 
     Only urllib and urllib3 drive http.client; a call made from another client's hooks is a

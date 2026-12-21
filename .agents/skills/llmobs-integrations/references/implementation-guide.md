@@ -42,17 +42,18 @@ Implement only the extraction helpers needed by the provider. Register exported 
 
 ## Patch lifecycle (`LlmRequestEvent`)
 
-Standard LLM integrations should use `LlmRequestEvent` from `ddtrace/contrib/_events/llm.py` with `core.context_with_event()`. Read `ddtrace/contrib/internal/anthropic/patch.py` for the event-based pattern. The patch layer stores the response on `event.response` and calls `ctx.dispatch_ended_event()`. `LlmTracingSubscriber` in `ddtrace/_trace/subscribers/llm.py` handles span creation, errors, and finishing, dispatching `SpanLifecycleEvents` (`ddtrace/contrib/_events/span_lifecycle.py`) so product subscribers can add tags and extract LLMObs data.
+Standard LLM integrations should use `LlmRequestEvent` from `ddtrace/contrib/_events/llm.py` with `core.context_with_event()`. Read `ddtrace/contrib/internal/anthropic/patch.py` for the event-based pattern. The patch layer stores the response on `event.response` and calls `ctx.dispatch_ended_event()`. `LlmTracingSubscriber` in `ddtrace/_trace/subscribers/llm.py` handles span creation, errors, and finishing, dispatching `SpanLifecycleEvents` (`ddtrace/internal/core/span_lifecycle.py`) so product subscribers can add tags and extract LLMObs data.
 
 Key points:
-- Construct `LlmRequestEvent(..., submit_to_llmobs=True, request_kwargs=kwargs, ...)` and leave `llmobs_integration` unset for subscriber-based integrations
+- Construct `LlmRequestEvent(..., submit_to_llmobs=True, request_kwargs=kwargs, ...)`; the registered LLMObs integration tags the span through product subscribers, so contrib does not import LLMObs
 - Pass `request_args=args` when the wrapped call accepts positional arguments that extraction reads; the finishing subscriber forwards them to `llmobs_set_tags()`
 - `_get_base_url()` receives `instance` and `request_kwargs`, so integrations whose base URL is a request argument (LiteLLM's `api_base`) can still detect instrumented proxies
 - Set contrib-owned APM tags through the event's `tags`; pass `None` as the stream handler's integration when contrib has none
 - The event/subscriber path owns span creation and finishing; patch wrappers should not call `tracer.trace()`, `integration.trace()`, or create spans directly for standard request spans
 - Use `with core.context_with_event(event, dispatch_end_event=False) as ctx:` when streaming or when the wrapper needs to dispatch the ended event manually
 - For non-streaming success, set `event.response = resp` and call `ctx.dispatch_ended_event()`
-- For errors, call `ctx.dispatch_ended_event(*sys.exc_info())` and re-raise; do not call `span.set_exc_info()` or `span.finish()` directly in the patch wrapper
+- When the call can return a response wrapper whose model output sits behind `parse()` (Anthropic's `with_raw_response` and `with_streaming_response`), put the parsed object on `event.response` and on the after-hook, and return the original wrapper to the caller. A body that is still unread must be read before the ended event and closed if that read fails, because the caller's context manager never exits. See `_parse_wrapped_response()` in `ddtrace/contrib/internal/anthropic/patch.py`
+- For errors, call `ctx.dispatch_ended_event(*sys.exc_info())` and re-raise; with `dispatch_end_event=False`, catch `BaseException` there, so a block (`DDBlockException`) or a cancellation also ends the span; do not call `span.set_exc_info()` or `span.finish()` directly in the patch wrapper
 - LLMObs tag setting is handled by product subscribers, not directly in the patch wrapper
 - The async variant is identical but uses `async def` / `await`
 
@@ -75,17 +76,20 @@ handling, the patch dispatches a `core` event. Define the event names in the con
 `_constants.py`; the hook module subscribes in `listen()` and looks the integration up with
 `get_integration()` (`ddtrace/llmobs/_contrib/crewai/`, `ddtrace/llmobs/_contrib/mcp/`).
 
+OpenAI reports request and stream errors through the synchronous
+`ContextExceptionEvent` from `ddtrace.internal.core.events.exception`. The tracing subscriber records
+the exception before endpoint processing and LLMObs finishing. Manual tracing activation
+includes this exception subscriber, including deferred initialization and listener restoration.
+The adapter supplies its request
+context and the exception's own traceback; it does not record the span error itself.
+
 LLMObs tagging runs in the finishing phase, before the span records an exception passed to
 `dispatch_ended_event()`. When extraction reads `span.error`, record it first with
 `span_from_context(ctx).set_exc_info(...)` (`ddtrace/contrib/internal/mcp/utils.py`). To finish a
 span at an earlier time, set `ctx.event._end_span = False`, dispatch the ended event, then call
 `span.finish(finish_time=...)` (Google ADK's abandoned tool streams).
 
-Preserve direct calls to `integration.trace()` and `integration.llmobs_set_tags()` where the integration owns that lifecycle (for example Vertex AI). Use direct spans when the behavior requires them, such as OpenAI MCP tool spans; keep their creation, extraction, and finishing under one owner.
-
-Existing events carrying `llmobs_integration` are handled directly by `LlmTracingSubscriber`.
-Preserve that contract when extending those integrations; use product subscribers for new
-standard request integrations so contrib does not import LLMObs.
+Preserve direct calls to `integration.trace()` and `integration.llmobs_set_tags()` where the integration owns that lifecycle (for example Vertex AI). Use direct spans when the behavior requires them, such as agent/tool child spans; keep their creation, extraction, and finishing under one owner. Sessions that only a product observes, such as OpenAI Realtime connections, hand a product-supplied observer to contrib through a typed core event (`ddtrace/contrib/_events/openai_realtime.py`), so contrib forwards events without importing the product.
 
 ## LLMObs subscribers and registration
 
@@ -101,7 +105,12 @@ corresponding shared listener methods, preserving request arguments, base URL in
 and integration start hooks. The lifecycle phases are:
 
 - `SpanLifecycleEvents.SPAN_STARTING`: before span creation, set `event.span_type = SpanTypes.LLM` when
-  `event.submit_to_llmobs` and the integration's LLMObs enablement require it.
+  `event.submit_to_llmobs` and the integration's LLMObs enablement require it. An integration that can
+  detect an LLM gateway overrides `_llmobs_gateway()`. When LLMObs is enabled, the shared subscriber sets the
+  returned gateway kind as a context item on the request context, whether or not the span is submitted.
+  Every LLMObs span that starts below that context keeps the context item, so the `llm` span of a downstream
+  integration also gets the marker. At finish, the shared LLMObs layer writes it to `meta.metadata._dd.gateway`
+  only on `llm` spans. A manually instrumented gateway can still set this key through metadata.
 - `SpanLifecycleEvents.SPAN_STARTED`: set base tags, annotate the integration, and stamp agent kind/name
   before children start. Preserve APM shadow tags and proxy handling from the reference.
 - `SpanLifecycleEvents.SPAN_FINISHING`: extract data with `integration.llmobs_set_tags()` before finishing.
@@ -229,31 +238,32 @@ Some providers run tools themselves and bill per call on top of token costs. Rec
 - Skip server tools with no per-call price (for example Anthropic `web_fetch_requests`).
 - For streams, read the count from the final usage event (Anthropic `message_delta`, OpenAI `response.completed`), not from content block events.
 
+Besides the count, record each server tool step as a message with one tool call and its tool result on the LLM span, on output and when the item is passed back as input. The call carries what the model asked for (search queries, code). The result carries `status` plus a compact summary (source URLs and titles, file matches, code outputs), never provider-encrypted content or full result text. Use the tool name (`web_search`), not the item type, as the tool name. Do not add these calls to the span-link tool call list: no client-side tool span runs them. See `_openai_hosted_tool_message()` in `_integrations/utils.py` and Anthropic `server_tool_use` / `web_search_tool_result` blocks.
+
 ## Agent Integrations: Stamp Kind and Name at Span Start
 
 Agent integrations have a critical ordering constraint. `_resolve_parent_agent()` in `ddtrace/llmobs/_utils.py` resolves agent attribution when a **child** span activates, not when the parent finishes. Under LIFO nesting the parent span is still open when the child starts — so any field written at span *finish* time is invisible to children that have already been attributed.
 
 **Contract: any integration that produces `kind="agent"` LLMObs spans must stamp kind at span creation, not at finish.**
 
-Direct spans call `_stamp_llmobs_span_kind_at_start()` through `BaseLLMIntegration.trace()`.
-Events carrying `llmobs_integration` call it through `LlmTracingSubscriber.on_started`;
-subscriber-based integrations must call it in their `SpanLifecycleEvents.SPAN_STARTED` handler. Extraction classes
+Direct spans call `_stamp_llmobs_span_kind_at_start()` through `BaseLLMIntegration.trace()`;
+event-based integrations get it from the shared `SpanLifecycleEvents.SPAN_STARTED` subscriber. Extraction classes
 customize the two hooks below instead of stamping kind at finish time.
 
 ### Hooks to implement for agent spans
 
 **`_llmobs_span_kind(self, operation_id, span, **kwargs) -> Optional[str]`**
 
-Return `"agent"` when the kwargs signal an agent span. The base-class default returns `"agent"` when `kwargs.get("kind") == "agent"`. Override only when the integration uses a different signal (e.g. `operation="agent"` for CrewAI, `interface_type="agent"` for Bedrock). Must be determinable at `trace()` call time — do NOT rely on data available only at finish.
+Return `"agent"` when the kwargs signal an agent span. The base-class default returns `"agent"` when `kwargs.get("kind") == "agent"`. Override only when the integration uses a different signal (e.g. `operation="agent"` for CrewAI and Bedrock agents). Must be determinable at `trace()` call time — do NOT rely on data available only at finish.
 
 **`_llmobs_agent_name_at_start(self, span, **kwargs) -> Optional[str]`**
 
 Return the agent's LLMObs display name when it can be determined at `trace()` call time. Return `None` to fall back to the span resource name. Override when the integration can resolve the name from kwargs (e.g. Google ADK passes `_dd_agent=<agent_instance>` and the integration reads `agent.name`).
 
-If the integration's `trace()` captures the instance reference before `**kwargs` (e.g. LangGraph),
-`_llmobs_agent_name_at_start` cannot reach it through `super().trace()`. Stamp the name directly
-in the integration's `trace()` override after calling `super().trace()` and before returning
-the span. Follow `ddtrace/llmobs/_integrations/langgraph.py` for this pattern, or
+For subscriber-based integrations, the shared SPAN_STARTED subscriber does not pass the event's
+instance to `_llmobs_agent_name_at_start`. When the name comes from the instance (e.g. LangGraph's
+graph name), stamp it in `_on_request_span_started()`, which receives the instance and runs before
+children start. Follow `ddtrace/llmobs/_integrations/langgraph.py` for this pattern, or
 `ddtrace/llmobs/_integrations/google_adk.py` when the instance is available to the agent-name hook.
 
 ## Hosted voice conversations: ElevenLabs Agents
@@ -336,3 +346,20 @@ emitting turns. Keep audio retention limits separate from timing validity.
 
 See [Nova Sonic](nova-sonic.md) for its turn boundaries, context propagation,
 audio budgets, interruption handling, tool metadata, and cumulative usage rules.
+
+
+## Standalone speech with ElevenLabs
+
+HTTP speech requests use the shared request event and wrap the SDK's raw response
+clients so public clients and with_raw_response calls share span ownership. TTS
+convert and stream methods are lazy even on the async client. Start their spans
+when the SDK starts work and restore the caller context before yielding audio.
+Streaming timestamp responses carry audio_base_64 on their Python objects.
+
+Realtime TTS observes the original text iterator as the SDK pulls it. Realtime
+STT has one model span per connection and a workflow span per committed segment. The SDK
+may deliver a plain commit and a delayed timestamp event for the same segment.
+Use provider IDs when available and bounded arrival-order pairing when unambiguous.
+Keep a bounded session audio window. Attach only attributable audio to the
+connection span within its shared encoded budget, and keep transcript output on
+the segment workflows. Preserve completed segments when the transport later closes or fails.

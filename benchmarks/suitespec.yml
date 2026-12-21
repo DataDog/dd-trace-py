@@ -1,10 +1,11 @@
 components:
   bootstrap:
+    - ddtrace_commands/*
     - ddtrace/bootstrap/*
     - ddtrace/commands/*
     - ddtrace/auto.py
   tracing:
-    - ddtrace/_logger.py
+    - ddtrace/internal/logger/setup.py
     - ddtrace/_monkey.py
     - ddtrace/_trace/*
     - ddtrace/trace/*
@@ -14,14 +15,15 @@ components:
     - ddtrace/internal/settings/http.py
     - ddtrace/internal/settings/integration.py
     - ddtrace/internal/_encoding.py*
+    - ddtrace/internal/native/_msgpack.py*
     - ddtrace/internal/_tagset.py*
     - ddtrace/internal/_utils.*
     - ddtrace/internal/constants.py
     - ddtrace/internal/container.py
     - ddtrace/internal/encoding.py
     - ddtrace/internal/flare/*
-    - ddtrace/internal/pack.h
-    - ddtrace/internal/pack_template.h
+    - ddtrace/internal/native/pack.h
+    - ddtrace/internal/native/pack_template.h
     - ddtrace/internal/peer_service/*
     - ddtrace/internal/settings/peer_service.py
     - ddtrace/internal/runtime/*
@@ -30,7 +32,7 @@ components:
     - ddtrace/internal/sma.py
     - ddtrace/internal/span_processor.py
     - ddtrace/internal/tracemethods.py
-    - ddtrace/internal/sysdep.h
+    - ddtrace/internal/native/sysdep.h
     - ddtrace/internal/writer/*
   vendor:
     - ddtrace/vendor/*
@@ -67,7 +69,6 @@ components:
   core:
     - ddtrace/internal/__init__.py
     - ddtrace/internal/_exceptions.py
-    - ddtrace/internal/_threads.*
     - ddtrace/internal/_unpatched.py
     - ddtrace/internal/agent.py
     - ddtrace/internal/assembly.py
@@ -77,12 +78,12 @@ components:
     - ddtrace/internal/datadog/__init__.py
     - ddtrace/internal/debug.py
     - ddtrace/internal/dogstatsd.py
+    - ddtrace/internal/entry_points.py
     - ddtrace/internal/forksafe.py
     - ddtrace/internal/gitmetadata.py
     - ddtrace/internal/glob_matching.py
     - ddtrace/internal/ipc.py
-    - ddtrace/internal/logger.py
-    - ddtrace/_logger.py
+    - ddtrace/internal/logger/*
     - ddtrace/internal/hostname.py
     - ddtrace/internal/http.py
     - ddtrace/internal/bytecode_injection/*
@@ -104,7 +105,6 @@ components:
     - ddtrace/__init__.py
     - ddtrace/py.typed
     - ddtrace/internal/settings/_config.py
-    - src/native/*
 suites:
   span:
     paths:
@@ -133,8 +133,18 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  datastreams_hooks:
+    paths:
+      - '@bootstrap'
+      - '@core'
+      - '@datastreams'
+      - benchmarks/datastreams_hooks/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
   wsgi_traced_iterable:
     paths:
+      - ddtrace/contrib/internal/wsgi/*
       - ddtrace/_trace/trace_handlers.py
       - benchmarks/wsgi_traced_iterable/*
       - benchmarks/suitespec.yml
@@ -146,6 +156,15 @@ suites:
       - '@core'
       - '@tracing'
       - benchmarks/encoder_v05/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+  trace_buffer:
+    # Final span finish through the tracer's selected trace buffer, including meta_struct packing.
+    paths:
+      - '@tracing'
+      - ddtrace/internal/native/*
+      - benchmarks/trace_buffer/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -364,12 +383,20 @@ suites:
     paths:
       - ddtrace/internal/monitoring.py
       - ddtrace/internal/datadog/profiling/ddup/*
-      - ddtrace/internal/datadog/profiling/dd_wrapper/*
+      - pyproject.toml
       - ddtrace/profiling/collector/_exception.pyx
       - ddtrace/profiling/collector/_exception.pyi
-      - ddtrace/profiling/collector/_fast_poisson.*
+      - ddtrace/profiling/collector/_fast_sampling.*
+      - ddtrace/profiling/collector/_sampling_gap.h
       - ddtrace/profiling/collector/exception.py
       - benchmarks/exception_profiler_monitoring/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+  gc_pause_callback:
+    paths:
+      - ddtrace/internal/datadog/profiling/gc_pause/*
+      - benchmarks/gc_pause_callback/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -402,7 +429,6 @@ suites:
       - '@tracing'
       - '@flask'
       - '@django'
-      - ddtrace/contrib/_events/span_lifecycle.py
       - ddtrace/llmobs/_integrations/base.py
       - ddtrace/llmobs/_contrib/_subscribers.py
       - ddtrace/llmobs/_llmobs.py
@@ -421,7 +447,6 @@ suites:
     type: 'microbenchmark'
   rand:
     paths:
-      - 'src/native/rand.rs'
       - benchmarks/rand/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
@@ -457,6 +482,16 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  openfeature_resolution:
+    paths:
+      - ddtrace/internal/native/*
+      - ddtrace/internal/openfeature/*
+      - ddtrace/openfeature/*
+      - setup.py
+      - benchmarks/openfeature_resolution/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
   openfeature_flagevaluation:
     paths:
       - ddtrace/internal/openfeature/_flageval_pii.py
@@ -467,7 +502,6 @@ suites:
       - ddtrace/internal/openfeature/_native.py
       - ddtrace/internal/openfeature/_provider.py
       - ddtrace/internal/openfeature/_split_features.py
-      - 'src/native/ffe.rs'
       - benchmarks/openfeature_flagevaluation/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1

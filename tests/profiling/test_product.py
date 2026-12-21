@@ -279,7 +279,9 @@ def test_removed_config_reverts_to_less_specific_config(restart_profiler: _Recor
 
     callback([_payload("service", None)])
 
-    assert restart_profiler.last[STACK] is True
+    # A fresh binding, so mypy does not keep the narrowed type of the earlier assert.
+    restarted_with = restart_profiler.last
+    assert restarted_with[STACK] is True
     assert set(remoteconfig.debug_configs) == {"env"}
 
 
@@ -304,7 +306,9 @@ def test_config_retargeted_away_loses_its_specificity(restart_profiler: _Recorde
 
     callback([_payload("a", _profiling_content({"service": "other-service"}, {"cpuTime": True}))])
 
-    assert restart_profiler.last[STACK] is False
+    # A fresh binding, so mypy does not keep the narrowed type of the earlier assert.
+    restarted_with = restart_profiler.last
+    assert restarted_with[STACK] is False
     assert set(remoteconfig.debug_configs) == {"a", "b"}
 
 
@@ -649,7 +653,11 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
     monkeypatch.setattr(profiler_module, "Profiler", FakeProfiler)
     monkeypatch.delattr(bootstrap, "profiler", raising=False)
     # Restore the settings and collectors _restart_profiler applies to profiling_config.
-    for path in [*(path for path, _ in remoteconfig._SETTINGS.values()), *remoteconfig._COLLECTOR_ARGUMENTS.values()]:
+    for path in [
+        *(path for path, _ in remoteconfig._SETTINGS.values()),
+        *remoteconfig._COLLECTOR_ARGUMENTS.values(),
+        "heap.sample_size",
+    ]:
         owner, name = remoteconfig._setting_owner(path)
         monkeypatch.setattr(owner, name, getattr(owner, name))
     yield created
@@ -774,6 +782,59 @@ def test_restart_profiler_marks_wanted_collectors_enabled(created_profilers: lis
     assert "lock" in config_str(profiling_config)
 
 
+def test_restart_profiler_sets_heap_sample_size_when_env_disables_heap(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]]
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", 0)
+    monkeypatch.setattr(remoteconfig, "heap_sample_size_for_total_memory", lambda: 4096)
+
+    remoteconfig._restart_profiler(_collectors(memory=True), remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == 4096
+    assert "mem" in config_str(profiling_config)
+
+
+@pytest.mark.parametrize("collectors", [_collectors(stack=True), _collectors()])
+def test_restart_profiler_resets_heap_sample_size_when_memory_disabled(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], collectors: dict[str, bool]
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", 0)
+    monkeypatch.setattr(remoteconfig, "heap_sample_size_for_total_memory", lambda: 4096)
+    remoteconfig._restart_profiler(_collectors(memory=True), remoteconfig._settings_from_env())
+
+    remoteconfig._restart_profiler(collectors, remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == 0
+    assert "mem" not in config_str(profiling_config)
+
+
+@pytest.mark.parametrize(
+    "env_sample_size,collectors",
+    [
+        # A heap sample size from the environment is used as-is.
+        (2048, _collectors(memory=True)),
+        (2048, _collectors(stack=True)),
+        # The heap sample size only changes when remote config enables the memory collector.
+        (0, _collectors(stack=True)),
+        (0, _collectors()),
+    ],
+)
+def test_restart_profiler_keeps_heap_sample_size(
+    monkeypatch: pytest.MonkeyPatch,
+    created_profilers: list[dict[str, bool]],
+    env_sample_size: int,
+    collectors: dict[str, bool],
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", env_sample_size)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", env_sample_size)
+
+    remoteconfig._restart_profiler(collectors, remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == env_sample_size
+
+
 def test_restart_profiler_applies_settings_without_enabled_collectors(created_profilers: list[dict[str, bool]]) -> None:
     remoteconfig._restart_profiler(_collectors(), {**remoteconfig._settings_from_env(), "maxStackDepth": 10})
 
@@ -855,10 +916,12 @@ def test_start_profiler_with_only_native_heap_enabled(
 def test_product_activated_when_profiling_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     from ddtrace.internal.profiling import product
 
-    monkeypatch.setattr(product.profiling_config, "enabled", False)
+    # profiling_config is imported at module level from its origin: product's own
+    # import renames it, so accessing it through product is not an explicit re-export.
+    monkeypatch.setattr(profiling_config, "enabled", False)
     assert not product.activated()
 
-    monkeypatch.setattr(product.profiling_config, "enabled", True)
+    monkeypatch.setattr(profiling_config, "enabled", True)
     assert product.activated()
 
 
@@ -924,7 +987,11 @@ def test_removing_config_restores_env_collectors(
     _start_bootstrap_profiler(_env_collectors())
 
     callback([_payload("env", _profiling_content({"env": ENV}, {"locks": True}))])
-    assert profiling_config.lock.enabled is True
+    # A fresh binding: asserting directly on the member expression would narrow it
+    # for the rest of the function, making the False assert below statically
+    # unreachable to mypy.
+    lock_enabled = profiling_config.lock.enabled
+    assert lock_enabled is True
 
     # The configuration from the environment still has the lock collector disabled.
     callback([_payload("env", None)])
@@ -1000,7 +1067,7 @@ def test_profiler_started_off_main_thread_flushes_on_sigterm() -> None:
     },
     err=None,
 )
-def test_product_subscribes_to_debug_and_apm_profiling() -> None:
+def test_product_subscribes_to_apm_profiling() -> None:
     from unittest import mock
 
     from ddtrace.internal.native import RemoteConfigProduct
@@ -1008,7 +1075,7 @@ def test_product_subscribes_to_debug_and_apm_profiling() -> None:
     from ddtrace.internal.profiling import remoteconfig
     from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
 
-    products = [RemoteConfigProduct.Debug, RemoteConfigProduct.ApmProfiling]
+    products = [RemoteConfigProduct.ApmProfiling]
 
     with (
         mock.patch.object(remoteconfig_poller, "register_callback") as register_callback,
@@ -1017,9 +1084,7 @@ def test_product_subscribes_to_debug_and_apm_profiling() -> None:
         product.start()
 
     assert [c.args[0] for c in register_callback.call_args_list] == products
-    callbacks = [c.args[1] for c in register_callback.call_args_list]
-    assert isinstance(callbacks[0], remoteconfig.ProfilingRCCallback)
-    assert callbacks[0] is callbacks[1]
+    assert isinstance(register_callback.call_args_list[0].args[1], remoteconfig.ProfilingRCCallback)
     assert [c.args[0] for c in enable_product.call_args_list] == products
 
     with (
@@ -1048,8 +1113,7 @@ def test_profiler_starts_with_remote_config_disabled() -> None:
     from ddtrace.internal.service import ServiceStatus
     from ddtrace.profiling import bootstrap
 
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING  # type: ignore[attr-defined]
-    assert remoteconfig_poller.get_registered(RemoteConfigProduct.Debug) is None
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
     assert remoteconfig_poller.get_registered(RemoteConfigProduct.ApmProfiling) is None
 
     print("OK")
@@ -1078,9 +1142,8 @@ def test_profiler_starts_when_remote_config_fails_to_start() -> None:
     from ddtrace.internal.service import ServiceStatus
     from ddtrace.profiling import bootstrap
 
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING  # type: ignore[attr-defined]
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
     # The profiling product depends on remote-configuration, so it does not subscribe to Remote Config.
-    assert remoteconfig_poller.get_registered(RemoteConfigProduct.Debug) is None
     assert remoteconfig_poller.get_registered(RemoteConfigProduct.ApmProfiling) is None
 
     print("OK")
@@ -1094,7 +1157,7 @@ def test_loading_product_does_not_import_profiler() -> None:
 
     from ddtrace.internal.products import get_product_entry_points
 
-    (entry_point,) = [ep for ep in get_product_entry_points() if ep.name == "profiler"]
+    (entry_point,) = [ep for ep, _ in get_product_entry_points() if ep.name == "profiler"]
     entry_point.load()
 
     assert "ddtrace.profiling" not in sys.modules

@@ -86,6 +86,7 @@ components:
   coverage:
     - ddtrace/contrib/internal/coverage/*
   dbapi:
+    - ddtrace/internal/core/events/database.py
     - ddtrace/contrib/dbapi.py
     - ddtrace/contrib/dbapi_async.py
     - ddtrace/ext/db.py
@@ -258,7 +259,7 @@ suites:
           python: ['3.9', '3.10', '3.11']
           dependencies: ['pytest-asyncio==0.21.1', 'async_generator~=1.10', pytest-randomly, 'aiobotocore~=2.0.0']
         - name: aiobotocore
-          dependencies: ['pytest-asyncio==0.21.1', 'async_generator~=1.10', pytest-randomly, aiobotocore]
+          dependencies: [pytest-asyncio, 'async_generator~=1.10', pytest-randomly, aiobotocore]
   aiohttp:
     venvs_per_job: 8
     pattern: ^aiohttp$
@@ -375,6 +376,7 @@ suites:
     matrix:
       command: pytest {cmdargs} tests/contrib/aiokafka/
       env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
         DD_DATA_STREAMS_ENABLED: 'true'
         # Disable stats to prevent them from leaking in a snapshot session
         DD_TRACE_STATS_COMPUTATION_ENABLED: 'false'
@@ -383,7 +385,14 @@ suites:
         - name: aiokafka
           dependencies: [pytest-asyncio, pytest-randomly, 'aiokafka~=0.9.0']
         - name: aiokafka
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: [pytest-asyncio, pytest-randomly, aiokafka]
+        # TODO: aiokafka>=0.15 requires compression.zstd on Python 3.14+, which the
+        # testrunner image's CPython builds lack (no libzstd-dev). Drop this cap
+        # once the image is rebuilt with zstd support.
+        - name: aiokafka
+          python: ['3.14', '3.15']
+          dependencies: [pytest-asyncio, pytest-randomly, 'aiokafka<0.15']
   aiopg:
     venvs_per_job: 8
     paths:
@@ -408,6 +417,7 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [sqlalchemy, pytest-randomly, aiopg]
   algoliasearch:
+    venvs_per_job: 11
     paths:
       - '@bootstrap'
       - '@contrib'
@@ -421,6 +431,8 @@ suites:
           dependencies: ['urllib3~=1.26.15', pytest-randomly, 'algoliasearch~=2.6']
         - name: algoliasearch
           dependencies: [pytest-randomly, 'algoliasearch~=3.0']
+        - name: algoliasearch
+          dependencies: [pytest-randomly, 'algoliasearch~=4.0']
   anyio:
     paths:
       - '@bootstrap'
@@ -489,6 +501,7 @@ suites:
       - '@bootstrap'
       - '@contrib'
       - '@pg'
+      - ddtrace/appsec/_contrib/dbapi/*
       - tests/contrib/asyncpg/*
       - tests/snapshots/tests.{suite}.*
       - tests/contrib/shared_tests_async.py
@@ -547,9 +560,12 @@ suites:
       - '@contrib'
       - '@aws_lambda'
       - tests/contrib/aws_lambda/*
+      - tests/snapstart.py
       - tests/snapshots/tests.{suite}.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/aws_lambda
       variants:
         - name: aws_lambda
@@ -570,6 +586,8 @@ suites:
       - tests/snapshots/tests.{suite}.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/aws_durable_execution_sdk_python
       python: ['3.11', '3.12', '3.13', '3.14', '3.15']
       variants:
@@ -591,6 +609,8 @@ suites:
       - azurite
       - azurecosmosemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_cosmos
       variants:
         - name: azure_cosmos
@@ -624,6 +644,8 @@ suites:
       KUBERNETES_SERVICE_MEMORY_REQUEST: '8Gi'
       KUBERNETES_SERVICE_MEMORY_LIMIT: '8Gi'
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_eventhubs
       variants:
         - name: azure_eventhubs
@@ -650,6 +672,8 @@ suites:
   # (the one that runs from scripts/ddtest on Mac OS)
   # they can be run on OSX bare metal after `brew tap azure/functions && brew install azure-functions-core-tools@4`
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_durable_functions
       variants:
         - name: azure_durable_functions
@@ -675,6 +699,8 @@ suites:
     services:
       - azurite
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions
       variants:
         - name: azure_functions
@@ -701,6 +727,8 @@ suites:
       - azurite
       - azurecosmosemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions_cosmos
       variants:
         - name: azure_functions:cosmos
@@ -732,6 +760,8 @@ suites:
       - azurite
       - azureeventhubsemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions_eventhubs
       variants:
         - name: azure_functions:eventhubs
@@ -759,6 +789,8 @@ suites:
       - azuresqledge
       - azureservicebusemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions_servicebus
       variants:
         - name: azure_functions:servicebus
@@ -781,6 +813,8 @@ suites:
       - azuresqledge
       - azureservicebusemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_servicebus
       variants:
         - name: azure_servicebus
@@ -860,7 +894,7 @@ suites:
       variants:
         - name: celery
           python: ['3.9']
-          dependencies: ['more_itertools<8.11.0', pytest-randomly, 'celery~=5.2.0', 'redis~=3.5']
+          dependencies: ['more_itertools<8.11.0', pytest-randomly, 'celery~=5.2.0', 'kombu~=5.2.0', 'redis~=3.5']
         - name: celery
           python: ['3.9']
           dependencies: ['more_itertools<8.11.0', pytest-randomly, 'celery[redis]']
@@ -912,13 +946,20 @@ suites:
       - '@core'
       - '@tracing'
       - '@datastreams'
+      - '@remoteconfig'
       - tests/datastreams/*
     matrix:
       command: pytest --no-cov {cmdargs} tests/datastreams/
       env:
         AGENT_VERSION: latest
       variants:
+        # TODO(py-315): confluent-kafka publishes no cp315 wheels; the confluent-kafka DSM
+        # tests are skipped on 3.15. Add it there once wheels exist.
         - name: datastreams-latest
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+          dependencies: [msgpack, pytest-randomly, confluent-kafka]
+        - name: datastreams-latest
+          python: ['3.15']
           dependencies: [msgpack, pytest-randomly]
   ddtrace_api:
     paths:
@@ -966,7 +1007,7 @@ suites:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
             # TODO: Remove once pkg_resources warnings are no longer emitted from this internal module.
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_snapshots.py                         --ignore=tests/contrib/django/test_django_wsgi.py
             tests/contrib/django
@@ -976,7 +1017,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_snapshots.py                         --ignore=tests/contrib/django/test_django_wsgi.py
             tests/contrib/django
@@ -986,7 +1027,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_snapshots.py                         --ignore=tests/contrib/django/test_django_wsgi.py
             tests/contrib/django
@@ -996,7 +1037,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: pytest {cmdargs} tests/contrib/django
         - name: django
           python: ['3.10', '3.11', '3.12', '3.13']
@@ -1004,7 +1045,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           command: >-
             pytest {cmdargs} --ignore=tests/contrib/django/test_django_dbm.py --ignore=tests/contrib/django/test_django_snapshots.py
             -k 'not test_user_name_included and not test_user_name_excluded and not
@@ -1015,7 +1056,7 @@ suites:
           env:
             DD_CIVISIBILITY_ITR_ENABLED: '0'
             DD_IAST_REQUEST_SAMPLING: '100'
-            PYTHONWARNINGS: ignore::UserWarning:ddtrace.internal.module
+            PYTHONWARNINGS: ignore::UserWarning:_ddtrace_internal.module
           runs:
             - command: >-
                 pytest {cmdargs} --ignore=tests/contrib/django/test_django_dbm.py --ignore=tests/contrib/django/test_django_snapshots.py
@@ -1047,13 +1088,14 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/django_hosts
+      # django_hosts<7 imports pkg_resources, which setuptools 82 removed.
       variants:
         - name: django:django_hosts
           python: ['3.9', '3.10']
-          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, setuptools, 'django_hosts~=4.0', 'django~=3.2']
+          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, 'setuptools<82', 'django_hosts~=4.0', 'django~=3.2']
         - name: django:django_hosts
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, setuptools, 'django_hosts~=5.0', 'django~=4.0']
+          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, 'setuptools<82', 'django_hosts~=5.0', 'django~=4.0']
         - name: django:django_hosts
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, setuptools, django_hosts, 'django~=4.0']
@@ -1287,23 +1329,38 @@ suites:
       command: pytest {cmdargs} tests/contrib/fastapi
       variants:
         - name: fastapi
-          python: ['3.9', '3.10']
+          python: ['3.9']
           dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.64.0']
         - name: fastapi
-          python: ['3.9', '3.10']
+          python: ['3.9']
           dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.90.0']
         - name: fastapi
-          python: ['3.9', '3.10']
+          python: ['3.9']
           dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
+        # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and the 3.10+ cells
+        # resolve pytest 9.2. pytest-asyncio 1.3 is the first release that supports pytest 9 and it
+        # requires Python 3.10, so the 3.10+ cells take it as a floor while the 3.9 cells, which
+        # resolve pytest 8, keep 0.21.1. fastapi 0.64 pins starlette 0.13, whose TestClient calls
+        # asyncio.get_event_loop(); pytest-asyncio>=1.0 leaves no loop set after an async test, so
+        # that cell keeps 0.21.1 and caps pytest<9.2 instead, as the starlette suite's 3.10+ rows do.
+        - name: fastapi
+          python: ['3.10']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', 'pytest<9.2', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.64.0']
+        - name: fastapi
+          python: ['3.10']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.90.0']
+        - name: fastapi
+          python: ['3.10']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
         - name: fastapi
           python: ['3.11', '3.12', '3.13']
-          dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.86.0', 'anyio>=3.4.0,<4.0']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.86.0', 'anyio>=3.4.0,<4.0']
         - name: fastapi
           python: ['3.11', '3.12', '3.13']
-          dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi, 'anyio>=3.4.0,<4.0']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi, 'anyio>=3.4.0,<4.0']
         - name: fastapi
           python: ['3.14', '3.15']
-          dependencies: [hypothesis, 'httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
+          dependencies: [hypothesis, 'httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
   flask:
     venvs_per_job: 9
     env:
@@ -1437,6 +1494,8 @@ suites:
       - pubsub
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/google_cloud_pubsub
       variants:
         - name: google_cloud_pubsub
@@ -1567,6 +1626,8 @@ suites:
       - tests/snapshots/tests.contrib.gunicorn.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/gunicorn
       variants:
         - name: gunicorn
@@ -1605,23 +1666,36 @@ suites:
       command: pytest {cmdargs} tests/contrib/httpx
       variants:
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.25.0']
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.27.0']
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, httpx]
+        # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and the 3.10+ cells
+        # resolve pytest 9.2. pytest-asyncio 1.3 is the first release that supports pytest 9 and it
+        # requires Python 3.10, so the 3.10+ cells take it as a floor while the 3.9 cells, which
+        # resolve pytest 8, keep 0.21.1.
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.25.0']
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.27.0']
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, httpx]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.25.0', legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.25.0', legacy-cgi]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.27.0', legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.27.0', legacy-cgi]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, httpx, legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, httpx, legacy-cgi]
   httpx2:
     venvs_per_job: 7
     paths:
@@ -1660,7 +1734,7 @@ suites:
         - name: integration_registry
           dependencies: ['pip==26.2.1', 'ruamel.yaml==0.18.6', pytest-randomly, 'pytest-asyncio==0.23.7', PyYAML, jsonschema, filelock]
   jinja2:
-    venvs_per_job: 8
+    venvs_per_job: 15
     paths:
       - '@bootstrap'
       - '@contrib'
@@ -1678,10 +1752,9 @@ suites:
         - name: jinja2
           dependencies: [pytest-randomly, jinja2]
   kafka:
-    # TODO(py-315): confluent-kafka publishes no cp315 wheels and its sdist build
-    # needs librdkafka headers, so the suite cannot build on 3.15. Re-add 3.15
-    # once confluent-kafka ships cp315 wheels.
-    venvs_per_job: 4
+    # NOTE(py-315): Python 3.15 is enabled now that confluent-kafka ships cp315 wheels (previously
+    # the sdist build needed librdkafka headers and the suite could not build on 3.15).
+    venvs_per_job: 5
     retry: 2
     env:
       TEST_KAFKA_HOST: kafka
@@ -1699,6 +1772,7 @@ suites:
     matrix:
       command: pytest -n auto --dist=worksteal {cmdargs} -vv tests/contrib/kafka
       env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
         DD_DATA_STREAMS_ENABLED: 'true'
         # Disable stats to prevent them from leaking in a snapshot session
         DD_TRACE_STATS_COMPUTATION_ENABLED: 'false'
@@ -1708,7 +1782,7 @@ suites:
           python: ['3.9', '3.10']
           dependencies: [pytest-randomly, pytest-xdist, 'confluent-kafka~=1.9.2']
         - name: kafka
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [pytest-randomly, pytest-xdist, confluent-kafka]
   kombu:
     paths:
@@ -1741,6 +1815,8 @@ suites:
       - tests/contrib/logbook/*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/logbook
       variants:
         - name: logbook
@@ -1755,6 +1831,8 @@ suites:
       - tests/contrib/loguru/*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/loguru
       variants:
         - name: loguru
@@ -1831,6 +1909,8 @@ suites:
       - tests/snapshots/tests.{suite}.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest -n 8 --dist=worksteal {cmdargs} tests/contrib/molten
       variants:
         - name: molten
@@ -1908,43 +1988,45 @@ suites:
       - tests/snapshots/tests.opentelemetry.*
     snapshot: true
     matrix:
-      command: pytest {cmdargs} tests/opentelemetry
+      python: ['3.10', '3.11', '3.12', '3.13']
+      command: pytest -n auto --dist=worksteal {cmdargs} tests/opentelemetry
       env:
         DD_TRACE_OTEL_ENABLED: 'true'
       variants:
+        # Historical dependencies run on the oldest tested Python; latest spans all versions.
+        # APIs before 1.19 import pkg_resources, removed in setuptools 82.
+        # Flask instrumentation needs API 1.28 to avoid pkg_resources.
         - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.0.0']
+          python: ['3.10']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.0.0', 'setuptools<82']
         - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.15.0']
+          python: ['3.10']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.15.0', 'setuptools<82']
         - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.26.0']
+          python: ['3.10']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.26.0', 'setuptools>=82']
         - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-api]
-        - name: opentelemetry
-          python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-api]
-        - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-exporter-otlp~=1.15.0']
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
-        - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-exporter-otlp~=1.34.0']
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
-        - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp]
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-api]
         - name: opentelemetry
           python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp]
+          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-api]
+        - name: opentelemetry
+          python: ['3.10']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-instrumentation-flask>=0.49b0', 'opentelemetry-exporter-otlp==1.29.0', 'opentelemetry-sdk==1.29.0', 'setuptools>=82']
+          env:
+            SDK_EXPORTER_INSTALLED: '1'
+        - name: opentelemetry
+          python: ['3.10']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp>=1.30,<1.46', 'opentelemetry-sdk>=1.30,<1.46']
+          env:
+            SDK_EXPORTER_INSTALLED: '1'
+        - name: opentelemetry
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-exporter-otlp, opentelemetry-sdk, opentelemetry-instrumentation-logging]
+          env:
+            SDK_EXPORTER_INSTALLED: '1'
+        - name: opentelemetry
+          python: ['3.14', '3.15']
+          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-exporter-otlp, opentelemetry-sdk, opentelemetry-instrumentation-logging]
           env:
             SDK_EXPORTER_INSTALLED: '1'
   protobuf:
@@ -2229,10 +2311,10 @@ suites:
       variants:
         - name: ray
           python: ['3.11', '3.12', '3.13']
-          dependencies: ['ray[default]~=2.46.0']
+          dependencies: ['ray[default]~=2.48.0']
         - name: ray
-          python: ['3.11', '3.12', '3.13']
-          dependencies: ['ray[default]~=2.54.1']
+          python: ['3.11', '3.12', '3.13', '3.14']
+          dependencies: ['ray[default]']
   ray_serve:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.
@@ -2254,7 +2336,7 @@ suites:
       variants:
         - name: ray_serve
           python: ['3.11', '3.12', '3.13']
-          dependencies: [fastapi, 'protobuf==4.25.8', 'ray[serve]~=2.47.1']
+          dependencies: ['fastapi~=0.136.1', 'protobuf==4.25.8', 'ray[serve]~=2.48.0']
         - name: ray_serve
           python: ['3.11', '3.12', '3.13']
           dependencies: [fastapi, 'protobuf==4.25.8', 'ray[serve]~=2.54.1']
@@ -2366,7 +2448,7 @@ suites:
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, rq, 'click==7.1.2']
         - name: rq
           python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, rq]
+          dependencies: [pytest-randomly, rq]
   sanic:
     venvs_per_job: 7
     paths:
@@ -2431,6 +2513,9 @@ suites:
         - name: snowflake
           dependencies: ['responses~=0.16.0', 'cryptography<39', pytest-randomly, snowflake-connector-python]
         - name: snowflake
+          python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+          dependencies: ['responses~=0.16.0', pytest-randomly, 'snowflake-connector-python>=5']
+        - name: snowflake
           python: ['3.10']
           dependencies: ['responses~=0.16.0', 'cryptography<39', pytest-randomly, 'snowflake-connector-python~=2.7.2']
   sourcecode:
@@ -2442,6 +2527,8 @@ suites:
       - ddtrace/internal/gitmetadata.py
       - tests/sourcecode/*
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/sourcecode
       variants:
         - name: sourcecode
@@ -2494,27 +2581,28 @@ suites:
         - name: starlette
           python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.20.0', 'httpx~=0.22.0']
+        # pytest<9.2 on rows with Python 3.10+: pytest 9.2+ breaks the pinned pytest-asyncio 0.21.1.
         - name: starlette
           python: ['3.9', '3.11']
-          dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.33.0', 'httpx~=0.22.0']
+          dependencies: ['pytest-asyncio==0.21.1', 'pytest<9.2', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.33.0', 'httpx~=0.22.0']
         - name: starlette
           python: ['3.10']
-          dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.15.0', 'httpx~=0.27.0']
+          dependencies: ['pytest-asyncio==0.21.1', 'pytest<9.2', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.15.0', 'httpx~=0.27.0']
         - name: starlette
           python: ['3.10']
-          dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.20.0', 'httpx~=0.27.0']
+          dependencies: ['pytest-asyncio==0.21.1', 'pytest<9.2', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.20.0', 'httpx~=0.27.0']
         - name: starlette
           python: ['3.10']
-          dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.33.0', 'httpx~=0.27.0']
+          dependencies: ['pytest-asyncio==0.21.1', 'pytest<9.2', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.33.0', 'httpx~=0.27.0']
         - name: starlette
           python: ['3.11']
-          dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.21.0', 'httpx~=0.22.0']
+          dependencies: ['pytest-asyncio==0.21.1', 'pytest<9.2', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', 'starlette~=0.21.0', 'httpx~=0.22.0']
         - name: starlette
           python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, 'anyio<4.0', starlette, 'httpx~=0.22.0']
         - name: starlette
           python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, anyio, starlette, httpx2]
+          dependencies: ['pytest-asyncio==0.21.1', 'pytest<9.2', 'greenlet~=3.0', requests, aiofiles, 'sqlalchemy<2.0', aiosqlite, databases, pytest-randomly, anyio, starlette, httpx2]
   stdlib:
     venvs_per_job: 16
     retry: 2
@@ -2631,10 +2719,10 @@ suites:
           dependencies: ['pytest<=8', pytest-randomly, 'tornado~=6.2']
         - name: tornado
           python: ['3.10', '3.11', '3.12']
-          dependencies: [pytest-randomly, 'tornado==6.2']
+          dependencies: ['pytest<=8', pytest-randomly, 'tornado==6.2']
         - name: tornado
           python: ['3.10', '3.11', '3.12']
-          dependencies: [pytest-randomly, 'tornado==6.3.1']
+          dependencies: ['pytest<=8', pytest-randomly, 'tornado==6.3.1']
         - name: tornado
           python: ['3.13', '3.14', '3.15']
           dependencies: [pytest-randomly, tornado]
@@ -2754,6 +2842,8 @@ suites:
       - valkey
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/valkey
       variants:
         - name: valkey

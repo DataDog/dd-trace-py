@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import uuid
 
 from ddtrace.internal.http_client import HTTPClient
+from ddtrace.internal.logger import logger_name
 from ddtrace.internal.native import ConnectionFailedError
 from ddtrace.internal.native import HttpIoError
 from ddtrace.internal.native import HttpResponse
@@ -36,7 +37,7 @@ from ddtrace.testing.internal.telemetry import ErrorType
 from ddtrace.testing.internal.telemetry import TelemetryAPIRequestMetrics
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 _DEFAULT_TIMEOUT_SECONDS = 30.0
 _MAX_TIMEOUT_SECONDS = 300.0  # 5 minutes
@@ -62,6 +63,7 @@ DEFAULT_TIMEOUT_SECONDS = _parse_timeout_millis(env.get("DD_CIVISIBILITY_BACKEND
 
 MAX_ATTEMPTS = 5
 MAX_RETRY_AFTER_SECONDS = 120.0
+_TIMEOUT_BUDGET_EXHAUSTED = "Request timeout budget exhausted"
 
 T = t.TypeVar("T")
 
@@ -83,7 +85,10 @@ def _reason(status: int) -> str:
 
 
 def _call_without_blocking_gevent(
-    function: t.Callable[..., T], timeout_seconds: float, *args: t.Any, **kwargs: t.Any
+    function: t.Callable[[], T],
+    timeout_seconds: float,
+    *,
+    request_deadline: t.Optional[float] = None,
 ) -> T:
     """Call function, a native call that blocks its thread, without blocking gevent's greenlets.
 
@@ -96,23 +101,27 @@ def _call_without_blocking_gevent(
     get_hub_if_exists = getattr(sys.modules.get("gevent._hub_local"), "get_hub_if_exists", None)
     hub = get_hub_if_exists() if get_hub_if_exists is not None else None
     if hub is None:
-        return function(*args, **kwargs)
+        return function()
 
     from gevent import Timeout
     from gevent import getcurrent
 
     if getcurrent() is hub:
-        return function(*args, **kwargs)
+        return function()
 
     abandoned = False
 
     def call() -> T:
         if abandoned:
             raise TimedOutError("Gave up waiting for a thread to send the request")
-        return function(*args, **kwargs)
+        return function()
 
     # One deadline for both handing the call to the pool, which waits when every thread is busy, and its result.
     deadline_seconds = timeout_seconds + _THREADPOOL_GRACE_SECONDS
+    if request_deadline is not None:
+        deadline_seconds = min(deadline_seconds, request_deadline - time.perf_counter())
+        if deadline_seconds <= 0:
+            raise TimedOutError(_TIMEOUT_BUDGET_EXHAUSTED)
     deadline = Timeout(deadline_seconds)
     deadline.start()
     try:
@@ -364,11 +373,30 @@ class BackendConnector(threading.local):
             return f"unix://{parsed_url.path}"
         raise SetupError(f"Unknown scheme {parsed_url.scheme} in {parsed_url.geturl()}")
 
-    def _send(self, method: str, path: str, data: t.Optional[bytes], headers: dict[str, str]) -> HttpResponse:
-        kwargs: dict[str, t.Any] = {"headers": list(headers.items()), "timeout_ms": _timeout_ms(self.timeout_seconds)}
+    def _send(
+        self,
+        method: str,
+        path: str,
+        data: t.Optional[bytes],
+        headers: dict[str, str],
+        deadline: t.Optional[float],
+    ) -> HttpResponse:
+        kwargs: dict[str, t.Any] = {"headers": list(headers.items())}
         if data is not None:
             kwargs["body"] = data
-        return _call_without_blocking_gevent(getattr(self.client, method.lower()), self.timeout_seconds, path, **kwargs)
+        send = getattr(self.client, method.lower())
+        timeout_seconds = self.timeout_seconds
+
+        def send_request() -> HttpResponse:
+            attempt_timeout = timeout_seconds
+            if deadline is not None:
+                # A gevent worker may have waited in the pool before getting here.
+                attempt_timeout = min(attempt_timeout, deadline - time.perf_counter())
+                if attempt_timeout < 0.001:
+                    raise TimedOutError(_TIMEOUT_BUDGET_EXHAUSTED)
+            return send(path, timeout_ms=_timeout_ms(attempt_timeout), **kwargs)
+
+        return _call_without_blocking_gevent(send_request, timeout_seconds, request_deadline=deadline)
 
     def _do_single_request(
         self,
@@ -378,6 +406,7 @@ class BackendConnector(threading.local):
         headers: t.Optional[dict[str, str]] = None,
         send_gzip: bool = False,
         is_json_response: bool = False,
+        deadline: t.Optional[float] = None,
     ) -> BackendResult:
         full_headers = self.default_headers | (headers or {})
 
@@ -390,7 +419,9 @@ class BackendConnector(threading.local):
         start_time = time.perf_counter()
 
         try:
-            result.response = response = self._send(method, self.base_path + path, data, full_headers)
+            result.response = response = self._send(method, self.base_path + path, data, full_headers, deadline)
+            if deadline is not None and time.perf_counter() >= deadline:
+                raise TimedOutError(_TIMEOUT_BUDGET_EXHAUSTED)
             status = response.status_code
             result.response_length = int(response.header("Content-Length") or "0")
             result.is_gzip_response = response.header("Content-Encoding") == "gzip"
@@ -460,6 +491,7 @@ class BackendConnector(threading.local):
         is_json_response: bool = False,
         telemetry: t.Optional[TelemetryAPIRequestMetrics] = None,
         max_attempts: int = MAX_ATTEMPTS,
+        deadline: t.Optional[float] = None,
     ) -> BackendResult:
         attempts_so_far = 0
 
@@ -472,7 +504,11 @@ class BackendConnector(threading.local):
                 headers=headers,
                 send_gzip=send_gzip,
                 is_json_response=is_json_response,
+                deadline=deadline,
             )
+            if deadline is not None and time.perf_counter() >= deadline and result.error_type is None:
+                result.error_type = ErrorType.TIMEOUT
+                result.error_description = _TIMEOUT_BUDGET_EXHAUSTED
 
             if telemetry:
                 telemetry.record_request(
@@ -491,6 +527,8 @@ class BackendConnector(threading.local):
                 log.debug(
                     "Retrying %s %s in %.3f seconds (%d attempts so far)", method, path, delay_seconds, attempts_so_far
                 )
+                if deadline is not None and delay_seconds >= deadline - time.perf_counter():
+                    break
                 time.sleep(delay_seconds)
             else:
                 break
@@ -529,6 +567,7 @@ class BackendConnector(threading.local):
         send_gzip: bool = False,
         telemetry: t.Optional[TelemetryAPIRequestMetrics] = None,
         max_attempts: int = MAX_ATTEMPTS,
+        deadline: t.Optional[float] = None,
     ) -> BackendResult:
         headers = {"Content-Type": "application/json"} | (headers or {})
         encoded_data = json.dumps(data).encode("utf-8")
@@ -541,6 +580,7 @@ class BackendConnector(threading.local):
             is_json_response=True,
             telemetry=telemetry,
             max_attempts=max_attempts,
+            deadline=deadline,
         )
 
     def post_files(

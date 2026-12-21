@@ -1,8 +1,12 @@
+from contextlib import contextmanager
 import socket
 import time
+from uuid import uuid4
 
 from celery import Celery
 from celery.contrib.testing.worker import start_worker
+from kombu import Exchange
+from kombu import Queue
 import pytest
 
 from ddtrace.contrib.internal.celery.patch import patch
@@ -26,16 +30,21 @@ def multiply(x, y):
     return x * y
 
 
-amqp_celery_app = Celery(
-    "add_celery",
-    broker=AMQP_BROKER_URL,
-    backend="rpc://",
-)
-
-
-@amqp_celery_app.task
-def add(x, y):
-    return x + y
+@contextmanager
+def _worker(app, **kwargs):
+    error = None
+    try:
+        with start_worker(app, **kwargs):
+            try:
+                yield
+            except Exception as e:
+                error = e
+    except Exception as shutdown_error:
+        if error is None:
+            raise
+        raise error from shutdown_error
+    if error is not None:
+        raise error
 
 
 @pytest.fixture(autouse=False)
@@ -59,11 +68,23 @@ def traced_redis_celery_app(instrument_celery, tracer):
 
 @pytest.fixture(autouse=False)
 def traced_amqp_celery_app(instrument_celery, tracer):
-    yield amqp_celery_app
+    # Other tests start workers on the broker's default queue. Give each
+    # attempt its own queue so those workers cannot consume this test's task.
+    queue_name = f"ddtrace-test-tagging-{uuid4().hex}"
+    exchange = Exchange(queue_name, auto_delete=True, durable=True)
+    queue = Queue(queue_name, exchange, routing_key=queue_name, auto_delete=True, durable=True)
+    with Celery("add_celery", broker=AMQP_BROKER_URL, backend=BACKEND_URL, set_as_current=False) as app:
+        app.conf.update(task_default_queue=queue_name, task_queues=(queue,))
+
+        @app.task(name="tests.contrib.celery.test_tagging.add", shared=False)
+        def add(x, y):
+            return x + y
+
+        yield app
 
 
 def test_redis_task(traced_redis_celery_app, tracer):
-    with start_worker(
+    with _worker(
         traced_redis_celery_app,
         pool="solo",
         loglevel="info",
@@ -76,16 +97,17 @@ def test_redis_task(traced_redis_celery_app, tracer):
 
 
 def test_amqp_task(instrument_celery, traced_amqp_celery_app, tracer):
-    with start_worker(
-        traced_amqp_celery_app,
+    app = traced_amqp_celery_app
+    with _worker(
+        app,
         pool="solo",
         loglevel="info",
         perform_ping_check=False,
-        shutdown_timeout=30,
+        shutdown_timeout=15,
     ):
-        t = add.delay(4, 4)
-        assert t.get(timeout=30) == 8
-        assert_traces(tracer, "add", t, 5672)
+        t = app.tasks["tests.contrib.celery.test_tagging.add"].delay(4, 4)
+        assert t.get(timeout=10) == 8
+        assert_traces(tracer, "add", t, 5672, routing_key=app.conf.task_default_queue)
 
 
 def _wait_for_traces(tracer, expected_traces, timeout=10.0, interval=0.1):
@@ -101,7 +123,7 @@ def _wait_for_traces(tracer, expected_traces, timeout=10.0, interval=0.1):
     return traces
 
 
-def assert_traces(tracer, task_name, task, port):
+def assert_traces(tracer, task_name, task, port, routing_key="celery"):
     traces = _wait_for_traces(tracer, expected_traces=2)
 
     assert 2 == len(traces)
@@ -118,7 +140,7 @@ def assert_traces(tracer, task_name, task, port):
     assert async_span.service == "celery-producer"
     assert async_span.get_tag("celery.id") == task.task_id
     assert async_span.get_tag("celery.action") == "apply_async"
-    assert async_span.get_tag("celery.routing_key") == "celery"
+    assert async_span.get_tag("celery.routing_key") == routing_key
     assert async_span.get_tag("component") == "celery"
     assert async_span.get_tag("span.kind") == "producer"
     assert async_span.get_tag("out.host") == "127.0.0.1"
@@ -156,7 +178,7 @@ def test_list_broker_urls(list_broker_celery_app, tracer):
     the instrumentation correctly parses the first URL in the list.
     """
 
-    with start_worker(
+    with _worker(
         list_broker_celery_app,
         pool="solo",
         loglevel="info",

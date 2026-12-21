@@ -50,14 +50,18 @@ def _signal_headers(config: "ExporterConfig", headers_env_var: str, endpoint_env
     return _with_api_key(headers) if _targets_agentless_intake(endpoint_env_var) else headers
 
 
-def _default_endpoint(protocol: str, signal_path: str, agentless_intake: bool = True) -> str:
+def _default_endpoint(
+    protocol: str, signal_path: str, *, agentless_intake: bool = True, preserve_unix_socket: bool = False
+) -> str:
     """The endpoint of a signal that has no endpoint of its own.
 
-    As in the OpenTelemetry SDK exporters, HTTP appends the signal path to the global endpoint, and gRPC uses it as-is.
+    HTTP appends the signal path to the global endpoint. gRPC and native Unix socket exports omit the signal path.
     Without a global endpoint, the signal goes to the Datadog OTLP intake in agentless mode, when agentless_intake
     allows it, and to the Datadog Agent otherwise.
     """
     if global_endpoint := env.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        if preserve_unix_socket and global_endpoint.startswith("unix://"):
+            return global_endpoint
         base = global_endpoint.rstrip("/")
         return base + signal_path if _is_http(protocol) else base
     if agentless_intake and agentless_config.enabled:
@@ -174,9 +178,10 @@ def _derive_traces_timeout(config: "ExporterConfig"):
 
 def _derive_traces_endpoint(config: "ExporterConfig"):
     # libdatadog cannot export OTLP traces in agentless mode, so the intake is never their default.
+    # Keep the trace exporter's trailing-slash normalization for a global Unix socket endpoint.
     return env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") or _default_endpoint(
-        config.TRACES_PROTOCOL, config.TRACES_PATH, agentless_intake=False
-    )
+        config.TRACES_PROTOCOL, config.TRACES_PATH, agentless_intake=False, preserve_unix_socket=True
+    ).rstrip("/")
 
 
 def _derive_trace_metrics_endpoint(config: "ExporterConfig"):
@@ -185,7 +190,9 @@ def _derive_trace_metrics_endpoint(config: "ExporterConfig"):
     Unlike the protocol-aware METRICS_ENDPOINT, this always resolves an HTTP /v1/metrics
     endpoint because libdatadog only supports HTTP/JSON for trace metrics.
     """
-    return env.get("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") or _default_endpoint("http/json", config.METRICS_PATH)
+    return env.get("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") or _default_endpoint(
+        "http/json", config.METRICS_PATH, preserve_unix_socket=True
+    )
 
 
 def _is_otlp_traces_exporter_enabled(exporter_config: "ExporterConfig") -> bool:

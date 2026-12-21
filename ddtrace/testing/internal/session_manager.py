@@ -11,6 +11,8 @@ import tempfile
 import time
 import typing as t
 
+from ddtrace.internal.logger import logger_name
+
 
 try:
     import fcntl
@@ -32,11 +34,13 @@ from ddtrace.testing.internal.constants import DD_TEST_OPTIMIZATION_MANIFEST_FIL
 from ddtrace.testing.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.testing.internal.constants import TEST_OPTIMIZATION_DIR
 from ddtrace.testing.internal.constants import TEST_OPTIMIZATION_GIT_DIR
+from ddtrace.testing.internal.constants import XDIST_SKIPPABLE_TESTS_FALLBACK
 from ddtrace.testing.internal.constants import ITRSkippingLevel
 from ddtrace.testing.internal.dynamic_atr_retries import DynamicATRRetriesHandler
 from ddtrace.testing.internal.dynamic_atr_retries import get_retries_buckets
 from ddtrace.testing.internal.dynamic_atr_retries import is_dynamic_retries_enabled
 from ddtrace.testing.internal.env_tags import get_env_tags
+from ddtrace.testing.internal.env_tags import get_git_operation_tags
 from ddtrace.testing.internal.git import Git
 from ddtrace.testing.internal.git import GitTag
 from ddtrace.testing.internal.http import BackendConnectorSetup
@@ -66,7 +70,7 @@ from ddtrace.testing.internal.writer import TestCoverageWriter
 from ddtrace.testing.internal.writer import TestOptWriter
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 # Sentinel written after a successful upload_git_data() so sibling xdist workers
@@ -129,7 +133,8 @@ def _parse_line_number(value: str) -> t.Optional[int]:
 
 
 class SessionManager:
-    def __init__(self, session: TestSession) -> None:
+    def __init__(self, session: TestSession, *, skippable_tests_timeout_seconds: t.Optional[float] = None) -> None:
+        self.skippable_tests_timeout_seconds = skippable_tests_timeout_seconds
         offline = get_offline_mode()
         # NoOp connector only in Bazel payload-files mode: the hermetic sandbox has no
         # network access and all output goes to files. In ddtest manifest mode the
@@ -149,7 +154,8 @@ class SessionManager:
             self.telemetry_api = TelemetryAPI(connector_setup=self.connector_setup)
 
         self.env_tags = get_env_tags()
-        if workspace_path := self.env_tags.get(CITag.WORKSPACE_PATH):
+        self._git_tags = get_git_operation_tags(self.env_tags)
+        if workspace_path := self.env_tags.get(GitTag.CHECKOUT_ROOT) or self.env_tags.get(CITag.WORKSPACE_PATH):
             self.workspace_path = Path(workspace_path)
         else:
             self.workspace_path = Path.cwd()
@@ -257,9 +263,12 @@ class SessionManager:
                 # Fetch settings again after uploading git data, as it may change ITR settings.
                 self.settings = self.api_client.get_settings()
                 self.override_settings_with_env_vars()
-            if not self.atf_all_flaky_tests and self.settings.itr_enabled:
-                return self.api_client.get_skippable_tests()
-            return set(), None
+            if self.atf_all_flaky_tests or not self.settings.itr_enabled:
+                return set(), None
+            fallback_owner = os.environ.get(XDIST_SKIPPABLE_TESTS_FALLBACK)
+            if fallback_owner == str(os.getppid()) and os.environ.get("PYTEST_XDIST_WORKER"):
+                return set(), None
+            return self.api_client.get_skippable_tests()
 
         with ThreadPoolExecutor(max_workers=3) as executor:
             known_tests_future = executor.submit(_fetch_known_tests)
@@ -385,11 +394,12 @@ class SessionManager:
         return APIClient(
             service=self.service,
             env=self.env,
-            env_tags=self.env_tags,
+            env_tags=self._git_tags,
             itr_skipping_level=self.itr_skipping_level,
             configurations=self.platform_tags,
             connector_setup=self.connector_setup,
             telemetry_api=self.telemetry_api,
+            skippable_tests_timeout_seconds=self.skippable_tests_timeout_seconds,
         )
 
     def upload_coverage_report(
@@ -649,9 +659,9 @@ class SessionManager:
         return Path(workspace_path) / TEST_OPTIMIZATION_DIR / TEST_OPTIMIZATION_GIT_DIR / _UNSHALLOW_DONE_FILENAME
 
     def _read_unshallow_done(self, git: Git) -> bool:
-        """Return whether a previous fetch's HEAD and shallow boundary still match.
+        """Return whether a previous fetch's selection, HEAD and shallow boundary still match.
 
-        Use the local HEAD because CI providers can report a different source SHA.
+        An explicit SHA change needs a new fetch even when the local HEAD is unchanged.
         Any boundary change invalidates the marker, including re-shallowing one
         parent of a merge while deepening another. Unknown or malformed state is
         a cache miss; the marker has no TTL because it describes local Git history.
@@ -667,6 +677,9 @@ class SessionManager:
             return False
         head_sha = git.get_commit_sha()
         if not isinstance(head_sha, str) or not head_sha or data.get("head_sha") != head_sha:
+            return False
+        selected_sha = (getattr(self, "env_tags", None) or {}).get(GitTag.COMMIT_SHA) or head_sha
+        if data.get("selected_sha", data.get("head_sha")) != selected_sha:
             return False
         boundary = git.get_shallow_boundary()
         # Compare the canonical JSON list directly: malformed nested values must
@@ -686,7 +699,13 @@ class SessionManager:
             return
         try:
             _write_json_atomic(
-                marker, {"head_sha": head_sha, "shallow_boundary": sorted(boundary), "timestamp": time.time()}
+                marker,
+                {
+                    "head_sha": head_sha,
+                    "selected_sha": (getattr(self, "env_tags", None) or {}).get(GitTag.COMMIT_SHA) or head_sha,
+                    "shallow_boundary": sorted(boundary),
+                    "timestamp": time.time(),
+                },
             )
         except OSError as e:
             log.debug("Could not write unshallow-done marker %s: %s", marker, e)
@@ -728,7 +747,7 @@ class SessionManager:
                 log.debug("Could not remove upload sentinel %s: %s", sentinel, e)
 
     @contextlib.contextmanager
-    def _upload_lock(self) -> t.Iterator[bool]:
+    def _upload_lock(self) -> t.Generator[bool, None, None]:
         """Acquire a cross-process exclusive lock around upload_git_data.
 
         Yields ``True`` if this process is the elected uploader. This covers
@@ -819,8 +838,9 @@ class SessionManager:
         """
         if self.env_tags.get(GitTag.PULL_REQUEST_BASE_BRANCH_SHA):
             return ""
-        base_sha = self.env_tags.get(GitTag.PULL_REQUEST_BASE_BRANCH_HEAD_SHA)
-        head_sha = self.env_tags.get(GitTag.COMMIT_HEAD_SHA)
+        tags = getattr(self, "_git_tags", self.env_tags)
+        base_sha = tags.get(GitTag.PULL_REQUEST_BASE_BRANCH_HEAD_SHA)
+        head_sha = tags.get(GitTag.COMMIT_HEAD_SHA)
         if base_sha and head_sha:
             if merge_base := git.get_merge_base(base_sha, head_sha, warn=not quiet):
                 self.env_tags[GitTag.PULL_REQUEST_BASE_BRANCH_SHA] = merge_base
@@ -837,7 +857,8 @@ class SessionManager:
         local computation, whose stored value would make it return False.
         """
         return not self.env_tags.get(GitTag.PULL_REQUEST_BASE_BRANCH_SHA) and all(
-            self.env_tags.get(tag) for tag in (GitTag.PULL_REQUEST_BASE_BRANCH_HEAD_SHA, GitTag.COMMIT_HEAD_SHA)
+            getattr(self, "_git_tags", self.env_tags).get(tag)
+            for tag in (GitTag.PULL_REQUEST_BASE_BRANCH_HEAD_SHA, GitTag.COMMIT_HEAD_SHA)
         )
 
     def upload_git_data(self) -> None:
@@ -857,7 +878,7 @@ class SessionManager:
         if not asbool(env.get(DD_CIVISIBILITY_GIT_UPLOAD_ENABLED, "true")):
             log.debug("Git metadata upload disabled by %s, skipping", DD_CIVISIBILITY_GIT_UPLOAD_ENABLED)
             try:
-                git = Git()
+                git = Git(cwd=str(self.workspace_path))
                 # Best-effort: no fetch will ever run on this path, so a local
                 # failure on a shallow clone is expected and stays quiet; a
                 # failure on a non-shallow repo keeps the warning.
@@ -886,7 +907,7 @@ class SessionManager:
                     # git.pull_request.base_branch_sha. This is a single git command
                     # (no upload, no lock needed).
                     try:
-                        self._update_pr_merge_base(Git())
+                        self._update_pr_merge_base(Git(cwd=str(self.workspace_path)))
                     except RuntimeError:
                         log.debug("git binary unavailable, skipping merge-base computation on lock timeout")
                 return
@@ -899,16 +920,23 @@ class SessionManager:
 
     def _do_upload_git_data(self) -> None:
         """Run the actual upload flow; the caller should already hold the upload lock."""
+        commit_sha = (getattr(self, "env_tags", None) or {}).get(GitTag.COMMIT_SHA)
+        if not commit_sha:
+            log.debug("No selected Git commit, skipping metadata upload")
+            return
         # Missing `git` in minimal containers should not abort pytest startup.
         try:
-            git = Git()
+            git = Git(cwd=str(self.workspace_path))
         except RuntimeError:
             log.warning("Error calling git binary, skipping metadata upload")
             if TelemetryAPI._instance is not None:
                 TelemetryAPI.get().record_git_missing()
             return
 
-        latest_commits = git.get_latest_commits()
+        latest_commits = git.get_latest_commits(commit_sha=commit_sha)
+        if commit_sha and not latest_commits:
+            log.warning("Selected Git commit is unavailable, skipping metadata upload")
+            return
         backend_commits = self.api_client.get_known_commits(latest_commits)
         if backend_commits is None:
             log.warning("search_commits failed, aborting git metadata upload")
@@ -955,7 +983,7 @@ class SessionManager:
                 unshallow_enabled = asbool(env.get(DD_CIVISIBILITY_GIT_UNSHALLOW_ENABLED, "true"))
                 if unshallow_enabled:
                     log.debug("Shallow repository detected on git > 2.27 detected, unshallowing")
-                    unshallow_successful = git.try_all_unshallow_repository_methods()
+                    unshallow_successful = git.try_all_unshallow_repository_methods(commit_sha=commit_sha)
                 else:
                     log.debug("Git unshallow disabled by %s", DD_CIVISIBILITY_GIT_UNSHALLOW_ENABLED)
                     unshallow_successful = False
@@ -975,7 +1003,7 @@ class SessionManager:
                         log.debug(
                             "Unshallow successful, getting latest commits from backend based on unshallowed commits"
                         )
-                        latest_commits = git.get_latest_commits()
+                        latest_commits = git.get_latest_commits(commit_sha=commit_sha)
                         backend_commits = self.api_client.get_known_commits(latest_commits)
                         if backend_commits is None:
                             log.warning("search_commits failed after unshallow, aborting git metadata upload")
@@ -992,7 +1020,7 @@ class SessionManager:
             return
 
         revisions_to_send = git.get_filtered_revisions(
-            excluded_commits=backend_commits, included_commits=commits_not_in_backend
+            excluded_commits=backend_commits, included_commits=commits_not_in_backend, commit_sha=commit_sha
         )
 
         uploaded_files = 0
@@ -1060,12 +1088,24 @@ class SessionManager:
         return self.codeowners is not None
 
     def override_settings_with_env_vars(self) -> None:
+        itr_enabled_env = env.get("DD_CIVISIBILITY_ITR_ENABLED")
+        itr_disabled = itr_enabled_env is not None and not asbool(itr_enabled_env)
+
         # Kill switches.
         # These variables default to true, and if explicitly given a false value, disable a feature.
+        coverage_override = env.get("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED")
         ITR_FORCE_ENABLE_COVERAGE = asbool(env.get("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "false"))
-        if ITR_FORCE_ENABLE_COVERAGE:
+        if coverage_override is not None:
+            self.settings.coverage_enabled = asbool(coverage_override)
+            log.debug(
+                "TIA code coverage collection is set to %s by environment variable", self.settings.coverage_enabled
+            )
+        elif ITR_FORCE_ENABLE_COVERAGE:
             log.debug("TIA code coverage collection is enabled by environment variable")
             self.settings.coverage_enabled = True
+        elif itr_disabled:
+            log.debug("TIA code coverage collection is disabled by the Test Impact Analysis opt-out")
+            self.settings.coverage_enabled = False
 
         if not asbool(env.get("DD_CIVISIBILITY_EARLY_FLAKE_DETECTION_ENABLED", "true")):
             log.debug("Early Flake Detection is disabled by environment variable")
@@ -1106,11 +1146,11 @@ class SessionManager:
         # (_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING / _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE), force skipping on
         # so that tests are actually skipped once the skippable list is populated.
 
-        _itr_enabled_env = env.get("DD_CIVISIBILITY_ITR_ENABLED")
-        if _itr_enabled_env is not None and not asbool(_itr_enabled_env):
-            log.debug("Test Impact Analysis is disabled by environment variable")
+        if itr_disabled:
+            log.debug("Test Impact Analysis test skipping is disabled by environment variable")
             self.settings.itr_enabled = False
-        elif _itr_enabled_env is not None and self.service == "dd-trace-py":
+            self.settings.skipping_enabled = False
+        elif itr_enabled_env is not None and self.service == "dd-trace-py":
             log.warning("Test Impact Analysis is ENABLED by environment variable")
             self.settings.itr_enabled = True
 
@@ -1143,7 +1183,7 @@ class SessionManager:
 
 def _get_service_name_from_git_repo(env_tags: dict[str, str]) -> t.Optional[str]:
     repo_name = env_tags.get(GitTag.REPOSITORY_URL)
-    if repo_name and (m := re.match(r".*/([^/]+)(?:.git)/?", repo_name)):
+    if repo_name and (m := re.match(r"^.*/([^/]+)(?:.git)/?", repo_name)):
         return m.group(1).lower()
     else:
         return None

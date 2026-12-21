@@ -55,10 +55,10 @@ from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import PyTracerMetadata
 from ddtrace.internal.native import store_metadata
-from ddtrace.internal.native.exceptions import is_panic_exception
+from ddtrace.internal.native_exceptions import is_panic_exception
 from ddtrace.internal.peer_service.processor import PeerServiceProcessor
 from ddtrace.internal.schema.processor import BaseServiceProcessor
-from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless import supports_runtime_identity_refresh
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
@@ -436,11 +436,21 @@ class Tracer:
 
     def _child_after_fork(self):
         self._pid = getpid()
-        # Celery and other process managers close inherited file descriptors after Python's
-        # at-fork callbacks return. Recreating the native writer here would start Tokio early
-        # enough for those descriptor sweeps to invalidate its I/O driver.
+        # The rebuild below takes the aggregator lock, which the parent might have forked while
+        # another of its threads held it.
+        self._span_aggregator.reset_lock_after_fork()
         self._span_aggregator.reset_trace_buffer_after_fork()
+        # Rebuild the inherited writer here rather than on the first span start, so that no
+        # application thread starts the writer thread. Process managers that close inherited
+        # file descriptors after the fork, like Celery, pause the native runtime around the
+        # sweep (see the Celery integration).
         self._post_fork_writer_pending = True
+        try:
+            self._ensure_post_fork_writer()
+        except Exception:
+            log.error("Failed to rebuild the trace writer after fork", exc_info=True)
+            # Do not leave the rebuild to the span start path.
+            self._post_fork_writer_pending = False
         self._new_process = True
         self._store_metadata()
         # Re-dispatch activation post-fork: native code clears profiler span links; inherited context is unchanged.
@@ -455,28 +465,29 @@ class Tracer:
         with self._post_fork_lock:
             if not self._post_fork_writer_pending:
                 return False
-            # In a MicroVM, shutdown(timeout) can stop waiting for this lock and finish while a retried refresh
-            # rebuild runs, so skip a rebuild nothing would stop, and stop one that shutdown missed.
-            microvm = in_aws_lambda_microvm()
-            if microvm and self._shutting_down:
+            # With identity refresh (MicroVM or SnapStart), shutdown(timeout) can stop waiting for this lock and
+            # finish while a retried refresh rebuild runs, so skip a rebuild nothing would stop, and stop one that
+            # shutdown missed.
+            refreshable = supports_runtime_identity_refresh()
+            if refreshable and self._shutting_down:
                 return False
             try:
                 self._recreate(reset_buffer=False, flush_writer=False)
             except BaseException as e:
-                # In a MicroVM this retries a failed refresh rebuild from the app's span start: keep it pending
+                # With identity refresh this retries a failed refresh rebuild from the app's span start: keep it pending
                 # instead of failing the span start.
-                if not microvm or not (isinstance(e, Exception) or is_panic_exception(e)):
+                if not refreshable or not (isinstance(e, Exception) or is_panic_exception(e)):
                     raise
                 log.warning("Failed to rebuild the trace writer, retrying on the next span start", exc_info=True)
                 return False
             self._post_fork_writer_pending = False
-            if microvm and self._shutting_down:
+            if refreshable and self._shutting_down:
                 self._stop_replacement_writer()
             return True
 
     def _refresh_runtime_identity(self, _runtime_id: str) -> None:
-        """Swap in a new trace writer and drop pre-refresh trace state after a MicroVM identity refresh, so
-        nothing from the snapshot reports under the new runtime ID.
+        """Swap in a new trace writer and drop pre-refresh trace state after a MicroVM or SnapStart identity refresh,
+        so nothing from the snapshot reports under the new runtime ID.
 
         A failed rebuild is retried on the next span start, and a replacement that races shutdown() is stopped.
         """
@@ -520,7 +531,11 @@ class Tracer:
         active = self.context_provider.active()
         current_generation = self._span_aggregator._runtime_identity_generation
         if isinstance(active, Span):
-            if active._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != current_generation:
+            # Without per-span generations (SnapStart), any span active at the refresh is from the snapshot.
+            if (
+                current_generation is None
+                or active._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != current_generation
+            ):
                 self.context_provider.activate(None)
         elif isinstance(active, Context):
             if stale_generation is not None:
@@ -702,7 +717,7 @@ class Tracer:
         runtime_id = None
         identity = self._span_aggregator._runtime_identity
         if identity is not None:
-            # MicroVM only. A refresh publishes the generation and runtime ID together, so reading them
+            # MicroVM and SnapStart only. A refresh publishes the generation and runtime ID together, so reading them
             # once keeps a span's generation and runtime-id tag on the same writer without a lock.
             identity_generation, runtime_id = identity
             if parent is not None:
@@ -811,7 +826,9 @@ class Tracer:
 
         integration_name = span._get_str_attribute(COMPONENT) or span._span_api
         existing_service_source = span._get_str_attribute(_SERVICE_SOURCE)
-        if span.service in config._integration_default_services or span.service == config._inferred_base_service:
+        if span.service in config._integration_default_services or (
+            span.service == config._inferred_base_service and not config._is_user_provided_service
+        ):
             if not existing_service_source or (
                 existing_service_source
                 and not existing_service_source.startswith("opt.")
@@ -1148,12 +1165,12 @@ class Tracer:
             # Already shutting down from this or another thread — skip re-entrant call
             return
         try:
-            # In a MicroVM, bound the wait by timeout: a refresh on another thread can hold this lock while
-            # waiting for an aggregator or writer lock held by the thread an exit-signal handler interrupted
-            # to run this. A refresh still in flight after the wait stops the writer it installs once it sees
-            # the flag.
+            # With identity refresh (MicroVM or SnapStart), bound the wait by timeout: a refresh on another thread
+            # can hold this lock while waiting for an aggregator or writer lock held by the thread an exit-signal
+            # handler interrupted to run this. A refresh still in flight after the wait stops the writer it
+            # installs once it sees the flag.
             # Lock.acquire() rejects negative timeouts other than -1, which shutdown() used to accept.
-            wait = max(timeout, 0) if timeout is not None and in_aws_lambda_microvm() else -1
+            wait = max(timeout, 0) if timeout is not None and supports_runtime_identity_refresh() else -1
             locked = self._post_fork_lock.acquire(timeout=wait)
             try:
                 # Normally wait out an in-flight identity refresh (bounded in a MicroVM, see above) so the writer

@@ -10,9 +10,9 @@ from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.appsec._remoteconfiguration import AppSecCallback
+from ddtrace.appsec._remoteconfiguration import _update_asm_features
 from ddtrace.appsec._remoteconfiguration import disable_appsec_rc
 from ddtrace.appsec._remoteconfiguration import enable_appsec_rc
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.contrib._events.subprocess import SubprocessCommandEvent
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.internal import core
@@ -28,10 +28,11 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.internal.utils.formats import asbool
 import tests.appsec.rules as rules
 from tests.appsec.utils import asm_context
-from tests.appsec.utils import build_payload
+from tests.appsec.utils import get_triggers
 from tests.appsec.utils import get_waf_addresses
 from tests.utils import override_env
 from tests.utils import override_global_config
+from tests.utils import remote_config_build_payload as build_payload
 
 
 @pytest.fixture
@@ -373,6 +374,101 @@ def test_rc_activation_with_auto_user_appsec_fixed(tracer, rc_poller, auto_user,
     disable_appsec_rc()
 
 
+def test_rc_asm_features_activation_keeps_rule_products_when_appsec_env_enabled(tracer, rc_poller, appsec_callback):
+    """DD_APPSEC_ENABLED=true wins over remote activation, so the asm key must not unsubscribe the rule products."""
+
+    def rule_products_registered():
+        return {
+            bool(rc_poller._client._product_callbacks.get(product))
+            for product in (RemoteConfigProduct.AsmData, RemoteConfigProduct.Asm, RemoteConfigProduct.AsmDd)
+        }
+
+    with (
+        override_env({APPSEC.ENV: "true"}),
+        override_global_config(
+            dict(
+                _remote_config_enabled=True,
+                _asm_enabled=True,
+                _auto_user_instrumentation_enabled=True,
+                api_version="v0.4",
+            )
+        ),
+    ):
+        tracer.configure(appsec_enabled=True)
+        enable_appsec_rc(appsec_callback)
+        # ASM_FEATURES stays subscribed for the login tracking mode.
+        assert rc_poller._client._product_callbacks.get(RemoteConfigProduct.AsmFeatures)
+        assert rule_products_registered() == {True}
+
+        features = {"asm": {"enabled": False}, "auto_user_instrum": {"mode": "anonymization"}}
+        appsec_callback([build_payload("ASM_FEATURES", features, "config")])
+        assert asm_config._asm_enabled
+        assert rule_products_registered() == {True}
+
+        # Removing the config resets the asm key to disabled, which must not unsubscribe them either.
+        appsec_callback([build_payload("ASM_FEATURES", None, "config")])
+        assert asm_config._asm_enabled
+        assert rule_products_registered() == {True}
+
+    disable_appsec_rc()
+
+
+@pytest.mark.parametrize(
+    "replacement, expected",
+    [
+        (None, {"asm": {"enabled": False}, "auto_user_instrum": {"mode": None}}),
+        ({"asm": {"enabled": True}}, {"asm": {"enabled": True}, "auto_user_instrum": {"mode": None}}),
+        (
+            {"auto_user_instrum": {"mode": "disabled"}},
+            {"asm": {"enabled": False}, "auto_user_instrum": {"mode": "disabled"}},
+        ),
+    ],
+)
+def test_update_asm_features_resets_removed_keys(replacement, expected):
+    cache = {}
+    combined = {"asm": {"enabled": True}, "auto_user_instrum": {"mode": "anonymization"}}
+    _update_asm_features([build_payload("ASM_FEATURES", combined, "config")], cache)
+
+    update = build_payload("ASM_FEATURES", replacement, "config")
+    assert _update_asm_features([update], cache) == expected
+    assert cache == ({} if replacement is None else {update.path: replacement})
+
+
+def test_update_asm_features_removal_restores_last_delivered_surviving_values():
+    cache = {}
+
+    def deliver(path, content):
+        return _update_asm_features([build_payload("ASM_FEATURES", content, path)], cache)
+
+    deliver("first", {"asm": {"enabled": True}})
+    deliver("second", {"auto_user_instrum": {"mode": "identification"}})
+    refreshed = {"asm": {"enabled": True}, "auto_user_instrum": {"mode": "anonymization"}}
+    deliver("first", refreshed)
+    deliver("combined", {"asm": {"enabled": False}, "auto_user_instrum": {"mode": "disabled"}})
+
+    assert deliver("combined", None) == refreshed
+    assert deliver("second", None) == {"auto_user_instrum": refreshed["auto_user_instrum"]}
+    assert deliver("second", None) == {}
+
+
+def test_rc_removal_of_combined_asm_features_restores_local_user_event_mode():
+    callback = AppSecCallback(mock.Mock(), mock.Mock())
+    combined = {"asm": {"enabled": True}, "auto_user_instrum": {"mode": "anonymization"}}
+    with mock.patch.multiple(
+        asm_config,
+        _asm_enabled=True,
+        _asm_can_be_enabled=False,
+        _auto_user_instrumentation_enabled=True,
+        _auto_user_instrumentation_local_mode="identification",
+        _auto_user_instrumentation_rc_mode=None,
+    ):
+        callback([build_payload("ASM_FEATURES", combined, "config")])
+        assert asm_config._user_event_mode == "anonymization"
+
+        callback([build_payload("ASM_FEATURES", None, "config")])
+        assert asm_config._user_event_mode == "identification"
+
+
 def test_rc_activation_ip_blocking_data(tracer, rc_poller, appsec_callback):
     with override_global_config({"_asm_enabled": True}):
         rc_config = {
@@ -590,4 +686,57 @@ def test_product_start_does_not_report_appsec_when_start_fails():
     ):
         calls = _start_appsec_product()
 
+    assert calls == []
+
+
+def test_product_start_applies_rule_update_delivered_on_rc_registration():
+    """A rule update delivered as soon as the RC products are registered must reach the WAF.
+
+    The first remote config response can arrive before product start returns. The update is
+    acknowledged either way, so a dropped update is never delivered again.
+    """
+    from ddtrace.appsec import _listeners
+
+    was_enabled = asm_config._asm_enabled
+    _listeners.disable_appsec()
+
+    def enable_rc_and_deliver(callback):
+        callback([build_payload("ASM_DD", {"rules": []}, "rules")])
+
+    try:
+        with (
+            mock.patch.object(asm_config, "_asm_enabled", True),
+            mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+            mock.patch.object(asm_config, "_asm_rc_enabled", True),
+            mock.patch.object(asm_config, "_asm_static_rule_file", None),
+            mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+            mock.patch("ddtrace.appsec._remoteconfiguration.enable_appsec_rc", side_effect=enable_rc_and_deliver),
+            mock.patch.object(AppSecSpanProcessor, "_update_rules", autospec=True) as update_rules,
+        ):
+            _start_appsec_product()
+    finally:
+        _listeners.disable_appsec()
+        if was_enabled:
+            _listeners.load_appsec()
+
+    update_rules.assert_called_once()
+    _, removals, updates = update_rules.call_args.args
+    assert removals == []
+    assert [(product, path) for product, path, _ in updates] == [("ASM_DD", "Datadog/1/ASM_DD/rules")]
+
+
+def test_product_start_enables_rc_when_load_appsec_raises():
+    """ASM_FEATURES settings, such as the login tracking mode, still apply when loading raises."""
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", True),
+        mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+        mock.patch.object(asm_config, "_asm_rc_enabled", True),
+        mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+        mock.patch("ddtrace.appsec._listeners.load_appsec", side_effect=OSError("unreadable rules file")),
+        mock.patch("ddtrace.appsec._remoteconfiguration.enable_appsec_rc") as enable_rc,
+    ):
+        calls = _start_appsec_product()
+
+    enable_rc.assert_called_once()
+    assert isinstance(enable_rc.call_args.args[0], AppSecCallback)
     assert calls == []

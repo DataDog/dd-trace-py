@@ -1,13 +1,18 @@
+from typing import Any
+from typing import Callable
+from typing import Optional
+from typing import cast
+
 # 3p
 import kombu
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
 
 # project
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
+from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import kombu as kombux
 from ddtrace.internal import core
 from ddtrace.internal.schema import schematize_service_name
@@ -45,7 +50,7 @@ def _supported_versions() -> dict[str, str]:
     return {"kombu": ">=4.6.6"}
 
 
-def patch():
+def patch() -> None:
     """Patch the instrumented methods
 
     This duplicated doesn't look nice. The nicer alternative is to use an ObjectProxy on top
@@ -63,25 +68,15 @@ def patch():
     _w("kombu", "Producer._publish", traced_publish)
     _w("kombu", "Consumer.receive", traced_receive)
 
-    # We do not provide a service for producer spans since they represent
-    # external calls to another service.
-    # Instead the service should be inherited from the parent.
-    if config.service:
-        prod_service = None
-    # DEV: backwards-compatibility for users who set a kombu service
-    else:
-        prod_service = config.kombu.service or DEFAULT_SERVICE
-
-    Pin(
-        service=schematize_service_name(prod_service),
-    ).onto(kombu.messaging.Producer)
-
-    Pin(service=schematize_service_name(config.kombu.service or config.kombu["service_name"])).onto(
-        kombu.messaging.Consumer
+    kombu.messaging.Producer._datadog_service = schematize_service_name(
+        None if config.service else config.kombu.service or DEFAULT_SERVICE
+    )
+    kombu.messaging.Consumer._datadog_service = schematize_service_name(
+        config.kombu.service or config.kombu["service_name"]
     )
 
 
-def unpatch():
+def unpatch() -> None:
     if getattr(kombu, "_datadog_patch", False):
         kombu._datadog_patch = False
         unwrap(kombu.Producer, "_publish")
@@ -93,13 +88,19 @@ def unpatch():
 #
 
 
-def traced_receive(func, instance, args, kwargs):
-    pin = Pin.get_from(instance)
-    if not pin or not pin.enabled():
+def _get_service(instance: Any) -> Optional[str]:
+    # Used instances retain their service when unpatching and repatching changes the class default.
+    service: Optional[str] = instance.__dict__.setdefault("_datadog_service", instance._datadog_service)
+    return service
+
+
+def traced_receive(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    service = _get_service(instance)
+    if not is_tracing_enabled():
         return func(*args, **kwargs)
 
     # Signature only takes 2 args: (body, message)
-    message = get_argument_value(args, kwargs, 1, "message")
+    message: Any = get_argument_value(args, kwargs, 1, "message")
     exchange = message.delivery_info["exchange"]
 
     event = MessagingConsumeEvent(
@@ -110,7 +111,7 @@ def traced_receive(func, instance, args, kwargs):
         activate_distributed_headers=True,
         component=config.kombu.integration_name,
         integration_config=config.kombu,
-        service=pin.service,
+        service=service,
         resource=exchange,
         tags={
             kombux.EXCHANGE: exchange,
@@ -126,9 +127,9 @@ def traced_receive(func, instance, args, kwargs):
         return result
 
 
-def traced_publish(func, instance, args, kwargs):
-    pin = Pin.get_from(instance)
-    if not pin or not pin.enabled():
+def traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    service = _get_service(instance)
+    if not is_tracing_enabled():
         return func(*args, **kwargs)
 
     exchange_name = get_exchange_from_args(args)
@@ -138,10 +139,9 @@ def traced_publish(func, instance, args, kwargs):
         distributed_headers=args[HEADER_POS],
         component=config.kombu.integration_name,
         integration_config=config.kombu,
-        service=pin.service,
+        service=service,
         resource=exchange_name,
         tags={
-            **(pin.tags or {}),
             kombux.EXCHANGE: exchange_name,
             kombux.ROUTING_KEY: get_routing_key_from_args(args),
             **extract_conn_tags(instance.channel.connection),
@@ -150,7 +150,8 @@ def traced_publish(func, instance, args, kwargs):
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
         # Has to happen after trace injection for actual payload size
-        event.tags[kombux.BODY_LEN] = get_body_length_from_args(args)
+        # Messaging subscribers accept numeric metrics alongside string tags.
+        cast(dict[str, Any], event.tags)[kombux.BODY_LEN] = get_body_length_from_args(args)
 
         core.dispatch("kombu.amqp.publish.pre", (args, kwargs, span))
         return func(*args, **kwargs)

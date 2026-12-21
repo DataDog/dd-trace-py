@@ -1,6 +1,6 @@
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
-from typing import Iterator
 from typing import Optional
 from typing import cast
 
@@ -11,8 +11,10 @@ from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._integration_api import is_enabled
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
 from ddtrace.llmobs._integrations.elevenlabs_agents import ConversationState
+from ddtrace.llmobs._integrations.elevenlabs_speech import speech_span_data
 from ddtrace.llmobs._routing import _ROUTING_CONTEXTVAR
 from ddtrace.llmobs._routing import RoutingContextType
+from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 
@@ -42,7 +44,7 @@ class ElevenLabsIntegration(BaseLLMIntegration):
     @contextmanager
     def activate_tool(
         self, span: Any, context_provider: Any, routing_context: Optional[RoutingContextType] = None
-    ) -> Iterator[None]:
+    ) -> Generator[None, None, None]:
         previous = context_provider.active()
         token = _DD_LLMOBS_CONTEXTVAR.set(span)
         routing_token = _ROUTING_CONTEXTVAR.set(routing_context)
@@ -57,7 +59,10 @@ class ElevenLabsIntegration(BaseLLMIntegration):
                 _DD_LLMOBS_CONTEXTVAR.reset(token)
 
     def _set_base_span_tags(self, span: Any, **kwargs: Any) -> None:
-        span.set_tag("elevenlabs.agent_id", kwargs.get("agent_id", ""))
+        if "agent_id" in kwargs:
+            span.set_tag("elevenlabs.agent_id", kwargs["agent_id"])
+        if isinstance(kwargs.get("model"), str):
+            span.set_tag("elevenlabs.model", kwargs["model"])
 
     def _llmobs_set_tags(
         self,
@@ -67,7 +72,26 @@ class ElevenLabsIntegration(BaseLLMIntegration):
         response: Optional[Any] = None,
         operation: str = "",
     ) -> None:
+        if operation.startswith(("speech_to_text.", "text_to_speech.")):
+            kwargs = speech_span_data(kwargs, operation, response)
         _annotate_llmobs_span_data(span, **kwargs)
+
+    def _set_apm_shadow_tags(
+        self,
+        span: _LLMObsSpan,
+        args: list[Any],
+        kwargs: dict[str, Any],
+        response: Optional[Any] = None,
+        operation: str = "",
+    ) -> None:
+        if operation.startswith(("speech_to_text.", "text_to_speech.")):
+            self._apply_shadow_metrics(
+                span,
+                None,
+                "llm",
+                model_name=kwargs.get("model_id"),
+                model_provider="elevenlabs",
+            )
 
     def annotate_voice_span(
         self,

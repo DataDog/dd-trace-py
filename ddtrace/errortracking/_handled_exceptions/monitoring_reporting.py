@@ -15,6 +15,7 @@ from ddtrace.internal.packages import is_stdlib  # noqa: F401
 from ddtrace.internal.packages import is_third_party  # noqa: F401
 from ddtrace.internal.packages import is_user_code  # noqa: F401
 from ddtrace.internal.settings.errortracking import config
+from ddtrace.internal.utils.entry_points import FIRST_PARTY_DISTRIBUTIONS
 
 
 log = get_logger(__name__)
@@ -40,7 +41,7 @@ def create_should_report_exception_optimized(checks: set[str | None]) -> Callabl
 
             def should_report(file_name: str, file_path: Path) -> bool:
                 return file_name in INSTRUMENTED_FILE_PATHS or (
-                    is_third_party(file_path) and filename_to_package(file_path).name != "ddtrace"  # type: ignore
+                    is_third_party(file_path) and filename_to_package(file_path).name not in FIRST_PARTY_DISTRIBUTIONS  # type: ignore
                 )
 
         else:
@@ -57,7 +58,7 @@ def create_should_report_exception_optimized(checks: set[str | None]) -> Callabl
         # Third party package
         def should_report(file_name: str, file_path: Path) -> bool:
             # if the second part of the condition is eval it means filename_to_package does not return none
-            return is_third_party(file_path) and filename_to_package(file_path).name != "ddtrace"  # type: ignore
+            return is_third_party(file_path) and filename_to_package(file_path).name not in FIRST_PARTY_DISTRIBUTIONS  # type: ignore
 
     else:
         # It means that all exceptions should be reported. We still want to exclude python internals and ddtrace
@@ -137,14 +138,16 @@ class MonitorHandledExceptionReportingWatchdog(BaseModuleWatchdog):
     _configured_modules: list[str] = config._configured_modules
 
     # Instrumenting a module is adding its file path to INSTRUMENTED_FILE_PATHS
-    def conditionally_instrument_module(self, configured_modules: list[str], module_name: str, module: ModuleType):
+    def conditionally_instrument_module(
+        self, configured_modules: list[str], module_name: str, module: ModuleType
+    ) -> None:
         for enabled_module in configured_modules:
             if module_name.startswith(enabled_module):
                 if (file_path := getattr(module, "__file__", None)) is not None:
                     INSTRUMENTED_FILE_PATHS.add(file_path)
                 break
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         # There might be modules that are already loaded at the time of installation, so we need to instrument them
         # if they have been configured.
@@ -152,7 +155,7 @@ class MonitorHandledExceptionReportingWatchdog(BaseModuleWatchdog):
         for module_name in existing_modules:
             self.conditionally_instrument_module(self._configured_modules, module_name, sys.modules[module_name])
 
-    def after_import(self, module: ModuleType):
+    def after_import(self, module: ModuleType) -> None:
         module_name = module.__name__
         if module_name in self._instrumented_modules:
             return

@@ -220,10 +220,10 @@ def _direct_imports(path: str) -> Optional[frozenset[str]]:
     package initialization drags in.
 
     >>> "ddtrace/internal/datadog/profiling/code_provenance.py" in _direct_imports(
-    ...     "ddtrace/internal/datadog/profiling/ddup/_ddup.pyx"
+    ...     "ddtrace/internal/datadog/profiling/ddup/__init__.py"
     ... )
     True
-    >>> "ddtrace/llmobs/_integrations/bedrock.py" in _direct_imports("ddtrace/contrib/internal/botocore/patch.py")
+    >>> "ddtrace/llmobs/_integrations/bedrock.py" in _direct_imports("ddtrace/llmobs/_contrib/botocore/__init__.py")
     True
     """
     parts = Path(path).with_suffix("").parts
@@ -366,6 +366,12 @@ def get_patterns(suite: str) -> set[str]:
         return resolved_patterns
 
     return {_.format(suite=suite.replace("::", ".")) for _ in resolve(suite_patterns)}
+
+
+def suite_job(suite: str) -> tuple[str, str]:
+    """The GitLab stage and job name of a suite: contrib::fastapi -> ("contrib", "fastapi"); no prefix -> core."""
+    parts = suite.split("::")[-2:]
+    return (parts[0], parts[1]) if len(parts) == 2 else ("core", parts[-1])
 
 
 def get_suites() -> dict[str, dict]:

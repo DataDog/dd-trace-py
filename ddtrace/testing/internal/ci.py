@@ -4,11 +4,12 @@ import re
 import typing as t
 
 from ddtrace.ext.ci import github_actions
+from ddtrace.internal.logger import logger_name
 from ddtrace.testing.internal import git
 from ddtrace.testing.internal.git import GitTag
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 class CITag:
@@ -50,6 +51,7 @@ class CITag:
 
     # Workspace Path
     WORKSPACE_PATH = "ci.workspace_path"
+    GIT_MERGE_COMMIT_SHA = "ci.git.merge_commit_sha"
 
     # CI Visibility env vars used for pipeline correlation ID
     _CI_ENV_VARS = "_dd.ci.env_vars"

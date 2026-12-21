@@ -12,6 +12,7 @@ from ddtrace.llmobs import LLMObs
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_SEQUENCE
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_TEXT_SEQUENCE
 from tests.contrib.claude_agent_sdk.utils import MOCK_BASH_TOOL_RESPONSE_SEQUENCE
+from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_SEQUENCE
 from tests.contrib.claude_agent_sdk.utils import MOCK_CLIENT_RAW_MESSAGES
 from tests.contrib.claude_agent_sdk.utils import MOCK_CLIENT_RAW_MESSAGES_WITH_PARTIAL_NOISE
 from tests.contrib.claude_agent_sdk.utils import MOCK_CUSTOM_TRANSPORT_NOISE_SEQUENCE
@@ -85,6 +86,12 @@ def _create_mock_internal_client(response_sequence):
 @pytest.fixture
 def mock_internal_client(claude_agent_sdk):
     with _create_mock_internal_client(MOCK_QUERY_RESPONSE_SEQUENCE):
+        yield
+
+
+@pytest.fixture
+def mock_internal_client_cli_order(claude_agent_sdk):
+    with _create_mock_internal_client(MOCK_CLI_ORDER_SEQUENCE):
         yield
 
 

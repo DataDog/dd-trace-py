@@ -39,7 +39,7 @@ class _MCPServerRequired(TypedDict):
 class MCPServer(_MCPServerRequired, total=False):
     """MCP server referenced by tool calls; tools maps function.name to the original MCP tool name.
 
-    Unknown name, url, command and args are omitted; url is only scheme://host[:port].
+    Unknown name, url, command and args are omitted; url never has userinfo, a query or a fragment.
     """
 
     name: str
@@ -83,3 +83,80 @@ class Evaluation(TypedDict):
     # The evaluated conversation, redacted when the AI Guard service asked for it and otherwise
     # the very same list passed to evaluate. It can carry sensitive data: never log it.
     messages: list[Message]
+
+
+ResourceTargetType = Literal["mcp_server"]
+MCPOperation = Literal["connect"]
+
+
+class _MCPServerTargetRequired(TypedDict):
+    operation: MCPOperation
+    managed_by: MCPManagedBy
+    transport: MCPTransport
+
+
+class MCPServerTarget(_MCPServerTargetRequired, total=False):
+    """MCP server of a connection check: the identity fields of its mcp_servers entry, without the id and tools."""
+
+    name: str
+    url: str
+    command: str
+    args: list[str]
+
+
+class _ResourceTargetRequired(TypedDict):
+    type: ResourceTargetType
+
+
+class ResourceTarget(_ResourceTargetRequired, total=False):
+    """Target of a policy evaluation. The field that type names holds the details of the target."""
+
+    mcp_server: MCPServerTarget
+
+
+def _policy_field(value: Any) -> Optional[str]:
+    """A policy id or version as a string. The service can send it as a string or as an integer."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    # An empty string identifies nothing, so it is left out, as an empty reason is.
+    return str(value) if value != "" else None
+
+
+class Policy:
+    """A policy that the AI Guard service applied, built from one entry of the response results."""
+
+    __slots__ = ("id", "version", "reason")
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        policy = result.get("policy")
+        if not isinstance(policy, dict):
+            policy = {}
+        self.id: Optional[str] = _policy_field(policy.get("id"))
+        self.version: Optional[str] = _policy_field(policy.get("version"))
+        reason = result.get("reason")
+        self.reason: str = reason if isinstance(reason, str) else ""
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Policy):
+            return NotImplemented
+        return (self.id, self.version, self.reason) == (other.id, other.version, other.reason)
+
+    def __repr__(self) -> str:
+        return f"Policy(id={self.id!r}, version={self.version!r}, reason={self.reason!r})"
+
+
+class PolicyEvaluation:
+    """Decision of a policy evaluation: the global action, and the policies the service reported."""
+
+    __slots__ = ("action", "policies")
+
+    def __init__(self, action: Action, policies: list[Policy]) -> None:
+        self.action = action
+        self.policies = policies
+
+    def _get_policies_reason_str(self) -> str:
+        """The reasons of the policies, joined with commas. A policy without a reason adds nothing."""
+        return ", ".join(policy.reason for policy in self.policies if policy.reason)
+
+    def __repr__(self) -> str:
+        return f"PolicyEvaluation(action={self.action!r}, policies={self.policies!r})"
