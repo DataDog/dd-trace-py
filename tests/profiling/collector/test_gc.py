@@ -274,10 +274,7 @@ def test_pause_event_skips_name_when_native_id_mismatches() -> None:
     reused.native_id = recorded_native_id + 1
     reused.name = "reused-ident"
 
-    with (
-        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=reused),
-        mock.patch.object(gc_collector, "periodic_threads", {}),
-    ):
+    with mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=reused):
         handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
 
     events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
@@ -287,21 +284,43 @@ def test_pause_event_skips_name_when_native_id_mismatches() -> None:
     assert threadinfo[2] == str(thread_id).encode("utf-8")
 
 
-def test_pause_event_uses_periodic_name_without_native_id() -> None:
-    # Periodic threads have no native_id; still being in periodic_threads is the check.
+def test_pause_event_skips_periodic_name_without_native_id() -> None:
+    # PeriodicThread has no native_id; ident membership alone can mislabel after glibc reuse.
     thread_id: int = 55
     recorded_native_id: int = 1
     window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, recorded_native_id),))
-    periodic: mock.MagicMock = mock.MagicMock()
-    periodic.name = "ddtrace.profiling.scheduler"
 
-    with mock.patch.object(gc_collector, "periodic_threads", {thread_id: periodic}):
+    with (
+        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=None),
+    ):
         handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
 
     events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
     assert len(events) == 1
     threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
-    assert threadinfo[2] == b"ddtrace.profiling.scheduler"
+    assert threadinfo[2] == str(thread_id).encode("utf-8")
+
+
+def test_pause_event_keeps_main_thread_name_when_native_id_stale() -> None:
+    # After fork on 3.9–3.12, MainThread.native_id can disagree with the recorded child tid.
+    thread_id: int = 1
+    recorded_native_id: int = 99
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, recorded_native_id),))
+    main: mock.MagicMock = mock.MagicMock()
+    main.native_id = recorded_native_id + 1
+    main.name = "MainThread"
+
+    with (
+        mock.patch("ddtrace.profiling.collector.gc.ddtrace_threading.main_thread", return_value=main),
+        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=main),
+    ):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[:2] == (thread_id, recorded_native_id)
+    assert threadinfo[2] == b"MainThread"
 
 
 def test_pause_event_lone_surrogate_thread_name_is_utf8_safe() -> None:
@@ -314,10 +333,7 @@ def test_pause_event_lone_surrogate_thread_name_is_utf8_safe() -> None:
     live.native_id = native_id
     live.name = bad_name
 
-    with (
-        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=live),
-        mock.patch.object(gc_collector, "periodic_threads", {}),
-    ):
+    with mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=live):
         handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
 
     events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]

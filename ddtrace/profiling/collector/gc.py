@@ -9,9 +9,9 @@ from typing import Iterator
 from typing import Optional
 
 from ddtrace.internal import forksafe
+from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.datadog.profiling import gc_pause
-from ddtrace.internal.native._threads import periodic_threads
 from ddtrace.profiling import _threading
 from ddtrace.profiling import collector
 
@@ -37,15 +37,13 @@ def _pause_thread_name(thread_id: int, native_thread_id: int) -> str:
 
     The Python ident can be reused after the pausing thread exits. Use a live name
     only when the live thread's native id matches the one recorded at pause time.
-    Periodic threads have no native_id, so still being in ``periodic_threads`` is
-    the check for those. Fall back to ``str(thread_id)`` when the name is unknown
-    or would belong to a different thread (empty name would drop all three labels).
+    Skip that check for the main thread: on Python 3.9–3.12 its ``native_id``
+    stays stale after ``os.fork()`` while the tracker records the child's tid,
+    and the main thread cannot exit/be replaced. PeriodicThread has no
+    ``native_id``, so fall back to ``str(thread_id)`` rather than trusting ident
+    membership (glibc can reuse the ident for a new periodic). Empty names would
+    drop all three labels.
     """
-    periodic: Optional[Any] = periodic_threads.get(thread_id)
-    if periodic is not None:
-        name: Optional[str] = getattr(periodic, "name", None)
-        return name or str(thread_id)
-
     thread: Optional[Any] = _threading.get_thread_by_id(thread_id)
     if thread is None:
         return str(thread_id)
@@ -56,7 +54,8 @@ def _pause_thread_name(thread_id: int, native_thread_id: int) -> str:
         # _DummyThread has no reliable native_id.
         return str(thread_id)
 
-    if live_native_id != native_thread_id:
+    # MainThread cannot exit; keep its name even when native_id is fork-stale.
+    if thread is not ddtrace_threading.main_thread() and live_native_id != native_thread_id:
         return str(thread_id)
 
     return thread.name or str(thread_id)
@@ -81,7 +80,7 @@ class GCCollector(collector.Collector):
       slots; past the cap they fall back to totals. Clock/thread ids are captured
       only for kept pauses (native tid at pause time — the thread may exit before
       snapshot(); name is resolved then, and only kept when the live native id still
-      matches, or the ident is still a periodic thread).
+      matches, or the live thread is MainThread).
     - A gc.config sample per flush; dropped-pause count/ns labels when the event
       cap was hit.
 
