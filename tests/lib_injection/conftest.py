@@ -30,7 +30,7 @@ def _get_ddtrace_core_dependencies():
     return pyproject["project"]["dependencies"]
 
 
-DDTRACE_CORE_DEPENDENCIES = _get_ddtrace_core_dependencies()
+DDTRACE_CORE_DEPENDENCIES = [req for req in _get_ddtrace_core_dependencies() if not req.startswith("ddtrace-native==")]
 
 
 def get_platform_details():
@@ -55,7 +55,7 @@ def ddtrace_injection_artifact():
     """
     Session-scoped fixture to prepare the injection artifact:
     1. Copies injection source files (sitecustomize.py, etc.) into a temporary directory.
-    2. Copies the installed ddtrace package and metadata into the expected site-packages structure.
+    2. Copies the installed ddtrace and ddtrace-native packages into the expected site-packages structure.
     3. Writes the host's ddtrace version to the `version` file.
     Yields: path_to_prepared_sources_dir
     """
@@ -94,6 +94,15 @@ def ddtrace_injection_artifact():
         metadata_dir = distribution.locate_file(metadata_file).parent
         shutil.copytree(metadata_dir, os.path.join(target_site_packages_path, metadata_dir.name))
 
+        native_distribution = metadata.distribution("ddtrace-native")
+        # Copy the wheel's metadata and any shared libraries outside the package too.
+        for path in native_distribution.files or ():
+            if path.is_absolute() or ".." in path.parts or path.suffix == ".pyc":
+                continue
+            target = os.path.join(target_site_packages_path, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy2(native_distribution.locate_file(path), target)
+
         # 4. Write the ddtrace version file
         version_file_path = os.path.join(sources_dir_in_session_tmp, "version")
         with open(version_file_path, "w") as f:
@@ -109,7 +118,7 @@ def ddtrace_injection_artifact():
 def test_venv(ddtrace_injection_artifact):
     """
     Function-scoped fixture factory to create a clean venv for a test case,
-    install core ddtrace dependencies (from hardcoded list, excluding ddtrace itself),
+    install core ddtrace dependencies not already supplied by the injection artifact,
     install any other specified packages,
     and provide access to the prepared injection artifact.
     Yields a factory function that takes `packages_to_install` dict.

@@ -653,7 +653,11 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
     monkeypatch.setattr(profiler_module, "Profiler", FakeProfiler)
     monkeypatch.delattr(bootstrap, "profiler", raising=False)
     # Restore the settings and collectors _restart_profiler applies to profiling_config.
-    for path in [*(path for path, _ in remoteconfig._SETTINGS.values()), *remoteconfig._COLLECTOR_ARGUMENTS.values()]:
+    for path in [
+        *(path for path, _ in remoteconfig._SETTINGS.values()),
+        *remoteconfig._COLLECTOR_ARGUMENTS.values(),
+        "heap.sample_size",
+    ]:
         owner, name = remoteconfig._setting_owner(path)
         monkeypatch.setattr(owner, name, getattr(owner, name))
     yield created
@@ -723,7 +727,6 @@ def test_wanted_collectors_maps_profilers_to_collectors(
     monkeypatch: pytest.MonkeyPatch, profilers: dict[str, bool], expected: dict[str, bool]
 ) -> None:
     monkeypatch.setattr(remoteconfig, "stack_is_available", True)
-    monkeypatch.setattr(remoteconfig, "memory_is_available", True)
     monkeypatch.setattr(remoteconfig, "exception_is_available", True)
 
     assert remoteconfig._wanted_collectors(profilers) == expected
@@ -731,7 +734,6 @@ def test_wanted_collectors_maps_profilers_to_collectors(
 
 def test_wanted_collectors_keeps_unavailable_collectors_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(remoteconfig, "stack_is_available", False)
-    monkeypatch.setattr(remoteconfig, "memory_is_available", False)
     monkeypatch.setattr(remoteconfig, "exception_is_available", False)
 
     profilers: dict[str, bool] = {
@@ -741,16 +743,7 @@ def test_wanted_collectors_keeps_unavailable_collectors_disabled(monkeypatch: py
         "locks": True,
         "exceptions": True,
     }
-    assert remoteconfig._wanted_collectors(profilers) == _collectors(lock=True)
-
-
-def test_wanted_collectors_ignores_heap_when_memory_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(remoteconfig, "stack_is_available", True)
-    monkeypatch.setattr(remoteconfig, "memory_is_available", False)
-    monkeypatch.setattr(remoteconfig, "exception_is_available", True)
-
-    profilers: dict[str, bool] = {"heapSize": True, "allocations": True, "locks": True}
-    assert remoteconfig._wanted_collectors(profilers) == _collectors(lock=True)
+    assert remoteconfig._wanted_collectors(profilers) == _collectors(memory=True, lock=True)
 
 
 def test_restart_profiler_starts_wanted_collectors(created_profilers: list[dict[str, bool]]) -> None:
@@ -795,6 +788,59 @@ def test_restart_profiler_marks_wanted_collectors_enabled(created_profilers: lis
     assert "lock" in config_str(profiling_config)
 
 
+def test_restart_profiler_sets_heap_sample_size_when_env_disables_heap(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]]
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", 0)
+    monkeypatch.setattr(remoteconfig, "heap_sample_size_for_total_memory", lambda: 4096)
+
+    remoteconfig._restart_profiler(_collectors(memory=True), remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == 4096
+    assert "mem" in config_str(profiling_config)
+
+
+@pytest.mark.parametrize("collectors", [_collectors(stack=True), _collectors()])
+def test_restart_profiler_resets_heap_sample_size_when_memory_disabled(
+    monkeypatch: pytest.MonkeyPatch, created_profilers: list[dict[str, bool]], collectors: dict[str, bool]
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", 0)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", 0)
+    monkeypatch.setattr(remoteconfig, "heap_sample_size_for_total_memory", lambda: 4096)
+    remoteconfig._restart_profiler(_collectors(memory=True), remoteconfig._settings_from_env())
+
+    remoteconfig._restart_profiler(collectors, remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == 0
+    assert "mem" not in config_str(profiling_config)
+
+
+@pytest.mark.parametrize(
+    "env_sample_size,collectors",
+    [
+        # A heap sample size from the environment is used as-is.
+        (2048, _collectors(memory=True)),
+        (2048, _collectors(stack=True)),
+        # The heap sample size only changes when remote config enables the memory collector.
+        (0, _collectors(stack=True)),
+        (0, _collectors()),
+    ],
+)
+def test_restart_profiler_keeps_heap_sample_size(
+    monkeypatch: pytest.MonkeyPatch,
+    created_profilers: list[dict[str, bool]],
+    env_sample_size: int,
+    collectors: dict[str, bool],
+) -> None:
+    monkeypatch.setattr(profiling_config.heap, "sample_size", env_sample_size)
+    monkeypatch.setattr(profiling_config.heap.parsed, "sample_size", env_sample_size)
+
+    remoteconfig._restart_profiler(collectors, remoteconfig._settings_from_env())
+
+    assert profiling_config.heap.sample_size == env_sample_size
+
+
 def test_restart_profiler_applies_settings_without_enabled_collectors(created_profilers: list[dict[str, bool]]) -> None:
     remoteconfig._restart_profiler(_collectors(), {**remoteconfig._settings_from_env(), "maxStackDepth": 10})
 
@@ -820,7 +866,8 @@ def test_start_profiler_waits_for_lifecycle_lock(created_profilers: list[dict[st
         assert created_profilers == []
 
     thread.join()
-    assert created_profilers == [{"_gc_collector_enabled": bool(profiling_config.gc_time.enabled)}]
+    # Bootstrap calls Profiler() bare; FakeProfiler records kwargs only.
+    assert created_profilers == [{}]
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
@@ -873,7 +920,8 @@ def test_start_profiler_with_only_native_heap_or_gc_enabled(
 
     sitecustomize.start_profiler()
 
-    assert created_profilers == [{"_gc_collector_enabled": only_enabled == "gc_time"}]
+    # Bootstrap calls Profiler() bare; collector opt-ins come from profiling_config.
+    assert created_profilers == [{}]
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
@@ -1004,33 +1052,6 @@ def test_handle_profiling_configs_all_off_restarts_when_gc_running(
     profilers_off: dict[str, bool] = dict.fromkeys(
         ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
     )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-
-    assert calls == [_collectors()]
-
-
-def test_handle_profiling_configs_all_off_omitting_unavailable_heap_stops_gc(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # With heap sample size 0, heap views cannot run. An all-off that disables every
-    # usable view but omits heap must still stop a GC-only profiler.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    monkeypatch.setattr(remoteconfig, "memory_is_available", False)
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-
-    calls: list[dict[str, bool]] = []
-
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
-        calls.append(dict(wanted))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_collector_running", lambda: True)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(("cpuTime", "wallTime", "exceptions", "locks"), False)
     callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
     with lifecycle.lock:
         callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])

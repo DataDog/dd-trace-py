@@ -1,5 +1,6 @@
 """These tests call the LiteLLM SDK, which sends its provider requests to an offline stub."""
 
+from collections import deque
 import logging
 from typing import Any
 from unittest import mock
@@ -26,6 +27,7 @@ from tests.aiguard.litellm.conftest import TOOL_ARGUMENTS
 from tests.aiguard.litellm.conftest import TOOL_CALL_ID
 from tests.aiguard.litellm.conftest import TOOL_NAME
 from tests.aiguard.utils import override_ai_guard_config
+from tests.utils import override_global_config
 
 
 # All tests use one event loop, because litellm keeps asyncio objects (for example its logging worker) between calls.
@@ -53,8 +55,8 @@ def _chat_args(provider: Any, name: str, is_async: bool) -> dict[str, Any]:
     return dict(AZURE if name == "azure" else OPENAI)
 
 
-async def _completion(is_async: bool, **kwargs: Any) -> Any:
-    return await litellm.acompletion(**kwargs) if is_async else litellm.completion(**kwargs)
+async def _completion(is_async: bool, *args: Any, **kwargs: Any) -> Any:
+    return await litellm.acompletion(*args, **kwargs) if is_async else litellm.completion(*args, **kwargs)
 
 
 async def _text_completion(is_async: bool, **kwargs: Any) -> Any:
@@ -157,6 +159,120 @@ async def test_positional_prompts_are_evaluated(provider, evaluations, evaluated
     assert evaluations == ONE_PROMPT_AND_ONE_ANSWER * 2
     assert evaluated_messages[0] == MESSAGES
     assert evaluated_messages[2] == [{"role": "user", "content": PROMPT}]
+    assert not is_aiguard_context_active()
+
+
+CONVERSATION = [*MESSAGES, {"role": "assistant", "content": "Sunny."}, {"role": "user", "content": OTHER_PROMPT}]
+
+
+async def _chat(is_async: bool, messages: Any, positional: bool) -> Any:
+    """Pass the messages by keyword, or by position after the model."""
+    if positional:
+        return await _completion(
+            is_async, OPENAI["model"], messages, api_key=OPENAI["api_key"], api_base=OPENAI["api_base"]
+        )
+    return await _completion(is_async, messages=messages, **OPENAI)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize(
+    "make_messages, positional",
+    [
+        pytest.param(deque, False, id="deque"),
+        pytest.param(iter, False, id="iterator"),
+        pytest.param(lambda messages: iter(tuple(messages)), False, id="tuple-iterator"),
+        pytest.param(lambda messages: iter(deque(messages)), False, id="deque-iterator"),
+        pytest.param(deque, True, id="positional-deque"),
+    ],
+)
+async def test_iterable_messages_are_evaluated(
+    provider, evaluations, evaluated_messages, is_async, make_messages, positional
+):
+    # AI Guard reads a sequence in place, and lists a keyword iterator of a built-in container in the kwargs of litellm.
+    await _chat(is_async, make_messages(CONVERSATION), positional)
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert evaluated_messages == [CONVERSATION, CONVERSATION + [ANSWER_MESSAGE]]
+    assert provider.requests[0]["messages"] == CONVERSATION
+    assert provider.claimed == [True]
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("make_messages", [deque, iter], ids=["deque", "iterator"])
+async def test_denied_iterable_prompt_is_not_sent(provider, evaluations, verdicts, is_async, make_messages):
+    verdicts["prompt"] = "DENY"
+
+    with pytest.raises(AIGuardAbortError):
+        await _chat(is_async, make_messages(CONVERSATION), positional=False)
+
+    assert evaluations == [("litellm", "prompt")]
+    assert provider.requests == []
+    assert not is_aiguard_context_active()
+
+
+class _SingleUseIterable:
+    """An iterable that is not a sequence: each iteration reads the same single-use iterator."""
+
+    def __init__(self, messages: list[dict[str, Any]]) -> None:
+        self._messages = iter(messages)
+
+    def __iter__(self) -> Any:
+        return self._messages
+
+
+def _generator(messages: list[dict[str, Any]]) -> Any:
+    return (message for message in messages)
+
+
+def _failing_map(messages: list[dict[str, Any]]) -> Any:
+    """A map that fails on the first message, then reads the others."""
+
+    def read(message: dict[str, Any]) -> dict[str, Any]:
+        if message is messages[0]:
+            raise ValueError("unreadable message")
+        return message
+
+    return map(read, messages)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize(
+    "make_messages, positional",
+    [
+        pytest.param(iter, True, id="positional-iterator"),
+        pytest.param(_SingleUseIterable, True, id="positional-single-use-iterable"),
+        pytest.param(_SingleUseIterable, False, id="single-use-iterable"),
+    ],
+)
+async def test_unread_messages_are_left_to_litellm(
+    provider, evaluations, evaluated_messages, is_async, make_messages, positional
+):
+    # The tuple of positional arguments cannot take a list, and reading other iterables than the iterators of the
+    # built-in containers can fail, so AI Guard leaves them for litellm to read.
+    await _chat(is_async, make_messages(CONVERSATION), positional)
+
+    assert provider.requests[0]["messages"] == CONVERSATION
+    # Known limit: AI Guard evaluates the answer without its prompt.
+    assert evaluations == [("litellm", "answer")]
+    assert evaluated_messages == [[ANSWER_MESSAGE]]
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize(
+    "make_messages, error",
+    [pytest.param(_generator, "generator", id="generator"), pytest.param(_failing_map, "unreadable", id="failing-map")],
+)
+async def test_litellm_still_fails_on_unread_messages(provider, evaluations, is_async, make_messages, error):
+    # As in production, the dispatcher drops an error that the subscriber raises. litellm fails as it does without
+    # AI Guard (it cannot copy a generator), instead of sending the messages that a failed read leaves.
+    with override_global_config(dict(_raise=False)):
+        with pytest.raises(Exception, match=error):
+            await _chat(is_async, make_messages(CONVERSATION), positional=False)
+
+    assert provider.requests == []
+    assert evaluations == []
     assert not is_aiguard_context_active()
 
 
