@@ -1,0 +1,5 @@
+---
+other:
+  - |
+    tracing: Reduces CPU overhead of database query tracing for all database
+    integrations built on the shared dbapi module.

@@ -124,6 +124,17 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  dbapi_traced:
+    paths:
+      - '@bootstrap'
+      - '@core'
+      - '@tracing'
+      - ddtrace/contrib/dbapi.py
+      - ddtrace/contrib/internal/sqlite3/*
+      - benchmarks/dbapi_traced/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
   core_api:
     paths:
       - '@bootstrap'
