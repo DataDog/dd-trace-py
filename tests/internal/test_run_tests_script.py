@@ -285,6 +285,12 @@ def test_docker_context_endpoint_queries_docker_inspect(run_tests_mod, monkeypat
 def _run_ddtest_with_stub_docker(tmp_dir: pathlib.Path, *, ctx: str, endpoint: str | None, extra_env=None) -> str:
     bin_dir = tmp_dir / "bin"
     bin_dir.mkdir(exist_ok=True)
+    fake_git_dir = tmp_dir / "repo" / ".git"
+    fake_git_dir.mkdir(parents=True, exist_ok=True)
+
+    git_stub = bin_dir / "git"
+    git_stub.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' '{fake_git_dir}'\n")
+    git_stub.chmod(0o755)
 
     uname_stub = bin_dir / "uname"
     uname_stub.write_text("#!/usr/bin/env bash\necho Darwin\n")
@@ -329,7 +335,9 @@ def _run_ddtest_with_stub_docker(tmp_dir: pathlib.Path, *, ctx: str, endpoint: s
         env=env,
         capture_output=True,
         text=True,
-        check=True,
+    )
+    assert result.returncode == 0, (
+        f"ddtest failed (rc={result.returncode}): stdout={result.stdout!r} stderr={result.stderr!r}"
     )
     for line in result.stdout.splitlines():
         if line.startswith("DOCKER_HOST="):
