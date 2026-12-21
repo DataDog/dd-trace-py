@@ -264,6 +264,20 @@ def test_registration_is_owned_by_appsec(
     assert handler.call_count == 2 * int(enabled)
 
 
+def test_blocking_section_closes_when_adapter_returns() -> None:
+    # The context outlives the section here, as it does when reused or copied into a task.
+    previous = Mock()
+    event = request_event()
+    with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}, block_request_callable=previous):
+        with core.context_with_event(event):
+            for _ in range(2):
+                result = execute(event, Mock(return_value=Response(200, {}, b"ok")), {"item_id": "42"}, complete)
+                assert result.status == 200
+                assert core.find_item(BLOCKING_SECTION_DEPTH_KEY) is None
+            asm.block_request()
+    previous.assert_called_once_with()
+
+
 @pytest.mark.parametrize("outcome", ["success", "error", "block"])
 def test_sdk_blocking_in_section_leaves_outer_callback(outcome: str) -> None:
     # Inside the section, SDK blocking raises for the adapter to catch; outside, the integration's callback still runs.

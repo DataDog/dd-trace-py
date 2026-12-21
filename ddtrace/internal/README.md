@@ -215,9 +215,10 @@ redirects for every consumer of this protocol. The adapter closes discarded resp
 and completes metadata for replacements.
 The adapter marks its request context with `BLOCKING_SECTION_DEPTH_KEY`
 (`ddtrace.internal.constants`): products may raise `BlockingException` anywhere in a
-marked section, including SDK blocking, and the adapter catches it. The item belongs to
-the request context, so it disappears with that context and needs no restoring. Its
-value is the nesting depth of marked sections. Response addresses are sent to the WAF
+marked section, including SDK blocking, and the adapter catches it. The adapter closes
+the section when it returns, so work that copied the context, or later code in a reused
+context, does not raise where nothing catches it. Its value is the nesting depth of
+marked sections. Response addresses are sent to the WAF
 once per request, so AppSec submits response status and headers only at depth 1, the
 outermost section; inner sections still honor an existing block decision.
 Integrations supply request extraction and response construction callbacks; they do

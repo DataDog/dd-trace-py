@@ -147,8 +147,10 @@ def blocking_execute_adapter(
         result = None
         error: Optional[BaseException] = None
         blocking: Optional[BlockingException] = None
-        # Products may raise BlockingException anywhere in this context; the handler below catches it.
-        # The item ends with the request context, so nothing needs restoring when the section closes.
+        # Products may raise BlockingException while this section is open; the handler below catches it.
+        # The section closes in the finally block, so copied contexts and later work in a reused
+        # context do not see it.
+        previous_depth = core.get_item(BLOCKING_SECTION_DEPTH_KEY)
         core.set_item(BLOCKING_SECTION_DEPTH_KEY, core.find_item(BLOCKING_SECTION_DEPTH_KEY, 0) + 1)
         try:
             try:
@@ -183,6 +185,10 @@ def blocking_execute_adapter(
             complete_request_safely(complete, event, result, None)
             return result
         finally:
+            if previous_depth is None:
+                core.discard_local_item(BLOCKING_SECTION_DEPTH_KEY)
+            else:
+                core.set_item(BLOCKING_SECTION_DEPTH_KEY, previous_depth)
             # Do not retain the application's traceback through this frame.
             error = None
             blocking = None
