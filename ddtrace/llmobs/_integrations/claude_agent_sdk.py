@@ -321,7 +321,7 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
                 handoff: dict[str, Any] = {"agent_name": str(name)}
                 description = _get_attr(definition, "description", None)
                 if isinstance(description, str) and description:
-                    handoff["description"] = description
+                    handoff["handoff_description"] = description
                 handoffs.append(handoff)
             return handoffs
         init_agents = init_system_message.get("agents")

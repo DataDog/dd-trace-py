@@ -1,11 +1,9 @@
 ---
 features:
   - |
-    LLM Observability: The Claude Agent SDK integration now reports more of the agent's configuration and
-    each run's outcome. The agent manifest includes the system prompt, generation settings (effort,
-    thinking, fallback model, output format), tool permissions and subagents. Agent spans include the
-    run's cost, duration, turn count, how it ended and any denied tools. LLM spans include each turn's
-    stop reason and service tier, and MCP tool spans include their MCP server.
+    LLM Observability: The Claude Agent SDK integration now reports the agent's configuration (system
+    prompt, model settings, tool permissions and subagents) in the agent manifest, and each run's cost,
+    duration and outcome on its spans.
 fixes:
   - |
     LLM Observability: Fixes an issue where agent runs started with ``ClaudeSDKClient`` were missing the

@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 from unittest.mock import patch as mock_patch
 
 import claude_agent_sdk
+from claude_agent_sdk import SystemMessage
 import pytest
 
 from ddtrace.contrib.internal.claude_agent_sdk.utils import extract_partial_message_usage
@@ -16,6 +17,7 @@ from ddtrace.llmobs._utils import safe_json
 from tests.contrib.claude_agent_sdk.utils import EXPECTED_ASSISTANT_USAGE
 from tests.contrib.claude_agent_sdk.utils import EXPECTED_QUERY_USAGE
 from tests.contrib.claude_agent_sdk.utils import EXPECTED_RESULT_METADATA
+from tests.contrib.claude_agent_sdk.utils import EXPECTED_SYSTEM_MESSAGE_DATA
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_TEXT
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_TYPE
@@ -1724,7 +1726,23 @@ async def test_llmobs_manifest_reports_the_agent_options(
         "disallowed_tools": ["Bash"],
         "max_budget_usd": 1.5,
     }
-    assert manifest["handoffs"] == [{"agent_name": "researcher", "description": "Finds local news."}]
+    assert manifest["handoffs"] == [{"agent_name": "researcher", "handoff_description": "Finds local news."}]
+
+
+async def test_llmobs_manifest_reports_the_subagents_the_cli_lists(
+    claude_agent_sdk, claude_agent_sdk_llmobs, test_spans
+):
+    """Without subagents in the options, the manifest lists those the init message reports."""
+    init = SystemMessage(
+        subtype="init", data={**EXPECTED_SYSTEM_MESSAGE_DATA, "agents": ["general-purpose", "Explore"]}
+    )
+    with _mock_query_stream([init, create_mock_assistant_message("4"), MOCK_RESULT_MESSAGE]):
+        async for _ in claude_agent_sdk.query(prompt="What is 2+2?"):
+            pass
+
+    agent_data, _ = _agent_span_data(test_spans)
+    manifest = agent_data["meta"]["metadata"]["_dd"]["agent_manifest"]
+    assert manifest["handoffs"] == [{"agent_name": "general-purpose"}, {"agent_name": "Explore"}]
 
 
 async def test_llmobs_client_query_reports_the_client_options(mock_client, claude_agent_sdk_llmobs, test_spans):
