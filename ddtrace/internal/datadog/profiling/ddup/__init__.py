@@ -23,8 +23,6 @@ try:
     from _ddtrace_native.profiling.ddup._ddup import SampleHandle as SampleHandle
     from _ddtrace_native.profiling.ddup._ddup import set_profiler_settings_json as set_profiler_settings_json
     from _ddtrace_native.profiling.ddup._ddup import start as start
-    from _ddtrace_native.profiling.ddup._ddup import start_gc_monitor as start_gc_monitor
-    from _ddtrace_native.profiling.ddup._ddup import stop_gc_monitor as stop_gc_monitor
 
     sys.modules[f"{__name__}._ddup"] = _ddup
     is_available = True

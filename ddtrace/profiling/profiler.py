@@ -16,6 +16,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal import service
 from ddtrace.internal import uwsgi
 from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.internal.datadog.profiling import gc_monitor
 from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.module import ModuleWatchdog
@@ -615,9 +616,11 @@ class _ProfilerInstance(service.Service):
             # Start collectors (stack, memory, etc.)
             self._start_collectors()
 
-            if profiling_config.gc.enabled:
+            if profiling_config.gc.enabled and not gc_monitor.is_available:
+                LOG.debug("GC monitor is not available: %s", gc_monitor.failure_msg)
+            elif profiling_config.gc.enabled:
                 try:
-                    ddup.start_gc_monitor(
+                    gc_monitor.start(
                         interval_ms=profiling_config.gc.interval_s * 1000,
                         survivor_threshold=profiling_config.gc.survivor_threshold,
                         top_n=profiling_config.gc.top_n,
@@ -678,9 +681,9 @@ class _ProfilerInstance(service.Service):
 
         # Signal the GC monitor to stop. This is a fire-and-forget stop -- no
         # final snapshot is taken and we do not block waiting for the thread.
-        if profiling_config.gc.enabled:
+        if profiling_config.gc.enabled and gc_monitor.is_available:
             try:
-                ddup.stop_gc_monitor()
+                gc_monitor.stop()
             except Exception:
                 LOG.debug("Exception while stopping GC monitor", exc_info=True)
 
