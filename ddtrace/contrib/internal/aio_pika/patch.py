@@ -17,8 +17,8 @@ from typing import cast
 import aio_pika
 
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib._events.aio_pika import AioPikaConsumeEvent
-from ddtrace.contrib._events.aio_pika import AioPikaProducerEvent
+from ddtrace.contrib._events.rabbitmq import RabbitMQConsumeEvent
+from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import rabbitmq as rabbitmqx
@@ -133,7 +133,7 @@ async def _traced_publish(
 
     host, port, vhost = _connection_details(instance)
     raw_message_id = getattr(message, "message_id", None)
-    event = AioPikaProducerEvent(
+    event = RabbitMQProducerEvent(
         messaging_operation=rabbitmqx.PUBLISH_OP,
         provider=rabbitmqx.PROVIDER,
         component=config.aio_pika.integration_name,
@@ -152,7 +152,7 @@ async def _traced_publish(
     with core.context_with_event(event) as ctx:
         if data_streams:
             core.dispatch(
-                "aio_pika.publish.start",
+                "rabbitmq.publish.start",
                 (exchange, routing_key, outgoing_headers, getattr(message, "body", None), ctx),
             )
         return await wrapped(*args, **kwargs)
@@ -180,14 +180,14 @@ def _consume_event(
     connection_owner: Any = None,
     activate: bool = True,
     start_ns: Optional[int] = None,
-) -> AioPikaConsumeEvent:
+) -> RabbitMQConsumeEvent:
     exchange = getattr(message, "exchange", None) if message is not None else None
     routing_key = getattr(message, "routing_key", None) if message is not None else None
     message_id = getattr(message, "message_id", None) if message is not None else None
     redelivered = getattr(message, "redelivered", None) if message is not None else None
     message_headers = getattr(message, "headers", None) if message is not None else None
     host, port, vhost = _connection_details(message if message is not None else connection_owner)
-    return AioPikaConsumeEvent(
+    return RabbitMQConsumeEvent(
         messaging_operation=operation_name,
         provider=rabbitmqx.PROVIDER,
         direction=direction,
@@ -211,7 +211,7 @@ def _consume_event(
     )
 
 
-def _process_event(message: Any, queue: str = "") -> AioPikaConsumeEvent:
+def _process_event(message: Any, queue: str = "") -> RabbitMQConsumeEvent:
     destination = str(getattr(message, "exchange", None) or getattr(message, "routing_key", None) or "")
     return _consume_event(
         rabbitmqx.CONSUME_OP,
@@ -225,7 +225,7 @@ def _process_event(message: Any, queue: str = "") -> AioPikaConsumeEvent:
 
 def _receive_event(
     instance: Any, message: Any, destination: str, start_ns: Optional[int] = None
-) -> AioPikaConsumeEvent:
+) -> RabbitMQConsumeEvent:
     return _consume_event(
         rabbitmqx.GET_OP,
         SpanDirection.INBOUND,
@@ -251,7 +251,10 @@ def _dispatch_receive(queue: str, message: Any, ctx: Any) -> None:
         return
     # An unnamed queue falls back to the routing key, which names the queue on the default exchange.
     queue_name = queue or str(getattr(message, "routing_key", None) or "")
-    core.dispatch("aio_pika.receive.post", (queue_name, message, ctx))
+    core.dispatch(
+        "rabbitmq.receive.post",
+        (queue_name, getattr(message, "headers", None), getattr(message, "body", None), ctx),
+    )
 
 
 def _traced_callback(callback: Callable[[Any], Any], queue: str) -> Callable[[Any], Awaitable[Any]]:

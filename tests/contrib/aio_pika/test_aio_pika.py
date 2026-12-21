@@ -669,7 +669,7 @@ async def test_registered_callback_stops_tracing_after_unpatch(
     received_bodies = []
     dsm_events = []
 
-    def record_receive(queue_name, message, ctx):
+    def record_receive(queue_name, headers, body, ctx):
         dsm_events.append(queue_name)
 
     async def callback(message):
@@ -677,7 +677,7 @@ async def test_registered_callback_stops_tracing_after_unpatch(
             received_bodies.append(message.body)
         processed.set()
 
-    core.on("aio_pika.receive.post", record_receive)
+    core.on("rabbitmq.receive.post", record_receive)
     try:
         consumer_tag = await queue.consume(callback)
         unpatch()
@@ -687,7 +687,7 @@ async def test_registered_callback_stops_tracing_after_unpatch(
         await queue.cancel(consumer_tag)
         await asyncio.sleep(0)
     finally:
-        core.reset_listeners("aio_pika.receive.post", record_receive)
+        core.reset_listeners("rabbitmq.receive.post", record_receive)
 
     assert received_bodies == [b"after-unpatch"]
     assert dsm_events == []

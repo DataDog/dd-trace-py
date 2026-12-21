@@ -6,9 +6,9 @@ from typing import Optional
 from ddtrace._trace.context import Context
 from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingProduceSubscriber
-from ddtrace.contrib._events.aio_pika import AioPikaConsumeEvent
-from ddtrace.contrib._events.aio_pika import AioPikaEvent
-from ddtrace.contrib._events.aio_pika import AioPikaProducerEvent
+from ddtrace.contrib._events.rabbitmq import RabbitMQConsumeEvent
+from ddtrace.contrib._events.rabbitmq import RabbitMQEvent
+from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.ext import net
 from ddtrace.ext import rabbitmq as rabbitmqx
 from ddtrace.internal import core
@@ -36,7 +36,7 @@ def _safe_resource(destination: str) -> Optional[str]:
     return destination
 
 
-def _populate_common_tags(event: AioPikaEvent) -> None:
+def _populate_common_tags(event: RabbitMQEvent) -> None:
     tags = event.tags
     tags[MESSAGING_SYSTEM] = rabbitmqx.PROVIDER
     if event.messaging_op:
@@ -56,13 +56,12 @@ def _populate_common_tags(event: AioPikaEvent) -> None:
         tags[rabbitmqx.VHOST] = event.vhost
 
 
-class AioPikaProduceSubscriber(MessagingProduceSubscriber):
-    auto_register = False
-    event_names = (AioPikaProducerEvent.event_name,)
+class RabbitMQProduceSubscriber(MessagingProduceSubscriber):
+    event_names = (RabbitMQProducerEvent.event_name,)
 
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
-        event: AioPikaProducerEvent = ctx.event
+        event: RabbitMQProducerEvent = ctx.event
         # Populate resource and tags before MessagingProduceSubscriber.on_started injects headers and triggers sampling.
         event.resource = _safe_resource(event.destination)
         _populate_common_tags(event)
@@ -70,16 +69,15 @@ class AioPikaProduceSubscriber(MessagingProduceSubscriber):
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:
-        event: AioPikaProducerEvent = ctx.event
+        event: RabbitMQProducerEvent = ctx.event
         if event.port is not None:
             span = find_span_on_context(ctx)
             if span is not None:
                 span._set_attribute(net.TARGET_PORT, event.port)
 
 
-class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
-    auto_register = False
-    event_names = (AioPikaConsumeEvent.event_name,)
+class RabbitMQConsumeSubscriber(MessagingConsumeSubscriber):
+    event_names = (RabbitMQConsumeEvent.event_name,)
 
     @staticmethod
     def _extract_context(headers: dict[str, Any]) -> Context:
@@ -93,7 +91,7 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
 
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
-        event: AioPikaConsumeEvent = ctx.event
+        event: RabbitMQConsumeEvent = ctx.event
         event.resource = _safe_resource(event.destination)
         _populate_common_tags(event)
         if event.redelivered is not None:
@@ -120,7 +118,7 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:
-        event: AioPikaConsumeEvent = ctx.event
+        event: RabbitMQConsumeEvent = ctx.event
         span = find_span_on_context(ctx)
         if span is None:
             return
@@ -135,7 +133,7 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
         ctx: core.ExecutionContext[Any],
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
-        event: AioPikaConsumeEvent = ctx.event
+        event: RabbitMQConsumeEvent = ctx.event
         try:
             super()._on_context_ended(ctx, exc_info)
         finally:

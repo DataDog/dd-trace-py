@@ -16,7 +16,7 @@ from tests.utils import override_global_config
 def dsm_processor():
     with override_global_config(dict(_data_streams_enabled=True)):
         # Registers the DSM listeners; the integration stops dispatching to them once DSM is disabled again.
-        import ddtrace.internal.datastreams.aio_pika  # noqa: F401
+        import ddtrace.internal.datastreams.rabbitmq  # noqa: F401
 
         processor = data_streams_processor(reset=True)
         assert processor is not None
@@ -33,14 +33,14 @@ def dsm_processor():
 def receive_events():
     events = []
 
-    def record(queue, message, span):
+    def record(queue, headers, body, ctx):
         events.append(queue)
 
-    core.on("aio_pika.receive.post", record)
+    core.on("rabbitmq.receive.post", record)
     try:
         yield events
     finally:
-        core.reset_listeners("aio_pika.receive.post", record)
+        core.reset_listeners("rabbitmq.receive.post", record)
 
 
 def checkpoints(processor):
@@ -194,12 +194,12 @@ async def test_disabled_dsm_adds_no_header(rabbitmq_connection, test_spans):
 
 @pytest.mark.asyncio
 async def test_dsm_listeners_register_when_imported_with_dsm_disabled(rabbitmq_connection):
-    import ddtrace.internal.datastreams.aio_pika as dsm_aio_pika
+    import ddtrace.internal.datastreams.rabbitmq as dsm_rabbitmq
 
-    core.reset_listeners("aio_pika.publish.start", dsm_aio_pika.handle_aio_pika_publish)
-    core.reset_listeners("aio_pika.receive.post", dsm_aio_pika.handle_aio_pika_receive)
+    core.reset_listeners("rabbitmq.publish.start", dsm_rabbitmq.handle_rabbitmq_publish)
+    core.reset_listeners("rabbitmq.receive.post", dsm_rabbitmq.handle_rabbitmq_receive)
     with override_global_config(dict(_data_streams_enabled=False)):
-        importlib.reload(dsm_aio_pika)
+        importlib.reload(dsm_rabbitmq)
 
     with override_global_config(dict(_data_streams_enabled=True)):
         processor = data_streams_processor(reset=True)

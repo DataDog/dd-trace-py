@@ -9,14 +9,14 @@ from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.internal.core.events import event_field
 
 
-class AioPikaEvents(str, Enum):
-    PRODUCE = "aio_pika.produce"
-    CONSUME = "aio_pika.consume"
+class RabbitMQEvents(str, Enum):
+    PRODUCE = "rabbitmq.produce"
+    CONSUME = "rabbitmq.consume"
 
 
 @dataclass
-class AioPikaEvent(TracingEvent):
-    """Raw aio-pika request data. Subscribers derive span tags and resource names from it."""
+class RabbitMQEvent(TracingEvent):
+    """Raw RabbitMQ request data. Subscribers derive span tags and resource names from it."""
 
     exchange: Optional[str] = event_field(default=None)
     routing_key: Optional[str] = event_field(default=None)
@@ -30,13 +30,13 @@ class AioPikaEvent(TracingEvent):
 
 
 @dataclass
-class AioPikaProducerEvent(MessagingProducerEvent, AioPikaEvent):
-    event_name = AioPikaEvents.PRODUCE.value
+class RabbitMQProducerEvent(MessagingProducerEvent, RabbitMQEvent):
+    event_name = RabbitMQEvents.PRODUCE.value
 
 
 @dataclass
-class AioPikaConsumeEvent(MessagingConsumeEvent, AioPikaEvent):
-    event_name = AioPikaEvents.CONSUME.value
+class RabbitMQConsumeEvent(MessagingConsumeEvent, RabbitMQEvent):
+    event_name = RabbitMQEvents.CONSUME.value
 
     redelivered: Optional[bool] = event_field(default=None)
     message_headers: Optional[dict[str, Any]] = event_field(default=None)

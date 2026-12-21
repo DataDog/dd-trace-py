@@ -32,9 +32,9 @@ KAFKA_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.kafka",
     subscribers=("KafkaProduceSubscriber", "KafkaConsumeSubscriber"),
 )
-AIO_PIKA_SUBSCRIBERS = SubscriberBundle(
-    module="ddtrace._trace.subscribers.aio_pika",
-    subscribers=("AioPikaProduceSubscriber", "AioPikaConsumeSubscriber"),
+RABBITMQ_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace._trace.subscribers.rabbitmq",
+    subscribers=("RabbitMQProduceSubscriber", "RabbitMQConsumeSubscriber"),
 )
 LLM_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.llm",
@@ -77,7 +77,7 @@ MANUAL_SUBSCRIBER_BUNDLES = (
     DATABASE_SUBSCRIBERS,
     MESSAGING_SUBSCRIBERS,
     KAFKA_SUBSCRIBERS,
-    AIO_PIKA_SUBSCRIBERS,
+    RABBITMQ_SUBSCRIBERS,
     LLM_SUBSCRIBERS,
     MOLTEN_SUBSCRIBERS,
     AWS_DURABLE_SUBSCRIBERS,
