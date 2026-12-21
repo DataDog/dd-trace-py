@@ -156,6 +156,14 @@ components:
   vendor:
     - ddtrace/vendor/*
 suites:
+  bits_code:
+    type: helper
+    paths:
+      - tooling/bits-code/*
+    matrix:
+      command: python -m unittest discover -s tooling/bits-code -p 'test_*.py' {cmdargs}
+      python: ['3.9', '3.14']
+      variants: [{name: bits_code}]
   package_split:
     paths:
       - '@package_split'
