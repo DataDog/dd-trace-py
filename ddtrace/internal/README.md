@@ -206,7 +206,7 @@ its `call_on_close` callbacks. Completion copies response headers without losing
 repeated values or consuming or closing a response that will still be sent.
 
 AppSec registers its shared web framework subscriber whenever AppSec is enabled,
-independently of exploit prevention. The synchronous execution adapter emits
+independently of exploit prevention. The execution adapter emits
 request inspection before invoking the application and response inspection after
 metadata completion, while replacement is still possible. AppSec evaluates the
 request headers, client IP, URL, query, cookies, route and path parameters, and
@@ -227,8 +227,12 @@ not import AppSec or register product listeners. Inspection events carry the req
 extends, so subscribers read request data without depending on tracing event types.
 The existing span processor owns the ASM context and its finalization; these
 inspection listeners create no context.
-This protocol is synchronous and does not inspect or consume streaming bodies.
-Adapter tests exercise synthetic responses and real Flask dispatch without
+`blocking_execute_adapter` and `run_web_framework_request` serve synchronous handlers;
+`async_blocking_execute_adapter` and `run_web_framework_request_async` serve coroutine
+handlers with the same events, blocking section and subscriber, since the request context
+follows the handler's task across awaits. Neither inspects or consumes streaming bodies,
+and the async adapter closes a discarded outcome only through a synchronous `close()`.
+Adapter tests exercise synthetic responses, real Flask dispatch and a real aiohttp app without
 installing production hooks. Existing integrations must adopt the inspection
 protocol at their response boundary to gain blocking through these subscribers.
 Future activation must reuse the existing request context rather than introduce
