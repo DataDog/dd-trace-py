@@ -11,6 +11,7 @@ from typing import Optional
 from ddtrace.internal import forksafe
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.datadog.profiling import gc_pause
+from ddtrace.internal.native._threads import periodic_threads
 from ddtrace.profiling import _threading
 from ddtrace.profiling import collector
 
@@ -31,6 +32,41 @@ _GC_EVENT_PAUSE: str = "pause"
 _DEFAULT_PAUSE_EVENT_THRESHOLD_MS: float = 1.0
 
 
+def _pause_thread_name(thread_id: int, native_thread_id: int) -> str:
+    """Flush-time name for a pause sample, only if it still matches the pause-time thread.
+
+    The Python ident can be reused after the pausing thread exits. Use a live name
+    only when the live thread's native id matches the one recorded at pause time.
+    Periodic threads have no native_id, so still being in ``periodic_threads`` is
+    the check for those. Fall back to ``str(thread_id)`` when the name is unknown
+    or would belong to a different thread (empty name would drop all three labels).
+    """
+    periodic: Optional[Any] = periodic_threads.get(thread_id)
+    if periodic is not None:
+        name: Optional[str] = getattr(periodic, "name", None)
+        return name or str(thread_id)
+
+    thread: Optional[Any] = _threading.get_thread_by_id(thread_id)
+    if thread is None:
+        return str(thread_id)
+
+    try:
+        live_native_id: Optional[int] = thread.native_id
+    except AttributeError:
+        # _DummyThread has no reliable native_id.
+        return str(thread_id)
+
+    if live_native_id != native_thread_id:
+        return str(thread_id)
+
+    return thread.name or str(thread_id)
+
+
+def _utf8_safe_thread_name(name: str) -> bytes:
+    # push_threadinfo UTF-8-encodes the name; lone surrogates would raise after drain().
+    return name.encode("utf-8", errors="backslashreplace")
+
+
 class GCCollector(collector.Collector):
     """Collect CPython GC pause durations.
 
@@ -44,7 +80,8 @@ class GCCollector(collector.Collector):
       window totals. Near the per-interval cap, only ≥10 ms pauses fill remaining
       slots; past the cap they fall back to totals. Clock/thread ids are captured
       only for kept pauses (native tid at pause time — the thread may exit before
-      snapshot(); name is resolved then).
+      snapshot(); name is resolved then, and only kept when the live native id still
+      matches, or the ident is still a periodic thread).
     - A gc.config sample per flush; dropped-pause count/ns labels when the event
       cap was hit.
 
@@ -94,9 +131,8 @@ class GCCollector(collector.Collector):
             push_gc_generation(gen)
             push_gc_event(_GC_EVENT_PAUSE)
             event_handle.push_monotonic_ns(end_monotonic_ns)
-            # Empty name drops all three thread labels.
-            thread_name: str = _threading.get_thread_name(thread_id) or str(thread_id)
-            event_handle.push_threadinfo(thread_id, native_thread_id, thread_name)
+            thread_name: str = _pause_thread_name(thread_id, native_thread_id)
+            event_handle.push_threadinfo(thread_id, native_thread_id, _utf8_safe_thread_name(thread_name))
             event_handle.flush_sample()
 
         for gen in range(_GEN_COUNT):

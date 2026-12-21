@@ -215,7 +215,7 @@ def test_long_pause_emitted_as_timestamped_event() -> None:
     events[0].push_gc_event.assert_called_once_with(gc_collector._GC_EVENT_PAUSE)
     # The end time the tracker recorded, not the time of the flush.
     events[0].push_monotonic_ns.assert_called_once_with(123_456_789)
-    threadinfo: tuple[int, int, str] = events[0].push_threadinfo.call_args[0]
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
     assert threadinfo[:2] == (thread_id, native_id)
     assert threadinfo[2]
     buckets[0].push_gc_time.assert_called_once_with(100, 1)
@@ -261,8 +261,72 @@ def test_pause_event_keeps_native_id_after_thread_exits(gc_disabled: None) -> No
 
     events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
     assert len(events) == 1
-    threadinfo: tuple[int, int, str] = events[0].push_threadinfo.call_args[0]
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
     assert threadinfo[:2] == (worker.ident, worker.native_id)
+
+
+def test_pause_event_skips_name_when_native_id_mismatches() -> None:
+    # Ident reuse: a new live thread must not label the old pause's native id.
+    thread_id: int = 12_345
+    recorded_native_id: int = 99
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, recorded_native_id),))
+    reused: mock.MagicMock = mock.MagicMock()
+    reused.native_id = recorded_native_id + 1
+    reused.name = "reused-ident"
+
+    with (
+        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=reused),
+        mock.patch.object(gc_collector, "periodic_threads", {}),
+    ):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[:2] == (thread_id, recorded_native_id)
+    assert threadinfo[2] == str(thread_id).encode("utf-8")
+
+
+def test_pause_event_uses_periodic_name_without_native_id() -> None:
+    # Periodic threads have no native_id; still being in periodic_threads is the check.
+    thread_id: int = 55
+    recorded_native_id: int = 1
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, recorded_native_id),))
+    periodic: mock.MagicMock = mock.MagicMock()
+    periodic.name = "ddtrace.profiling.scheduler"
+
+    with mock.patch.object(gc_collector, "periodic_threads", {thread_id: periodic}):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[2] == b"ddtrace.profiling.scheduler"
+
+
+def test_pause_event_lone_surrogate_thread_name_is_utf8_safe() -> None:
+    # Lone surrogates must not raise in push_threadinfo after drain() has already run.
+    thread_id: int = 42
+    native_id: int = 7
+    bad_name: str = "w-\udcff"
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, native_id),))
+    live: mock.MagicMock = mock.MagicMock()
+    live.native_id = native_id
+    live.name = bad_name
+
+    with (
+        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=live),
+        mock.patch.object(gc_collector, "periodic_threads", {}),
+    ):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[2] == bad_name.encode("utf-8", errors="backslashreplace")
+    # Window totals and gc.config still emit after the pause event.
+    assert len(_pause_handles(handles)) == 2
+    _config_handle(handles).flush_sample.assert_called_once()
 
 
 def test_pause_event_thread_id_ignores_later_get_ident_patch(gc_disabled: None) -> None:
