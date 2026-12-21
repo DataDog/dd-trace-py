@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 from ddtrace import config
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.contrib.internal import trace_utils
@@ -11,7 +14,7 @@ from ddtrace.internal.utils import get_argument_value
 from ddtrace.trace import tracer
 
 
-def _wrap_get_create(func, instance, args, kwargs):
+def _wrap_get_create(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     # TODO: remove when switching to core API
     if not is_tracing_enabled():
         return func(*args, **kwargs)
@@ -32,7 +35,9 @@ def _wrap_get_create(func, instance, args, kwargs):
         return response
 
 
-def _wrap_get_create_multi(func, instance, args, kwargs):
+def _wrap_get_create_multi(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     # TODO: remove when switching to core API
     if not is_tracing_enabled():
         return func(*args, **kwargs)
