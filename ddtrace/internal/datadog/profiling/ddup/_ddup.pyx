@@ -301,9 +301,8 @@ cdef call_ddup_push_gc_event(Sample* sample, event: StringType):
     if isinstance(event, bytes):
         sample.push_gc_event(string_view(<const char*>event, len(event)))
         return
-    cdef const char* utf8_data
     cdef Py_ssize_t utf8_size
-    utf8_data = PyUnicode_AsUTF8AndSize(event, &utf8_size)
+    cdef const char* utf8_data = PyUnicode_AsUTF8AndSize(event, &utf8_size)
     if utf8_data != NULL:
         sample.push_gc_event(string_view(utf8_data, utf8_size))
 
