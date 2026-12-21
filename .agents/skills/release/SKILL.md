@@ -20,6 +20,7 @@ allowed-tools:
 | "ship X.Y.0" / "final release for X.Y" | `scripts/gh/create_gh_release.py final X.Y` |
 | "post-release" / "version is published, continue" | `scripts/gh/create_gh_release.py post-release vX.Y.Z` |
 | "wait for PyPI" / "tag pipeline follow-up" | `scripts/gh/create_gh_release.py wait-pypi vX.Y.Z` |
+| "dogfood" / "pin dd-source/dogweb" / "RC bake status" | `scripts/gh/create_gh_release.py dogfood vX.Y.ZrcN` |
 
 Building blocks (`bump-rc`, `ensure-branch`, `draft-release`) are also available; prefer the intent commands above.
 
@@ -30,7 +31,7 @@ Building blocks (`bump-rc`, `ensure-branch`, `draft-release`) are also available
 3. Prefer `--dry-run` first when inspecting live GitHub state without creating remotes/PRs/drafts.
 4. Never publish a GitHub release. Never push release branches or tags unless the human explicitly asks in that message. The script stops at a **draft**.
 5. Never post to Slack as the user unless they explicitly ask in that message. Default public ping is `#apm-python-release` via `--slack` (prefer **Incoming Webhook** `hooks.slack.com/services/...` in `DDTRACE_RELEASE_APM_PYTHON_RELEASE_CHANNEL_URL` or SSM `ci.dd-trace-py.slack-release-webhook-prod`; legacy env `DD_RELEASE_SLACK_WEBHOOK_URL_PROD` still works). Workflow `triggers/` is interim-only: script POSTs structured fields after the Workflow is rebuilt (`scripts/gh/SLACK_WORKFLOW_INTERIM.md`); freeform mrkdwn on triggers/ is refused. `--slack-channel guild` is an optional escape hatch. `--test-dm` needs `DDTRACE_RELEASE_DM_URL` (DM only). Prefer printing the review text and stopping when unsure.
-6. `dogfood` and `experiment` are **not implemented** yet — print the checklist the script emits and stop.
+6. `dogfood` **is implemented**: after PyPI it tracks/reuses dd-source + dogweb pin PRs, prints a MQ/to-staging/bake status board + rapid smoke cmds, and exits `WAITING ON` for #python / stamp / `/propagate` / `/to-staging` / bake clocks (never unattended). Use `--status-only` to poll the board; `--run-smoke` to attempt `rapid td create`. Releaser dashboard: `DOGFOOD_DASHBOARD_URL` in the script. `experiment` is still not implemented.
 
 ## Slack announce (when the human asks)
 
@@ -60,7 +61,7 @@ DDTRACE_RELEASE_APM_PYTHON_RELEASE_CHANNEL_URL=https://hooks.slack.com/services/
 4. Maintainer publish of the draft (tag ruleset) — creates the Git tag only
 5. GitLab **tag** pipeline green (`release_pypi_prod` is `on_success`); branch CI before draft is not enough
 6. PyPI listing `ddtrace==X.Y.Z` (`post-release` / `wait-pypi` poll by default, ~90m / 60s; `--no-wait-pypi` one-shots; on timeout: tag-pipeline URL + Retry guidance)
-7. Dogfooding PRs in dd-source / dogweb (manual until Phase A)
+7. Dogfooding: `dogfood vX.Y.Z` (dd-source PyPI pin + dogweb pin; human `/propagate` / `/to-staging`; 24h staging / 3d prod bake)
 
 ## References
 

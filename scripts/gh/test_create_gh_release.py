@@ -1716,10 +1716,11 @@ class WaitForPypiVersionTests(unittest.TestCase):
 class DogfoodPhaseTests(unittest.TestCase):
     def test_parser_has_dogfood_subcommand(self) -> None:
         parser = build_parser()
-        args: Any = parser.parse_args(["dogfood", "v4.19.0rc1", "--dry-run"])
+        args: Any = parser.parse_args(["dogfood", "v4.19.0rc1", "--dry-run", "--status-only"])
         self.assertEqual(args.cmd, "dogfood")
         self.assertTrue(args.dry_run)
         self.assertFalse(args.run_smoke)
+        self.assertTrue(args.status_only)
 
     def test_smoke_commands_cover_http_and_grpc(self) -> None:
         from create_gh_release import dogfood_smoke_commands
@@ -1734,18 +1735,102 @@ class DogfoodPhaseTests(unittest.TestCase):
         )
 
     def test_waiting_on_encodes_human_gates(self) -> None:
+        from create_gh_release import DOGFOOD_DASHBOARD_URL
+        from create_gh_release import DOGFOOD_DOGWEB_TITLE_TMPL
         from create_gh_release import format_dogfood_waiting_on
 
         msg: str = format_dogfood_waiting_on(
             "4.19.0rc1",
-            dd_source_prs=[{"url": "https://github.com/ddoghq/dd-source/pull/1"}],
+            dd_source_prs=[
+                {
+                    "url": "https://github.com/ddoghq/dd-source/pull/1",
+                    "role": "pypi_pin",
+                    "reviewDecision": "APPROVED",
+                }
+            ],
             dogweb_prs=[],
         )
         self.assertIn("#python", msg)
         self.assertIn("/propagate", msg)
         self.assertIn("/to-staging", msg)
         self.assertIn("https://github.com/ddoghq/dd-source/pull/1", msg)
-        self.assertIn("[apm] update ddtrace package to 4.19.0rc1", msg)
+        self.assertIn(DOGFOOD_DOGWEB_TITLE_TMPL.format(ver="4.19.0rc1"), msg)
+        self.assertIn(DOGFOOD_DASHBOARD_URL, msg)
+
+    def test_waiting_on_mq_and_staging_bake(self) -> None:
+        from datetime import timedelta
+
+        from create_gh_release import format_dogfood_waiting_on
+
+        msg: str = format_dogfood_waiting_on(
+            "4.19.0rc1",
+            dd_source_prs=[
+                {
+                    "url": "https://github.com/ddoghq/dd-source/pull/250158",
+                    "role": "pypi_pin",
+                    "mq_status": "in_progress",
+                    "checks_pending": ["devflow/merge"],
+                }
+            ],
+            dogweb_prs=[
+                {
+                    "url": "https://github.com/ddoghq/dogweb/pull/14151",
+                    "role": "dogweb_pin",
+                    "to_staging_landed": True,
+                    "staging_bake_remaining": timedelta(hours=10, minutes=5),
+                    "staging_bake_done": False,
+                }
+            ],
+        )
+        self.assertIn("MQ in progress", msg)
+        self.assertIn("staging bake remaining 10h 5m", msg)
+        self.assertIn("250158", msg)
+        self.assertIn("14151", msg)
+
+    def test_classify_dogfood_pr_role(self) -> None:
+        from create_gh_release import classify_dogfood_pr_role
+
+        self.assertEqual(
+            classify_dogfood_pr_role(
+                "ddoghq/dd-source",
+                "chore(deps): dogfood ddtrace 4.19.0rc1",
+                "4.19.0rc1",
+            ),
+            "pypi_pin",
+        )
+        self.assertEqual(
+            classify_dogfood_pr_role(
+                "ddoghq/dd-source",
+                "[requirements] Use ddtrace `4.19.0rc1+d705fd14aa27`",
+                "4.19.0rc1",
+            ),
+            "internal_dogfood",
+        )
+        self.assertEqual(
+            classify_dogfood_pr_role(
+                "ddoghq/dogweb",
+                "[requirements] Use ddtrace `4.19.0rc1+d705fd14aa27`",
+                "4.19.0rc1",
+            ),
+            "dogweb_pin",
+        )
+
+    def test_summarize_to_staging_success_from_comments(self) -> None:
+        from create_gh_release import summarize_dogfood_pr_comments
+
+        signals: dict[str, Any] = summarize_dogfood_pr_comments(
+            [
+                {
+                    "body": (
+                        "Commit abc has been successfully integrated into "
+                        "[staging-48](https://example) in merge commit xyz."
+                    ),
+                    "created_at": "2026-12-21T10:29:30Z",
+                }
+            ]
+        )
+        self.assertIsNotNone(signals["to_staging_ok_at"])
+        self.assertIn("staging-48", signals["integrate_targets"])
 
     def test_run_dogfood_phase_requires_pypi(self) -> None:
         from create_gh_release import run_dogfood_phase
@@ -1762,15 +1847,33 @@ class DogfoodPhaseTests(unittest.TestCase):
     def test_run_dogfood_phase_reuses_open_prs_and_waits(self) -> None:
         from create_gh_release import run_dogfood_phase
 
-        def fake_gh(_cmd: list[str]) -> list[dict[str, Any]]:
-            return [
-                {
+        def fake_gh(cmd: list[str]) -> Any:
+            joined: str = " ".join(cmd)
+            if "pr list" in joined and "dd-source" in joined:
+                return [
+                    {
+                        "number": 1,
+                        "title": "chore(deps): dogfood ddtrace 4.19.0rc1",
+                        "url": "https://github.com/ddoghq/dd-source/pull/1",
+                        "isDraft": True,
+                        "labels": [],
+                    }
+                ]
+            if "pr list" in joined and "dogweb" in joined:
+                return []
+            if "pr view" in joined:
+                return {
                     "number": 1,
                     "title": "chore(deps): dogfood ddtrace 4.19.0rc1",
                     "url": "https://github.com/ddoghq/dd-source/pull/1",
                     "isDraft": True,
+                    "state": "OPEN",
+                    "labels": [],
+                    "statusCheckRollup": [],
                 }
-            ]
+            if "comments" in joined or "timeline" in joined:
+                return []
+            return []
 
         with self.assertRaises(WaitingOn) as ctx:
             run_dogfood_phase(
@@ -1780,8 +1883,38 @@ class DogfoodPhaseTests(unittest.TestCase):
                 has_version_fn=lambda _v: True,
                 gh_json_fn=fake_gh,
             )
+        from create_gh_release import DOGFOOD_DASHBOARD_URL
+
         self.assertIn("#python", str(ctx.exception))
         self.assertIn("/propagate", str(ctx.exception))
+        self.assertIn(DOGFOOD_DASHBOARD_URL, str(ctx.exception))
+
+    def test_status_only_skips_pypi_gate(self) -> None:
+        from create_gh_release import run_dogfood_phase
+
+        def fake_gh(_cmd: list[str]) -> Any:
+            return []
+
+        with self.assertRaises(WaitingOn) as ctx:
+            run_dogfood_phase(
+                "4.19.0rc1",
+                dry_run=False,
+                status_only=True,
+                require_pypi=True,
+                has_version_fn=lambda _v: False,
+                gh_json_fn=fake_gh,
+            )
+        self.assertNotIn("PyPI does not list", str(ctx.exception))
+        self.assertIn("/to-staging", str(ctx.exception))
+
+    def test_format_bake_remaining(self) -> None:
+        from datetime import timedelta
+
+        from create_gh_release import format_bake_remaining
+
+        self.assertEqual(format_bake_remaining(None), "n/a")
+        self.assertEqual(format_bake_remaining(timedelta(0)), "done")
+        self.assertEqual(format_bake_remaining(timedelta(hours=12, minutes=5)), "12h 5m")
 
     def test_run_smoke_dry_run_prints_would(self) -> None:
         from create_gh_release import run_rapid_smoke_creates

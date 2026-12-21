@@ -11,7 +11,7 @@ Intent commands (resumable — re-run until a human gate):
   final X.Y                  Ship X.Y.0 from the last RC (set-version + draft).
   post-release <version>     After a maintainer publishes: wait for PyPI, open next bump.
   wait-pypi <version>        Poll until PyPI lists the version (tag-pipeline follow-up).
-  dogfood <version>          After PyPI: pin-PR scaffolding + smoke cmds; WAITING ON humans.
+  dogfood <version>          After PyPI: track/open pin PRs, smokes, bake gates; WAITING ON.
 
 Building blocks (also used by the intent commands):
   bump-rc / bump-version     Open a version-bump PR.
@@ -31,7 +31,7 @@ Usage:
   scripts/gh/create_gh_release.py wait-pypi v4.16.2 [--dry-run]
                                    [--wait-pypi|--no-wait-pypi]
                                    [--pypi-wait-timeout SECS] [--pypi-poll-interval SECS]
-  scripts/gh/create_gh_release.py dogfood v4.19.0rc1 [--dry-run] [--run-smoke]
+  scripts/gh/create_gh_release.py dogfood v4.19.0rc1 [--dry-run] [--run-smoke] [--status-only]
   scripts/gh/create_gh_release.py bump-rc [--base-branch main] [--dry-run]
   scripts/gh/create_gh_release.py ensure-branch X.Y [--from A.B] [--dry-run]
   scripts/gh/create_gh_release.py draft-release [--target main] [--version 4.9.0rc3]
@@ -165,6 +165,7 @@ import argparse
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 import getpass
 import importlib.util
@@ -273,6 +274,16 @@ DOGFOOD_SMOKE_SERVICES: tuple[str, ...] = (
     "rapid_python_http_smoke_test",
     "rapid_python_grpc_smoke_test",
 )
+# Release Management bake windows (staging after to-staging / integrate; prod after propagate).
+DOGFOOD_STAGING_BAKE: timedelta = timedelta(hours=24)
+DOGFOOD_PROD_BAKE: timedelta = timedelta(days=3)
+# Releaser board (created for 4.19.0rc1 dogfood; update note widgets per RC).
+DOGFOOD_DASHBOARD_URL: str = "https://app.datadoghq.com/dashboard/eq6-7xy-cpu/dd-trace-py-rc-dogfood-419"
+# Title patterns seen on real dogfood PRs (Kowalski internal + PyPI Release Management path).
+DOGFOOD_DD_SOURCE_TITLE_TMPL: str = "chore(deps): dogfood ddtrace {ver}"
+# Matches Kowalski dogweb titles: [requirements] Use ddtrace `4.19.0rc1+…`
+DOGFOOD_DOGWEB_TITLE_TMPL: str = "[requirements] Use ddtrace `{ver}`"
+DOGFOOD_DOGWEB_TITLE_ALT_TMPL: str = "[apm] update ddtrace package to {ver}"
 BACKPORT_LABEL_RE: re.Pattern[str] = re.compile(r"^backport\s+(\d+\.\d+)$")
 SYSTEM_TESTS_PIN_MAX_AGE_DAYS: int = 14
 REVIEW_TEXT_TEMPLATE: str = ":headsup: The draft release for {version} is ready for review. Can I get a :lgtm:? {url}"
@@ -3025,15 +3036,19 @@ def check_slo_breaches_on_sha(sha: str) -> None:
 def print_dogfood_checklist(version: str) -> None:
     """Legacy printed checklist; prefer ``dogfood`` / ``run_dogfood_phase``."""
     ver: str = normalize_version_str(version)
+    dogweb_title: str = DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)
     print(
         "\nDogfooding checklist (run `dogfood` after PyPI for the automated path):\n"
         f"  1. dd-source: set ddtrace=={ver} in requirements.in, "
-        "`bzl run //:requirements.update`, open PR; wait for #python approval before /propagate\n"
+        "`bzl run //:requirements.update`, open PR titled "
+        f"`{DOGFOOD_DD_SOURCE_TITLE_TMPL.format(ver=ver)}`; "
+        "wait for #python approval before /propagate\n"
         f"  2. dogweb: set requirements.in, `rake python:compile_requirements`, "
-        f"open PR titled `[apm] update ddtrace package to {ver}`; leave /to-staging to a human\n"
+        f"open PR titled `{dogweb_title}`; leave /to-staging to a human\n"
         "  3. Smoke: `rapid td create -s rapid_python_http_smoke_test` and "
         "`rapid td create -s rapid_python_grpc_smoke_test`\n"
-        f"  4. Or: `scripts/gh/create_gh_release.py dogfood v{ver}`"
+        f"  4. Staging 24h bake → prod 3d bake; board: {DOGFOOD_DASHBOARD_URL}\n"
+        f"  5. Or: `scripts/gh/create_gh_release.py dogfood v{ver}`"
     )
 
 
@@ -3065,7 +3080,7 @@ def find_open_dogfood_prs(
             "--search",
             f"{ver} in:title",
             "--json",
-            "number,title,url,headRefName,isDraft",
+            "number,title,url,headRefName,isDraft,labels,mergeStateStatus,reviewDecision",
             "--limit",
             "20",
         ]
@@ -3078,15 +3093,352 @@ def find_open_dogfood_prs(
     return matches
 
 
+def _parse_gh_time(raw: Optional[str]) -> Optional[datetime]:
+    """Parse GitHub ISO timestamps into aware UTC datetimes."""
+    if not raw:
+        return None
+    text: str = str(raw).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed: datetime = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _dogfood_staging_label_time(
+    repo: str,
+    number: int,
+    label: str,
+    *,
+    gh_json_fn: Callable[[list[str]], Any] = gh_json,
+) -> Optional[datetime]:
+    """When ``label`` was applied, from the issue timeline (best-effort)."""
+    try:
+        events: Any = gh_json_fn(
+            [
+                "gh",
+                "api",
+                f"repos/{repo}/issues/{number}/timeline",
+                "--paginate",
+                "-H",
+                "Accept: application/vnd.github+json",
+            ]
+        )
+    except (SystemExit, subprocess.CalledProcessError, json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(events, list):
+        return None
+    best: Optional[datetime] = None
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("event") != "labeled":
+            continue
+        lab: Any = ev.get("label") or {}
+        name: Optional[str] = lab.get("name") if isinstance(lab, dict) else None
+        if name != label:
+            continue
+        when: Optional[datetime] = _parse_gh_time(ev.get("created_at") or ev.get("createdAt"))
+        if when is not None and (best is None or when > best):
+            best = when
+    return best
+
+
+def _label_names(pr: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for lab in pr.get("labels") or []:
+        if isinstance(lab, dict):
+            name: str = str(lab.get("name") or "")
+        else:
+            name = str(lab)
+        if name:
+            names.append(name)
+    return names
+
+
+def _mq_label_status(labels: Sequence[str]) -> str:
+    for name in labels:
+        lower: str = name.lower()
+        if lower.startswith("mergequeue-status:"):
+            return name.split(":", 1)[-1].strip() or "unknown"
+        if "mergequeue" in lower or lower.startswith("mq:"):
+            return name
+    return ""
+
+
+def classify_dogfood_pr_role(repo: str, title: str, version: str) -> str:
+    """Classify a dogfood PR as pypi_pin, internal_dogfood, dogweb_pin, or other."""
+    ver: str = normalize_version_str(version)
+    t: str = title or ""
+    is_dogweb: bool = repo.rstrip("/").endswith("dogweb")
+    if is_dogweb and ver in t:
+        return "dogweb_pin"
+    if DOGFOOD_DD_SOURCE_TITLE_TMPL.format(ver=ver) in t:
+        return "pypi_pin"
+    if "[requirements] Use ddtrace" in t and ver in t:
+        # Local/internal builds use PEP 440 local version (+sha / +internal...).
+        if "+" in t or ".dev" in t or "dogfooding" in t.lower():
+            return "internal_dogfood"
+        return "pypi_pin"
+    if "dogfood" in t.lower() and ver in t:
+        return "pypi_pin"
+    return "other"
+
+
+def summarize_dogfood_pr_comments(
+    comments: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Derive to-staging / integrate / propagate signals from issue comments."""
+    to_staging_ok_at: Optional[datetime] = None
+    to_staging_failed: bool = False
+    to_staging_disabled: bool = False
+    integrate_ok: list[str] = []
+    propagate_mentioned: bool = False
+    for raw in comments:
+        body: str = ""
+        created: Optional[str] = None
+        if isinstance(raw, dict):
+            body = str(raw.get("body") or "")
+            created = raw.get("createdAt") or raw.get("created_at")
+        lower: str = body.lower()
+        when: Optional[datetime] = _parse_gh_time(created)
+        if "/propagate" in lower:
+            propagate_mentioned = True
+        if "this command is disabled" in lower:
+            to_staging_disabled = True
+        if "successfully integrated" in lower:
+            target_m: Optional[re.Match[str]] = re.search(r"into \[([^\]]+)\]", body)
+            target: str = target_m.group(1) if target_m else "unknown"
+            integrate_ok.append(target)
+            # Shared staging branches (staging-N) count as to-staging success.
+            if re.search(r"staging-\d+", target.lower()) or target.lower().startswith("staging-"):
+                if when is not None and (to_staging_ok_at is None or when > to_staging_ok_at):
+                    to_staging_ok_at = when
+        if ("integration failed" in lower or "this integration failed" in lower) and ("staging" in lower):
+            to_staging_failed = True
+    return {
+        "to_staging_ok_at": to_staging_ok_at,
+        "to_staging_failed": to_staging_failed,
+        "to_staging_disabled": to_staging_disabled,
+        "integrate_targets": sorted(set(integrate_ok)),
+        "propagate_mentioned": propagate_mentioned,
+    }
+
+
+def enrich_dogfood_pr(
+    repo: str,
+    pr: dict[str, Any],
+    version: str,
+    *,
+    gh_json_fn: Callable[[list[str]], Any] = gh_json,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Attach MQ / merge / to-staging / bake fields for one dogfood PR."""
+    ver: str = normalize_version_str(version)
+    number: Any = pr.get("number")
+    out: dict[str, Any] = dict(pr)
+    out["repo"] = repo
+    out["role"] = classify_dogfood_pr_role(repo, str(pr.get("title") or ""), ver)
+    labels: list[str] = _label_names(pr)
+    out["label_names"] = labels
+    out["mq_status"] = _mq_label_status(labels)
+    out["staging_label"] = next((n for n in labels if n.startswith("staging-")), "")
+    clock: datetime = now if now is not None else datetime.now(timezone.utc)
+
+    detail: dict[str, Any] = {}
+    comments: list[dict[str, Any]] = []
+    if number is not None:
+        try:
+            detail = (
+                gh_json_fn(
+                    [
+                        "gh",
+                        "pr",
+                        "view",
+                        str(number),
+                        "--repo",
+                        repo,
+                        "--json",
+                        "state,mergedAt,mergeStateStatus,reviewDecision,isDraft,labels,"
+                        "statusCheckRollup,url,title,number",
+                    ]
+                )
+                or {}
+            )
+        except (SystemExit, subprocess.CalledProcessError, json.JSONDecodeError, TypeError):
+            detail = {}
+        try:
+            raw_comments: Any = gh_json_fn(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{repo}/issues/{number}/comments",
+                    "--paginate",
+                ]
+            )
+            if isinstance(raw_comments, list):
+                comments = [c for c in raw_comments if isinstance(c, dict)]
+        except (SystemExit, subprocess.CalledProcessError, json.JSONDecodeError, TypeError):
+            comments = []
+
+    if detail:
+        out.update({k: v for k, v in detail.items() if v is not None})
+        labels = _label_names(out)
+        out["label_names"] = labels
+        out["mq_status"] = _mq_label_status(labels) or out.get("mq_status") or ""
+        out["staging_label"] = next((n for n in labels if n.startswith("staging-")), "") or out.get("staging_label", "")
+
+    signals: dict[str, Any] = summarize_dogfood_pr_comments(comments)
+    out.update(signals)
+    if out.get("staging_label") and not out.get("to_staging_ok_at") and number is not None:
+        labeled_at: Optional[datetime] = _dogfood_staging_label_time(
+            repo, int(number), str(out["staging_label"]), gh_json_fn=gh_json_fn
+        )
+        if labeled_at is not None:
+            out["to_staging_ok_at"] = labeled_at
+    # staging-* label means to-staging landed even if comment/timeline parse missed.
+    if out.get("staging_label") or out.get("to_staging_ok_at"):
+        out["to_staging_landed"] = True
+    else:
+        out["to_staging_landed"] = False
+
+    to_ok: Optional[datetime] = out.get("to_staging_ok_at")
+    if isinstance(to_ok, datetime):
+        bake_end: datetime = to_ok + DOGFOOD_STAGING_BAKE
+        remaining: timedelta = bake_end - clock
+        out["staging_bake_ends_at"] = bake_end
+        out["staging_bake_remaining"] = remaining
+        out["staging_bake_done"] = remaining <= timedelta(0)
+    else:
+        out["staging_bake_ends_at"] = None
+        out["staging_bake_remaining"] = None
+        # Label-only without a timestamp: bake started at unknown time — do not claim done.
+        out["staging_bake_done"] = False
+
+    checks: list[dict[str, Any]] = []
+    for item in out.get("statusCheckRollup") or []:
+        if isinstance(item, dict):
+            checks.append(item)
+    pending: list[str] = []
+    failing: list[str] = []
+    for c in checks:
+        name: str = str(c.get("name") or c.get("context") or "check")
+        status: str = str(c.get("status") or "")
+        state: str = str(c.get("state") or "")
+        conclusion: str = str(c.get("conclusion") or "")
+        if status == "IN_PROGRESS" or state in ("PENDING", "EXPECTED"):
+            pending.append(name)
+        elif conclusion not in ("", "SUCCESS", "NEUTRAL", "SKIPPED") and state not in (
+            "",
+            "SUCCESS",
+        ):
+            failing.append(name)
+    out["checks_pending"] = pending
+    out["checks_failing"] = failing
+    return out
+
+
+def format_bake_remaining(delta: Optional[timedelta]) -> str:
+    """Human-readable bake remaining (or done)."""
+    if delta is None:
+        return "n/a"
+    if delta <= timedelta(0):
+        return "done"
+    total_secs: int = int(delta.total_seconds())
+    hours: int = total_secs // 3600
+    mins: int = (total_secs % 3600) // 60
+    if hours >= 48:
+        days: int = hours // 24
+        rem_h: int = hours % 24
+        return f"{days}d {rem_h}h"
+    return f"{hours}h {mins}m"
+
+
+def format_dogfood_pr_board_line(pr: dict[str, Any]) -> str:
+    """One status-board line for a dogfood PR."""
+    bits: list[str] = [
+        f"#{pr.get('number')}",
+        str(pr.get("role") or "other"),
+        f"state={pr.get('state') or 'OPEN'}",
+    ]
+    if pr.get("isDraft"):
+        bits.append("draft")
+    if pr.get("reviewDecision"):
+        bits.append(f"review={pr.get('reviewDecision')}")
+    if pr.get("mergeStateStatus"):
+        bits.append(f"merge={pr.get('mergeStateStatus')}")
+    if pr.get("mq_status"):
+        bits.append(f"mq={pr.get('mq_status')}")
+    if pr.get("staging_label"):
+        bits.append(pr["staging_label"])
+    if pr.get("to_staging_disabled"):
+        bits.append("to-staging=disabled")
+    elif pr.get("to_staging_landed") or pr.get("to_staging_ok_at"):
+        bits.append("to-staging=ok")
+        if pr.get("staging_bake_remaining") is not None:
+            bits.append(f"staging-bake={format_bake_remaining(pr.get('staging_bake_remaining'))}")
+        else:
+            bits.append("staging-bake=clock-unknown")
+    elif pr.get("to_staging_failed"):
+        bits.append("to-staging=failed")
+    else:
+        bits.append("to-staging=pending")
+    if pr.get("integrate_targets"):
+        bits.append("integrate=" + ",".join(pr["integrate_targets"]))
+    if pr.get("checks_pending"):
+        bits.append("pending=" + ",".join(pr["checks_pending"][:3]))
+    if pr.get("checks_failing"):
+        bits.append("fail=" + ",".join(pr["checks_failing"][:3]))
+    bits.append(str(pr.get("url") or ""))
+    return " | ".join(bits)
+
+
+def print_dogfood_status_board(
+    version: str,
+    *,
+    dd_source_prs: Sequence[dict[str, Any]],
+    dogweb_prs: Sequence[dict[str, Any]],
+) -> None:
+    """Print tracked PR URLs + merge/MQ/to-staging/bake board for releasers."""
+    ver: str = normalize_version_str(version)
+    print(f"\n=== Dogfood status board ({ver}) ===")
+    print(f"  dashboard: {DOGFOOD_DASHBOARD_URL}")
+    print(f"  bake: staging={DOGFOOD_STAGING_BAKE} prod={DOGFOOD_PROD_BAKE}")
+    print("  dd-source:")
+    if dd_source_prs:
+        for pr in dd_source_prs:
+            print(f"    - {format_dogfood_pr_board_line(pr)}")
+    else:
+        print("    (none open matching title)")
+    print("  dogweb:")
+    if dogweb_prs:
+        for pr in dogweb_prs:
+            print(f"    - {format_dogfood_pr_board_line(pr)}")
+    else:
+        print("    (none open matching title)")
+    urls: list[str] = [str(p.get("url")) for p in list(dd_source_prs) + list(dogweb_prs) if p.get("url")]
+    if urls:
+        print("  tracked_pr_urls:")
+        for u in urls:
+            print(f"    - {u}")
+
+
 def format_dd_source_dogfood_scaffold(version: str) -> str:
     """Printable dd-source pin steps (does not run bzl or open the PR)."""
     ver: str = normalize_version_str(version)
+    title: str = DOGFOOD_DD_SOURCE_TITLE_TMPL.format(ver=ver)
     return (
         f"dd-source pin scaffolding for ddtrace=={ver} ({DOGFOOD_DD_SOURCE_REPO}):\n"
         f"  1. On a clean checkout of main: set `ddtrace=={ver}` in requirements.in\n"
-        "  2. `bzl run //:requirements.update`\n"
-        f"  3. Open a draft PR titled `chore(deps): dogfood ddtrace {ver}`\n"
-        "  4. WAITING ON: #python approval, then human `/propagate` "
+        "  2. `bzl run //:requirements.update` "
+        "(may bump transitive `ddtrace-internal`)\n"
+        f"  3. Open/update a PR titled `{title}` "
+        "(PyPI pin; distinct from internal `+internal.dogfooding` builds)\n"
+        "  4. WAITING ON: #python approval / stamp, then human `/propagate` "
         "(do not treat /propagate as unattended)"
     )
 
@@ -3094,12 +3446,14 @@ def format_dd_source_dogfood_scaffold(version: str) -> str:
 def format_dogweb_dogfood_scaffold(version: str) -> str:
     """Printable dogweb pin steps (does not compile requirements or open the PR)."""
     ver: str = normalize_version_str(version)
-    title: str = f"[apm] update ddtrace package to {ver}"
+    title: str = DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)
+    alt: str = DOGFOOD_DOGWEB_TITLE_ALT_TMPL.format(ver=ver)
     return (
         f"dogweb pin scaffolding for ddtrace=={ver} ({DOGFOOD_DOGWEB_REPO}):\n"
         f"  1. On a clean checkout: set `ddtrace=={ver}` in requirements.in\n"
         "  2. `rake python:compile_requirements`\n"
-        f"  3. Open a PR titled `{title}`\n"
+        f'  3. Open/update a PR titled "{title}" '
+        f'(alternate seen in docs: "{alt}")\n'
         "  4. WAITING ON: human `/to-staging` (do not run /to-staging unattended)"
     )
 
@@ -3110,20 +3464,54 @@ def format_dogfood_waiting_on(
     dd_source_prs: Sequence[dict[str, Any]],
     dogweb_prs: Sequence[dict[str, Any]],
 ) -> str:
-    """Human gates that remain after dogfood scaffolding."""
+    """Human gates that remain after dogfood scaffolding / status poll."""
     ver: str = normalize_version_str(version)
     parts: list[str] = []
-    if dd_source_prs:
-        urls: str = ", ".join(str(p.get("url")) for p in dd_source_prs)
-        parts.append(f"#python review + /propagate on dd-source ({urls})")
+    pypi_pins: list[dict[str, Any]] = [p for p in dd_source_prs if p.get("role") in ("pypi_pin", "other")]
+    if not pypi_pins and dd_source_prs:
+        pypi_pins = list(dd_source_prs)
+
+    if pypi_pins:
+        for pr in pypi_pins:
+            url: str = str(pr.get("url") or "")
+            if pr.get("state") == "MERGED" or pr.get("mergedAt"):
+                parts.append(f"dd-source merged ({url}); WAITING ON human /propagate + prod {DOGFOOD_PROD_BAKE} bake")
+            elif pr.get("mq_status") and "progress" in str(pr.get("mq_status")).lower():
+                parts.append(f"dd-source MQ in progress / stamp ({url})")
+            elif pr.get("checks_pending"):
+                parts.append(f"dd-source checks pending ({', '.join(pr['checks_pending'][:3])}) on {url}")
+            elif pr.get("reviewDecision") not in ("APPROVED", None) and pr.get("reviewDecision"):
+                parts.append(f"#python review on dd-source ({url}) decision={pr.get('reviewDecision')}")
+            else:
+                parts.append(f"#python review + stamp + /propagate on dd-source ({url})")
     else:
-        parts.append(f"open dd-source PyPI pin PR for ddtrace=={ver}, then #python + /propagate")
+        parts.append(
+            f"open/update dd-source PyPI pin PR titled "
+            f"`{DOGFOOD_DD_SOURCE_TITLE_TMPL.format(ver=ver)}`, then #python + stamp + /propagate"
+        )
+
     if dogweb_prs:
-        urls = ", ".join(str(p.get("url")) for p in dogweb_prs)
-        parts.append(f"human /to-staging on dogweb ({urls})")
+        for pr in dogweb_prs:
+            url = str(pr.get("url") or "")
+            if pr.get("to_staging_landed") or pr.get("to_staging_ok_at") or pr.get("staging_label"):
+                if pr.get("staging_bake_done"):
+                    parts.append(f"dogweb staging bake done ({url}); WAITING ON merge/prod + {DOGFOOD_PROD_BAKE} bake")
+                elif pr.get("staging_bake_remaining") is not None:
+                    rem = format_bake_remaining(pr.get("staging_bake_remaining"))
+                    parts.append(f"dogweb staging bake remaining {rem} ({url})")
+                else:
+                    parts.append(f"dogweb to-staging landed ({url}); confirm 24h staging bake clock")
+            elif pr.get("to_staging_disabled"):
+                parts.append(f"dogweb/shared to-staging disabled — use service /integrate ({url})")
+            else:
+                parts.append(f"human /to-staging on dogweb ({url})")
     else:
-        parts.append(f"open dogweb PR titled `[apm] update ddtrace package to {ver}`, then human /to-staging")
+        parts.append(
+            f"open/update dogweb PR titled `{DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)}`, then human /to-staging"
+        )
+
     parts.append("smoke after propagate: " + " && ".join(dogfood_smoke_commands()))
+    parts.append(f"board {DOGFOOD_DASHBOARD_URL}")
     return "; ".join(parts)
 
 
@@ -3152,24 +3540,46 @@ def run_rapid_smoke_creates(
     return lines
 
 
+def load_and_enrich_dogfood_prs(
+    version: str,
+    *,
+    gh_json_fn: Callable[[list[str]], Any] = gh_json,
+    now: Optional[datetime] = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """List + enrich open dogfood PRs on dd-source and dogweb."""
+    ver: str = normalize_version_str(version)
+    dd_source_prs: list[dict[str, Any]] = find_open_dogfood_prs(DOGFOOD_DD_SOURCE_REPO, ver, gh_json_fn=gh_json_fn)
+    dogweb_prs: list[dict[str, Any]] = find_open_dogfood_prs(DOGFOOD_DOGWEB_REPO, ver, gh_json_fn=gh_json_fn)
+    enriched_dd: list[dict[str, Any]] = [
+        enrich_dogfood_pr(DOGFOOD_DD_SOURCE_REPO, pr, ver, gh_json_fn=gh_json_fn, now=now) for pr in dd_source_prs
+    ]
+    enriched_web: list[dict[str, Any]] = [
+        enrich_dogfood_pr(DOGFOOD_DOGWEB_REPO, pr, ver, gh_json_fn=gh_json_fn, now=now) for pr in dogweb_prs
+    ]
+    return enriched_dd, enriched_web
+
+
 def run_dogfood_phase(
     version: str,
     *,
     dry_run: bool = False,
     run_smoke: bool = False,
+    status_only: bool = False,
     require_pypi: bool = True,
     gh_json_fn: Callable[[list[str]], Any] = gh_json,
     has_version_fn: Optional[Callable[[str], bool]] = None,
     run_fn: Callable[..., subprocess.CompletedProcess[str]] = run,
+    now: Optional[datetime] = None,
 ) -> None:
-    """Post-PyPI dogfood: verify package, scaffold pin PRs, smoke cmds, WAITING ON.
+    """Post-PyPI dogfood: verify package, track pin PRs, smoke cmds, bake WAITING ON.
 
     Does not run unattended ``/propagate`` or ``/to-staging`` — those stay human gates.
-    Always ends by raising ``WaitingOn`` so the driver stays resumable.
+    Always ends by raising ``WaitingOn`` so the driver stays resumable (unless
+    ``status_only`` is set, which still raises ``WaitingOn`` with the board summary).
     """
     ver: str = normalize_version_str(version)
     check: Callable[[str], bool] = has_version_fn if has_version_fn is not None else pypi_has_version
-    if require_pypi:
+    if require_pypi and not status_only:
         if dry_run:
             if check(ver):
                 print(f"(dry-run) PyPI already has ddtrace=={ver}")
@@ -3187,20 +3597,29 @@ def run_dogfood_phase(
     dogweb_prs: list[dict[str, Any]] = []
     if not dry_run:
         try:
-            dd_source_prs = find_open_dogfood_prs(DOGFOOD_DD_SOURCE_REPO, ver, gh_json_fn=gh_json_fn)
-            dogweb_prs = find_open_dogfood_prs(DOGFOOD_DOGWEB_REPO, ver, gh_json_fn=gh_json_fn)
+            dd_source_prs, dogweb_prs = load_and_enrich_dogfood_prs(ver, gh_json_fn=gh_json_fn, now=now)
         except (SystemExit, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
             print(
-                f"WARN: could not list open dogfood PRs via gh ({exc}); printing scaffolding only",
+                f"WARN: could not list/enrich open dogfood PRs via gh ({exc}); printing scaffolding only",
                 file=sys.stderr,
             )
+
+    print_dogfood_status_board(ver, dd_source_prs=dd_source_prs, dogweb_prs=dogweb_prs)
+    sys.stdout.flush()
+
+    if status_only:
+        waiting_status: str = format_dogfood_waiting_on(ver, dd_source_prs=dd_source_prs, dogweb_prs=dogweb_prs)
+        raise WaitingOn(waiting_status)
 
     print("\n=== Dogfood: dd-source ===")
     if dd_source_prs:
         for pr in dd_source_prs:
             draft: str = " (draft)" if pr.get("isDraft") else ""
-            print(f"  open: {pr.get('title')}{draft} — {pr.get('url')}")
+            print(f"  open: {pr.get('title')}{draft} — {pr.get('url')} [{pr.get('role')}]")
         print("  (reuse/update the open PR; do not duplicate unless the pin is wrong)")
+        if not any(p.get("role") == "pypi_pin" for p in dd_source_prs):
+            print("  note: no PyPI pin PR yet — internal dogfood ≠ Release Management path")
+            print(format_dd_source_dogfood_scaffold(ver))
     else:
         print(format_dd_source_dogfood_scaffold(ver))
 
@@ -3208,8 +3627,8 @@ def run_dogfood_phase(
     if dogweb_prs:
         for pr in dogweb_prs:
             draft = " (draft)" if pr.get("isDraft") else ""
-            print(f"  open: {pr.get('title')}{draft} — {pr.get('url')}")
-        print("  (reuse if the pin covers this version; else open a PyPI pin PR)")
+            print(f"  open: {pr.get('title')}{draft} — {pr.get('url')} [{pr.get('role')}]")
+        print("  (reuse if the pin covers this version; else open/update a pin PR)")
     else:
         print(format_dogweb_dogfood_scaffold(ver))
 
@@ -3223,17 +3642,25 @@ def run_dogfood_phase(
         print("  (dry-run) pass --run-smoke to attempt rapid td create")
 
     waiting: str = format_dogfood_waiting_on(ver, dd_source_prs=dd_source_prs, dogweb_prs=dogweb_prs)
+    sys.stdout.flush()
     raise WaitingOn(waiting)
 
 
 def cmd_dogfood(args: argparse.Namespace) -> int:
-    """After RC/final is on PyPI: dogfood pin scaffolding + smoke; human gates."""
+    """After RC/final is on PyPI: dogfood pin tracking + smoke; human gates."""
     version: str = normalize_version_str(args.version)
     dry_run: bool = bool(getattr(args, "dry_run", False))
     run_smoke: bool = bool(getattr(args, "run_smoke", False))
+    status_only: bool = bool(getattr(args, "status_only", False))
     if not dry_run:
         ensure_gh_auth()
-    run_dogfood_phase(version, dry_run=dry_run, run_smoke=run_smoke)
+    run_dogfood_phase(
+        version,
+        dry_run=dry_run,
+        run_smoke=run_smoke,
+        status_only=status_only,
+        require_pypi=not status_only,
+    )
     return 0
 
 
@@ -4649,8 +5076,9 @@ def build_parser() -> argparse.ArgumentParser:
     dogfood_p: argparse.ArgumentParser = sub.add_parser(
         "dogfood",
         help=(
-            "after PyPI: verify package, print/reuse dd-source+dogweb pin PR scaffolding, "
-            "print (or --run-smoke) rapid smoke cmds; always WAITING ON #python /to-staging"
+            "after PyPI: track/open dd-source+dogweb pin PRs, status board "
+            "(MQ/to-staging/bake), print (or --run-smoke) rapid smoke cmds; "
+            "always WAITING ON #python / stamp /to-staging / bake"
         ),
     )
     dogfood_p.add_argument("version", help="published version (vX.Y.Z or X.Y.Z)")
@@ -4659,6 +5087,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-smoke",
         action="store_true",
         help="attempt `rapid td create` for HTTP/gRPC smoke services (default: print only)",
+    )
+    dogfood_p.add_argument(
+        "--status-only",
+        action="store_true",
+        help="poll open dogfood PRs and print the status board (skip PyPI gate + scaffolding)",
     )
     _add_common_flags(dogfood_p)
     dogfood_p.set_defaults(func=cmd_dogfood)
