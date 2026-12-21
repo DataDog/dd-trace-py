@@ -4,7 +4,6 @@ from typing import Any
 from typing import Optional
 
 from ddtrace._trace.context import Context
-from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingProduceSubscriber
 from ddtrace.contrib._events.aio_pika import AioPikaConsumeEvent
@@ -37,25 +36,24 @@ def _safe_resource(destination: str) -> Optional[str]:
     return destination
 
 
-def _set_common_tags(span: Span, event: AioPikaEvent) -> None:
-    span._set_attribute(MESSAGING_SYSTEM, rabbitmqx.PROVIDER)
+def _populate_common_tags(event: AioPikaEvent) -> None:
+    tags = event.tags
+    tags[MESSAGING_SYSTEM] = rabbitmqx.PROVIDER
     if event.messaging_op:
-        span._set_attribute(MESSAGING_OPERATION, event.messaging_op)
-    span._set_attribute(MESSAGING_DESTINATION_NAME, event.destination)
+        tags[MESSAGING_OPERATION] = event.messaging_op
+    tags[MESSAGING_DESTINATION_NAME] = event.destination
     if event.exchange is not None:
-        span._set_attribute(rabbitmqx.EXCHANGE, event.exchange)
+        tags[rabbitmqx.EXCHANGE] = event.exchange
     if event.routing_key is not None:
-        span._set_attribute(rabbitmqx.ROUTING_KEY, event.routing_key)
+        tags[rabbitmqx.ROUTING_KEY] = event.routing_key
     if event.queue:
-        span._set_attribute(rabbitmqx.QUEUE, event.queue)
+        tags[rabbitmqx.QUEUE] = event.queue
     if event.message_id is not None:
-        span._set_attribute(MESSAGING_MESSAGE_ID, event.message_id)
+        tags[MESSAGING_MESSAGE_ID] = event.message_id
     if event.host:
-        span._set_attribute(net.TARGET_HOST, event.host)
-    if event.port is not None:
-        span._set_attribute(net.TARGET_PORT, event.port)
+        tags[net.TARGET_HOST] = event.host
     if event.vhost:
-        span._set_attribute(rabbitmqx.VHOST, event.vhost)
+        tags[rabbitmqx.VHOST] = event.vhost
 
 
 class AioPikaProduceSubscriber(MessagingProduceSubscriber):
@@ -63,15 +61,20 @@ class AioPikaProduceSubscriber(MessagingProduceSubscriber):
     event_names = (AioPikaProducerEvent.event_name,)
 
     @classmethod
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
+        event: AioPikaProducerEvent = ctx.event
+        # Populate resource and tags before MessagingProduceSubscriber.on_started injects headers and triggers sampling.
+        event.resource = _safe_resource(event.destination)
+        _populate_common_tags(event)
+        super()._on_context_started(ctx)
+
+    @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: AioPikaProducerEvent = ctx.event
-        span = find_span_on_context(ctx)
-        if span is None:
-            return
-        resource = _safe_resource(event.destination)
-        if resource is not None:
-            span.resource = resource
-        _set_common_tags(span, event)
+        if event.port is not None:
+            span = find_span_on_context(ctx)
+            if span is not None:
+                span._set_attribute(net.TARGET_PORT, event.port)
 
 
 class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
@@ -91,6 +94,10 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: AioPikaConsumeEvent = ctx.event
+        event.resource = _safe_resource(event.destination)
+        _populate_common_tags(event)
+        if event.redelivered is not None:
+            event.tags[rabbitmqx.REDELIVERED] = str(event.redelivered).lower()
         if (
             event.integration_config is not None
             and event.integration_config.distributed_tracing_enabled
@@ -117,12 +124,8 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
         span = find_span_on_context(ctx)
         if span is None:
             return
-        resource = _safe_resource(event.destination)
-        if resource is not None:
-            span.resource = resource
-        _set_common_tags(span, event)
-        if event.redelivered is not None:
-            span._set_attribute(rabbitmqx.REDELIVERED, str(event.redelivered).lower())
+        if event.port is not None:
+            span._set_attribute(net.TARGET_PORT, event.port)
         if event.start_ns is not None:
             span.start_ns = event.start_ns
 

@@ -739,3 +739,39 @@ async def test_background_task_does_not_retain_processing_message(rabbitmq_conne
     await asyncio.wait_for(worker, timeout=2)
 
     assert inherited_after_exit == [[]]
+
+
+@pytest.mark.asyncio
+async def test_root_publish_sampling_rule_sees_resource_and_tags(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
+    from ddtrace._trace.sampler import DatadogSampler
+    from ddtrace._trace.sampling_rule import SamplingRule
+    from ddtrace.constants import USER_REJECT
+
+    channel = await rabbitmq_connection.channel()
+    exchange = await channel.declare_exchange("ddtrace-aio-pika-sampling-test", aio_pika.ExchangeType.DIRECT)
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    await queue.bind(exchange, routing_key="orders")
+
+    previous_sampler = tracer._sampler
+    tracer._sampler = DatadogSampler(
+        rules=[
+            SamplingRule(
+                sample_rate=0.0,
+                resource=exchange.name,
+                tags={"rabbitmq.exchange": exchange.name},
+            ),
+            SamplingRule(sample_rate=1.0),
+        ]
+    )
+    try:
+        await exchange.publish(aio_pika.Message(b"payload"), routing_key="orders")
+        incoming = await queue.get(timeout=2)
+    finally:
+        tracer._sampler = previous_sampler
+        await exchange.delete(if_unused=False)
+
+    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
+    assert publish.context.sampling_priority == USER_REJECT
+    assert incoming.headers["x-datadog-sampling-priority"] == str(USER_REJECT)
