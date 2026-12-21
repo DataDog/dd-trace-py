@@ -35,6 +35,7 @@ from typing import Callable
 from typing import NoReturn
 from typing import Optional
 
+from _datadog_profiling import profiler as _profiler
 import pytest
 
 from ddtrace.profiling import profiler
@@ -91,9 +92,9 @@ def test_uwsgi_postfork_start_sets_active_instance(monkeypatch: pytest.MonkeyPat
     """uWSGI postfork startup should set the active profiler singleton in workers."""
 
     def _raise_master(*args: Any, **kwargs: Any) -> NoReturn:
-        raise profiler.uwsgi.uWSGIMasterProcess()
+        raise _profiler.uwsgi.uWSGIMasterProcess()
 
-    monkeypatch.setattr(profiler.uwsgi, "check_uwsgi", _raise_master)  # type: ignore[attr-defined]
+    monkeypatch.setattr(_profiler.uwsgi, "check_uwsgi", _raise_master)  # type: ignore[attr-defined]
 
     p = profiler.Profiler()
     p.start()
@@ -113,13 +114,13 @@ def test_uwsgi_postfork_start_reports_profiler_activated(monkeypatch: pytest.Mon
     from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 
     def _raise_master(*args, **kwargs):
-        raise profiler.uwsgi.uWSGIMasterProcess()
+        raise _profiler.uwsgi.uWSGIMasterProcess()
 
-    monkeypatch.setattr(profiler.uwsgi, "check_uwsgi", _raise_master)  # type: ignore[attr-defined]
+    monkeypatch.setattr(_profiler.uwsgi, "check_uwsgi", _raise_master)  # type: ignore[attr-defined]
 
     product_changes: list[tuple[str, bool]] = []
     monkeypatch.setattr(
-        profiler.telemetry_writer,
+        _profiler.telemetry_writer,
         "product_activated",
         lambda product, status: product_changes.append((product, status)),
     )
@@ -143,9 +144,9 @@ def test_uwsgi_worker_blocks_second_profiler_start(
 
     def _register_postfork(callback: Callable[[], None], atexit: Optional[Callable[[], None]] = None) -> NoReturn:
         callback_holder["callback"] = callback
-        raise profiler.uwsgi.uWSGIMasterProcess()
+        raise _profiler.uwsgi.uWSGIMasterProcess()
 
-    monkeypatch.setattr(profiler.uwsgi, "check_uwsgi", _register_postfork)  # type: ignore[attr-defined]
+    monkeypatch.setattr(_profiler.uwsgi, "check_uwsgi", _register_postfork)  # type: ignore[attr-defined]
 
     p1 = profiler.Profiler()
     p1.start()
@@ -155,7 +156,7 @@ def test_uwsgi_worker_blocks_second_profiler_start(
     assert profiler.Profiler._active_instance is p1
 
     # In workers, check_uwsgi should return normally.
-    monkeypatch.setattr(profiler.uwsgi, "check_uwsgi", lambda *args, **kwargs: None)  # type: ignore[attr-defined]
+    monkeypatch.setattr(_profiler.uwsgi, "check_uwsgi", lambda *args, **kwargs: None)  # type: ignore[attr-defined]
 
     p2 = profiler.Profiler()
     with caplog.at_level(logging.ERROR, logger="ddtrace.profiling.profiler"):
