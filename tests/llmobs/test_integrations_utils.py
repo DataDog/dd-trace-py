@@ -2071,6 +2071,12 @@ class TestBedrockInvokeModelInputMessages:
 
         assert extract(prompt) == [{"content": "hi", "role": "user"}]
 
+    def test_document_blocks_preserve_string_content(self, extract):
+        source = {"type": "content", "content": "Quarterly report"}
+        prompt = [{"role": "user", "content": [{"type": "document", "source": source}]}]
+
+        assert extract(prompt) == [{"content": "Quarterly report", "role": "user"}]
+
     def test_document_blocks_omit_binary_payload(self, extract):
         payload = "A" * 5_000_000
         prompt = [

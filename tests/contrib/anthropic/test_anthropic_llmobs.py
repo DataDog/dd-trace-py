@@ -1078,21 +1078,20 @@ class TestLLMObsAnthropic:
         assert data not in json.dumps(msgs)
         assert len(json.dumps(msgs)) < DEFAULT_EVP_EVENT_SIZE_LIMIT
 
-    def test_extract_input_message_truncates_text_document(self):
+    @pytest.mark.parametrize(
+        "source",
+        [
+            {"type": "text", "media_type": "text/plain", "data": "x" * 5000},
+            {"type": "content", "content": "x" * 5000},
+        ],
+    )
+    def test_extract_input_message_truncates_text_document(self, source):
         """Plain-text documents are useful span context but must have a bounded size."""
         from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
 
         integration = AnthropicIntegration(mock.MagicMock())
-        data = "x" * 5000
         msgs = integration._extract_input_message(
-            [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": data}}
-                    ],
-                }
-            ]
+            [{"role": "user", "content": [{"type": "document", "source": source}]}]
         )
 
         assert len(msgs[0]["content"]) == 4096

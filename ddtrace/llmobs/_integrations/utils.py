@@ -355,7 +355,9 @@ def format_anthropic_document_block(block: Any) -> str:
             return data[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
     elif source_type == "content":
         content = _get_attr(source, "content", [])
-        if isinstance(content, Iterable) and not isinstance(content, (str, bytes, dict)):
+        if isinstance(content, str):
+            return content[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+        if isinstance(content, Iterable) and not isinstance(content, (bytes, dict)):
             text = "".join(
                 str(_get_attr(item, "text", "")) for item in content if _get_attr(item, "type", "") == "text"
             )
