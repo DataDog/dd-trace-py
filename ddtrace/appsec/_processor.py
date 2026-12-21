@@ -16,20 +16,24 @@ from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._constants import WAF_ACTIONS
 from ddtrace.appsec._constants import WAF_DATA_NAMES
+from ddtrace.appsec._ddwaf import Binding_error
 from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWaf_result
 from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._metrics import log_waf_error
+from ddtrace.appsec._metrics import report_error
 from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import set_waf_init_metric
 from ddtrace.appsec._metrics import set_waf_updates_metric
 from ddtrace.appsec._trace_utils import _asm_manual_keep
-from ddtrace.appsec._utils import Binding_error
 from ddtrace.appsec._utils import Block_config
-from ddtrace.appsec._utils import DDWaf_result
+from ddtrace.appsec._waf_headers import normalize_waf_headers
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
+from ddtrace.internal import threads
 from ddtrace.internal._unpatched import unpatched_open as open  # noqa: A004
 from ddtrace.internal.inferred_spans import is_inferred_span
 from ddtrace.internal.logger import get_logger
@@ -52,27 +56,13 @@ class _DDWafNotInitialized:
 _DDWAF_NOT_INITIALIZED = _DDWafNotInitialized()
 
 
-def _transform_headers(data: Union[dict[str, str], list[tuple[str, str]]]) -> dict[str, Union[str, list[str]]]:
-    normalized: dict[str, Union[str, list[str]]] = {}
-    headers = data if isinstance(data, list) else data.items()
-    for header, value in headers:
-        header = header.lower()
-        if header in ("cookie", "set-cookie"):
-            continue
-        if header in normalized:  # if a header with the same lowercase name already exists, let's make it an array
-            existing = normalized[header]
-            if isinstance(existing, list):
-                existing.append(value)
-            else:
-                normalized[header] = [existing, value]
-        else:
-            normalized[header] = value
-    return normalized
+def _report_waf_error(action: str, key: str, error: Any, version: str, is_error: bool) -> None:
+    report_error(f"appsec.waf.error::{action}::{key}::{error}", version, action, is_error)
 
 
 def _serialize_address_values(waf_name: str, value: Any) -> Any:
     if waf_name in WAF_DATA_NAMES.HEADER_ADDRESSES:
-        return _transform_headers(value)
+        return normalize_waf_headers(value, strip_cookies=waf_name in WAF_DATA_NAMES.NO_COOKIES_HEADER_ADDRESSES)
     return value
 
 
@@ -144,9 +134,21 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         try:
             if self._rules is not None and isinstance(self._ddwaf, _DDWafNotInitialized):
                 ddwaf = DDWaf(
-                    self._rules, self.obfuscation_parameter_key_regexp, self.obfuscation_parameter_value_regexp
+                    self._rules,
+                    self.obfuscation_parameter_key_regexp,
+                    self.obfuscation_parameter_value_regexp,
+                    lock_factory=threads.Lock,
+                    builder_lock_factory=forksafe.Lock,
+                    on_error=_report_waf_error,
                 )
                 self._ddwaf = ddwaf
+                if not ddwaf.initialized or ddwaf.info.failed:
+                    log.debug(
+                        "DDWAF.__init__: invalid rules\nloaded:%s\nfailed:%s\nerrors:%s\n",
+                        ddwaf.info.loaded,
+                        ddwaf.info.failed,
+                        ddwaf.info.errors,
+                    )
         except Exception:
             # Partial of DDAS-0005-00
             log.warning("[DDAS-0005-00] WAF initialization failed", exc_info=True)
@@ -256,6 +258,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             waf_callable = functools.partial(self._waf_action, entry_span, ctx)
             rc_products = ctx.rc_products
         else:
+            log.debug("DDWaf._at_request_start: failure to create the context.")
             waf_callable = None
             rc_products = ""
         _asm_request_context.start_context(waf_callable, span, rc_products)
@@ -368,6 +371,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                 _asm_request_context.reset_sqli_no_match()
         _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
         if waf_results.return_code < 0:
+            log.debug("run DDWAF error: %d\ninput %s\nerror %s", waf_results.return_code, data, self._ddwaf.info.errors)
             error_tag = APPSEC.RASP_ERROR if rule_type else APPSEC.WAF_ERROR
             previous = entry_span._get_str_attribute(error_tag)
             if previous is None:

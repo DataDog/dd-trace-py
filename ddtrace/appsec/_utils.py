@@ -1,9 +1,7 @@
 # this module must not load any other unsafe appsec module directly
 
 import collections
-import contextlib
 import functools
-import json
 import logging
 import sys
 import typing
@@ -18,7 +16,6 @@ from ddtrace.appsec._constants import APPSEC
 from ddtrace.contrib.internal.trace_utils_base import _get_header_value_case_insensitive
 from ddtrace.internal._unpatched import unpatched_json_loads
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils.http import MediaType
 from ddtrace.internal.utils.http import _get_blocked_template
@@ -30,120 +27,6 @@ log = get_logger(__name__)
 _TRUNC_STRING_LENGTH = 1
 _TRUNC_CONTAINER_DEPTH = 4
 _TRUNC_CONTAINER_SIZE = 2
-
-
-class _observator:
-    def __init__(self) -> None:
-        self.string_length: Optional[int] = None
-        self.container_size: Optional[int] = None
-        self.container_depth: Optional[int] = None
-
-    def set_string_length(self, length: int) -> None:
-        if self.string_length is None:
-            self.string_length = length
-        else:
-            self.string_length = max(self.string_length, length)
-
-    def set_container_size(self, size: int) -> None:
-        if self.container_size is None:
-            self.container_size = size
-        else:
-            self.container_size = max(self.container_size, size)
-
-    def set_container_depth(self, depth: int) -> None:
-        if self.container_depth is None:
-            self.container_depth = depth
-        else:
-            self.container_depth = max(self.container_depth, depth)
-
-    def __repr__(self) -> str:
-        return f"_observator(length={self.string_length}, size={self.container_size}, depth={self.container_depth})"
-
-
-class WafEvent(TypedDict, total=False):
-    rule: dict[str, Any]
-    rule_matches: list[dict[str, Any]]
-    span_id: int
-    stack_id: str
-
-
-class DDWaf_result:
-    __slots__ = [
-        "return_code",
-        "data",
-        "actions",
-        "runtime",
-        "total_runtime",
-        "timeout",
-        "truncation",
-        "meta_tags",
-        "metrics",
-        "api_security",
-        "keep",
-    ]
-
-    def __init__(
-        self,
-        return_code: int,
-        data: list[WafEvent],
-        actions: dict[str, Any],
-        runtime: float,
-        total_runtime: float,
-        timeout: bool,
-        truncation: _observator,
-        derivatives: dict[str, Any],
-        keep: bool = False,
-    ) -> None:
-        self.return_code = return_code
-        self.data = data
-        self.actions = actions
-        self.runtime = runtime
-        self.total_runtime = total_runtime
-        self.timeout = timeout
-        self.truncation = truncation
-        self.metrics: dict[str, Union[int, float]] = {}
-        self.meta_tags: dict[str, str] = {}
-        self.api_security: dict[str, str] = {}
-        for k, v in derivatives.items():
-            if k.startswith("_dd.appsec.s."):
-                self.api_security[k] = v
-            elif isinstance(v, str):
-                self.meta_tags[k] = v
-            elif isinstance(v, bool):
-                self.metrics[k] = int(v)
-            else:
-                self.metrics[k] = v
-        self.keep = keep
-
-    def __repr__(self) -> str:
-        return (
-            f"DDWaf_result(return_code: {self.return_code} data: {self.data},"
-            f" actions: {self.actions}, runtime: {self.runtime},"
-            f" total_runtime: {self.total_runtime}, timeout: {self.timeout},"
-            f" truncation: {self.truncation}, meta_tags: {self.meta_tags})"
-            f" metrics: {self.metrics}, api_security: {self.api_security}, keep: {self.keep}"
-        )
-
-
-Binding_error = DDWaf_result(-127, [], {}, 0.0, 0.0, False, _observator(), {})
-
-
-class DDWaf_info:
-    __slots__ = ["loaded", "failed", "errors", "version"]
-
-    def __init__(self, loaded: int, failed: int, errors: str, version: str) -> None:
-        self.loaded = loaded
-        self.failed = failed
-        self.errors = errors
-        self.version = version
-
-    def __repr__(self) -> str:
-        return "{loaded: %d, failed: %d, errors: %s, version: %s}" % (
-            self.loaded,
-            self.failed,
-            self.errors,
-            self.version,
-        )
 
 
 class Truncation_result:
@@ -463,58 +346,6 @@ class _UserInfoRetriever:
         return user_id, user_extra_info
 
 
-def has_triggers(span: SpanData) -> bool:
-    if asm_config._use_metastruct_for_triggers:
-        return (span._get_struct_tag(APPSEC.STRUCT) or {}).get("triggers", None) is not None
-    return span._get_str_attribute(APPSEC.JSON) is not None
-
-
-def get_triggers(span: SpanData) -> Any:
-    if asm_config._use_metastruct_for_triggers:
-        return (span._get_struct_tag(APPSEC.STRUCT) or {}).get("triggers", None)
-    json_payload = span._get_str_attribute(APPSEC.JSON)
-    if json_payload:
-        try:
-            return json.loads(json_payload).get("triggers", None)
-        except Exception:
-            log.debug("Failed to parse triggers", exc_info=True)
-    return None
-
-
 def add_context_log(logger: logging.Logger, msg: str, offset: int = 0) -> str:
     filename, line_number, function_name, _stack_info = logger.findCaller(False, 3 + offset)
     return f"{msg}[{filename}, line {line_number}, in {function_name}]"
-
-
-@contextlib.contextmanager
-def unpatching_popen() -> typing.Generator[None, None, None]:
-    """
-    Context manager to temporarily unpatch `subprocess.Popen` for testing purposes.
-    This is useful to ensure that the original `Popen` behavior is restored after the context.
-    """
-    import os
-    import subprocess  # nosec B404
-
-    from ddtrace.internal._unpatched import unpatched_close
-    from ddtrace.internal._unpatched import unpatched_Popen
-
-    original_os_close = os.close
-    os.close = unpatched_close
-    original_popen = subprocess.Popen
-    setattr(subprocess, "Popen", unpatched_Popen)
-    # Save the original bypass flag value
-    original_bypass_flag = asm_config._bypass_instrumentation_for_waf
-    asm_config._bypass_instrumentation_for_waf = True
-    try:
-        yield
-    finally:
-        setattr(subprocess, "Popen", original_popen)
-        os.close = original_os_close
-        # In tests, restore the original value to avoid corrupting test configurations
-        # In production, force to False to ensure instrumentation is re-enabled
-        if asm_config._is_testing_instrumentation_for_waf:
-            # If it was already True, restore it (likely a test scenario)
-            asm_config._bypass_instrumentation_for_waf = original_bypass_flag
-        else:
-            # If it was False, keep it False (normal production scenario)
-            asm_config._bypass_instrumentation_for_waf = False

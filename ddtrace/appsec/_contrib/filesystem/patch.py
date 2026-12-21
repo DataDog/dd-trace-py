@@ -76,6 +76,8 @@ def handle_lfi(filename: Union[str, bytes]) -> None:
 
 def patch() -> None:
     telemetry_writer.add_passthrough_wrapper(wrapped_builtin_open)
+    # Python rejects bad Path.open arguments before pathlib's frame exists, so this wrapper is the innermost frame.
+    telemetry_writer.add_passthrough_wrapper(wrapped_path_open)
     try_wrap_function_wrapper("builtins", "open", wrapped_builtin_open)
     try_wrap_function_wrapper("pathlib", "Path.open", wrapped_path_open)
 

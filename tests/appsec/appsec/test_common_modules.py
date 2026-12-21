@@ -21,8 +21,8 @@ from ddtrace.appsec._common_module_patches import patch_common_modules
 from ddtrace.appsec._common_module_patches import unpatch_common_modules
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import WAF_ACTIONS
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import _observator
+from ddtrace.appsec._ddwaf import DDWaf_result
+from ddtrace.appsec._ddwaf import _observator
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_at_least_py
@@ -1447,3 +1447,58 @@ def test_urllib3_traceback_frames_come_only_from_the_tracing_contrib():
         with contextlib.suppress(Exception):
             urllib3_contrib.unpatch()
         unpatch_common_modules()
+
+
+@contextlib.contextmanager
+def _body_analysis_hook(ctx_cls, target):
+    """Wrap target with ctx_cls inside a downstream request context that analyzes bodies."""
+    ctx = ctx_cls(target)
+    ctx.wrap()
+    try:
+        with (
+            core.context_with_data("test.downstream_request", full_url="https://example.test/items", use_body=True),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
+            mock.patch.object(cmp, "call_waf_callback", return_value=None) as call_waf,
+        ):
+            yield call_waf
+    finally:
+        ctx.unwrap()
+
+
+def test_http_client_parses_json_body_with_any_content_type_casing():
+    def fake_request(self, method, url, body=None, headers=None):
+        return None
+
+    with _body_analysis_hook(_SsrfHttpConnectionRequest, fake_request) as call_waf:
+        fake_request(mock.Mock(), "POST", "/items", body='{"k": 1}', headers={"CONTENT-TYPE": "application/json"})
+
+    assert call_waf.call_args.args[0]["DOWN_REQ_BODY"] == {"k": 1}
+
+
+def test_urllib3_parses_json_body_with_any_content_type_casing():
+    def fake_make_request(self, conn, method, url, body=None, headers=None):
+        return None
+
+    with _body_analysis_hook(_SsrfUrllib3MakeRequest, fake_make_request) as call_waf:
+        fake_make_request(
+            mock.Mock(),
+            mock.Mock(),
+            "POST",
+            "/items",
+            body='{"k": 2}',
+            headers={"CONTENT-TYPE": "application/json; charset=utf-8"},
+        )
+
+    addresses = call_waf.call_args.args[0]
+    assert addresses["DOWN_REQ_BODY"] == {"k": 2}
+
+
+def test_parse_http_response_body_accepts_json_content_type_with_charset():
+    payload = b'{"ok": true}'
+    response = mock.Mock(
+        length=len(payload),
+        headers={"content-type": "Application/JSON; charset=utf-8"},
+        read=lambda: payload,
+    )
+    assert cmp._parse_http_response_body(response) == {"ok": True}
