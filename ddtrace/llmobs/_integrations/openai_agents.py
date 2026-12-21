@@ -192,8 +192,12 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
             parent = _get_nearest_llmobs_ancestor(parent)
         return parent
 
-    def on_llm_span_finish(self, span: _LLMObsSpan) -> None:
-        """Note that a provider integration traced the model call of a response span as its child LLM span."""
+    def on_llm_span_event(self, span: _LLMObsSpan) -> None:
+        """Note that a provider integration reported the model call of a response span as its child LLM span.
+
+        Runs once the child's event is built, so a child dropped by the user span processor leaves the response span
+        an LLM span.
+        """
         parent_id = get_llmobs_parent_id(span)
         if parent_id in self._response_spans_backed:
             self._response_spans_backed[parent_id] = True
@@ -280,6 +284,10 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
         """Sets attributes for response type spans."""
         provider_backed = self._response_spans_backed.get(str(span.span_id), False)
         if not oai_span.response:
+            # The SDK leaves the response unset when sensitive data is excluded and when the call failed; the provider
+            # span still reports the call.
+            if provider_backed:
+                _annotate_llmobs_span_data(span, kind="workflow")
             return
 
         name = None
@@ -577,10 +585,12 @@ class OpenAIAgentsIntegration(BaseLLMIntegration):
             server_dict: dict[str, Any] = {"type": type(server).__name__}
             server_name = getattr(server, "name", None)
             # Without an explicit name the SDK derives one from the launch command or URL, which can hold secrets.
+            # An explicit name, or a custom server's name property, can be an endpoint URL holding credentials too.
             if (
                 isinstance(server_name, str)
                 and server_name
                 and not server_name.startswith(_GENERATED_MCP_NAME_PREFIXES)
+                and "://" not in server_name
             ):
                 server_dict["name"] = server_name
             mcp_servers.append(server_dict)

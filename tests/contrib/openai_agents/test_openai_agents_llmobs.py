@@ -1147,6 +1147,61 @@ async def test_llmobs_response_span_traced_by_openai_is_a_workflow(
     assert [m["content"] for m in json.loads(meta["output"]["value"])] == [result.final_output]
 
 
+@pytest.mark.asyncio
+async def test_llmobs_response_span_stays_llm_when_the_openai_span_is_dropped(
+    agents, openai_responses, openai_agents_llmobs, test_spans, request_vcr, simple_agent, monkeypatch
+):
+    """A provider span dropped by the user span processor does not stand in for the call."""
+    monkeypatch.setattr(
+        openai_agents_llmobs._instance,
+        "_user_span_processor",
+        lambda span: None if span.get_tag("integration") == "openai" else span,
+    )
+    with request_vcr.use_cassette("test_simple_agent.yaml"):
+        await agents.Runner.run(simple_agent, "What is the capital of France?")
+
+    response = _span_named(_pop_all_spans(test_spans), "Simple Agent (LLM)")
+    assert get_llmobs_span_kind(response) == "llm"
+    assert _get_llmobs_data_metastruct(response)[LLMOBS_STRUCT.METRICS]["total_tokens"] > 0
+
+
+@pytest.mark.asyncio
+async def test_llmobs_response_span_traced_by_openai_is_a_workflow_without_sensitive_data(
+    agents, openai_responses, openai_agents_llmobs, test_spans, request_vcr, simple_agent
+):
+    """The SDK omits the response from its span when sensitive data is excluded; the call is still counted once."""
+    with request_vcr.use_cassette("test_simple_agent.yaml"):
+        await agents.Runner.run(
+            simple_agent,
+            "What is the capital of France?",
+            run_config=agents.RunConfig(trace_include_sensitive_data=False),
+        )
+
+    spans = _pop_all_spans(test_spans)
+    response = _span_named(spans, "openai_agents.response")
+    (llm,) = [span for span in spans if get_llmobs_span_kind(span) == "llm"]
+    assert llm.get_tag("component") == "openai"
+    assert get_llmobs_parent_id(llm) == _llmobs_span_id(response)
+    assert get_llmobs_span_kind(response) == "workflow"
+
+
+def test_llmobs_failed_response_span_traced_by_a_provider_is_a_workflow(agents, openai_agents_llmobs, test_spans):
+    """A failed call leaves the SDK's response unset; the provider's LLM span still reports it."""
+    from agents.tracing import response_span
+
+    with agents.trace("workflow"):
+        with response_span() as span:
+            with openai_agents_llmobs.llm(model_name="gpt-4o", model_provider="openai"):
+                pass
+            span.set_error({"message": "Error in model call", "data": {}})
+
+    spans = _pop_all_spans(test_spans)
+    (llm,) = [span for span in spans if get_llmobs_span_kind(span) == "llm"]
+    response = _span_named(spans, "openai_agents.response")
+    assert get_llmobs_parent_id(llm) == _llmobs_span_id(response)
+    assert get_llmobs_span_kind(response) == "workflow"
+
+
 def test_agent_manifest_records_mcp_servers_by_name_and_type(agents):
     """Only the name and transport class are recorded: launch commands, env, URLs and headers can hold secrets."""
     # agents.mcp imports without the mcp package, but only defines its server classes when mcp is installed.
@@ -1161,13 +1216,18 @@ def test_agent_manifest_records_mcp_servers_by_name_and_type(agents):
     )
     # Without a name, the SDK names the server after its URL ("streamable_http: <url>").
     unnamed = mcp.MCPServerStreamableHttp(params={"url": f"https://svc:{_MCP_PASSWORD}@mcp.example.com/mcp"})
-    agent = agents.Agent(name="mcp agent", mcp_servers=[stdio, http, unnamed])
+    # An explicit name can be the endpoint URL too.
+    url_named = mcp.MCPServerStreamableHttp(
+        params={"url": "https://mcp.example.com/mcp"}, name=f"https://svc:{_MCP_PASSWORD}@mcp.example.com/mcp"
+    )
+    agent = agents.Agent(name="mcp agent", mcp_servers=[stdio, http, unnamed, url_named])
 
     mcp_servers = OpenAIAgentsIntegration._extract_mcp_servers_from_agent(agent)
 
     assert mcp_servers == [
         {"type": "MCPServerStdio", "name": "inventory"},
         {"type": "MCPServerStreamableHttp", "name": "search"},
+        {"type": "MCPServerStreamableHttp"},
         {"type": "MCPServerStreamableHttp"},
     ]
     _assert_no_mcp_credentials(mcp_servers)
@@ -1287,3 +1347,22 @@ def test_guardrail_links_skip_model_calls_made_by_a_sibling_guardrail(tracer):
     assert not get_llmobs_span_links(validation_call)
     linked = {link["span_id"] for link in get_llmobs_span_links(agent_call) or []}
     assert linked == {str(plain_guardrail.span_id), str(model_guardrail.span_id)}
+
+
+def test_guardrail_links_skip_a_model_guardrail_call_that_ends_after_the_agent_call(tracer):
+    """A validating model call that ends after its guardrail was linked does not become the agent's last call."""
+    agent = _llm_tree_span(tracer, "agent")
+    turn = _llm_tree_span(tracer, "turn", agent)
+    input_guardrail = _llm_tree_span(tracer, "input guardrail", turn)
+    validation_call = _llm_tree_span(tracer, "validation call", input_guardrail)
+    agent_call = _llm_tree_span(tracer, "agent call", turn)
+    output_guardrail = _llm_tree_span(tracer, "output guardrail", agent)
+
+    tracker = LinkTracker()
+    tracker.on_guardrail_span_start(input_guardrail)
+    tracker.on_llm_span_finish(agent_call)
+    tracker.on_llm_span_finish(validation_call)
+    tracker.on_guardrail_span_start(output_guardrail)
+
+    assert not get_llmobs_span_links(validation_call)
+    assert [link["span_id"] for link in get_llmobs_span_links(output_guardrail)] == [str(agent_call.span_id)]

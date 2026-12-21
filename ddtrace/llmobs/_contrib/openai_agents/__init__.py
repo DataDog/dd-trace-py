@@ -10,7 +10,7 @@ from ddtrace.contrib.internal.openai_agents._constants import MCP_TOOL_ERROR_RES
 from ddtrace.contrib.internal.openai_agents._constants import RUN_SINGLE_TURN_EVENT
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
-from ddtrace.llmobs._constants import DISPATCH_ON_LLM_SPAN_FINISH
+from ddtrace.llmobs._constants import DISPATCH_ON_LLM_SPAN_EVENT
 from ddtrace.llmobs._contrib.openai_agents._processor import LLMObsTraceProcessor
 from ddtrace.llmobs._integrations.openai_agents import OpenAIAgentsIntegration
 from ddtrace.llmobs._integrations.openai_agents_realtime import _AgentsRealtimeState
@@ -42,9 +42,9 @@ def _on_mcp_tool_error_result(error_text: str) -> None:
         _integration.record_mcp_tool_error(oai_span.span_id, error_text)
 
 
-def _on_llm_span_finish(span: Any) -> None:
+def _on_llm_span_event(span: Any) -> None:
     if _integration is not None:
-        _integration.on_llm_span_finish(span)
+        _integration.on_llm_span_event(span)
 
 
 def _on_realtime_session(event: OpenAIAgentsRealtimeSessionEvent) -> None:
@@ -60,12 +60,12 @@ def listen() -> None:
     add_trace_processor(LLMObsTraceProcessor(_integration))
     core.on(RUN_SINGLE_TURN_EVENT, _on_run_single_turn)
     core.on(MCP_TOOL_ERROR_RESULT_EVENT, _on_mcp_tool_error_result)
-    core.on(DISPATCH_ON_LLM_SPAN_FINISH, _on_llm_span_finish)
+    core.on(DISPATCH_ON_LLM_SPAN_EVENT, _on_llm_span_event)
     core.on(OpenAIAgentsRealtimeSessionEvent.event_name, _on_realtime_session)
 
 
 def unlisten() -> None:
     core.reset_listeners(RUN_SINGLE_TURN_EVENT, _on_run_single_turn)
     core.reset_listeners(MCP_TOOL_ERROR_RESULT_EVENT, _on_mcp_tool_error_result)
-    core.reset_listeners(DISPATCH_ON_LLM_SPAN_FINISH, _on_llm_span_finish)
+    core.reset_listeners(DISPATCH_ON_LLM_SPAN_EVENT, _on_llm_span_event)
     core.reset_listeners(OpenAIAgentsRealtimeSessionEvent.event_name, _on_realtime_session)
