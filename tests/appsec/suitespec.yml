@@ -1048,7 +1048,7 @@ suites:
       - tests/appsec/*
       - tests/appsec/contrib_appsec/*
     matrix:
-      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_aiohttp.py::Test_Aiohttp {cmdargs}
+      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_aiohttp.py::Test_Aiohttp tests/appsec/contrib_appsec/test_aiohttp_shared_adapter.py {cmdargs}
       env:
         AGENT_VERSION: testagent
         DD_API_SECURITY_SAMPLE_DELAY: '0'
@@ -1073,7 +1073,7 @@ suites:
       - tests/appsec/*
       - tests/appsec/contrib_appsec/*
     matrix:
-      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_aiohttp.py::Test_Aiohttp {cmdargs}
+      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_aiohttp.py::Test_Aiohttp tests/appsec/contrib_appsec/test_aiohttp_shared_adapter.py {cmdargs}
       env:
         AGENT_VERSION: testagent
         DD_API_SECURITY_SAMPLE_DELAY: '0'

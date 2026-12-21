@@ -1,5 +1,6 @@
-"""Synchronous request execution shared by web framework integrations."""
+"""Synchronous and asynchronous request execution shared by web framework integrations."""
 
+from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
 from typing import Any
@@ -51,6 +52,18 @@ class ExecuteAdapter(Protocol):
         kwargs: dict[str, Any],
         complete: CompleteCallback,
     ) -> Any: ...
+
+
+class AsyncExecuteAdapter(Protocol):
+    """ExecuteAdapter for coroutine handlers: invoke and the adapter itself are awaited."""
+
+    def __call__(
+        self,
+        event: WebFrameworkRequestEvent,
+        invoke: Callable[[], Awaitable[Any]],
+        kwargs: dict[str, Any],
+        complete: CompleteCallback,
+    ) -> Awaitable[Any]: ...
 
 
 def complete_request_safely(
@@ -138,6 +151,8 @@ def blocking_execute_adapter(
     once rather than per request.
     """
 
+    protocol = _BlockingProtocol(request_details, is_response_object, extract_body, build_response)
+
     def execute(
         event: WebFrameworkRequestEvent,
         invoke: Callable[[], Any],
@@ -147,28 +162,10 @@ def blocking_execute_adapter(
         result = None
         error: Optional[BaseException] = None
         blocking: Optional[BlockingException] = None
-        # Products may raise BlockingException while this section is open; the handler below catches it.
-        # The section closes in the finally block, so copied contexts and later work in a reused
-        # context do not see it.
-        previous_depth = core.get_item(BLOCKING_SECTION_DEPTH_KEY)
-        core.set_item(BLOCKING_SECTION_DEPTH_KEY, core.find_item(BLOCKING_SECTION_DEPTH_KEY, 0) + 1)
+        previous_depth = _open_blocking_section()
         try:
             try:
-                try:
-                    peer_ip, cookies, path_params = request_details(kwargs)
-                    # WAF evaluation can block, so it must run inside the handler rather than context entry.
-                    core.dispatch_event(
-                        WebFrameworkRequestInspectEvent(
-                            request_event=event,
-                            peer_ip=peer_ip,
-                            cookies=cookies,
-                            path_params=path_params,
-                        )
-                    )
-                except BaseException as exc:
-                    # The shared invocation was skipped, so it cannot complete this outcome.
-                    complete_request_safely(complete, event, None, exc)
-                    raise
+                protocol.inspect_request(event, kwargs, complete)
                 result = invoke()
                 return result
             except BaseException as exc:
@@ -180,20 +177,168 @@ def blocking_execute_adapter(
             blocking = find_exception(exc, BlockingException)
             if blocking is None:
                 raise
-            _close_discarded_outcome(result, error, is_response_object, extract_body)
-            result = _blocked_response(blocking.args[0], build_response)
-            complete_request_safely(complete, event, result, None)
-            return result
+            return protocol.serve_block(blocking, event, result, error, complete)
         finally:
-            if previous_depth is None:
-                core.discard_local_item(BLOCKING_SECTION_DEPTH_KEY)
-            else:
-                core.set_item(BLOCKING_SECTION_DEPTH_KEY, previous_depth)
+            _close_blocking_section(previous_depth)
             # Do not retain the application's traceback through this frame.
             error = None
             blocking = None
 
     return execute
+
+
+async def run_web_framework_request_async(
+    callback: Callable[..., Awaitable[Any]],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    prepare: Callable[[], WebFrameworkRequestEvent],
+    complete: CompleteCallback,
+    context_name_override: Optional[str] = None,
+    execute: Optional[AsyncExecuteAdapter] = None,
+) -> Any:
+    """Async counterpart of run_web_framework_request for coroutine handlers.
+
+    The request context follows the handler's task across awaits, so subscribers and the
+    blocking section see the same context as in the synchronous path.
+    """
+    event: Optional[WebFrameworkRequestEvent]
+    try:
+        event = prepare()
+    except Exception:
+        log.debug("Failed to prepare web framework request metadata", exc_info=True)
+        event = None
+    if event is None:
+        return await callback(*args, **kwargs)
+
+    async def invoke() -> Any:
+        result = None
+        error: Optional[BaseException] = None
+        try:
+            result = await callback(*args, **kwargs)
+            return result
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            try:
+                complete_request_safely(complete, event, result, error)
+            finally:
+                # Do not retain the application's traceback through this frame.
+                error = None
+
+    with core.context_with_event(event, context_name_override=context_name_override):
+        if execute is None:
+            return await invoke()
+        return await execute(event, invoke, kwargs, complete)
+
+
+def async_blocking_execute_adapter(
+    *,
+    request_details: Callable[[Mapping[str, Any]], RequestInspectionDetails],
+    is_response_object: Callable[[Any], bool],
+    extract_body: Callable[[Any], Any],
+    build_response: Callable[[int, Mapping[str, str], bytes], Any],
+) -> AsyncExecuteAdapter:
+    """Async counterpart of blocking_execute_adapter; the callbacks have the same meaning.
+
+    Discarded outcomes are closed with a synchronous close() only; bodies that need an
+    awaited close are left to the framework.
+    """
+    protocol = _BlockingProtocol(request_details, is_response_object, extract_body, build_response)
+
+    async def execute(
+        event: WebFrameworkRequestEvent,
+        invoke: Callable[[], Awaitable[Any]],
+        kwargs: dict[str, Any],
+        complete: CompleteCallback,
+    ) -> Any:
+        result = None
+        error: Optional[BaseException] = None
+        blocking: Optional[BlockingException] = None
+        previous_depth = _open_blocking_section()
+        try:
+            try:
+                protocol.inspect_request(event, kwargs, complete)
+                result = await invoke()
+                return result
+            except BaseException as exc:
+                error = exc
+                raise
+            finally:
+                core.dispatch_event(WebFrameworkResponseInspectEvent(event))
+        except BaseException as exc:
+            blocking = find_exception(exc, BlockingException)
+            if blocking is None:
+                raise
+            return protocol.serve_block(blocking, event, result, error, complete)
+        finally:
+            _close_blocking_section(previous_depth)
+            # Do not retain the application's traceback through this frame.
+            error = None
+            blocking = None
+
+    return execute
+
+
+def _open_blocking_section() -> Optional[int]:
+    """Mark the current context as a section where products may raise BlockingException.
+
+    Returns the context's own previous depth, which _close_blocking_section restores so that
+    copied contexts and later work in a reused context do not see a closed section.
+    """
+    previous_depth: Optional[int] = core.get_item(BLOCKING_SECTION_DEPTH_KEY)
+    core.set_item(BLOCKING_SECTION_DEPTH_KEY, core.find_item(BLOCKING_SECTION_DEPTH_KEY, 0) + 1)
+    return previous_depth
+
+
+def _close_blocking_section(previous_depth: Optional[int]) -> None:
+    if previous_depth is None:
+        core.discard_local_item(BLOCKING_SECTION_DEPTH_KEY)
+    else:
+        core.set_item(BLOCKING_SECTION_DEPTH_KEY, previous_depth)
+
+
+class _BlockingProtocol(NamedTuple):
+    """Framework callbacks shared by the synchronous and asynchronous adapters."""
+
+    request_details: Callable[[Mapping[str, Any]], RequestInspectionDetails]
+    is_response_object: Callable[[Any], bool]
+    extract_body: Callable[[Any], Any]
+    build_response: Callable[[int, Mapping[str, str], bytes], Any]
+
+    def inspect_request(
+        self, event: WebFrameworkRequestEvent, kwargs: Mapping[str, Any], complete: CompleteCallback
+    ) -> None:
+        try:
+            peer_ip, cookies, path_params = self.request_details(kwargs)
+            # WAF evaluation can block, so it must run inside the handler rather than context entry.
+            core.dispatch_event(
+                WebFrameworkRequestInspectEvent(
+                    request_event=event,
+                    peer_ip=peer_ip,
+                    cookies=cookies,
+                    path_params=path_params,
+                )
+            )
+        except BaseException as exc:
+            # The shared invocation was skipped, so it cannot complete this outcome.
+            complete_request_safely(complete, event, None, exc)
+            raise
+
+    def serve_block(
+        self,
+        blocking: BlockingException,
+        event: WebFrameworkRequestEvent,
+        result: Any,
+        error: Optional[BaseException],
+        complete: CompleteCallback,
+    ) -> Any:
+        """Replace the outcome with the configured blocked response and complete its metadata."""
+        _close_discarded_outcome(result, error, self.is_response_object, self.extract_body)
+        response = _blocked_response(blocking.args[0], self.build_response)
+        complete_request_safely(complete, event, response, None)
+        return response
 
 
 def _close_discarded_outcome(

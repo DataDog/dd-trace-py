@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterator
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -18,8 +19,10 @@ from ddtrace.contrib._events.web_framework import WebFrameworkEvents
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestInspectEvent
 from ddtrace.contrib.internal.web_framework import RequestInspectionDetails
+from ddtrace.contrib.internal.web_framework import async_blocking_execute_adapter
 from ddtrace.contrib.internal.web_framework import blocking_execute_adapter
 from ddtrace.contrib.internal.web_framework import run_web_framework_request
+from ddtrace.contrib.internal.web_framework import run_web_framework_request_async
 from ddtrace.internal import core
 from ddtrace.internal.appsec import product_subscribers
 from ddtrace.internal.constants import BLOCKING_SECTION_DEPTH_KEY
@@ -71,6 +74,23 @@ def request_event(component: str = "framework") -> WebFrameworkRequestEvent:
 def run(event: WebFrameworkRequestEvent, callback: Any) -> Any:
     return run_web_framework_request(
         callback, (), {"item_id": "42"}, prepare=lambda: event, complete=complete, execute=execute
+    )
+
+
+async_execute = async_blocking_execute_adapter(
+    request_details=lambda kwargs: RequestInspectionDetails("192.0.2.1", {"session": "abc"}, kwargs),
+    is_response_object=lambda result: isinstance(result, Response),
+    extract_body=lambda result: result.body,
+    build_response=Response,
+)
+
+
+def run_async(event: WebFrameworkRequestEvent, callback: Any) -> Any:
+    # asyncio.run copies the current contextvars, so the handler task sees the active ASM context.
+    return asyncio.run(
+        run_web_framework_request_async(
+            callback, (), {"item_id": "42"}, prepare=lambda: event, complete=complete, execute=async_execute
+        )
     )
 
 
@@ -299,3 +319,76 @@ def test_sdk_blocking_in_section_leaves_outer_callback(outcome: str) -> None:
         assert environment.block_callable is previous
         asm.block_request()
         previous.assert_called_once_with()
+
+
+@pytest.mark.parametrize("phase", ["request", "response"])
+def test_async_adapter_blocks_with_real_waf(phase: str) -> None:
+    event = request_event()
+    settings: dict[str, Any] = {"_asm_enabled": True, "_ep_enabled": False}
+    if phase == "request":
+        event.request_headers["User-Agent"] = "dd-test-scanner-log-block"
+    else:
+        settings["_asm_static_rule_file"] = rules.RULES_SRB_RESPONSE
+    body = Mock()
+    handled = Mock()
+
+    async def handler(**kwargs: Any) -> Response:
+        handled()
+        await asyncio.sleep(0)
+        return Response(404, {}, body)
+
+    with asm_context(config=settings) as span:
+        result = run_async(event, handler)
+        assert result.status == event.response_status_code == 403
+        assert handled.call_count == int(phase == "response")
+        assert body.mock_calls == ([call.close()] if phase == "response" else [])
+    assert is_blocked(span)
+
+
+def test_async_sdk_blocking_after_await() -> None:
+    # The blocking section must survive the task switch at the await.
+    async def handler(**kwargs: Any) -> Response:
+        await asyncio.sleep(0)
+        assert core.find_item(BLOCKING_SECTION_DEPTH_KEY) == 1
+        asm.block_request()
+        return Response(200, {}, b"not blocked")
+
+    with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}):
+        result = run_async(request_event(), handler)
+        assert result.status == 403
+
+
+def test_async_task_outliving_the_section_does_not_raise() -> None:
+    # A task created inside the section copies the request context; once the adapter returns,
+    # SDK blocking there must fall back to the integration's callback instead of raising.
+    previous = Mock()
+    outcomes = []
+
+    async def main() -> None:
+        release = asyncio.Event()
+
+        async def background() -> None:
+            await release.wait()
+            try:
+                asm.block_request()
+                outcomes.append("returned")
+            except BaseException as exc:
+                outcomes.append(type(exc).__name__)
+
+        tasks = []
+
+        async def handler(**kwargs: Any) -> Response:
+            tasks.append(asyncio.create_task(background()))
+            return Response(200, {}, b"ok")
+
+        result = await run_web_framework_request_async(
+            handler, (), {"item_id": "42"}, prepare=request_event, complete=complete, execute=async_execute
+        )
+        assert result.status == 200
+        release.set()
+        await tasks[0]
+
+    with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}, block_request_callable=previous):
+        asyncio.run(main())
+    assert outcomes == ["returned"]
+    previous.assert_called_once_with()
