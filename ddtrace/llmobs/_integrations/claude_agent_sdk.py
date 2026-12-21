@@ -229,14 +229,16 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             if stop_reason:
                 metadata["stop_reason"] = stop_reason
             metadata.update(self._extract_result_metadata(response))
-            cli_session_id = self._set_cli_session(span, self._extract_cli_session_id(response, init_system_message))
-            if cli_session_id:
-                metadata["cli_session_id"] = cli_session_id
             error_type, error_message = assistant_error
             if error_type:
                 span.error = 1
                 span.set_tag(ERROR_TYPE, error_type)
                 span.set_tag(ERROR_MSG, error_message)
+
+        # Also for a failed run: the CLI may have reported its session before the failure.
+        cli_session_id = self._set_cli_session(span, self._extract_cli_session_id(response))
+        if cli_session_id:
+            metadata["cli_session_id"] = cli_session_id
 
         agent_manifest = self._build_agent_manifest(model, metadata, init_system_message, kwargs.get("options"))
 
@@ -373,10 +375,18 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
         return cli_session_id if session_id != cli_session_id else None
 
     @staticmethod
-    def _extract_cli_session_id(response: Any, init_system_message: dict[str, Any]) -> Optional[str]:
-        result = _last_result_message(response)
-        session_id = _get_attr(result, "session_id", None) or init_system_message.get("session_id")
-        return session_id if isinstance(session_id, str) and session_id else None
+    def _extract_cli_session_id(response: Any) -> Optional[str]:
+        """Return the CLI session of a run from the first message reporting it (SystemMessages carry it in data)."""
+        if not isinstance(response, list):
+            return None
+        for msg in response:
+            session_id = _get_attr(msg, "session_id", None)
+            if not session_id:
+                data = _get_attr(msg, "data", None)
+                session_id = data.get("session_id") if isinstance(data, dict) else None
+            if isinstance(session_id, str) and session_id:
+                return session_id
+        return None
 
     def _extract_result_metadata(self, response: Any) -> dict[str, Any]:
         """Return what the CLI reported about the run in its ResultMessage: cost, timing, turns and how it ended."""

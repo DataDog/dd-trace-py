@@ -369,6 +369,7 @@ MOCK_PARTIAL_MESSAGES_NO_ASSISTANT_USAGE_SEQUENCE = [
                     "cache_creation_input_tokens": 0,
                     "cache_read_input_tokens": 0,
                     "output_tokens": 1,  # pre-generation snapshot — ignored
+                    "service_tier": "standard",
                 },
             },
         }

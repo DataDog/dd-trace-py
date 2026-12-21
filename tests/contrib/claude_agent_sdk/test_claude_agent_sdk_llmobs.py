@@ -1922,3 +1922,32 @@ async def test_llmobs_cli_session_does_not_replace_the_traces_session(
             pass
         assert wrapper.context._meta.get(PROPAGATED_SESSION_ID_KEY) == "user-chat-42"
     test_spans.pop_traces()
+
+
+async def test_llmobs_llm_span_reports_the_service_tier_from_the_stream(
+    claude_agent_sdk, mock_internal_client_partial_messages_no_assistant_usage, claude_agent_sdk_llmobs, test_spans
+):
+    """Without AssistantMessage.usage (SDK < 0.1.49), the turn's usage comes from the stream, service tier included."""
+    async for _ in claude_agent_sdk.query(prompt="What is 2+2?"):
+        pass
+
+    _, spans = _agent_span_data(test_spans)
+    llm_span = next(s for s in spans if s.name == "claude_agent_sdk.llm")
+    assert _get_llmobs_data_metastruct(llm_span)["meta"]["metadata"]["service_tier"] == "standard"
+
+
+async def test_llmobs_failed_run_keeps_the_cli_session(claude_agent_sdk, claude_agent_sdk_llmobs, test_spans):
+    """A run that fails after the CLI reported its session still joins that session."""
+
+    async def failing_process_query(self, prompt, options, transport=None):
+        yield MOCK_SYSTEM_MESSAGE
+        raise RuntimeError("CLI connection lost")
+
+    with mock_patch("claude_agent_sdk._internal.client.InternalClient.process_query", failing_process_query):
+        with pytest.raises(RuntimeError):
+            async for _ in claude_agent_sdk.query(prompt="What is 2+2?"):
+                pass
+
+    agent_data, spans = _agent_span_data(test_spans)
+    assert spans[0].error == 1
+    assert agent_data.get("session_id") == "test-session-id"

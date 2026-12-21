@@ -135,6 +135,10 @@ _PARTIAL_INPUT_USAGE_KEYS = (
     "cache_creation_input_tokens",
     "cache_read_input_tokens",
     "cache_creation",
+    # Not token counts: where the turn was served. Kept so SDKs without AssistantMessage.usage still report them.
+    "service_tier",
+    "inference_geo",
+    "speed",
 )
 _PARTIAL_OUTPUT_USAGE_KEYS = ("output_tokens", "output_tokens_details")
 
