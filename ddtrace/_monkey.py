@@ -27,9 +27,11 @@ log = get_logger(__name__)
 PATCH_MODULES = {
     "aiokafka": True,
     "aiomysql": True,
+    "anyio": True,
     "aredis": True,
     "asyncio": True,
     "avro": True,
+    "aws_sdk_bedrock_runtime": True,
     "boto": True,
     "botocore": True,
     "bottle": True,
@@ -71,6 +73,7 @@ PATCH_MODULES = {
     "snowflake": False,
     "sqlalchemy": False,  # Prefer DB client instrumentation
     "sqlite3": True,
+    "typesafe": True,
     "aiohttp": True,  # requires asyncio (Python 3.4+)
     "aiohttp_jinja2": True,
     "aiopg": True,
@@ -106,7 +109,9 @@ PATCH_MODULES = {
     "azure_durable_functions": True,
     "azure_servicebus": True,
     "tornado": False,
+    "trio": True,
     "openai": True,
+    "elevenlabs": True,
     "langchain": True,
     "anthropic": True,
     "crewai": True,
@@ -121,6 +126,8 @@ PATCH_MODULES = {
     "valkey": True,
     "openai_agents": True,
     "ray": False,
+    # Patched only when DSM is on at startup: enabling DSM later via remote
+    # config leaves protobuf unpatched (accepted limitation).
     "protobuf": config._data_streams_enabled,
     "claude_agent_sdk": True,
 }
@@ -180,6 +187,7 @@ _MODULES_FOR_CONTRIB = {
     "mistralai": ("mistralai.client",),
     "openai_agents": ("agents",),
     "pytorch": ("torch",),
+    "typesafe": ("typesafe_sdk",),
 }
 
 _NOT_PATCHABLE_VIA_ENVVAR = {"ddtrace_api"}

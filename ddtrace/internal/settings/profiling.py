@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
+import platform
 import sys
 import sysconfig
 import typing as t
@@ -27,6 +29,19 @@ from ddtrace.internal.utils.formats import parse_tags_str
 logger = get_logger(__name__)
 
 
+def _is_python_embedded() -> bool:
+    try:
+        real_exe = os.readlink("/proc/self/exe") if sys.platform == "linux" else ""
+    except OSError:
+        real_exe = ""
+
+    exe = real_exe or (getattr(sys, "executable", "") or "")
+    if not exe:
+        return True
+
+    return "python" not in os.path.basename(exe).lower()
+
+
 def _derive_default_heap_sample_size(
     heap_config: Env,
     default_heap_sample_size: int = 1024 * 1024,
@@ -39,6 +54,11 @@ def _derive_default_heap_sample_size(
     if not heap_config.enabled:
         return 0
 
+    return heap_sample_size_for_total_memory(default_heap_sample_size)
+
+
+def heap_sample_size_for_total_memory(minimum: int = 1024 * 1024) -> int:
+    """Return the heap sample size that spreads the maximum sample count over the total memory, at least minimum."""
     try:
         from ddtrace.internal.native import total_memory_bytes
 
@@ -46,15 +66,31 @@ def _derive_default_heap_sample_size(
     except Exception:
         logger.warning(
             "Unable to get total memory available, using default value of %d KB",
-            default_heap_sample_size / 1024,
+            minimum / 1024,
             exc_info=True,
         )
-        return default_heap_sample_size
+        return minimum
 
     # This is TRACEBACK_ARRAY_MAX_COUNT
     max_samples = 2**16
 
-    return int(max(math.ceil(total_mem / max_samples), default_heap_sample_size))
+    return int(max(math.ceil(total_mem / max_samples), minimum))
+
+
+def _is_platform_supported() -> tuple[str, bool]:
+    # Return (reason, supported) describing whether the native profiling
+    # extensions exist on this platform.
+    if hasattr(sys, "pyston_version_info"):
+        return ("profiling is not supported on Pyston", False)
+
+    system = platform.system()
+    if system not in ("Linux", "Darwin"):
+        return ("profiling is not supported on %s" % (system or "this platform"), False)
+    if not (sys.maxsize > (1 << 32)):
+        return ("profiling is not supported on 32-bit %s" % system, False)
+    if sys.version_info >= (3, 16):
+        return ("profiling is not yet supported on Python %d.%d" % sys.version_info[:2], False)
+    return ("", True)
 
 
 def _check_for_ddup_available() -> tuple[str, bool]:
@@ -91,6 +127,10 @@ def _injection_enabled_has_profiler() -> bool:
     return any(tok.strip().lower() == "profiler" for tok in injection_enabled.split(","))
 
 
+def _should_arm(source: t.Mapping[str, str]) -> bool:
+    return source.get("DD_PROFILING_ENABLED", "").strip().lower() == "armed"
+
+
 def _parse_profiling_enabled(raw: str) -> bool:
     # DD_INJECTION_ENABLED=...,profiler,... takes precedence over the env var value.
     if _injection_enabled_has_profiler():
@@ -117,7 +157,7 @@ def _update_git_metadata_tags(tags: dict[str, str]) -> dict[str, str]:
 
 
 def _enrich_tags(tags: dict[str, str]) -> dict[str, str]:
-    tags = {
+    updated_tags = {
         k: compat.ensure_text(v, "utf-8")
         for k, v in itertools.chain(
             _update_git_metadata_tags(parse_tags_str(env.get("DD_TAGS"))).items(),
@@ -125,7 +165,7 @@ def _enrich_tags(tags: dict[str, str]) -> dict[str, str]:
         )
     }
 
-    return tags
+    return updated_tags
 
 
 # The profiling backend accepts at most this many locations per sample.
@@ -151,7 +191,20 @@ class ProfilingConfig(DDConfig):
         parser=_parse_profiling_enabled,
         default=False,
         help_type="Boolean",
-        help="Enable Datadog profiling when using ``ddtrace-run``",
+        help=(
+            "Enable Datadog profiling when using ``ddtrace-run``. "
+            "Experimental: Leave unset to let Remote Configuration start the profiler at runtime. "
+            "Set to ``false`` to prevent Remote Configuration from starting the profiler."
+        ),
+    )
+
+    remote_config_experiment = DDConfig.v(
+        bool,
+        "remote_config_experiment",
+        default=True,
+        help_type="Boolean",
+        help="Enable the profiling remote-config experiment.",
+        private=True,
     )
 
     def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
@@ -163,6 +216,17 @@ class ProfilingConfig(DDConfig):
         if not self.enabled and _injection_enabled_has_profiler():
             self.enabled = True
             self._value_source["DD_PROFILING_ENABLED"] = ValueSource.ENV_VAR
+
+        # An explicit DD_PROFILING_ENABLED=false also opts out of the remote config experiment, so that Remote Config
+        # cannot start the profiler.
+        if self.value_source("DD_PROFILING_ENABLED") != ValueSource.DEFAULT and not (
+            self.enabled or _should_arm(self.source)
+        ):
+            self.remote_config_experiment = False
+
+        # The remote config experiment can start the profiler at runtime, so like the armed mode it needs the stack
+        # profiler hooks installed at startup, to see the threads, event loops and greenlets created before that.
+        self.install: bool = self.remote_config_experiment or _should_arm(self.source)
 
     agentless = DDConfig.v(
         bool,
@@ -422,6 +486,14 @@ class ProfilingConfigStack(DDConfig):
         help="Whether to enable native function call tracking in stack profiling (Python 3.12+)",
     )
 
+    gc_enabled = DDConfig.v(
+        bool,
+        "gc_enabled",
+        default=False,
+        help_type="Boolean",
+        help="Whether to add Garbage collection frames on stacks that initiated garbage collection.",
+    )
+
     fast_copy = DDConfig.v(
         bool,
         "fast_copy",
@@ -515,14 +587,11 @@ class ProfilingConfigMemory(DDConfig):
     mem_domain_enabled = DDConfig.v(
         bool,
         "mem_domain_enabled",
-        default=False,
+        default=True,
         help_type="Boolean",
         help=(
-            "Hook PyMem_Malloc/Calloc/Realloc in the heap profiler to capture C-level "
-            "Python allocations (list internal buffers, array.array data) in addition "
-            "to PyObject_Malloc allocations. Requires Python 3.12 or later. Disabled "
-            "by default for incremental rollout; will be enabled by default once the "
-            "feature is GA."
+            "Profile PyMem_Malloc/Calloc/Realloc events (allocations in the Mem domain). "
+            "Requires Python 3.12 or later. Enabled by default."
         ),
     )
 
@@ -622,8 +691,8 @@ class ProfilingConfigException(DDConfig):
         help_type="Integer",
         validator=_validate_positive_int,
         help=(
-            "Average number of exceptions between samples (uses Poisson distribution). "
-            "Lower values sample more frequently but add more overhead."
+            "Average number of exceptions between samples (each exception is sampled with probability 1/value). "
+            "Lower values sample more frequently but add more overhead. "
             "This value must be >= 1."
         ),
     )
@@ -648,32 +717,50 @@ ProfilingConfig.include(ProfilingConfigException, namespace="exception")
 
 config = ProfilingConfig()
 
-ddup_failure_msg, ddup_is_available = _check_for_ddup_available()
+platform_unsupported_msg, platform_is_supported = _is_platform_supported()
 
-# We need to check if ddup is available, and turn off profiling if it is not.
-if not ddup_is_available:
-    msg = ddup_failure_msg or "libdd not available"
+ddup_failure_msg: t.Optional[str] = platform_unsupported_msg or None
+ddup_is_available: bool = False
+stack_failure_msg: t.Optional[str] = platform_unsupported_msg or None
+stack_is_available: bool = False
+
+if not platform_is_supported:
     if config.enabled:
-        logger.warning("Failed to load ddup module (%s), disabling profiling", msg)
-    telemetry_writer.add_log(
-        TELEMETRY_LOG_LEVEL.ERROR,
-        f"Failed to load ddup module ({ddup_failure_msg}), disabling profiling",
-    )
+        logger.debug("Profiling is not supported on this platform (%s), disabling", platform_unsupported_msg)
     config.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+    config.install = False  # pyright: ignore[reportAttributeAccessIssue]
+    config.stack.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+    config.exception.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+    config.native_heap.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+else:
+    ddup_failure_msg, ddup_is_available = _check_for_ddup_available()
 
-# We also need to check if stack module is available, and turn if off
-# if it s not.
-stack_failure_msg, stack_is_available = _check_for_stack_available()
-if not stack_is_available:
-    msg = stack_failure_msg or "stack not available"
-    if config.stack.enabled:
+    # We need to check if ddup is available, and turn off profiling if it is not.
+    if not ddup_is_available:
+        msg = ddup_failure_msg or "libdd not available"
         if config.enabled:
-            logger.warning("Failed to load stack module (%s), disabling stack profiling", msg)
+            logger.warning("Failed to load ddup module (%s), disabling profiling", msg)
         telemetry_writer.add_log(
             TELEMETRY_LOG_LEVEL.ERROR,
-            "Failed to load stack module (%s), disabling stack profiling" % msg,
+            f"Failed to load ddup module ({ddup_failure_msg}), disabling profiling",
         )
-    config.stack.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+        config.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+        config.install = False  # pyright: ignore[reportAttributeAccessIssue]
+
+    # We also need to check if stack module is available, and turn if off
+    # if it s not.
+    stack_failure_msg, stack_is_available = _check_for_stack_available()
+    if not stack_is_available:
+        msg = stack_failure_msg or "stack not available"
+        if config.stack.enabled:  # pyright: ignore[reportAttributeAccessIssue]
+            if config.enabled:
+                logger.warning("Failed to load stack module (%s), disabling stack profiling", msg)
+            telemetry_writer.add_log(
+                TELEMETRY_LOG_LEVEL.ERROR,
+                "Failed to load stack module (%s), disabling stack profiling" % msg,
+            )
+        config.stack.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+        config.install = False  # pyright: ignore[reportAttributeAccessIssue]
 
 # Exception profiling requires sys.monitoring (Python 3.12+) and is not
 # supported on free-threaded builds.  Disable the config so that
@@ -693,6 +780,12 @@ exception_failure_msg, exception_is_available = _check_for_exception_available()
 if not exception_is_available and config.exception.enabled:
     config.exception.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
 
+# The memory collector samples nothing with a heap sample size of 0, for the allocation profile too, so it would only
+# slow down allocations. Disable the config so that config_str() / profiler_config tags reflect the effective state.
+if config.memory.enabled and config.heap.sample_size == 0:
+    logger.debug("Heap sample size is 0, disabling memory profiling")
+    config.memory.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+
 # Native heap profiling only arms USDT probes via the gotter cdylib.
 # Check availability lazily (only when requested) so the common disabled path
 # never dlopen's the gotter library. Disable the feature if it can't be loaded.
@@ -707,9 +800,25 @@ if config.native_heap.enabled:
         )
         config.native_heap.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
 
+# Fast memory copy is unsafe in embedded interpreters: the host process may
+# install its own signal handlers that conflict with the SIGSEGV/SIGBUS
+# recovery mechanism used by safe_memcpy.
+if config.stack.fast_copy and _is_python_embedded():
+    logger.debug("Python is running as an embedded interpreter; disabling fast memory copy for stack profiling")
+    config.stack.fast_copy = False  # pyright: ignore[reportAttributeAccessIssue]
+
 # Report configuration after all availability overrides so telemetry
 # reflects the effective state.
 report_configuration(config)
+# The remote config experiment also sets install, so check for the armed mode itself.
+if config.install and _should_arm(config.source):
+    # The parsed value of DD_PROFILING_ENABLED is False in armed mode
+    telemetry_writer.add_configuration(
+        "DD_PROFILING_ENABLED",
+        "armed",
+        config.value_source("DD_PROFILING_ENABLED"),
+        config.config_id("DD_PROFILING_ENABLED"),
+    )
 
 # Enrich tags with git metadata and DD_TAGS
 config.tags = _enrich_tags(config.tags)  # pyright: ignore[reportAttributeAccessIssue]
@@ -724,7 +833,7 @@ def config_str(config: ProfilingConfig) -> str:
         configured_features.append("stack_v2")
     if config.lock.enabled:
         configured_features.append("lock")
-    if config.memory.enabled:
+    if config.memory.enabled and config.heap.sample_size > 0:
         configured_features.append("mem")
     if config.heap.sample_size > 0:
         configured_features.append("heap")

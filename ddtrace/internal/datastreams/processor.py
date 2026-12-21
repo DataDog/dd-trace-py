@@ -1,21 +1,24 @@
-# coding: utf-8
+from __future__ import annotations
+
 import base64
 from collections import defaultdict
+from contextvars import ContextVar
+import copy
 from functools import partial
 import gzip
 import struct
-import threading
 import time
-from typing import NamedTuple  # noqa:F401
-from typing import Optional  # noqa:F401
-from typing import Union  # noqa:F401
+from typing import Any
+from typing import NamedTuple
+from typing import Optional
+from typing import Union
 
 from ddtrace.internal import atexit as ddtrace_atexit
 from ddtrace.internal import compat
 from ddtrace.internal import process_tags
-from ddtrace.internal.atexit import register_on_exit_signal
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.internal.native import DDSketch
+from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._config import config
@@ -25,10 +28,10 @@ from ddtrace.internal.utils.fnv import fnv1_64
 from ddtrace.internal.utils.retry import fibonacci_backoff_with_jitter
 from ddtrace.version import __version__
 
-from .._encoding import packb
 from ..agent import get_connection
 from ..hostname import get_hostname
 from ..logger import get_logger
+from ..native._msgpack import packb
 from ..periodic import PeriodicService
 from .encoding import decode_var_int_64
 from .encoding import encode_var_int_64
@@ -67,7 +70,7 @@ PathwayAggrKey = tuple[
 ]
 
 
-class PathwayStats(object):
+class PathwayStats:
     """Aggregated pathway statistics."""
 
     __slots__ = ("full_pathway_latency", "edge_latency", "payload_size")
@@ -78,18 +81,23 @@ class PathwayStats(object):
         self.payload_size = DDSketch()
 
 
-PartitionKey = NamedTuple("PartitionKey", [("topic", str), ("partition", int), ("cluster_id", str)])
-ConsumerPartitionKey = NamedTuple(
-    "ConsumerPartitionKey", [("group", str), ("topic", str), ("partition", int), ("cluster_id", str)]
-)
-Bucket = NamedTuple(
-    "Bucket",
-    [
-        ("pathway_stats", defaultdict[PathwayAggrKey, PathwayStats]),
-        ("latest_produce_offsets", defaultdict[PartitionKey, int]),
-        ("latest_commit_offsets", defaultdict[ConsumerPartitionKey, int]),
-    ],
-)
+class PartitionKey(NamedTuple):
+    topic: str
+    partition: int
+    cluster_id: str
+
+
+class ConsumerPartitionKey(NamedTuple):
+    group: str
+    topic: str
+    partition: int
+    cluster_id: str
+
+
+class Bucket(NamedTuple):
+    pathway_stats: defaultdict[PathwayAggrKey, PathwayStats]
+    latest_produce_offsets: defaultdict[PartitionKey, int]
+    latest_commit_offsets: defaultdict[ConsumerPartitionKey, int]
 
 
 class DataStreamsProcessor(PeriodicService):
@@ -104,8 +112,12 @@ class DataStreamsProcessor(PeriodicService):
     ):
         if interval is None:
             interval = float(env.get("_DD_TRACE_STATS_WRITER_INTERVAL") or 10.0)
-        super(DataStreamsProcessor, self).__init__(interval=interval)
+        super().__init__(interval=interval)
         self._enabled: bool = True
+        # Set while remote config disables DSM: recordings are dropped and the flush thread skips its work (FS-9).
+        self._dormant: bool = False
+        # Bumped by go_dormant() and wake(): contexts from another epoch start a new pathway.
+        self._epoch: int = 0
         self._agent_url = agent_url or agent_config.trace_agent_url
         self._endpoint = "/v0.1/pipeline_stats"
         self._agent_endpoint = "%s%s" % (self._agent_url, self._endpoint)
@@ -125,7 +137,9 @@ class DataStreamsProcessor(PeriodicService):
         self._hostname = compat.ensure_text(get_hostname())
         self._service = compat.ensure_text(config._get_service(DEFAULT_SERVICE_NAME))
         self._lock = Lock()
-        self._current_context = threading.local()
+        self._current_context: ContextVar[Optional[DataStreamsCtx]] = ContextVar(
+            "datastreams_current_context", default=None
+        )
         self._schema_samplers: dict[str, SchemaSampler] = {}
 
         self._flush_stats_with_backoff = fibonacci_backoff_with_jitter(
@@ -133,8 +147,8 @@ class DataStreamsProcessor(PeriodicService):
             initial_wait=0.618 * self.interval / (1.618**retry_attempts) / 2,
         )(self._flush_stats)
 
-        register_on_exit_signal(partial(_atexit, obj=self))
-        ddtrace_atexit.register(partial(_atexit, obj=self))
+        self._atexit_func = partial(_atexit, obj=self)
+        ddtrace_atexit.register(self._atexit_func)
         self.start()
 
     def on_checkpoint_creation(
@@ -168,6 +182,9 @@ class DataStreamsProcessor(PeriodicService):
         now_ns = int(now_sec * 1e9)
 
         with self._lock:
+            # Checked under the lock so no recording lands after go_dormant()'s flush.
+            if self._dormant:
+                return
             # Align the span into the corresponding stats bucket
             bucket_time_ns = now_ns - (now_ns % self._bucket_size_ns)
             aggr_key = (",".join(edge_tags), hash_value, parent_hash)
@@ -181,6 +198,8 @@ class DataStreamsProcessor(PeriodicService):
         now_ns = int(now_sec * 1e9)
         key = PartitionKey(topic, partition, cluster_id)
         with self._lock:
+            if self._dormant:
+                return
             bucket_time_ns = now_ns - (now_ns % self._bucket_size_ns)
             self._buckets[bucket_time_ns].latest_produce_offsets[key] = max(
                 offset, self._buckets[bucket_time_ns].latest_produce_offsets[key]
@@ -190,6 +209,8 @@ class DataStreamsProcessor(PeriodicService):
         now_ns = int(now_sec * 1e9)
         key = ConsumerPartitionKey(group, topic, partition, cluster_id)
         with self._lock:
+            if self._dormant:
+                return
             bucket_time_ns = now_ns - (now_ns % self._bucket_size_ns)
             self._buckets[bucket_time_ns].latest_commit_offsets[key] = max(
                 offset, self._buckets[bucket_time_ns].latest_commit_offsets[key]
@@ -273,6 +294,26 @@ class DataStreamsProcessor(PeriodicService):
                 log.debug("sent %s to %s", _human_size(len(payload)), self._agent_endpoint)
 
     def periodic(self) -> None:
+        if self._dormant:
+            return
+        self._flush_pending_stats()
+
+    def go_dormant(self) -> None:
+        """Flush pending stats once, then make periodic flushes no-ops until wake()."""
+        self._dormant = True
+        self._epoch += 1
+        self._flush_pending_stats()
+
+    def wake(self) -> None:
+        """Resume periodic flushes after go_dormant()."""
+        # A no-op when active, so an RC enable on an env-enabled processor keeps live pathways.
+        if not self._dormant:
+            return
+        # Contexts created while dormant, or racing the toggle, must not carry into the enabled period.
+        self._epoch += 1
+        self._dormant = False
+
+    def _flush_pending_stats(self) -> None:
         with self._lock:
             serialized_stats = self._serialize_buckets()
 
@@ -308,23 +349,24 @@ class DataStreamsProcessor(PeriodicService):
             )
 
     def shutdown(self, timeout: Optional[float]) -> None:
-        self.periodic()
+        # A shut-down processor must not be flushed (and warn) again at exit.
+        ddtrace_atexit.unregister(self._atexit_func)
+        self._flush_pending_stats()
         self.stop(timeout)
 
-    def decode_pathway(self, data: bytes) -> "DataStreamsCtx":
+    def decode_pathway(self, data: bytes) -> DataStreamsCtx:
         try:
             hash_value = struct.unpack("<Q", data[:8])[0]
             data = data[8:]
             pathway_start_ms, data = decode_var_int_64(data)
             current_edge_start_ms, data = decode_var_int_64(data)
             ctx = DataStreamsCtx(self, hash_value, float(pathway_start_ms) / 1e3, float(current_edge_start_ms) / 1e3)
-            # reset context of current thread every time we decode
-            self._current_context.value = ctx
+            self._current_context.set(ctx)
             return ctx
         except (EOFError, TypeError, struct.error):
             return self.new_pathway()
 
-    def decode_pathway_b64(self, data: Optional[Union[str, bytes]]) -> "DataStreamsCtx":
+    def decode_pathway_b64(self, data: Optional[Union[str, bytes]]) -> DataStreamsCtx:
         if not data:
             return self.new_pathway()
 
@@ -337,9 +379,8 @@ class DataStreamsProcessor(PeriodicService):
         data_streams_context = self.decode_pathway(encoded_pathway)
         return data_streams_context
 
-    def new_pathway(self, now_sec=None):
+    def new_pathway(self, now_sec: Optional[float] = None) -> DataStreamsCtx:
         """
-        type: (Optional[int]) -> DataStreamsCtx
         :param now_sec: optional start time of this path. Use for services like Kinesis which
                            we aren't getting path information for.
         """
@@ -347,12 +388,17 @@ class DataStreamsProcessor(PeriodicService):
         if not now_sec:
             now_sec = time.time()
         ctx = DataStreamsCtx(self, 0, now_sec, now_sec)
-        self._current_context.value = ctx
+        self._current_context.set(ctx)
         return ctx
 
-    def set_checkpoint(self, tags, now_sec=None, payload_size=0, span=None):
+    def set_checkpoint(
+        self,
+        tags: list[str],
+        now_sec: Optional[float] = None,
+        payload_size: int = 0,
+        span: Optional[Any] = None,
+    ) -> DataStreamsCtx:
         """
-        type: (list[str], Optional[int], Optional[int]) -> DataStreamsCtx
         :param tags: a list of strings identifying the pathway and direction
         :param now_sec: The time in seconds to count as "now" when computing latencies
         :param payload_size: The size of the payload being sent in bytes
@@ -360,11 +406,12 @@ class DataStreamsProcessor(PeriodicService):
 
         if not now_sec:
             now_sec = time.time()
-        if hasattr(self._current_context, "value"):
-            ctx = self._current_context.value
-        else:
+        ctx = self._current_context.get()
+        if ctx is None or ctx.epoch != self._epoch:
             ctx = self.new_pathway()
-            self._current_context.value = ctx
+        else:
+            ctx = copy.copy(ctx)
+            self._current_context.set(ctx)
         if "direction:out" in tags:
             # Add the header for this now, as the callee doesn't have access
             # when producing
@@ -393,6 +440,7 @@ class DataStreamsCtx:
         self, processor: DataStreamsProcessor, hash_value: int, pathway_start_sec: float, current_edge_start_sec: float
     ) -> None:
         self.processor = processor
+        self.epoch = processor._epoch
         self.pathway_start_sec = pathway_start_sec
         self.current_edge_start_sec = current_edge_start_sec
         self.hash = hash_value
@@ -429,17 +477,15 @@ class DataStreamsCtx:
 
     def set_checkpoint(
         self,
-        tags,
-        now_sec=None,
-        edge_start_sec_override=None,
-        pathway_start_sec_override=None,
-        payload_size=0,
-        span=None,
-    ):
+        tags: list[str],
+        now_sec: Optional[float] = None,
+        edge_start_sec_override: Optional[float] = None,
+        pathway_start_sec_override: Optional[float] = None,
+        payload_size: int = 0,
+        span: Optional[Any] = None,
+    ) -> None:
         """
-        type: (list[str], float, float, float) -> None
-
-        :param tags: an list of tags identifying the pathway and direction
+        :param tags: a list of tags identifying the pathway and direction
         :param now_sec: The time in seconds to count as "now" when computing latencies
         :param edge_start_sec_override: Use this to override the starting time of an edge
         :param pathway_start_sec_override: Use this to override the starting time of a pathway
@@ -522,12 +568,16 @@ class DsmPathwayCodec:
         return ctx
 
 
-def _atexit(obj=None):
+def _atexit(obj=None) -> None:
     try:
         # Data streams tries to flush data on shutdown.
         # Adding a try except here to ensure we don't crash the application if the agent is killed before
         # the application for example.
-        obj.shutdown(SHUTDOWN_TIMEOUT)
+        if obj is not None:
+            obj.shutdown(SHUTDOWN_TIMEOUT)
+    except ServiceStatusError:
+        # Already shut down, e.g. a processor that data_streams_processor(reset=True) replaced.
+        pass
     except Exception as e:
         if config._data_streams_enabled:
             log.warning("Failed to shutdown data streams processor: %s", repr(e))

@@ -4,18 +4,26 @@ from unittest.mock import MagicMock
 import claude_agent_sdk
 import pytest
 
+from ddtrace.contrib.internal.claude_agent_sdk.utils import extract_partial_message_usage
+from ddtrace.contrib.internal.claude_agent_sdk.utils import llmobs_enabled
 from ddtrace.internal.utils.version import parse_version
+from ddtrace.llmobs import LLMObs
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import get_llmobs_span_links
 from ddtrace.llmobs._utils import safe_json
 from tests.contrib.claude_agent_sdk.utils import EXPECTED_ASSISTANT_USAGE
 from tests.contrib.claude_agent_sdk.utils import EXPECTED_QUERY_USAGE
-from tests.contrib.claude_agent_sdk.utils import EXPECTED_SYSTEM_MESSAGE_DATA
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_TEXT
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_TYPE
 from tests.contrib.claude_agent_sdk.utils import MOCK_BASH_TOOL_ID
 from tests.contrib.claude_agent_sdk.utils import MOCK_BASH_TOOL_INPUT
+from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_CACHE_WRITE_1H
+from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_CACHE_WRITE_5M
+from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_CONTEXT_WINDOW
+from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_FINAL_TEXT
+from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_RESULT
+from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_THINKING_TOKENS
 from tests.contrib.claude_agent_sdk.utils import MOCK_COMPACTION_STATUS_VALUE
 from tests.contrib.claude_agent_sdk.utils import MOCK_FINAL_ASSISTANT_TEXT
 from tests.contrib.claude_agent_sdk.utils import MOCK_GREP_TOOL_ID
@@ -27,6 +35,7 @@ from tests.contrib.claude_agent_sdk.utils import MOCK_STRUCTURED_OUTPUT
 from tests.contrib.claude_agent_sdk.utils import MOCK_SUBAGENT_CHILD_OUTPUT_TOKENS
 from tests.contrib.claude_agent_sdk.utils import MOCK_SUBAGENT_MAIN_OUTPUT_TOKENS
 from tests.contrib.claude_agent_sdk.utils import MOCK_TOOL_ERROR_MESSAGE
+from tests.contrib.claude_agent_sdk.utils import create_mock_result_message
 from tests.contrib.claude_agent_sdk.utils import expected_agent_manifest
 from tests.llmobs._utils import _assert_span_link
 from tests.llmobs._utils import assert_llmobs_span_data
@@ -76,8 +85,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
-                    {"content": "4", "role": "assistant"},
                     {"content": "4", "role": "assistant"},
                 ]
             ),
@@ -133,8 +140,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
-                    {"content": "4", "role": "assistant"},
                     {"content": "4", "role": "assistant"},
                 ]
             ),
@@ -185,7 +190,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {"content": "4", "role": "assistant"},
                     {"content": safe_json(MOCK_STRUCTURED_OUTPUT), "role": "assistant"},
                 ]
@@ -281,7 +285,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {"content": "4", "role": "assistant"},
                 ]
             ),
@@ -340,7 +343,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {"content": MOCK_ASSISTANT_MESSAGE_ERROR_TEXT, "role": "assistant"},
                     {"content": "4", "role": "assistant"},
                 ]
@@ -389,7 +391,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {"content": "4", "role": "assistant"},
                 ]
             ),
@@ -467,7 +468,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {
                         "content": "",
                         "role": "assistant",
@@ -549,7 +549,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {
                         "content": "",
                         "role": "assistant",
@@ -631,7 +630,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {
                         "content": "",
                         "role": "assistant",
@@ -694,8 +692,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
-                    {"content": "4", "role": "assistant"},
                     {"content": "4", "role": "assistant"},
                 ]
             ),
@@ -746,7 +742,6 @@ class TestLLMObsClaudeAgentSdk:
             input_value=safe_json(input_msgs),
             output_value=safe_json(
                 [
-                    {"content": safe_json(EXPECTED_SYSTEM_MESSAGE_DATA), "role": "system"},
                     {"content": "4", "role": "assistant"},
                 ]
             ),
@@ -1342,6 +1337,32 @@ class TestLLMObsClaudeAgentSdk:
         second = claude_agent_sdk.ClaudeSDKClient(options=options)
         assert getattr(second, "_dd_forced_partial", None) is True
 
+    async def test_llmobs_user_span_opened_while_iterating_parents_under_step(
+        self, claude_agent_sdk, mock_internal_client_tool_use_with_followup, claude_agent_sdk_llmobs, test_spans
+    ):
+        """The llm and tool spans stay open while the turn streams but are never activated, so an
+        LLMObs span the caller opens between messages parents under the step, not under them.
+        """
+        async for msg in claude_agent_sdk.query(prompt="Read /etc/hostname and tell me the hostname."):
+            with LLMObs.task(name="user_task_%s" % type(msg).__name__):
+                pass
+
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        step_spans = sorted((s for s in spans if s.name == "claude_agent_sdk.step"), key=lambda s: s.start_ns)
+        assert len(step_spans) == 2
+
+        def llmobs_parent(name):
+            return [
+                int(_get_llmobs_data_metastruct(s)["parent_id"])
+                for s in spans
+                if _get_llmobs_data_metastruct(s).get("name") == name
+            ]
+
+        # One user span per assistant turn, each under its step while that turn's llm span is open.
+        assert llmobs_parent("user_task_AssistantMessage") == [s.span_id for s in step_spans]
+        # The tool result opens the second turn.
+        assert llmobs_parent("user_task_UserMessage") == [step_spans[1].span_id]
+
     async def test_llmobs_disabled_does_not_force_partials(
         self, claude_agent_sdk, mock_internal_client_partial_messages
     ):
@@ -1350,8 +1371,7 @@ class TestLLMObsClaudeAgentSdk:
         include_partial_messages — the client leaves the flag alone and the query() path neither
         forces nor filters, so any partial events reach the caller untouched.
         """
-        integration = claude_agent_sdk._datadog_integration
-        assert integration.llmobs_enabled is False
+        assert llmobs_enabled() is False
 
         # client path: __init__ must not flip the flag on
         client = claude_agent_sdk.ClaudeSDKClient()
@@ -1366,6 +1386,19 @@ class TestLLMObsClaudeAgentSdk:
         assert any(
             t == "SystemMessage" and getattr(m, "subtype", None) == "status" for t, m in zip(type_names, messages)
         )
+
+    def test_llmobs_enabled_follows_llmobs_enabled_attribute(self, claude_agent_sdk, claude_agent_sdk_llmobs):
+        """Forcing partials must agree with LLMObs.enabled even when it is set directly, since span
+        tagging reads that same flag.
+        """
+        assert llmobs_enabled() is True
+        LLMObs.enabled = False
+        try:
+            assert llmobs_enabled() is False
+            client = claude_agent_sdk.ClaudeSDKClient()
+            assert getattr(client, "_dd_forced_partial", None) is False
+        finally:
+            LLMObs.enabled = True
 
     async def test_llmobs_forced_partials_passes_through_non_requesting_status(
         self, claude_agent_sdk, mock_internal_client_partial_messages_status_passthrough, claude_agent_sdk_llmobs
@@ -1413,6 +1446,184 @@ class TestLLMObsClaudeAgentSdk:
 
         assert outputs_by_content["Main agent finished."] == MOCK_SUBAGENT_MAIN_OUTPUT_TOKENS
         assert outputs_by_content["Subagent finished."] == MOCK_SUBAGENT_CHILD_OUTPUT_TOKENS
+
+    async def test_llmobs_cli_message_order(
+        self, claude_agent_sdk, mock_internal_client_cli_order, claude_agent_sdk_llmobs, test_spans
+    ):
+        """The stream a current CLI produces: SystemMessages after init, an omitted (empty) thinking
+        block, a result that repeats the final text, and usage with the cache TTL split and thinking
+        tokens.
+
+        The manifest keeps the init frame's tools and MCP servers, no control message reaches the
+        output, the final answer appears once, and the usage keeps the TTL split and thinking tokens.
+        """
+        prompt = "Brief me on Denver."
+        async for _ in claude_agent_sdk.query(prompt=prompt):
+            pass
+
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        agent_span = spans[0]
+        llm_span = next(s for s in spans if s.name == "claude_agent_sdk.llm")
+
+        final_output = [{"content": MOCK_CLI_ORDER_FINAL_TEXT, "role": "assistant"}]
+        assert _get_llmobs_data_metastruct(llm_span)["meta"]["output"]["messages"] == final_output
+
+        cache_write = MOCK_CLI_ORDER_CACHE_WRITE_1H + MOCK_CLI_ORDER_CACHE_WRITE_5M
+        input_tokens = 6 + cache_write + 1000
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(agent_span),
+            span_kind="agent",
+            input_value=safe_json([{"content": prompt, "role": "user"}]),
+            output_value=safe_json(final_output),
+            metadata={
+                "stop_reason": "end_turn",
+                "_dd": {
+                    "agent_manifest": {
+                        "framework": "Claude Agent SDK",
+                        "model": MOCK_MODEL,
+                        "tools": [{"name": "Read"}, {"name": "mcp__weather__get_forecast"}],
+                        "dependencies": {"mcp_servers": [{"name": "weather", "status": "connected"}]},
+                    }
+                },
+            },
+            metrics={
+                "input_tokens": input_tokens,
+                "output_tokens": 300,
+                "total_tokens": input_tokens + 300,
+                "cache_write_input_tokens": cache_write,
+                "ephemeral_1h_input_tokens": MOCK_CLI_ORDER_CACHE_WRITE_1H,
+                "ephemeral_5m_input_tokens": MOCK_CLI_ORDER_CACHE_WRITE_5M,
+                "cache_read_input_tokens": 1000,
+                "reasoning_output_tokens": MOCK_CLI_ORDER_THINKING_TOKENS,
+            },
+            tags=COMMON_TAGS,
+        )
+
+
+@pytest.mark.parametrize(
+    "messages,expected",
+    [
+        ([{"content": "It is sunny.", "role": "assistant"}], True),
+        # The final text split across several TextBlocks, joined without and with newlines.
+        ([{"content": "It is ", "role": "assistant"}, {"content": "sunny.", "role": "assistant"}], True),
+        ([{"content": "It is", "role": "assistant"}, {"content": "sunny.", "role": "assistant"}], False),
+        ([{"content": "Line one", "role": "assistant"}, {"content": "line two", "role": "assistant"}], False),
+        # A user message ends the trailing assistant run, so earlier text does not count.
+        ([{"content": "It is sunny.", "role": "assistant"}, {"content": "thanks", "role": "user"}], False),
+        ([{"content": "Something else.", "role": "assistant"}], False),
+        ([], False),
+    ],
+)
+def test_ends_with_assistant_text(messages, expected):
+    from ddtrace.llmobs._integrations.claude_agent_sdk import _ends_with_assistant_text
+
+    assert _ends_with_assistant_text(messages, "It is sunny.") is expected
+
+
+def test_ends_with_assistant_text_newline_join():
+    from ddtrace.llmobs._integrations.claude_agent_sdk import _ends_with_assistant_text
+
+    messages = [{"content": "Line one", "role": "assistant"}, {"content": "line two", "role": "assistant"}]
+    assert _ends_with_assistant_text(messages, "Line one\nline two") is True
+
+
+def _context_snapshot(used: str, total: str):
+    """A /context response in the old SDK's UserMessage form, which every supported SDK version can build."""
+    return [
+        claude_agent_sdk.UserMessage(
+            content=(
+                f"**Tokens:** {used} / {total} (5%)\n\n### Estimated usage by category\n"
+                f"| Category | Tokens | Percentage |\n|---|---|---|\n| System prompt | {used} | 5% |\n"
+            )
+        )
+    ]
+
+
+def _context_snapshot_without_headline(used: str):
+    """A /context response whose output has the usage table but no **Tokens:** headline."""
+    return [
+        claude_agent_sdk.UserMessage(
+            content=(
+                "### Estimated usage by category\n"
+                f"| Category | Tokens | Percentage |\n|---|---|---|\n| System prompt | {used} | 5% |\n"
+            )
+        )
+    ]
+
+
+def test_context_window_prefers_context_text():
+    """The /context headline wins over model_usage: the CLI measures its usage table against that window, which can be
+    smaller than the model's window.
+    """
+    from ddtrace.llmobs._integrations.claude_agent_sdk import ClaudeAgentSdkIntegration
+
+    integration = ClaudeAgentSdkIntegration(MagicMock())
+    context_window = integration._extract_model_context_window([MOCK_CLI_ORDER_RESULT], MOCK_MODEL)
+    assert context_window == MOCK_CLI_ORDER_CONTEXT_WINDOW
+
+    metadata = integration._extract_metadata({"_dd_context": _context_snapshot("20k", "400k")}, context_window)
+
+    context_delta = metadata["_dd"]["context_delta"]
+    assert context_delta["context_window_size"] == 400_000
+    assert context_delta["last_usage_pct"] == 5.0
+
+
+def test_context_window_falls_back_to_sdk_model_usage():
+    """Without a /context headline, the model's window from model_usage gives the usage percentages a denominator."""
+    from ddtrace.llmobs._integrations.claude_agent_sdk import ClaudeAgentSdkIntegration
+
+    integration = ClaudeAgentSdkIntegration(MagicMock())
+    context_window = integration._extract_model_context_window([MOCK_CLI_ORDER_RESULT], MOCK_MODEL)
+
+    metadata = integration._extract_metadata({"_dd_context": _context_snapshot_without_headline("20k")}, context_window)
+
+    context_delta = metadata["_dd"]["context_delta"]
+    assert context_delta["context_window_size"] == MOCK_CLI_ORDER_CONTEXT_WINDOW
+    assert context_delta["last_usage_pct"] == 2.0
+
+
+@pytest.mark.parametrize(
+    "model_usage",
+    [
+        None,
+        # Only other models are listed, so the agent's own window is unknown.
+        {"claude-haiku-4-5": {"contextWindow": 200_000}, "claude-opus-4-1": {"contextWindow": 200_000}},
+    ],
+)
+def test_context_window_unknown_model_usage_uses_context_text(model_usage):
+    from ddtrace.llmobs._integrations.claude_agent_sdk import ClaudeAgentSdkIntegration
+
+    integration = ClaudeAgentSdkIntegration(MagicMock())
+    result = create_mock_result_message()
+    result.model_usage = model_usage
+    context_window = integration._extract_model_context_window([result], MOCK_MODEL)
+    assert context_window is None
+
+    metadata = integration._extract_metadata({"_dd_context": _context_snapshot("20k", "400k")}, context_window)
+
+    assert metadata["_dd"]["context_delta"]["context_window_size"] == 400_000
+
+
+def test_partial_message_usage_keeps_cache_split_and_thinking_tokens():
+    """Older SDKs build LLM span usage from stream events alone, so the events must keep the TTL breakdown
+    and the thinking tokens.
+    """
+    cache_creation = {"ephemeral_1h_input_tokens": 7, "ephemeral_5m_input_tokens": 3}
+    start = extract_partial_message_usage(
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_1",
+                "usage": {"input_tokens": 1, "cache_creation_input_tokens": 10, "cache_creation": cache_creation},
+            },
+        }
+    )
+    assert start == ("msg_1", {"input_tokens": 1, "cache_creation_input_tokens": 10, "cache_creation": cache_creation})
+
+    delta = extract_partial_message_usage(
+        {"type": "message_delta", "usage": {"output_tokens": 40, "output_tokens_details": {"thinking_tokens": 25}}}
+    )
+    assert delta == (None, {"output_tokens": 40, "output_tokens_details": {"thinking_tokens": 25}})
 
 
 def test_shadow_tags_llm_with_cache_tokens(tracer):

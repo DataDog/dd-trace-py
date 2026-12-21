@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 tests for Tracer and utilities.
 """
@@ -10,9 +9,9 @@ from os import getpid
 import sys
 import threading
 import time
+from unittest import mock
 from unittest.case import SkipTest
 
-import mock
 import pytest
 
 import ddtrace
@@ -30,7 +29,11 @@ from ddtrace.constants import USER_REJECT
 from ddtrace.constants import VERSION_KEY
 from ddtrace.contrib.internal.trace_utils import set_user
 from ddtrace.ext import user
+from ddtrace.internal.constants import _SERVICE_SOURCE
+from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.settings._config import Config
+from ddtrace.internal.settings._config import config
+from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
 from ddtrace.internal.writer import AgentWriterInterface
 from ddtrace.trace import Context
 from ddtrace.trace import tracer as global_tracer
@@ -213,7 +216,7 @@ class TracerTestCases(TracerTestCase):
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
 
-            class Foo(object):
+            class Foo:
                 @staticmethod
                 @self.tracer.wrap()
                 def s():
@@ -245,7 +248,7 @@ class TracerTestCases(TracerTestCase):
         """With DD_TRACE_WRAP_SPAN_NAME_INCLUDE_CLASS=true the class name is included in the span name."""
         with self.override_global_config({"_trace_wrap_span_name_include_class": True}):
 
-            class Foo(object):
+            class Foo:
                 @staticmethod
                 @self.tracer.wrap()
                 def s():
@@ -740,6 +743,193 @@ class TracerTestCases(TracerTestCase):
         # After shutdown, the wrap executor should be reset
         assert self.tracer._wrap_executor is None
 
+    def test_tracer_recreates_writer_in_child_after_fork(self):
+        # The child fork hook rebuilds the writer, so that spans never start the writer thread
+        # on an application thread.
+        aggregator = self.tracer._span_aggregator
+        inherited_writer = aggregator.writer
+        with (
+            mock.patch.object(self.tracer, "_recreate", wraps=self.tracer._recreate) as recreate,
+            mock.patch.object(
+                aggregator, "reset_trace_buffer_after_fork", wraps=aggregator.reset_trace_buffer_after_fork
+            ) as reset_trace_buffer,
+            mock.patch.object(inherited_writer, "flush_queue", wraps=inherited_writer.flush_queue) as flush_queue,
+        ):
+            self.tracer._child_after_fork()
+            recreate.assert_called_once_with(reset_buffer=False, flush_writer=False)
+            reset_trace_buffer.assert_called_once_with()
+            assert not self.tracer._post_fork_writer_pending
+
+            for _ in range(10):
+                with self.trace("child-span"):
+                    pass
+
+            recreate.assert_called_once_with(reset_buffer=False, flush_writer=False)
+            reset_trace_buffer.assert_called_once_with()
+            flush_queue.assert_not_called()
+
+    def test_tracer_flush_recreates_writer_after_fork(self):
+        inherited_writer = self.tracer._span_aggregator.writer
+        with (
+            mock.patch.object(self.tracer, "_recreate", wraps=self.tracer._recreate) as recreate,
+            mock.patch.object(inherited_writer, "flush_queue", wraps=inherited_writer.flush_queue) as inherited_flush,
+        ):
+            self.tracer._child_after_fork()
+            self.tracer.flush()
+
+        recreate.assert_called_once_with(reset_buffer=False, flush_writer=False)
+        inherited_flush.assert_not_called()
+        assert self.tracer._span_aggregator.writer is not inherited_writer
+        assert not self.tracer._post_fork_writer_pending
+        assert self.tracer._new_process
+
+    def test_tracer_flush_preserves_inherited_context_cleanup_after_fork(self):
+        parent = self.tracer.trace("parent")
+        self.tracer._child_after_fork()
+
+        self.tracer.flush()
+        child = self.tracer.trace("child")
+
+        assert child.parent_id == parent.span_id
+        assert child._parent is None
+        assert child._local_root is child
+        assert not self.tracer._new_process
+
+        child.finish()
+        self.tracer.context_provider.activate(None)
+
+    def test_tracer_post_fork_writer_recreation_is_single_flight(self):
+        # A pending rebuild, as left by a failed runtime identity refresh.
+        self.tracer._post_fork_writer_pending = True
+        recreate_entered = threading.Event()
+        release_recreate = threading.Event()
+        second_thread_started = threading.Event()
+        recreate_calls = []
+        errors = []
+        recreate = self.tracer._recreate
+
+        def blocking_recreate(*args, **kwargs):
+            recreate_calls.append(1)
+            recreate_entered.set()
+            assert release_recreate.wait(timeout=2)
+            recreate(*args, **kwargs)
+
+        def start_span(started=None):
+            if started is not None:
+                started.set()
+            try:
+                self.tracer.start_span("post-fork-concurrent").finish()
+            except Exception as e:
+                errors.append(e)
+
+        with mock.patch.object(self.tracer, "_recreate", side_effect=blocking_recreate):
+            first = threading.Thread(target=start_span)
+            first.start()
+            assert recreate_entered.wait(timeout=2)
+
+            second = threading.Thread(target=start_span, args=(second_thread_started,))
+            second.start()
+            assert second_thread_started.wait(timeout=2)
+            time.sleep(0.05)
+            release_recreate.set()
+
+            first.join(timeout=2)
+            second.join(timeout=2)
+
+        assert not first.is_alive()
+        assert not second.is_alive()
+        assert errors == []
+        assert len(recreate_calls) == 1
+        assert not self.tracer._new_process
+
+    def test_tracer_shutdown_with_pending_writer_rebuild_does_not_recreate_writer(self):
+        writer = self.tracer._span_aggregator.writer
+        with mock.patch.object(self.tracer, "_recreate", wraps=self.tracer._recreate) as recreate:
+            # A pending rebuild, as left by a failed runtime identity refresh.
+            self.tracer._post_fork_writer_pending = True
+            self.tracer._new_process = True
+            self.tracer.shutdown()
+
+        recreate.assert_not_called()
+        assert self.tracer._span_aggregator.writer is writer
+        assert not self.tracer._new_process
+
+    def test_tracer_shutdown_waits_for_in_flight_post_fork_writer_recreation(self):
+        # A pending rebuild, as left by a failed runtime identity refresh.
+        self.tracer._post_fork_writer_pending = True
+        aggregator = self.tracer._span_aggregator
+        inherited_writer = aggregator.writer
+        recreate_entered = threading.Event()
+        release_recreate = threading.Event()
+        stopped_writers = []
+        recreate = self.tracer._recreate
+        stop_aggregator = aggregator.shutdown
+
+        def blocking_recreate(*args, **kwargs):
+            recreate_entered.set()
+            assert release_recreate.wait(timeout=2)
+            recreate(*args, **kwargs)
+
+        def recording_shutdown(timeout):
+            stopped_writers.append(aggregator.writer)
+            stop_aggregator(timeout)
+
+        with (
+            mock.patch.object(self.tracer, "_recreate", side_effect=blocking_recreate),
+            mock.patch.object(aggregator, "shutdown", side_effect=recording_shutdown),
+        ):
+            rebuild = threading.Thread(target=self.tracer._ensure_post_fork_writer)
+            rebuild.start()
+            assert recreate_entered.wait(timeout=2)
+
+            shutdown = threading.Thread(target=self.tracer.shutdown)
+            shutdown.start()
+            shutdown.join(timeout=0.2)
+            # Stopping the inherited writer now would leave the rebuilt one running.
+            assert shutdown.is_alive()
+
+            release_recreate.set()
+            rebuild.join(timeout=2)
+            shutdown.join(timeout=2)
+
+        assert not rebuild.is_alive()
+        assert not shutdown.is_alive()
+        assert stopped_writers == [aggregator.writer]
+        assert aggregator.writer is not inherited_writer
+
+    def test_tracer_shutdown_timeout_does_not_bound_post_fork_wait_outside_microvm(self):
+        # Only MicroVM bounds this wait by the shutdown timeout; elsewhere shutdown still waits out the rebuild.
+        # A pending rebuild, as left by a failed runtime identity refresh.
+        self.tracer._post_fork_writer_pending = True
+        recreate_entered = threading.Event()
+        release_recreate = threading.Event()
+        recreate = self.tracer._recreate
+
+        def blocking_recreate(*args, **kwargs):
+            recreate_entered.set()
+            assert release_recreate.wait(timeout=2)
+            recreate(*args, **kwargs)
+
+        with (
+            mock.patch("ddtrace._trace.tracer.supports_runtime_identity_refresh", return_value=False),
+            mock.patch.object(self.tracer, "_recreate", side_effect=blocking_recreate),
+        ):
+            rebuild = threading.Thread(target=self.tracer._ensure_post_fork_writer)
+            rebuild.start()
+            assert recreate_entered.wait(timeout=2)
+
+            shutdown = threading.Thread(target=self.tracer.shutdown, kwargs={"timeout": 0.01})
+            shutdown.start()
+            shutdown.join(timeout=0.2)
+            assert shutdown.is_alive()
+
+            release_recreate.set()
+            rebuild.join(timeout=2)
+            shutdown.join(timeout=2)
+
+        assert not rebuild.is_alive()
+        assert not shutdown.is_alive()
+
     def test_tracer_context_provider_shutdown(self):
         context = Context(trace_id=1, span_id=1)
         self.tracer.context_provider.activate(context)
@@ -757,7 +947,7 @@ def test_tracer_url_default():
 
 @pytest.mark.subprocess()
 def test_tracer_shutdown_no_timeout():
-    import mock
+    from unittest import mock
 
     from ddtrace.trace import tracer as t
 
@@ -771,7 +961,7 @@ def test_tracer_shutdown_no_timeout():
 
 @pytest.mark.subprocess()
 def test_tracer_shutdown_timeout():
-    import mock
+    from unittest import mock
 
     from ddtrace.trace import tracer as t
 
@@ -790,8 +980,7 @@ def test_tracer_shutdown_timeout():
 )
 def test_tracer_shutdown():
     import os
-
-    import mock
+    from unittest import mock
 
     from ddtrace._trace.span import Span
     from ddtrace.trace import tracer as t
@@ -1249,7 +1438,7 @@ def test_runtime_id_fork():
 
 
 def test_filters(tracer, test_spans):
-    class FilterAll(object):
+    class FilterAll:
         def process_trace(self, trace):
             return None
 
@@ -1262,7 +1451,7 @@ def test_filters(tracer, test_spans):
     spans = test_spans.pop()
     assert len(spans) == 0
 
-    class FilterMutate(object):
+    class FilterMutate:
         def __init__(self, key, value):
             self.key = key
             self.value = value
@@ -1297,7 +1486,7 @@ def test_filters(tracer, test_spans):
         assert s.get_tag("boop") == "beep"
         assert s.get_tag("mats") == "sundin"
 
-    class FilterBroken(object):
+    class FilterBroken:
         def process_trace(self, trace):
             _ = 1 / 0
 
@@ -1653,17 +1842,20 @@ def test_get_report_hostname_disabled(get_hostname, tracer, test_spans):
     assert child.get_tag(_HOSTNAME_KEY) is None
 
 
-@mock.patch("ddtrace.internal.hostname.get_hostname")
-def test_get_report_hostname_default(get_hostname, tracer, test_spans):
-    get_hostname.return_value = "test-hostname"
-    with override_global_config(dict(_report_hostname=False)):
-        with tracer.trace("span"):
-            with tracer.trace("child"):
+@pytest.mark.subprocess(env={"DD_TRACE_REPORT_HOSTNAME": None, "DD_AGENTLESS_ENABLED": None}, err=None)
+def test_get_report_hostname_default():
+    from unittest import mock
+
+    from ddtrace import config
+    from ddtrace.constants import _HOSTNAME_KEY
+    from ddtrace.trace import tracer
+
+    assert config._report_hostname is False
+    with mock.patch("ddtrace.internal.hostname.get_hostname", return_value="test-hostname"):
+        with tracer.trace("span") as root:
+            with tracer.trace("child") as child:
                 pass
 
-    spans = test_spans.pop()
-    root = spans[0]
-    child = spans[1]
     assert root.get_tag(_HOSTNAME_KEY) is None
     assert child.get_tag(_HOSTNAME_KEY) is None
 
@@ -1696,6 +1888,29 @@ def test_non_active_span(tracer, test_spans):
     traces = test_spans.pop_traces()
     assert len(traces) == 1
     assert len(traces[0]) == 2
+
+
+@pytest.mark.parametrize(
+    "user_provided,initial_source,expected_source",
+    [
+        # DD_SERVICE equals the inferred service: the user-provided source is kept.
+        (True, "m", "m"),
+        # No DD_SERVICE and no source yet: the span gets the integration name.
+        (False, None, "myint"),
+    ],
+)
+def test_service_source_for_inferred_base_service(tracer, user_provided, initial_source, expected_source):
+    with override_global_config(dict(service="myapp")):
+        with mock.patch.object(config, "_inferred_base_service", "myapp"):
+            with mock.patch.object(config, "_is_user_provided_service", user_provided):
+                with tracer.trace("op") as span:
+                    span.service = "myapp"
+                    span._set_attribute(COMPONENT, "myint")
+                    if initial_source is not None:
+                        span._set_attribute(_SERVICE_SOURCE, initial_source)
+
+    assert span.service == "myapp"
+    assert span.get_tag(_SERVICE_SOURCE) == expected_source
 
 
 def test_service_mapping():
@@ -1948,15 +2163,19 @@ def test_fork_pid():
 @pytest.mark.subprocess(err=None, env={"PYTHONWARNINGS": "ignore::DeprecationWarning"})
 def test_fork_republishes_tracer_metadata_linux():
     import os
+    from unittest.mock import patch
 
     import msgpack
 
     import ddtrace.auto  # noqa
     from ddtrace.internal.runtime import get_runtime_id
+    from ddtrace.trace import tracer
 
-    pid = os.fork()
+    with patch.object(tracer, "_store_metadata", wraps=tracer._store_metadata) as store_metadata:
+        pid = os.fork()
 
     if pid == 0:
+        store_metadata.assert_called_once_with()
         metadata = []
         for fd in os.listdir("/proc/self/fd"):
             path = "/proc/self/fd/" + fd
@@ -2066,7 +2285,7 @@ def test_gc_not_used_on_root_spans():
 
 @pytest.mark.subprocess(env=dict(AWS_LAMBDA_FUNCTION_NAME="my-func"))
 def test_detect_agent_config_with_lambda_extension():
-    import mock
+    from unittest import mock
 
     def mock_os_path_exists(path):
         return path == "/opt/extensions/datadog-agent"
@@ -2086,7 +2305,7 @@ def test_detect_agent_config_with_lambda_extension():
 
 @pytest.mark.subprocess()
 def test_multiple_tracer_instances():
-    import mock
+    from unittest import mock
 
     import ddtrace
 
@@ -2139,7 +2358,8 @@ def test_activate_context_nesting_and_restoration(tracer):
     1. A context can be activated and its values are accessible
     2. A nested context can be activated and its values override the outer context
     3. When the nested context exits, the outer context is properly restored
-    4. When all contexts exit, the active context is None
+    4. An empty nested context clears and then restores the outer context
+    5. When all contexts exit, the active context is None
     """
 
     with tracer._activate_context(Context(trace_id=1, span_id=1)):
@@ -2156,4 +2376,211 @@ def test_activate_context_nesting_and_restoration(tracer):
         assert active.trace_id == 1
         assert active.span_id == 1
 
+        with tracer._activate_context(None):
+            assert tracer.context_provider.active() is None
+
+        assert tracer.context_provider.active() is active
+
     assert tracer.context_provider.active() is None
+
+
+@pytest.mark.parametrize("initial_compute_stats", [True, False])
+@pytest.mark.parametrize("stats_while_opted_out", [None, True, False])
+@pytest.mark.parametrize("compute_stats_enabled", [None, True, False])
+def test_standalone_shadows_compute_stats(tracer, initial_compute_stats, stats_while_opted_out, compute_stats_enabled):
+    """Opting out must not rewrite the user's stats preference.
+
+    Standalone mode shadows the setting in the writer and processors via their
+    opt-out flags, so stats resume as soon as APM tracing is re-enabled.
+    """
+    with mock.patch.object(config, "_trace_compute_stats", initial_compute_stats):
+        with mock.patch.object(appsec_telemetry_config, "SCA_ENABLED", False):
+            try:
+                tracer.configure(appsec_enabled=True, iast_enabled=False, apm_tracing_disabled=True)
+                # The preference is untouched while opted out; the writer and
+                # processors carry the opt-out shadow instead.
+                assert config._trace_compute_stats is initial_compute_stats
+                aggr = tracer._span_aggregator
+                assert aggr.tags_processor.apm_opt_out is True
+                inner_writer = aggr.writer._inner_writer
+                assert inner_writer._compute_stats_enabled is initial_compute_stats
+                assert inner_writer._stats_opt_out is True
+
+                tracer.configure(appsec_enabled=True)
+                assert config._trace_compute_stats is initial_compute_stats
+
+                # Explicit stats updates while opted out set the preference.
+                if stats_while_opted_out is not None:
+                    tracer.configure(appsec_enabled=True, compute_stats_enabled=stats_while_opted_out)
+                    assert config._trace_compute_stats is stats_while_opted_out
+
+                tracer.configure(appsec_enabled=False, compute_stats_enabled=compute_stats_enabled)
+                expected_stats = initial_compute_stats
+                if stats_while_opted_out is not None:
+                    expected_stats = stats_while_opted_out
+                if compute_stats_enabled is not None:
+                    expected_stats = compute_stats_enabled
+                assert config._trace_compute_stats is expected_stats
+                # Leaving standalone mode lifts the shadow: the writer computes
+                # stats again iff the preference says so.
+                aggr = tracer._span_aggregator
+                assert aggr.tags_processor.apm_opt_out is False
+                inner_writer = aggr.writer._inner_writer
+                assert inner_writer._compute_stats_enabled is expected_stats
+                assert inner_writer._stats_opt_out is False
+
+                tracer.configure(trace_processors=[])
+                assert config._trace_compute_stats is expected_stats
+            finally:
+                tracer.configure(appsec_enabled=False, iast_enabled=False, apm_tracing_disabled=False)
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30, err=None)
+def test_span_finished_under_logging_lock_after_fork_does_not_deadlock():
+    """Finishing a span must not start ddtrace threads on the application's thread.
+
+    After a fork, the thread restart timer logs while holding the fork lock, and a cold logger
+    cache makes that take logging's lock. If finishing a span started the trace writer, an
+    application thread holding logging's lock, e.g. inside logging.config.dictConfig, would wait
+    for the fork lock while the timer waits for logging's lock.
+    """
+    import ddtrace.auto  # noqa:F401,I001
+
+    import logging
+    import os
+    import time
+
+    from ddtrace.internal.threads import PeriodicThread
+    from ddtrace.trace import tracer
+
+    # A running periodic thread makes the fork arm the thread restart timer.
+    worker = PeriodicThread(60, lambda: None, name="test-worker")
+    worker.start()
+
+    pid = os.fork()
+    if pid == 0:
+        # As logging.config.dictConfig does, clear the level caches and hold logging's lock past
+        # the restart timer's tick, finishing a span meanwhile.
+        logging.Logger.manager._clear_cache()
+        with logging._lock:
+            time.sleep(0.2)
+            with tracer.trace("child"):
+                pass
+            time.sleep(0.2)
+        os._exit(0)
+
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+    worker.stop()
+    worker.join()
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=60, err=None)
+def test_writer_is_rebuilt_in_children_forked_repeatedly_from_threads():
+    """Every child, whichever thread forks it, gets a running writer of its own from the fork hooks."""
+    import ddtrace.auto  # noqa:F401,I001
+
+    import os
+    import threading
+
+    from ddtrace.internal.service import ServiceStatus
+    from ddtrace.trace import tracer
+
+    parent_writer = tracer._span_aggregator.writer
+    failures = []
+
+    def fork_children():
+        for _ in range(3):
+            pid = os.fork()
+            if pid == 0:
+                writer = tracer._span_aggregator.writer
+                rebuilt = (
+                    writer is not parent_writer
+                    and writer.status is ServiceStatus.RUNNING
+                    and not tracer._post_fork_writer_pending
+                )
+                with tracer.trace("child"):
+                    pass
+                os._exit(0 if rebuilt else 1)
+            _, status = os.waitpid(pid, 0)
+            if not (os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0):
+                failures.append(status)
+
+    forkers = [threading.Thread(target=fork_children) for _ in range(2)]
+    for forker in forkers:
+        forker.start()
+    for forker in forkers:
+        forker.join()
+
+    assert failures == []
+    assert tracer._span_aggregator.writer is parent_writer
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30, err=None)
+def test_child_fork_hook_does_not_wait_for_an_aggregator_lock_held_at_fork():
+    """The child rebuilds its writer in its fork hook, which must not wait for a lock another thread held."""
+    import ddtrace.auto  # noqa:F401,I001
+
+    import os
+    import threading
+
+    from ddtrace.trace import tracer
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with tracer._span_aggregator._lock:
+            held.set()
+            release.wait(timeout=10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(timeout=5)
+
+    pid = os.fork()
+    if pid == 0:
+        with tracer.trace("child"):
+            pass
+        os._exit(0)
+
+    release.set()
+    holder.join()
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30, err=None)
+def test_child_fork_hook_does_not_wait_for_a_writer_service_lock_held_at_fork():
+    """The rebuild in the child fork hook stops the inherited writer, which takes its service lock."""
+    import ddtrace.auto  # noqa:F401,I001
+
+    import os
+    import threading
+
+    from ddtrace.trace import tracer
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with tracer._span_aggregator.writer._service_lock:
+            held.set()
+            release.wait(timeout=10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(timeout=5)
+
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+
+    release.set()
+    holder.join()
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status

@@ -1,8 +1,8 @@
 import abc
+from collections.abc import Sequence
 import dataclasses
 from typing import Any
 from typing import Optional
-from typing import Sequence
 
 
 @dataclasses.dataclass(unsafe_hash=True)
@@ -30,7 +30,7 @@ class Payload:
     path: str
     content: PayloadType
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if isinstance(self.metadata, dict):
             self.metadata = ConfigMetadata(**self.metadata)
 

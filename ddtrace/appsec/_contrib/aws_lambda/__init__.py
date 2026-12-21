@@ -3,20 +3,20 @@ from typing import Any
 from typing import Optional
 from typing import Union
 
-from ddtrace._trace.span import Span
 from ddtrace.appsec._asm_request_context import _call_waf
 from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import set_body_response
 from ddtrace.appsec._handlers import _on_set_http_meta
-from ddtrace.appsec._http_utils import extract_cookies_from_headers
 from ddtrace.appsec._http_utils import normalize_headers
+from ddtrace.appsec._http_utils import parse_cookies_from_headers
 from ddtrace.appsec._http_utils import parse_http_body
 from ddtrace.internal import core
+from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.asm import config as asm_config
 
 
 def _on_lambda_start_request(
-    span: Span,
+    span: SpanData,
     request_headers: dict[str, str],
     request_ip: Optional[str],
     body: Optional[str],
@@ -32,7 +32,7 @@ def _on_lambda_start_request(
 
     headers = normalize_headers(request_headers)
     request_body = parse_http_body(headers, body, is_body_base64)
-    request_cookies = extract_cookies_from_headers(headers)
+    request_cookies = parse_cookies_from_headers(headers)
 
     _on_set_http_meta(
         span,
@@ -54,7 +54,7 @@ def _on_lambda_start_request(
 
 
 def _on_lambda_start_response(
-    span: Span,
+    span: SpanData,
     status_code: str,
     response_headers: Mapping[str, object],
 ) -> None:
@@ -62,7 +62,7 @@ def _on_lambda_start_response(
         return
 
     waf_headers = normalize_headers(response_headers)
-    response_cookies = extract_cookies_from_headers(waf_headers)
+    response_cookies = parse_cookies_from_headers(waf_headers)
 
     _on_set_http_meta(
         span,

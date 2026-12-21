@@ -2,11 +2,56 @@ from dataclasses import replace
 from typing import Any
 from typing import Optional
 
+from ddtrace import config
+from ddtrace.contrib._events.llm import LlmRequestEvent
+from ddtrace.contrib.internal.trace_utils import int_service
+from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
-from ddtrace.llmobs._utils import _get_attr
+from ddtrace.internal.utils.formats import _get_attr
 
 
 log = get_logger(__name__)
+
+# LLMObs subscribes to shared lifecycle events for this component; see ddtrace/llmobs/_contrib/claude_agent_sdk.
+COMPONENT = "claude_agent_sdk"
+
+
+# LLMObs answers this from its own enabled state, so there is a single source of truth and this
+# module does not import the product. Nothing listens unless the LLMObs hooks are loaded.
+LLMOBS_ENABLED_QUERY_EVENT = "claude_agent_sdk.llmobs_enabled"
+
+
+def llmobs_enabled() -> bool:
+    state = {"enabled": False}
+    core.dispatch(LLMOBS_ENABLED_QUERY_EVENT, (state,))
+    return state["enabled"]
+
+
+def request_event(
+    span_name: str,
+    resource: str,
+    operation: str,
+    request_kwargs: Optional[dict[str, Any]] = None,
+    instance: Any = None,
+    activate: bool = True,
+) -> LlmRequestEvent:
+    """Build the LlmRequestEvent for one claude_agent_sdk span.
+
+    operation is "query" or "request" for the agent span, otherwise "step", "llm" or "tool".
+    """
+    return LlmRequestEvent(
+        component=COMPONENT,
+        integration_config=config.claude_agent_sdk,
+        service=int_service(None, config.claude_agent_sdk),
+        resource=resource,
+        span_name=span_name,
+        provider="",
+        submit_to_llmobs=True,
+        request_kwargs=request_kwargs if request_kwargs is not None else {},
+        instance=instance,
+        operation=operation,
+        activate=activate,
+    )
 
 
 # Records whether the caller explicitly passed include_partial_messages at construction. The
@@ -81,17 +126,24 @@ def force_include_partial_messages(options: Any, in_place: bool = False) -> tupl
         return options, False
 
 
-_PARTIAL_INPUT_USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+_PARTIAL_INPUT_USAGE_KEYS = (
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation",
+)
+_PARTIAL_OUTPUT_USAGE_KEYS = ("output_tokens", "output_tokens_details")
 
 
-def extract_partial_message_usage(event: Any) -> Optional[tuple[Optional[str], dict[str, int]]]:
+def extract_partial_message_usage(event: Any) -> Optional[tuple[Optional[str], dict[str, Any]]]:
     """Pull a (message_id, usage) signal out of a raw Anthropic stream event.
 
     ``message_start`` carries the turn's ``message.id`` and the input-side usage
-    (``input_tokens`` plus the cache counts); its ``output_tokens`` is only a
-    pre-generation snapshot, so we drop it. ``message_delta`` carries the running
-    cumulative ``output_tokens`` for the current turn (the last one seen is the true
-    per-turn output). Returns None for any other event so callers can ignore it.
+    (``input_tokens``, the cache counts and their ``cache_creation`` TTL breakdown); its
+    ``output_tokens`` is only a pre-generation snapshot, so we drop it. ``message_delta``
+    carries the running cumulative ``output_tokens`` for the current turn (the last one
+    seen is the true per-turn output), plus ``output_tokens_details`` with the thinking
+    tokens. Returns None for any other event so callers can ignore it.
 
     Mining both sides lets the handler report token counts even on SDK versions predating
     ``AssistantMessage.usage`` (< 0.1.49), where these stream events are the only source.
@@ -106,19 +158,18 @@ def extract_partial_message_usage(event: Any) -> Optional[tuple[Optional[str], d
         return (message.get("id"), input_usage)
     if etype == "message_delta":
         usage = event.get("usage") or {}
-        output_tokens = usage.get("output_tokens")
-        return (None, {} if output_tokens is None else {"output_tokens": output_tokens})
+        return (None, {k: usage[k] for k in _PARTIAL_OUTPUT_USAGE_KEYS if usage.get(k) is not None})
     return None
 
 
-async def _retrieve_context(instance):
+async def _retrieve_context(instance: Any) -> Optional[list[Any]]:
     if instance is None:
-        return
+        return None
     try:
         # set flag to skip tracing during internal context retrieval
         instance._dd_internal_context_query = True
         await instance.query("/context")
-        context_messages = []
+        context_messages: list[Any] = []
         async for msg in instance.receive_response():
             context_messages.append(msg)
         return context_messages
@@ -127,6 +178,7 @@ async def _retrieve_context(instance):
     finally:
         if instance is not None:
             instance._dd_internal_context_query = False
+    return None
 
 
 def _extract_model_from_response(response: list[Any]) -> str:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Optional
 
 import pytest
 
@@ -68,6 +69,16 @@ class TestAdaptiveSamplingConfig:
         monkeypatch.setenv("_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_MAX_INTERVAL_US", "2000000")
         with pytest.raises(ValueError):
             ProfilingConfig()
+
+
+class TestGCFramesConfig:
+    def test_default(self) -> None:
+        assert ProfilingConfig().stack.gc_enabled is False
+
+    def test_enabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DD_PROFILING_STACK_GC_ENABLED", "true")
+
+        assert ProfilingConfig().stack.gc_enabled is True
 
 
 class TestExcludeModulesConfig:
@@ -147,6 +158,7 @@ class TestDumpSettings:
             "enabled",
             "upload_interval",
             "stack.enabled",
+            "stack.gc_enabled",
             "stack.adaptive_sampling",
             "stack.adaptive_sampling_target_overhead",
             "stack.adaptive_sampling_max_interval",
@@ -196,7 +208,10 @@ def test_always_excluded_modules_cannot_be_overridden() -> None:
 
     init_ddup("test_always_excluded")
 
-    with ThreadingLockCollector(capture_pct=100), ThreadingSemaphoreCollector(capture_pct=100):
+    with (
+        ThreadingLockCollector(module=threading, capture_pct=100),
+        ThreadingSemaphoreCollector(module=threading, capture_pct=100),
+    ):
         sem = threading.Semaphore(1)
         assert isinstance(sem, _ProfiledLock), "User semaphore should be profiled"
 
@@ -204,6 +219,72 @@ def test_always_excluded_modules_cannot_be_overridden() -> None:
         assert not isinstance(internal_lock, _ProfiledLock), (
             "Stdlib-internal lock must remain native even when DD_PROFILING_LOCK_EXCLUDE_MODULES is empty"
         )
+
+
+class TestEmbeddedInterpreterFastCopy:
+    def test_is_python_embedded_returns_false_for_python(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ddtrace.internal.settings.profiling import _is_python_embedded
+
+        monkeypatch.setattr("os.readlink", lambda _: "/usr/bin/python3.12")
+        monkeypatch.setattr("sys.platform", "linux")
+        assert _is_python_embedded() is False
+
+    def test_is_python_embedded_returns_true_for_non_python(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ddtrace.internal.settings.profiling import _is_python_embedded
+
+        monkeypatch.setattr("os.readlink", lambda _: "/ucsr/bin/nginx")
+        monkeypatch.setattr("sys.platform", "linux")
+        assert _is_python_embedded() is True
+
+    def test_is_python_embedded_fallback_to_sys_executable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ddtrace.internal.settings.profiling import _is_python_embedded
+
+        def _raise_oserror(_: str) -> str:
+            raise OSError("no procfs")
+
+        monkeypatch.setattr("os.readlink", _raise_oserror)
+        monkeypatch.setattr("sys.platform", "linux")
+        monkeypatch.setattr("sys.executable", "/opt/myapp/bin/myapp")
+        assert _is_python_embedded() is True
+
+    def test_is_python_embedded_fallback_empty_executable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ddtrace.internal.settings.profiling import _is_python_embedded
+
+        def _raise_oserror(_: str) -> str:
+            raise OSError("no procfs")
+
+        monkeypatch.setattr("os.readlink", _raise_oserror)
+        monkeypatch.setattr("sys.platform", "linux")
+        monkeypatch.setattr("sys.executable", "")
+        assert _is_python_embedded() is True
+
+    def test_non_linux_falls_back_to_sys_executable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ddtrace.internal.settings.profiling import _is_python_embedded
+
+        monkeypatch.setattr("sys.platform", "darwin")
+        monkeypatch.setattr("sys.executable", "/usr/local/bin/python3")
+        assert _is_python_embedded() is False
+
+    def test_non_linux_embedded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ddtrace.internal.settings.profiling import _is_python_embedded
+
+        monkeypatch.setattr("sys.platform", "darwin")
+        monkeypatch.setattr("sys.executable", "/Applications/MyGame.app/Contents/MacOS/mygame")
+        assert _is_python_embedded() is True
+
+
+class TestMemDomainConfig:
+    """Config plumbing for PYMEM_DOMAIN_MEM heap-profiler hooks."""
+
+    def test_default_enabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("DD_PROFILING_MEMORY_MEM_DOMAIN_ENABLED", raising=False)
+        config: ProfilingConfig = ProfilingConfig()
+        assert config.memory.mem_domain_enabled is True
+
+    def test_disabled_via_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DD_PROFILING_MEMORY_MEM_DOMAIN_ENABLED", "false")
+        config: ProfilingConfig = ProfilingConfig()
+        assert config.memory.mem_domain_enabled is False
 
 
 class TestNativeHeapConfig:
@@ -234,6 +315,25 @@ class TestNativeHeapConfig:
 
         monkeypatch.delenv("DD_PROFILING_NATIVE_HEAP_ENABLED", raising=False)
         assert "nativeheap" not in config_str(ProfilingConfig())
+
+
+class TestMemoryConfigStr:
+    @pytest.mark.parametrize(
+        "heap_sample_size,mem_expected", ((None, True), ("0", False)), ids=("default-includes-mem", "zero-omits-mem")
+    )
+    def test_mem_tag(
+        self, monkeypatch: pytest.MonkeyPatch, heap_sample_size: Optional[str], mem_expected: bool
+    ) -> None:
+        from ddtrace.internal.settings.profiling import config_str
+
+        for name in ("DD_PROFILING_MEMORY_ENABLED", "DD_PROFILING_HEAP_ENABLED", "DD_PROFILING_HEAP_SAMPLE_SIZE"):
+            monkeypatch.delenv(name, raising=False)
+        if heap_sample_size is not None:
+            monkeypatch.setenv("DD_PROFILING_HEAP_SAMPLE_SIZE", heap_sample_size)
+        config: ProfilingConfig = ProfilingConfig()
+        # Remote config can enable memory profiling again after the heap sample size disabled it.
+        assert config.memory.enabled is True
+        assert ("mem" in config_str(config).split("_")) is mem_expected
 
 
 class TestNativeHeapActivator:

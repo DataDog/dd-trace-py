@@ -1,82 +1,29 @@
-from functools import lru_cache
-from functools import wraps
-from inspect import FullArgSpec
-from inspect import getfullargspec
-from inspect import isgeneratorfunction
-from typing import Any  # noqa:F401
-from typing import Callable  # noqa:F401
-from typing import Optional  # noqa:F401
-from typing import TypeVar
+"""Bridge to ``_ddtrace_internal.utils.cache`` from the ``ddtrace-internal`` package.
+
+The package module replaces this one in ``sys.modules`` at import time, so both import paths name the
+same module object: one copy of its state, and patching either path patches both. ``import_module`` is
+used rather than ``import a.b as c``, which can return a package attribute instead of the submodule
+(``ddtrace.internal.settings.env`` is shadowed that way). The ``TYPE_CHECKING`` block only declares
+the module's names for type checkers.
+"""
+
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-miss = object()
-
-T = TypeVar("T")
-F = Callable[[T], Any]
-M = Callable[[Any, T], Any]
-
-
-def cached(maxsize: int = 256) -> Callable[[Callable], Callable]:
-    def _(f: Callable) -> Callable:
-        return lru_cache(maxsize)(f)
-
-    return _
-
-
-class CachedMethodDescriptor:
-    def __init__(self, method: M, maxsize: int) -> None:
-        self._method = method
-        self._maxsize = maxsize
-
-    def __get__(self, obj: Any, objtype: Optional[type] = None) -> F:
-        cached_method = cached(self._maxsize)(self._method.__get__(obj, objtype))
-        setattr(obj, self._method.__name__, cached_method)
-        return cached_method
-
-
-def cachedmethod(maxsize: int = 256) -> Callable[[M], CachedMethodDescriptor]:
-    """Decorator for memoizing methods of a single argument (LFU policy)."""
-
-    def cached_wrapper(f: M) -> CachedMethodDescriptor:
-        return CachedMethodDescriptor(f, maxsize)
-
-    return cached_wrapper
-
-
-def is_not_void_function(f, argspec: FullArgSpec):
-    return (
-        argspec.args
-        or argspec.varargs
-        or argspec.varkw
-        or argspec.defaults
-        or argspec.kwonlyargs
-        or argspec.kwonlydefaults
-        or isgeneratorfunction(f)
-    )
-
-
-def callonce(f: Callable[[], Any]) -> Callable[[], Any]:
-    """Decorator for executing a function only the first time."""
-    argspec = getfullargspec(f)
-    if is_not_void_function(f, argspec):
-        raise ValueError("The callonce decorator can only be applied to functions with no arguments")
-
-    @wraps(f)
-    def _() -> Any:
-        try:
-            retval, exc = f.__callonce_result__  # type: ignore[attr-defined]
-        except AttributeError:
-            try:
-                retval = f()
-                exc = None
-            except Exception as e:
-                retval = None
-                exc = e
-            f.__callonce_result__ = retval, exc  # type: ignore[attr-defined]
-
-        if exc is not None:
-            raise exc
-
-        return retval
-
-    return _
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.utils.cache import WK as WK
+    from _ddtrace_internal.utils.cache import WV as WV
+    from _ddtrace_internal.utils.cache import CachedMethodDescriptor as CachedMethodDescriptor
+    from _ddtrace_internal.utils.cache import F as F
+    from _ddtrace_internal.utils.cache import IdentityWeakKeyDictionary as IdentityWeakKeyDictionary
+    from _ddtrace_internal.utils.cache import M as M
+    from _ddtrace_internal.utils.cache import T as T
+    from _ddtrace_internal.utils.cache import cached as cached
+    from _ddtrace_internal.utils.cache import cachedmethod as cachedmethod
+    from _ddtrace_internal.utils.cache import callonce as callonce
+    from _ddtrace_internal.utils.cache import is_not_void_function as is_not_void_function
+    from _ddtrace_internal.utils.cache import miss as miss
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.utils.cache")

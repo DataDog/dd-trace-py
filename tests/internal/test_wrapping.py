@@ -1,14 +1,22 @@
+from __future__ import annotations
+
 import asyncio
 from contextlib import asynccontextmanager
+import contextvars
 import copy
+import gc
 import inspect
 import sys
 from types import CoroutineType
 from types import FunctionType
+from typing import Any
 from typing import cast
+import weakref
 
 import pytest
 
+from ddtrace.internal.compat import is_at_least_py
+from ddtrace.internal.wrapping import get_wrapped
 from ddtrace.internal.wrapping import is_wrapped
 from ddtrace.internal.wrapping import is_wrapped_with
 from ddtrace.internal.wrapping import unwrap
@@ -16,6 +24,7 @@ from ddtrace.internal.wrapping import wrap
 from ddtrace.internal.wrapping.context import LazyWrappingContext
 from ddtrace.internal.wrapping.context import WrappingContext
 from ddtrace.internal.wrapping.context import _UniversalWrappingContext
+from ddtrace.internal.wrapping.context import wrapping_context_for
 
 
 def assert_stack(expected):
@@ -487,7 +496,7 @@ async def test_double_async_for_with_exception():
     class StreamConsumed(Exception):
         pass
 
-    class AsyncIteratorByteStream(object):
+    class AsyncIteratorByteStream:
         def __init__(self, stream):
             self._stream = stream
             self._is_stream_consumed = False
@@ -821,6 +830,418 @@ def test_wrapping_context_no_memory_leak():
     assert alive == 0, f"{alive} wrapped ephemeral function(s) were not garbage collected"
 
 
+def _passthrough(f, args, kwargs):
+    return f(*args, **kwargs)
+
+
+def _make_cycle(kind):
+    """Wrap a closure that is part of a reference cycle: f -> closure cell -> a -> f."""
+
+    class A:
+        pass
+
+    a = A()
+
+    if kind == "generator":
+
+        def f():
+            yield a
+
+    elif kind == "coroutine":
+
+        async def f():
+            return a
+
+    elif kind == "async-generator":
+
+        async def f():
+            yield a
+
+    else:
+
+        def f():
+            return a
+
+    a.f = f
+
+    if kind == "lazy":
+        LazyWrappingContext(f).wrap()
+    elif kind == "lazy-called":
+        LazyWrappingContext(f).wrap()
+        f()
+    elif kind == "double":
+        wrap(f, _passthrough)
+        wrap(f, lambda w, args, kwargs: w(*args, **kwargs))
+    elif kind == "unwrapped":
+        wrap(f, _passthrough)
+        unwrap(f, _passthrough)
+    elif kind == "unwrapped-inner":
+        outer = lambda w, args, kwargs: w(*args, **kwargs)  # noqa: E731
+        wrap(f, _passthrough)
+        wrap(f, outer)
+        unwrap(f, _passthrough)
+        assert is_wrapped_with(f, outer) and not is_wrapped_with(f, _passthrough)
+    else:
+        wrap(f, _passthrough)
+
+    return weakref.ref(a)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "function",
+        "generator",
+        "coroutine",
+        "async-generator",
+        "double",
+        "unwrapped",
+        "unwrapped-inner",
+        "lazy",
+        "lazy-called",
+    ],
+)
+def test_wrap_reference_cycle_collected(kind):
+    """A wrapped function that is part of a reference cycle must be collectable.
+
+    Regression for: https://github.com/DataDog/dd-trace-py/issues/22164.
+
+    Code objects are not tracked by the cyclic GC, so the trampoline constants
+    must not reach the wrapped function, e.g. through the inner copy that shares
+    its closure.
+    """
+    ref = _make_cycle(kind)
+    gc.collect()
+    assert ref() is None
+
+
+def test_unwrap_keeps_removed_layer_for_inflight_trampoline():
+    """A call that entered a trampoline before its layer was removed must still work."""
+    calls = []
+
+    def wrapper(f, args, kwargs):
+        calls.append(args)
+        return f(*args, **kwargs)
+
+    def f(a, b=2):
+        return a + b
+
+    wrap(f, wrapper)
+    trampoline = f.__code__
+    unwrap(f, wrapper)
+    assert f.__code__ is not trampoline
+    assert not is_wrapped(f)
+
+    # Simulate a thread that entered the old trampoline before the code swap.
+    late = FunctionType(trampoline, f.__globals__, "late", f.__defaults__, f.__closure__)
+    gc.collect()
+    assert late(1) == 3
+    assert calls == [(1, 2)]
+
+
+def test_wrapped_generator_outlives_function():
+    """A generator created by a wrapped function must run after the function is freed.
+
+    Before Python 3.11 the trampoline of a generator function only runs on the
+    first resume, and frames do not reference their function, so the link may
+    have been released by then.
+    """
+
+    def make():
+        x = 1
+
+        def g():
+            yield x
+
+        wrap(g, _passthrough)
+        return g()
+
+    gen = make()
+    gc.collect()
+    assert list(gen) == [1]
+
+
+def test_wrapped_coroutine_outlives_function():
+    def make():
+        x = 1
+
+        async def c():
+            return x
+
+        wrap(c, _passthrough)
+        return c()
+
+    coro = make()
+    gc.collect()
+    assert asyncio.run(coro) == 1
+
+
+def test_unwrap_inner_layer_releases_it():
+    """Removing a layer below another one must release it once its trampoline is gone."""
+
+    def f(a):
+        return a
+
+    inner = lambda w, args, kwargs: w(*args, **kwargs) + 1  # noqa: E731
+    outer = lambda w, args, kwargs: w(*args, **kwargs) * 10  # noqa: E731
+    inner_ref = weakref.ref(inner)
+
+    wrap(f, inner)
+    wrap(f, outer)
+    assert f(1) == 20
+
+    unwrap(f, inner)
+    del inner
+    gc.collect()
+
+    assert f(1) == 10
+    assert inner_ref() is None
+    assert not any(fn.__dict__.get("__dd_wrapping_retired__") for fn in (f, get_wrapped(f)))
+
+    unwrap(f, outer)
+    assert f(1) == 1
+    assert not is_wrapped(f)
+
+
+def test_unwrap_inner_layer_returns_holder():
+    """unwrap() returns the function the layer was removed from, which runs only the layers below it."""
+
+    def f(a):
+        return a
+
+    inner = lambda w, args, kwargs: w(*args, **kwargs) + 1  # noqa: E731
+    outer = lambda w, args, kwargs: w(*args, **kwargs) * 10  # noqa: E731
+
+    wrap(f, inner)
+    wrap(f, outer)
+
+    holder = unwrap(f, inner)
+    assert holder is not f
+    assert holder(1) == 1
+    assert f(1) == 10
+
+    assert unwrap(f, outer) is f
+    assert unwrap(f, outer) is f  # not wrapped with outer anymore
+
+
+def test_lazy_wrapping_context_under_outer_layer_runs_outer_once():
+    calls = []
+
+    def outer(w, args, kwargs):
+        calls.append(args)
+        return w(*args, **kwargs)
+
+    def f(a):
+        return a
+
+    lazy = LazyWrappingContext(f)
+    lazy.wrap()
+    wrap(f, outer)
+
+    assert f(1) == 1
+    assert calls == [(1,)]
+    assert f(2) == 2
+    assert calls == [(1,), (2,)]
+
+    if not is_at_least_py(3, 15):
+        # The first call replaced the lazy layer with the context wrapping, which
+        # must be reflected in the registry of the wrapped function.
+        assert not LazyWrappingContext.is_wrapped(f)
+        assert _UniversalWrappingContext.extract(f).is_registered(lazy)
+        lazy.unwrap()
+        uwc = wrapping_context_for(f)
+        assert uwc is None or not uwc.is_registered(lazy)
+        assert f(3) == 3
+        assert calls == [(1,), (2,), (3,)]
+
+
+def test_wrapper_equality_may_use_wrapping():
+    """Wrappers are compared without holding the wrapping lock."""
+
+    def g():
+        return 1
+
+    class Wrapper:
+        def __call__(self, w, args, kwargs):
+            return w(*args, **kwargs)
+
+        def __eq__(self, other):
+            # Re-entering the wrapping API would deadlock if the lock was held.
+            is_wrapped(g)
+            return self is other
+
+        __hash__ = object.__hash__
+
+    def f():
+        return 42
+
+    first, second = Wrapper(), Wrapper()
+    wrap(f, first)
+    wrap(f, second)
+
+    assert is_wrapped_with(f, first)
+    assert unwrap(f, first) is get_wrapped(f)
+    assert not is_wrapped_with(f, first)
+    assert unwrap(f, second) is f
+    assert f() == 42
+    assert not is_wrapped(f)
+
+
+def test_wrapped_copy_outlives_original_multiple_layers():
+    """With several layers, the fallback runs the original code without any wrapper."""
+
+    def make():
+        def f(a):
+            return a
+
+        wrap(f, lambda w, args, kwargs: w(*args, **kwargs) + 1)
+        wrap(f, lambda w, args, kwargs: w(*args, **kwargs) * 10)
+        assert f(1) == 20
+        return weakref.ref(f), FunctionType(f.__code__, f.__globals__, "copy", f.__defaults__, f.__closure__)
+
+    ref, copy_ = make()
+    gc.collect()
+    assert ref() is None
+    assert copy_(1) == 1
+
+
+def test_wrapped_copy_outlives_original():
+    """A copy of a wrapped function made from its code object must keep working.
+
+    The copy shares the trampoline but not the link, so once the original is
+    freed the call proceeds without the wrapper, with the closure of the copy.
+    """
+    calls = []
+
+    def wrapper(f, args, kwargs):
+        calls.append(args)
+        return f(*args, **kwargs)
+
+    def make():
+        counter = [0]
+
+        def f(a, b=2):
+            nonlocal counter
+            counter[0] += a + b
+            return counter[0]
+
+        wrap(f, wrapper)
+        copy_ = FunctionType(f.__code__, f.__globals__, "copy", f.__defaults__, f.__closure__)
+        copy_.__kwdefaults__ = f.__kwdefaults__
+        return weakref.ref(f), copy_, counter
+
+    ref, copy_, counter = make()
+    gc.collect()
+    assert ref() is None
+    assert copy_(1) == 3
+    assert copy_(1, b=0) == 4
+    assert counter == [4]
+    assert calls == []
+
+    # The trampoline code stays hashable once the link is released.
+    hash(copy_.__code__)
+    assert copy_.__code__ == copy_.__code__
+
+    # The copy can still be pickled by value, and the unpickled copy takes the
+    # same fallback, with its own copy of the closure.
+    cloudpickle = pytest.importorskip("cloudpickle")
+    unpickled = cloudpickle.loads(cloudpickle.dumps(copy_))
+    assert unpickled(1) == 7
+    assert counter == [4]
+    assert calls == []
+
+
+def test_wrap_dict_copy_is_not_wrapped():
+    """Copies of the __dict__ of a wrapped function must not carry the wrapping layer."""
+    import functools
+    import pickle
+
+    def f():
+        return 42
+
+    wrap(f, _passthrough)
+    assert is_wrapped(f)
+
+    @functools.wraps(f)
+    def decorated():
+        return f()
+
+    assert not is_wrapped(decorated)
+    assert not is_wrapped_with(decorated, _passthrough)
+    assert unwrap(decorated, _passthrough) is decorated
+    assert decorated() == 42
+
+    # functools.wraps also copies __wrapped__ (a local function, not picklable
+    # by reference), so only the copied wrapping state is checked here.
+    copied = {k: v for k, v in decorated.__dict__.items() if k != "__wrapped__"}
+    assert copied
+    assert copy.deepcopy(copied) == copied
+    assert set(pickle.loads(pickle.dumps(copied)).values()) == {None}
+
+
+def _add_one(f, args, kwargs):
+    return f(*args, **kwargs) + 1
+
+
+def _make_nested_wrapped(kind):
+    if kind == "generator":
+
+        def endpoint(a):
+            yield a
+
+        # The wrapper receives the generator, so it can only pass it through.
+        wrap(endpoint, _passthrough)
+
+    else:
+
+        def endpoint(a):
+            return a
+
+        wrap(endpoint, _add_one)
+
+    return endpoint
+
+
+def _call(kind, f, a):
+    if kind == "generator":
+        return [_ + 1 for _ in f(a)]
+    return f(a)
+
+
+@pytest.mark.parametrize("kind", ["function", "generator"])
+def test_wrap_cloudpickle_by_value_roundtrip(kind):
+    """A wrapped function that cloudpickle serializes by value must survive the round trip.
+
+    The trampoline holds a weak reference, which is not picklable; it must be
+    rebuilt on unpickling (e.g. Ray Serve shipping apps with nested endpoints).
+    """
+    cloudpickle = pytest.importorskip("cloudpickle")
+
+    f = _make_nested_wrapped(kind)
+    expected = _call(kind, f, 1)
+
+    g = cloudpickle.loads(cloudpickle.dumps(f))
+    assert _call(kind, g, 1) == expected
+    # The original is unaffected and the copy can be pickled again.
+    assert _call(kind, f, 1) == expected
+    assert _call(kind, cloudpickle.loads(cloudpickle.dumps(g)), 1) == expected
+
+
+def _module_level_target(a):
+    return a
+
+
+def test_wrap_pickle_by_reference_roundtrip():
+    import pickle
+
+    wrap(_module_level_target, _add_one)
+    try:
+        assert pickle.loads(pickle.dumps(_module_level_target)) is _module_level_target
+        assert _module_level_target(1) == 2
+    finally:
+        unwrap(_module_level_target, _add_one)
+
+
 def test_wrapping_context_exc():
     def foo():
         raise ValueError("foo")
@@ -862,6 +1283,63 @@ def test_wrapping_context_exc_on_exit():
     _type, exc, _ = wc.exc_info
     assert _type == ValueError
     assert exc.args == ("foo",)
+
+
+def test_wrapping_context_exc_on_enter():
+    """A raising __enter__ must not prevent the wrapped body from running.
+
+    A single misbehaving context must not take down the wrapped call itself, nor any other
+    context registered on the same function, so the exception is logged and swallowed.
+    """
+
+    ran = False
+
+    class BrokenEnterWrappingContext(DummyWrappingContext):
+        def __enter__(self):
+            super().__enter__()
+            raise RuntimeError("broken enter")
+
+    def foo():
+        nonlocal ran
+        ran = True
+        return 42
+
+    wc = BrokenEnterWrappingContext(foo)
+    wc.wrap()
+
+    assert foo() == 42
+
+    assert ran
+    assert wc.entered
+    assert not wc.exited
+    assert wc.return_value is NOTSET
+
+
+def test_wrapping_context_exc_on_return():
+    """A raising __return__ must override the wrapped function's return value.
+
+    __exit__ must not run either, on any version: __return__ failing means the
+    wrapped function's own body never got a chance to raise, so this is not the
+    exception __exit__ exists to observe. See _SKIP_EXIT_KEY in context.py.
+    """
+
+    class BrokenReturnWrappingContext(DummyWrappingContext):
+        def __return__(self, value):
+            super().__return__(value)
+            raise RuntimeError("broken return")
+
+    def foo():
+        return 42
+
+    wc = BrokenReturnWrappingContext(foo)
+    wc.wrap()
+
+    with pytest.raises(RuntimeError):
+        foo()
+
+    assert wc.entered
+    assert wc.return_value == 42
+    assert not wc.exited, "__exit__ must not run when __return__ itself is the failure"
 
 
 def test_wrapping_context_mid_call_registration():
@@ -1130,6 +1608,55 @@ async def test_wrapping_context_async_generator():
 
 
 @pytest.mark.asyncio
+async def test_wrapping_context_async_generator_exc():
+    # On Python 3.10 the context head must be placed after GEN_START, otherwise
+    # GEN_START pops the __exit__ method and the exception surfaces as a
+    # TypeError instead of the original one.
+    async def arange(count):
+        for i in range(count):
+            yield i
+            await asyncio.sleep(0.0)
+        raise ValueError("foo")
+
+    wc = DummyWrappingContext(arange)
+    wc.wrap()
+
+    a = []
+    with pytest.raises(ValueError, match="foo"):
+        async for _ in arange(3):
+            a.append(_)
+
+    assert a == list(range(3))
+
+    assert wc.entered
+    assert wc.return_value is NOTSET
+    assert wc.exited
+
+    assert wc.exc_info is not None
+    _type, exc, _ = wc.exc_info
+    assert _type is ValueError
+    assert exc.args == ("foo",)
+
+
+@pytest.mark.asyncio
+async def test_wrapping_context_async_generator_aclose():
+    async def arange(count):
+        for i in range(count):
+            yield i
+
+    wc = DummyWrappingContext(arange)
+    wc.wrap()
+
+    agen = arange(10)
+    assert await agen.__anext__() == 0
+    await agen.aclose()
+
+    assert wc.entered
+    assert wc.exited
+    assert wc.exc_info[0] is GeneratorExit
+
+
+@pytest.mark.asyncio
 async def test_wrapping_context_async_happy() -> None:
     async def coro():
         return 1
@@ -1285,6 +1812,7 @@ class DummyLazyWrappingContext(LazyWrappingContext):
         return super().__enter__()
 
 
+@pytest.mark.skipif(is_at_least_py(3, 15), reason="LazyWrappingContext is eager on 3.15+")
 def test_wrapping_context_lazy():
     free = 42
 
@@ -1362,6 +1890,7 @@ def test_wrapping_context_lazy_multiple_wrappers():
     assert c1.count == c2.count == 0
 
 
+@pytest.mark.skipif(is_at_least_py(3, 15), reason="LazyWrappingContext is eager on 3.15+")
 def test_wrapping_context_lazy_unwrap_before_call():
     free = 42
 
@@ -1447,6 +1976,48 @@ def test_wrapping_context_lazy_no_memory_leak_invoked():
     alive_contexts = sum(1 for _, c_ref in refs if c_ref() is not None)
     assert alive_functions == 0, f"{alive_functions} lazily-wrapped, invoked function(s) leaked"
     assert alive_contexts == 0, f"{alive_contexts} lazily-wrapped, invoked context(s) leaked"
+
+
+@pytest.mark.subprocess(err=None, timeout=60)
+def test_wrapping_context_gc_during_wrap_does_not_deadlock():
+    """A GC pass triggered while wrap() holds the registry lock can collect other
+    wrapped functions and run their finalizers on the same thread, which take the
+    same lock. Methods of local classes are only freed by the cyclic GC, so they
+    make reliable garbage for this.
+    """
+    import faulthandler
+    import gc
+
+    import ddtrace.internal.wrapping.context as context
+    from tests.internal.test_wrapping import DummyWrappingContext
+
+    # Dump the stack instead of hanging until the subprocess timeout.
+    faulthandler.dump_traceback_later(30, exit=True)
+
+    def make_garbage():
+        class App:
+            def method(self):
+                pass
+
+        DummyWrappingContext(App.method).wrap()
+
+    gc.disable()
+    for _ in range(5):
+        make_garbage()
+
+    link_function_to_code = context.link_function_to_code
+
+    def link_and_collect(*args, **kwargs):
+        gc.collect()
+        return link_function_to_code(*args, **kwargs)
+
+    context.link_function_to_code = link_and_collect
+
+    def target():
+        return 42
+
+    DummyWrappingContext(target).wrap()
+    assert target() == 42
 
 
 @pytest.mark.subprocess(err=None)
@@ -1628,6 +2199,90 @@ async def test_async_wrapper_frames_have_valid_linenos():
         )
 
 
+def _lines_at_enter(base):
+    seen = []
+
+    class LinesAtEnter(base):
+        def __enter__(self):
+            seen.extend((frame_info.function, frame_info.lineno) for frame_info in inspect.stack())
+            return super().__enter__()
+
+    return LinesAtEnter, seen
+
+
+def _assert_entry_lines(seen, f, calls=None):
+    assert seen
+    assert all(lineno is not None for _, lineno in seen), seen
+    entry_lines = [lineno for function, lineno in seen if function == f.__name__]
+    assert entry_lines, seen
+    if calls is not None:
+        assert entry_lines == [f.__code__.co_firstlineno] * calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base", [WrappingContext, LazyWrappingContext])
+async def test_wrapping_context_enter_on_coroutine_has_valid_lineno(base):
+    context, seen = _lines_at_enter(base)
+
+    async def coro(x):
+        await asyncio.sleep(0)
+        return x + 1
+
+    context(coro).wrap()
+
+    assert await coro(41) == 42
+    assert await coro(41) == 42
+    _assert_entry_lines(seen, coro, None if base is LazyWrappingContext else 2)
+
+
+def test_wrapping_context_enter_on_generator_has_valid_lineno():
+    context, seen = _lines_at_enter(WrappingContext)
+
+    def gen():
+        yield 1
+
+    context(gen).wrap()
+
+    assert list(gen()) == [1]
+    _assert_entry_lines(seen, gen, 1)
+
+
+@pytest.mark.asyncio
+async def test_wrapping_context_enter_on_async_generator_has_valid_lineno():
+    context, seen = _lines_at_enter(WrappingContext)
+
+    async def agen():
+        yield 1
+
+    context(agen).wrap()
+
+    assert [x async for x in agen()] == [1]
+    _assert_entry_lines(seen, agen, 1)
+
+
+@pytest.mark.skipif(sys.version_info[:2] != (3, 10), reason="GEN_START only exists on Python 3.10")
+def test_wrapping_context_unwrap_restores_coroutine_line_table():
+    async def coro():
+        return 1
+
+    before = list(coro.__code__.co_lines())
+    (wc := WrappingContext(coro)).wrap()
+    wc.unwrap()
+
+    assert list(coro.__code__.co_lines()) == before
+
+
+@pytest.mark.skipif(sys.version_info[:2] != (3, 10), reason="GEN_START only exists on Python 3.10")
+def test_wrapping_context_unwrap_one_line_coroutine_keeps_line_numbers():
+    async def coro(): return [(frame_info.function, frame_info.lineno) for frame_info in inspect.stack()]  # fmt: skip
+
+    (wc := WrappingContext(coro)).wrap()
+    wc.unwrap()
+
+    lines = asyncio.run(coro())
+    assert ("coro", coro.__code__.co_firstlineno) in lines, lines
+
+
 @pytest.mark.asyncio
 async def test_lazy_async_wrapper_frames_have_valid_linenos():
     """Same lineno regression check for LazyWrappingContext on async functions.
@@ -1732,63 +2387,446 @@ async def test_lazy_async_wrapper_throw_forwarding():
         )
 
 
-def test_wrapping_context_foot_has_valid_linenos():
-    """Regression test: CONTEXT_FOOT.bind() must pass lineno to avoid None line numbers.
+# Thread-based concurrency: ContextVar storage must be isolated per thread.
+# ---------------------------------------------------------------------------
 
-    The CONTEXT_FOOT assembly (exception-handler epilogue injected by
-    _UniversalWrappingContext.wrap) was previously emitted without line-number
-    information.  inspect.stack() / inspect.getframeinfo() raises TypeError when
-    it encounters a frame whose f_lineno is None, so any tool that inspects the
-    call stack from inside a WrappingContext-wrapped function (e.g. IAST's
-    report_stack) would crash.
-    """
-    stack_from_inside: list = []
+
+def test_wrapping_context_thread_concurrent() -> None:
+    """Storage set by one thread must not bleed into a concurrent thread."""
+    import threading
+
+    results: dict[int, int] = {}
+    errors: list[str] = []
+
+    class ThreadIsolationContext(DummyWrappingContext):
+        def __enter__(self) -> ThreadIsolationContext:
+            super().__enter__()
+            self.set("tid", threading.get_ident())
+            return self
+
+        def __return__(self, value: Any) -> Any:
+            stored = self.get("tid")
+            current = threading.get_ident()
+            if stored != current:
+                errors.append(f"tid mismatch: stored={stored} current={current}")
+            results[current] = stored
+            return super().__return__(value)
 
     def foo():
-        stack_from_inside.extend(inspect.stack())
-        return 42
+        return threading.get_ident()
 
-    wc = DummyWrappingContext(foo)
+    wc = ThreadIsolationContext(foo)
     wc.wrap()
 
-    result = foo()
-    assert result == 42
+    barrier = threading.Barrier(10)
 
-    for frame_info in stack_from_inside:
-        lineno = frame_info.lineno
-        assert lineno is not None, (
-            f"Frame {frame_info.filename}:{frame_info.function} has lineno=None — "
-            "CONTEXT_FOOT was bound without line-number information"
-        )
-
-
-def test_wrapping_context_foot_has_valid_linenos_on_exception():
-    """Same lineno regression check when the wrapped function raises an exception.
-
-    The CONTEXT_FOOT assembly is only executed when an exception propagates, so
-    the lineno fix must also cover the exception path.
-    """
-    stack_from_handler: list = []
-
-    class _Sentinel(Exception):
-        pass
-
-    class CaptureOnExit(WrappingContext):
-        def __exit__(self, exc_type, exc_value, traceback):
-            stack_from_handler.extend(inspect.stack())
-            return super().__exit__(exc_type, exc_value, traceback)
-
-    def foo():
-        raise _Sentinel("boom")
-
-    CaptureOnExit(foo).wrap()
-
-    with pytest.raises(_Sentinel):
+    def run() -> None:
+        barrier.wait()
         foo()
 
-    for frame_info in stack_from_handler:
-        lineno = frame_info.lineno
-        assert lineno is not None, (
-            f"Frame {frame_info.filename}:{frame_info.function} has lineno=None — "
-            "CONTEXT_FOOT exception path was bound without line-number information"
-        )
+    threads: list[threading.Thread] = [threading.Thread(target=run) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, errors
+    # Each thread saw its own tid in storage.
+    for tid, stored in results.items():
+        assert tid == stored
+
+
+# ---------------------------------------------------------------------------
+# Async recursion: ContextVar stack must be correct for recursive coroutines.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_wrapping_context_async_recursive() -> None:
+    """Each recursive coroutine call must have its own isolated storage slot."""
+    values: list[tuple[str, int]] = []
+
+    class AsyncRecursiveContext(DummyWrappingContext):
+        def __enter__(self) -> AsyncRecursiveContext:
+            super().__enter__()
+            n: int = self.__frame__.f_locals["n"]
+            self.set("n", n)
+            values.append(("enter", n))
+            return self
+
+        def __return__(self, value: Any) -> Any:
+            n: int = self.__frame__.f_locals["n"]
+            assert self.get("n") == n, f"storage mismatch: expected {n}, got {self.get('n')}"
+            values.append(("return", n))
+            return super().__return__(value)
+
+    async def afactorial(n: int) -> int:
+        if n == 0:
+            return 1
+        return n * await afactorial(n - 1)
+
+    wc = AsyncRecursiveContext(afactorial)
+    wc.wrap()
+
+    result = await afactorial(5)
+    assert result == 120
+
+    entered = [n for ev, n in values if ev == "enter"]
+    returned = [n for ev, n in values if ev == "return"]
+    assert entered == [5, 4, 3, 2, 1, 0]
+    assert returned == [0, 1, 2, 3, 4, 5]
+
+
+_STORAGE_PREV = "__dd_wrapping_context_prev__"
+
+
+def _storage_chain_length(storage):
+    length = 0
+    while isinstance(storage, dict):
+        length += 1
+        storage = storage.get(_STORAGE_PREV)
+    return length
+
+
+class _Blocked(BaseException):
+    """BaseException-derived, like an AppSec blocking decision."""
+
+
+def _storage_target(value):
+    if value == "raise":
+        raise ValueError("body failed")
+    return value
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "enter",
+        pytest.param("return", marks=pytest.mark.xfail(reason="APPSEC-69961", strict=True)),
+        pytest.param("exit", marks=pytest.mark.xfail(reason="APPSEC-69961", strict=True)),
+    ],
+)
+def test_a_raising_context_releases_its_storage(where):
+    """A context that raises is skipped by the machinery that would have popped its storage.
+
+    On __enter__ it never lands in the universal context's `entered` list, which this fixes. On
+    __return__ and __exit__ the storage leaks too, but releasing it there would make _exit and
+    on_py_unwind read the flag off the enclosing call's storage; tracked in APPSEC-69961.
+    """
+
+    class _Raiser(WrappingContext):
+        def __enter__(self):
+            result = super().__enter__()
+            if where == "enter":
+                raise _Blocked("blocked")
+            return result
+
+        def __return__(self, value):
+            if where == "return":
+                raise _Blocked("blocked")
+            return super().__return__(value)
+
+        def __exit__(self, *exc):
+            if where == "exit":
+                raise _Blocked("blocked")
+            super().__exit__(*exc)
+
+    context = _Raiser(_storage_target)
+    context.wrap()
+    universal = _UniversalWrappingContext.extract(_storage_target)
+    try:
+        for _ in range(5):
+            with pytest.raises(BaseException):
+                # __exit__ only runs when the wrapped body itself raises.
+                _storage_target("raise" if where == "exit" else "ok")
+
+        assert _storage_chain_length(context._storage.get()) == 0
+        assert _storage_chain_length(universal._storage.get()) == 0
+    finally:
+        context.unwrap()
+
+
+def test_a_baseexception_from_enter_still_reaches_the_caller():
+    """Releasing the storage must not swallow the decision that caused the unwind."""
+
+    class _Raiser(WrappingContext):
+        def __enter__(self):
+            super().__enter__()
+            raise _Blocked("blocked")
+
+    context = _Raiser(_storage_target)
+    context.wrap()
+    try:
+        with pytest.raises(_Blocked):
+            _storage_target("ok")
+    finally:
+        context.unwrap()
+
+
+def test_an_exception_from_enter_is_still_swallowed():
+    """An Exception-derived failure stays contained, so a broken context cannot break the call."""
+
+    class _Broken(WrappingContext):
+        def __enter__(self):
+            super().__enter__()
+            raise RuntimeError("bug in the hook")
+
+    context = _Broken(_storage_target)
+    context.wrap()
+    try:
+        assert _storage_target("ok") == "ok"
+        assert _storage_chain_length(context._storage.get()) == 0
+    finally:
+        context.unwrap()
+
+
+class _Payload:
+    pass
+
+
+class _Probe:
+    """Record the locals and the Context copies of wrapped calls.
+
+    The probe keeps every copied Context until the test ends, as the call
+    credentials of a cached gRPC channel keep theirs for the life of the channel.
+    """
+
+    def __init__(self) -> None:
+        self.refs: list = []
+        self.copies: list = []
+
+    def track(self, payload: object) -> None:
+        self.refs.append(weakref.ref(payload))
+        self.copies.append(contextvars.copy_context())
+
+    def assert_released(self) -> None:
+        gc.collect()
+        assert self.refs, "the wrapped call never ran"
+        assert all(r() is None for r in self.refs), "locals of a wrapped call are kept alive by a copied Context"
+
+
+def _wrap(target):
+    context = WrappingContext(target)
+    context.wrap()
+    return context
+
+
+def _run_sync(f):
+    return f()
+
+
+def _run_async(f):
+    return asyncio.run(f())
+
+
+def _run_asyncgen(f):
+    async def drain():
+        return [_ async for _ in f()]
+
+    return asyncio.run(drain())
+
+
+def _make_sync(probe):
+    def target():
+        payload = _Payload()
+        probe.track(payload)
+
+    return target
+
+
+def _make_async(probe):
+    async def target():
+        payload = _Payload()
+        probe.track(payload)
+        await asyncio.sleep(0)
+
+    return target
+
+
+def _make_asyncgen(probe):
+    async def target():
+        payload = _Payload()
+        probe.track(payload)
+        await asyncio.sleep(0)
+        yield 1
+
+    return target
+
+
+@pytest.mark.parametrize(
+    "make, run",
+    [(_make_sync, _run_sync), (_make_async, _run_async), (_make_asyncgen, _run_asyncgen)],
+    ids=["sync", "async", "asyncgen"],
+)
+def test_copied_context_does_not_retain_wrapped_frame(make, run):
+    """A Context copied while a wrapped function runs must not keep that call's locals alive."""
+    probe = _Probe()
+    target = make(probe)
+
+    context = _wrap(target)
+    try:
+        run(target)
+    finally:
+        context.unwrap()
+
+    probe.assert_released()
+
+
+def test_copied_context_does_not_retain_frame_after_exception():
+    probe = _Probe()
+
+    def target():
+        payload = _Payload()
+        probe.track(payload)
+        raise ValueError("boom")
+
+    context = _wrap(target)
+    try:
+        # Do not bind the exception: its traceback references the frame and would
+        # keep the payload alive for the wrong reason.
+        with pytest.raises(ValueError):
+            target()
+    finally:
+        context.unwrap()
+
+    probe.assert_released()
+
+
+def test_copied_context_storage_lives_only_during_call():
+    copies: list = []
+    during: list = []
+
+    def target():
+        copy = contextvars.copy_context()
+        copies.append(copy)
+        during.append(copy[storage_var]["__frame__"].f_code.co_name)
+
+    context = _wrap(target)
+    storage_var = _UniversalWrappingContext.extract(target)._storage
+    try:
+        target()
+    finally:
+        context.unwrap()
+
+    assert during == ["target"]
+    (copy,) = copies
+    assert copy[storage_var] == {}
+
+
+def test_nested_calls_release_each_frame_and_restore_outer_storage():
+    probe = _Probe()
+    outer_frames: list = []
+
+    def target(depth):
+        payload = _Payload()
+        probe.track(payload)
+        if depth:
+            target(depth - 1)
+        # The inner pop must leave the outer call's storage populated.
+        outer_frames.append(_UniversalWrappingContext.extract(target).get("__frame__").f_locals["depth"])
+
+    context = _wrap(target)
+    try:
+        target(2)
+    finally:
+        context.unwrap()
+
+    assert outer_frames == [0, 1, 2]
+    probe.assert_released()
+
+
+@pytest.mark.xfail(
+    sys.version_info >= (3, 13),
+    reason="Closing a suspended sync generator does not run the injected exit handler, so the call is never popped",
+    strict=True,
+)
+def test_copied_context_does_not_retain_frame_on_early_generator_close():
+    probe = _Probe()
+
+    def target():
+        payload = _Payload()
+        probe.track(payload)
+        yield 1
+        yield 2
+
+    context = _wrap(target)
+    try:
+        gen = target()
+        next(gen)
+        gen.close()
+        del gen
+    finally:
+        context.unwrap()
+
+    probe.assert_released()
+
+
+def test_copied_context_does_not_retain_frame_on_async_generator_aclose():
+    probe = _Probe()
+
+    async def target():
+        payload = _Payload()
+        probe.track(payload)
+        yield 1
+        yield 2
+
+    async def main():
+        gen = target()
+        await gen.__anext__()
+        await gen.aclose()
+
+    context = _wrap(target)
+    try:
+        asyncio.run(main())
+    finally:
+        context.unwrap()
+
+    probe.assert_released()
+
+
+def test_copied_context_does_not_retain_frame_on_cancellation():
+    probe = _Probe()
+
+    async def target():
+        payload = _Payload()
+        probe.track(payload)
+        await asyncio.sleep(60)
+
+    async def main():
+        task = asyncio.ensure_future(target())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    context = _wrap(target)
+    try:
+        asyncio.run(main())
+    finally:
+        context.unwrap()
+
+    probe.assert_released()
+
+
+def test_concurrent_tasks_keep_separate_storage_and_release_all_frames():
+    probe = _Probe()
+    seen: dict = {}
+
+    async def target(name):
+        payload = _Payload()
+        probe.track(payload)
+        await asyncio.sleep(0.01 if name == "a" else 0)
+        seen[name] = _UniversalWrappingContext.extract(target).get("__frame__").f_locals["name"]
+
+    async def main():
+        await asyncio.gather(target("a"), target("b"))
+
+    context = _wrap(target)
+    try:
+        asyncio.run(main())
+    finally:
+        context.unwrap()
+
+    assert seen == {"a": "a", "b": "b"}
+    assert len(probe.refs) == 2
+    probe.assert_released()

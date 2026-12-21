@@ -1,10 +1,10 @@
-# -*- coding: utf-8 -*-
 from functools import partial
 import sys
 import time
 import traceback
+from unittest import mock
+import weakref
 
-import mock
 import pytest
 
 from ddtrace._trace._span_link import SpanLink
@@ -492,21 +492,30 @@ class SpanTestCase(TracerTestCase):
         assert span_log.warning.call_count == 4
 
     def test_service_entry_span(self):
-        parent = self.start_span("parent", service="service1")
-        child1 = self.start_span("child1", service="service1", child_of=parent)
-        child2 = self.start_span("child2", service="service2", child_of=parent)
+        parent = self.tracer.start_span("parent", service="service1")
+        child1 = self.tracer.start_span("child1", service="service1", child_of=parent)
+        child2 = self.tracer.start_span("child2", service="service2", child_of=parent)
+        invalid_service_child = self.tracer.start_span("invalid", service=456, child_of=parent)
 
         assert parent._service_entry_span is parent
+        assert child1._parent is parent
         assert child1._service_entry_span is parent
         assert child2._service_entry_span is child2
+        assert invalid_service_child.service is None
+        assert invalid_service_child._service_entry_span is invalid_service_child
 
         # Renaming the service does not change the service entry span
         child1.service = "service3"
         assert child1._service_entry_span is parent
 
         # Service entry span only works for the immediate parent
-        grandchild = self.start_span("grandchild", service="service1", child_of=child2)
+        grandchild = self.tracer.start_span("grandchild", service="service1", child_of=child2)
         assert grandchild._service_entry_span is grandchild
+
+        # Relationship state is native so native consumers do not have to
+        # re-enter Python to find the local root or service entry span.
+        assert "_local_root_value" not in Span.__slots__
+        assert "_service_entry_span_value" not in Span.__slots__
 
 
 def test_span_ignored_exceptions():
@@ -810,7 +819,7 @@ def test_get_traceback_honors_config_traceback_max_size():
 
 
 def test_root_span_context_built_eagerly():
-    """Root spans materialize their Context in ``__init__``; child spans stay lazy.
+    """Root spans materialize their Context at construction; child spans stay lazy.
 
     Correctness guard, not just perf: a root owns fresh, unshared trace-level
     state, so building it lazily on first access would let two threads that first
@@ -822,10 +831,13 @@ def test_root_span_context_built_eagerly():
     stays lazy.
     """
     root = Span("root")
-    assert root._context is not None, "root span must build its context eagerly (thread-safe, no race)"
+    orig_span_id = root.span_id
+    root.span_id = 555
+    assert root.context.span_id == orig_span_id, "root span must build its context eagerly (thread-safe, no race)"
 
     child = Span("child", context=root.context)
-    assert child._context is None, "child span context must stay lazy"
+    child.span_id = 999
+    assert child.context.span_id == 999, "child span context must stay lazy"
 
 
 def test_context_for_child_reuses_own_built_context():
@@ -840,9 +852,9 @@ def test_context_for_child_reuses_local_parent_context_without_building():
     """
     parent_ctx = Context(trace_id=1, span_id=2, is_remote=False)
     child = Span("child", context=parent_ctx)
-    assert child._context is None
     assert child._context_for_child() is parent_ctx
-    assert child._context is None, "reusing the parent-context must not build the child's own context"
+    child.span_id = 999
+    assert child.context.span_id == 999, "reusing the parent-context must not build the child's own context"
 
 
 def test_context_for_child_never_hands_down_remote_context():
@@ -855,6 +867,18 @@ def test_context_for_child_never_hands_down_remote_context():
     assert donor is not remote_ctx
     assert donor._is_remote is False
     assert donor is entry.context
+
+
+def test_child_context_honors_context_subclass_copy_override():
+    class CustomContext(Context):
+        def copy(self, trace_id, span_id):
+            ctx = super().copy(trace_id, span_id)
+            ctx._meta["custom"] = "copied"
+            return ctx
+
+    child = Span("child", context=CustomContext(trace_id=1, span_id=2))
+    assert child.context._meta["custom"] == "copied"
+    assert child.context.span_id == child.span_id
 
 
 def test_context_setter_hands_down_remote_context_unguarded():
@@ -880,7 +904,7 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
 
     A child span builds its context lazily on first ``.context`` read, so it captures
     whatever ``span_id`` the span carries at that moment — a post-construction id mutation
-    is reflected. A root span builds its context eagerly in ``__init__``, so its context is
+    is reflected. A root span builds its context eagerly at construction, so its context is
     frozen at construction and a later id mutation is NOT reflected.
 
     This is a tripwire for that timing difference, NOT an endorsement of mutating span ids
@@ -891,7 +915,7 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
     c.span_id = 555
     assert c.context.span_id == 555
 
-    # (b) eager root: its context is built in __init__, so a span_id mutation AFTER
+    # (b) eager root: its context is built at construction, so a span_id mutation AFTER
     # construction is NOT reflected. Read the NATIVE id (not .context) for the baseline
     # so we don't materialize the context early — on a (regressed) lazy root the context
     # would be built at the .context read below and reflect 555, failing these asserts.
@@ -900,3 +924,122 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
     r.span_id = 555
     assert r.context.span_id == orig
     assert r.context.span_id != 555
+
+
+def test_meta_struct_initially_empty():
+    """A new span has no meta_struct entries."""
+    span = Span("test")
+    assert not span._has_struct_tags()
+    assert span._get_struct_tags() == {}
+
+
+def test_set_and_get_struct_tag():
+    """_set_struct_tag stores a value retrievable by _get_struct_tag."""
+    span = Span("test")
+    value = {"a": 1, "b": "hello"}
+    span._set_struct_tag("mykey", value)
+    assert span._get_struct_tag("mykey") == value
+
+
+def test_get_struct_tag_missing_key_returns_none():
+    """_get_struct_tag returns None for a key that was never set."""
+    span = Span("test")
+    assert span._get_struct_tag("nosuchkey") is None
+
+
+def test_has_struct_tags_true_after_set():
+    """_has_struct_tags returns True once a value is set."""
+    span = Span("test")
+    assert not span._has_struct_tags()
+    span._set_struct_tag("k", {"x": 1})
+    assert span._has_struct_tags()
+
+
+def test_get_struct_tags_returns_all_entries():
+    """_get_struct_tags returns a dict of all set entries."""
+    span = Span("test")
+    span._set_struct_tag("k1", {"a": 1})
+    span._set_struct_tag("k2", {"b": 2})
+    result = span._get_struct_tags()
+    assert result == {"k1": {"a": 1}, "k2": {"b": 2}}
+
+
+def test_set_struct_tag_overwrites_existing_key():
+    """Setting a key twice keeps the latest value."""
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    span._set_struct_tag("k", {"v": 2})
+    assert span._get_struct_tag("k") == {"v": 2}
+    assert len(span._get_struct_tags()) == 1
+
+
+def test_remove_struct_tag_returns_value_and_deletes():
+    """_remove_struct_tag returns the stored value and removes the key."""
+    span = Span("test")
+    span._set_struct_tag("k", {"data": 42})
+    removed = span._remove_struct_tag("k")
+    assert removed == {"data": 42}
+    assert span._get_struct_tag("k") is None
+    assert not span._has_struct_tags()
+
+
+def test_remove_struct_tag_missing_key_returns_none():
+    """_remove_struct_tag returns None when the key does not exist."""
+    span = Span("test")
+    assert span._remove_struct_tag("nosuchkey") is None
+
+
+def test_meta_struct_lazy_init():
+    """meta_struct storage is not allocated until first write."""
+    span = Span("test")
+    assert span._struct_tags is None
+    # Reads on an uninitialised meta_struct should not raise
+    assert span._get_struct_tag("k") is None
+    assert not span._has_struct_tags()
+    assert span._get_struct_tags() == {}
+    assert span._remove_struct_tag("k") is None
+    # First write triggers allocation
+    span._set_struct_tag("k", {"v": 1})
+    assert span._get_struct_tag("k") == {"v": 1}
+
+
+def test_get_struct_tag_returns_the_live_dict():
+    """Callers edit the nested dict in place, and the edit is what the aggregator later encodes."""
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    span._get_struct_tag("k")["v"] = 2
+    span._get_struct_tags()["k"]["w"] = 3
+    assert span._get_struct_tag("k") == {"v": 2, "w": 3}
+
+
+def test_span_repr_metastruct():
+    """Span __repr__ includes meta_struct key names."""
+    span = Span("span_test")
+    assert "metastruct={}" in repr(span)
+    span._set_struct_tag("key1", {"a": 1, "b": 2})
+    assert "metastruct={'key1': dict_keys(['a', 'b'])}" in repr(span)
+
+
+def test_meta_struct_cycle_is_collectable():
+    """A cycle through the live struct-tag dict must be reclaimed by `gc.collect()`.
+
+    The dict lives in a `Span` slot, which CPython traverses. Before the native span
+    stored only encoded bytes, this cycle went through a Rust field and leaked.
+    """
+    import gc
+
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        span = Span("cycle.via.meta_struct")
+        holder = []
+        span._set_struct_tag("self_ref", {"holder": holder})
+        holder.append(span)
+        ref = weakref.ref(span)
+        del span, holder
+        assert ref() is not None
+        gc.collect()
+        assert ref() is None
+    finally:
+        if gc_was_enabled:
+            gc.enable()

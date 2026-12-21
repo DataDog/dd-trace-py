@@ -1,15 +1,17 @@
 from functools import partial
+import sys
 from typing import Any
+from typing import Optional
 
-import anthropic
-
+from ddtrace.internal import core
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
-from ddtrace.llmobs._integrations.base_stream_handler import AsyncStreamHandler
-from ddtrace.llmobs._integrations.base_stream_handler import StreamHandler
-from ddtrace.llmobs._integrations.base_stream_handler import make_traced_stream
-from ddtrace.llmobs._utils import _get_attr
-from ddtrace.llmobs._utils import safe_load_json
+from ddtrace.internal.utils.formats import _get_attr
+from ddtrace.internal.utils.formats import safe_load_json
+from ddtrace.internal.utils.streaming import AsyncStreamHandler
+from ddtrace.internal.utils.streaming import StreamHandler
+from ddtrace.internal.utils.streaming import make_traced_stream
 
 
 log = get_logger(__name__)
@@ -37,7 +39,7 @@ async def _consume_async_stream(traced_stream: Any) -> None:
         pass
 
 
-def handle_streamed_response(integration, resp, args, kwargs, ctx):
+def handle_streamed_response(resp, args, kwargs, ctx):
     """
     Creates a traced stream with callbacks that route SDK-owned stream consumers
     through the tracing proxy.
@@ -57,24 +59,34 @@ def handle_streamed_response(integration, resp, args, kwargs, ctx):
     if _is_stream(resp) or _is_stream_manager(resp):
         traced_stream = make_traced_stream(
             resp,
-            AnthropicStreamHandler(integration, span_from_context(ctx), args, kwargs, ctx=ctx),
+            AnthropicStreamHandler(None, span_from_context(ctx), args, kwargs, ctx=ctx),
             on_stream_created=add_text_stream,
         )
         return traced_stream
     elif _is_async_stream(resp) or _is_async_stream_manager(resp):
         traced_stream = make_traced_stream(
             resp,
-            AnthropicAsyncStreamHandler(integration, span_from_context(ctx), args, kwargs, ctx=ctx),
+            AnthropicAsyncStreamHandler(None, span_from_context(ctx), args, kwargs, ctx=ctx),
             on_stream_created=add_async_text_stream,
         )
         return traced_stream
 
 
 class BaseAnthropicStreamHandler:
-    def finalize_stream(self, exception=None):
+    options: dict[str, Any]
+    chunks: list[Any]
+
+    def handle_exception(self, exception: Optional[BaseException]) -> None:
+        # Shared callers only pass _RECORDED_STREAM_ERRORS here, always before finalize_stream,
+        # so GeneratorExit, KeyboardInterrupt and SystemExit do not mark the span as an error.
+        exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
+        core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))
+
+    def finalize_stream(self, exception: Optional[BaseException] = None) -> None:
         """Build the response from chunks, then dispatch the deferred ended event.
 
-        The TracingSubscriber's _on_context_ended will finish the span automatically.
+        Errors are recorded earlier by handle_exception. The TracingSubscriber's
+        _on_context_ended will finish the span automatically.
         """
         ctx = self.options["ctx"]
         try:
@@ -82,10 +94,7 @@ class BaseAnthropicStreamHandler:
             ctx.event.response = resp_message
         except Exception:
             log.warning("Error processing streamed completion/chat response.", exc_info=True)
-        if exception:
-            ctx.dispatch_ended_event(type(exception), exception, exception.__traceback__)
-        else:
-            ctx.dispatch_ended_event()
+        ctx.dispatch_ended_event()
 
 
 class AnthropicStreamHandler(BaseAnthropicStreamHandler, StreamHandler):
@@ -98,19 +107,19 @@ class AnthropicAsyncStreamHandler(BaseAnthropicStreamHandler, AsyncStreamHandler
         self.chunks.append(chunk)
 
 
-def _construct_message(streamed_chunks):
+def _construct_message(streamed_chunks: list[Any]) -> dict[str, Any]:
     """Iteratively build up a response message from streamed chunks.
 
     The resulting message dictionary is of form:
       {"content": [{"type": [TYPE], "text": "[TEXT]"}], "role": "...", "finish_reason": "...", "usage": ...}
     """
-    message = {"content": []}
+    message: dict[str, Any] = {"content": []}
     for chunk in streamed_chunks:
         message = _extract_from_chunk(chunk, message)
     return message
 
 
-def _extract_from_chunk(chunk, message) -> tuple[dict[str, str], bool]:
+def _extract_from_chunk(chunk: Any, message: dict[str, Any]) -> dict[str, Any]:
     """Constructs a chat message dictionary from streamed chunks given chunk type"""
     TRANSFORMATIONS_BY_BLOCK_TYPE = {
         "message_start": _on_message_start_chunk,
@@ -145,6 +154,10 @@ def _on_message_start_chunk(chunk, message):
                 message["usage"]["cache_creation_input_tokens"] = cache_write_tokens
             if cache_read_tokens is not None:
                 message["usage"]["cache_read_input_tokens"] = cache_read_tokens
+            # The per-TTL cache write breakdown is only sent in message_start, not in message_delta.
+            cache_creation = _get_attr(chunk_usage, "cache_creation", None)
+            if cache_creation is not None:
+                message["usage"]["cache_creation"] = cache_creation
 
     return message
 
@@ -240,48 +253,42 @@ def _on_message_delta_chunk(chunk, message):
             message_usage["cache_creation_input_tokens"] = cache_creation_tokens
         if cache_read_tokens is not None:
             message_usage["cache_read_input_tokens"] = cache_read_tokens
+        server_tool_use = _get_attr(chunk_usage, "server_tool_use", None)
+        if server_tool_use is not None:
+            message_usage["server_tool_use"] = server_tool_use
 
         message["usage"] = message_usage
 
     return message
 
 
-def _on_error_chunk(chunk, message):
-    if _get_attr(chunk, "error"):
-        message["error"] = {}
-        if _get_attr(chunk.error, "type"):
-            message["error"]["type"] = chunk.error.type
-        if _get_attr(chunk.error, "message"):
-            message["error"]["message"] = chunk.error.message
+def _on_error_chunk(chunk: Any, message: dict[str, Any]) -> dict[str, Any]:
+    error = _get_attr(chunk, "error", None)
+    if error:
+        message["error"] = {key: value for key in ("type", "message") if (value := _get_attr(error, key, None))}
     return message
 
 
+def _is_anthropic_type(resp: Any, *names: str) -> bool:
+    # Stream reconstruction also works with plain events and does not require the SDK.
+    anthropic = sys.modules.get("anthropic")
+    return any(isinstance(resp, getattr(anthropic, name, ())) for name in names)
+
+
 def _is_stream(resp: Any) -> bool:
-    for attr in ("Stream", "BetaMessageStream"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "Stream", "BetaMessageStream")
 
 
 def _is_async_stream(resp: Any) -> bool:
-    for attr in ("AsyncStream", "BetaAsyncMessageStream"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "AsyncStream", "BetaAsyncMessageStream")
 
 
 def _is_stream_manager(resp: Any) -> bool:
-    for attr in ("MessageStreamManager", "BetaMessageStreamManager"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "MessageStreamManager", "BetaMessageStreamManager")
 
 
 def _is_async_stream_manager(resp: Any) -> bool:
-    for attr in ("AsyncMessageStreamManager", "BetaAsyncMessageStreamManager"):
-        if hasattr(anthropic, attr) and isinstance(resp, getattr(anthropic, attr)):
-            return True
-    return False
+    return _is_anthropic_type(resp, "AsyncMessageStreamManager", "BetaAsyncMessageStreamManager")
 
 
 def is_streaming_operation(resp: Any) -> bool:

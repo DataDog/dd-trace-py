@@ -8,7 +8,7 @@ scenarios, so that ``ddup.upload()`` can emit the right ``process_type`` tag
 
 from __future__ import annotations
 
-from typing import Generator
+from collections.abc import Generator
 
 import pytest
 
@@ -98,7 +98,7 @@ def test_uwsgi_postfork_worker_role_via_mock(monkeypatch: pytest.MonkeyPatch) ->
     postfork callback would.  The role check verifies the detection primitive
     under mock.
     """
-    import ddtrace.internal.runtime as _runtime_mod
+    import ddtrace.internal._runtime_id as _runtime_id_mod
 
     def _raise_main(*args: object, **kwargs: object) -> None:
         raise profiler.uwsgi.uWSGIMasterProcess()  # type: ignore[attr-defined]
@@ -106,7 +106,7 @@ def test_uwsgi_postfork_worker_role_via_mock(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(profiler.uwsgi, "check_uwsgi", _raise_main)  # type: ignore[attr-defined]
 
     # Simulate what happens to _PARENT_RUNTIME_ID after a real fork in a worker.
-    monkeypatch.setattr(_runtime_mod, "_PARENT_RUNTIME_ID", "fake-parent-id")
+    monkeypatch.setattr(_runtime_id_mod, "_PARENT_RUNTIME_ID", "fake-parent-id")
 
     from ddtrace.internal.runtime import get_process_role
 
@@ -121,13 +121,13 @@ def test_uwsgi_postfork_worker_role_via_mock(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_uwsgi_main_role_via_mock(monkeypatch: pytest.MonkeyPatch) -> None:
     """uWSGI main process: get_process_role() returns None before any fork."""
+    import ddtrace.internal._runtime_id as _runtime_id_mod
     import ddtrace.internal.forksafe as _forksafe
-    import ddtrace.internal.runtime as _runtime_mod
 
     # Reset process-lifetime state that may be True if subprocess.run() was called
     # earlier in this pytest session (subprocess.run uses os.fork on Linux).
     monkeypatch.setattr(_forksafe, "_forked", False)
-    monkeypatch.setattr(_runtime_mod, "_PARENT_RUNTIME_ID", None)
+    monkeypatch.setattr(_runtime_id_mod, "_PARENT_RUNTIME_ID", None)
 
     from ddtrace.internal.runtime import get_process_role
 
@@ -166,28 +166,8 @@ def test_single_process_no_role() -> None:
     assert get_process_role() is None
 
 
-# ---------------------------------------------------------------------------
-# ddup module wiring: get_process_role is imported into the _ddup namespace
-# so that upload() can call it.
-# ---------------------------------------------------------------------------
-
-
 def test_get_process_role_available_in_ddup_namespace() -> None:
-    """get_process_role must be importable from the _ddup extension module.
-
-    upload() looks it up by name from its module globals at call time.  This
-    test confirms the symbol is present in the Cython module's namespace so that
-    a subsequent monkeypatch in integration tests can override it.
-    """
-    try:
-        import ddtrace.internal.datadog.profiling.ddup._ddup as _ddup_mod
-    except ImportError:
-        pytest.skip("ddup native extension not available")
-
-    assert hasattr(_ddup_mod, "get_process_role"), (
-        "get_process_role not found in _ddup module namespace; "
-        "upload() would call the wrong function after a monkeypatch"
-    )
+    from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.internal.runtime import get_process_role
 
-    assert _ddup_mod.get_process_role is get_process_role
+    assert ddup.get_process_role is get_process_role

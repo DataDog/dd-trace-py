@@ -9,6 +9,7 @@ Rust crate; here we validate the Python integration and the SHM/fork wiring.
 """
 
 import base64
+import contextlib
 import copy
 import hashlib
 from http.server import BaseHTTPRequestHandler
@@ -16,11 +17,13 @@ from http.server import HTTPServer
 import json
 import os
 import threading
+import time
 
 import pytest
 
 from ddtrace.internal.native import RemoteConfigCapabilities
 from ddtrace.internal.native import RemoteConfigProduct
+from ddtrace.internal.remoteconfig import Payload
 from ddtrace.internal.remoteconfig import RCCallback
 from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 
@@ -30,6 +33,7 @@ RESPONSES = json.load(open(os.path.join(HERE, "rc_mocked_responses_asm_features.
 
 BASE_PATH = "datadog/2/ASM_FEATURES/ASM_FEATURES-base/config"
 SECOND_PATH = "datadog/2/ASM_FEATURES/ASM_FEATURES-second/config"
+THIRD_PATH = "datadog/2/ASM_FEATURES/ASM_FEATURES-third/config"
 
 
 class _Sink(RCCallback):
@@ -143,6 +147,83 @@ def test_no_delta_on_unchanged_repoll():
     # yields no delta, so __call__ is not invoked again (with an empty batch).
     assert len(sink.batches) == 1
     assert len(sink.batches[0]) == 1
+
+
+def test_new_native_client_removes_configs_missing_from_its_first_poll():
+    # A rebuilt native client (e.g. when switching to the intake) starts with no
+    # state, so its first poll carries additions only. Configs applied through
+    # the previous client that it no longer reports must still be removed.
+    with _MockAgent([RESPONSES[4]]) as agent:
+        client, sink = _client(agent.url)
+        assert client.request() is True
+    assert sorted(p.path for p in sink.last) == sorted([BASE_PATH, SECOND_PATH])
+
+    with _MockAgent([RESPONSES[1]]) as agent:
+        client._native = None
+        client.agent_url = agent.url
+        assert client.request() is True
+        assert [(p.path, p.content is None) for p in sink.last] == [(SECOND_PATH, True), (BASE_PATH, False)]
+
+        assert client.request() is True
+
+    # Only the first delivery of a new client is reconciled.
+    assert len(sink.batches) == 2
+
+
+def test_new_native_client_keeps_configs_on_empty_first_reply():
+    # An empty reply means that nothing changed, not that there are no configs,
+    # so it must not reconcile the configs applied through the previous client.
+    with _MockAgent([RESPONSES[1]]) as agent:
+        client, sink = _client(agent.url)
+        assert client.request() is True
+    assert [p.path for p in sink.last] == [BASE_PATH]
+
+    with _MockAgent([{}, RESPONSES[1]]) as agent:
+        client._native = None
+        client.agent_url = agent.url
+        assert client.request() is True
+        assert len(sink.batches) == 1
+        assert BASE_PATH in client._applied
+
+        # The first reply with content is still reconciled.
+        assert client.request() is True
+    assert [(p.path, p.content is None) for p in sink.last] == [(BASE_PATH, False)]
+
+
+def test_new_native_client_keeps_configs_with_malformed_content():
+    # A config that a rebuilt client reports with invalid content is still
+    # there, so the last valid one is kept, like on any other update.
+    with _MockAgent([RESPONSES[1]]) as agent:
+        client, sink = _client(agent.url)
+        assert client.request() is True
+    assert [p.path for p in sink.last] == [BASE_PATH]
+
+    with _MockAgent([_malformed_response()]) as agent:
+        client._native = None
+        client.agent_url = agent.url
+        assert client.request() is True
+
+    assert all(p.path != BASE_PATH for batch in sink.batches[1:] for p in batch)
+    assert BASE_PATH in client._applied
+
+
+def test_native_poll_returns_a_list_when_nothing_changed():
+    # Test harnesses outside this repository drive the native client directly
+    # and iterate over what poll() returns, so it must stay a list even when
+    # the agent replies that nothing changed. fetch() is the one returning None.
+    with _MockAgent([{}, RESPONSES[1], {}]) as agent:
+        client, sink = _client(agent.url)
+        native = client.ensure_native()
+        products = list(client._enabled_products)
+
+        assert native.poll(products, []) == []
+
+        changes = native.poll(products, [])
+        client._dispatch_to_products(client._build_payloads(changes))
+        assert [change.path for change in changes] == [BASE_PATH]
+        assert [p.path for p in sink.last] == [BASE_PATH]
+
+        assert native.fetch(products, []) is None
 
 
 def test_enabled_products_reported_to_agent():
@@ -321,6 +402,136 @@ def test_fork_broadcast():
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_fork_removes_configs_deleted_before_first_read():
+    # The child inherits the callback state of the origin, but its reader starts
+    # from scratch and reports the active configs as additions only. A config
+    # the origin removed after the fork, but before the child's first read, must
+    # still be removed in the child.
+    with _MockAgent([RESPONSES[4], RESPONSES[5]]) as agent:
+        client, _ = _client(agent.url)
+        client.enable_shared_memory()
+        assert client.request() is True  # base + second
+
+        go_read, go_write = os.pipe()
+        read_fd, write_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:  # child
+            os.close(go_write)
+            os.close(read_fd)
+            try:
+                os.read(go_read, 1)
+                sink = _Sink()
+                client._product_callbacks[RemoteConfigProduct.AsmFeatures] = sink
+                reader = client.make_reader()
+                client.dispatch_native_changes(reader.read(client.enabled_product_names()))
+                msg = ",".join("%s:%d" % (p.path, p.content is None) for p in sink.last)
+                os.write(write_fd, msg.encode())
+            finally:
+                os.close(write_fd)
+                os._exit(0)
+
+        os.close(go_read)
+        os.close(write_fd)
+        assert client.request() is True  # base + third: second removed after the fork
+        os.write(go_write, b"x")
+        os.close(go_write)
+        out = os.read(read_fd, 4096).decode()
+        os.close(read_fd)
+        os.waitpid(pid, 0)
+
+    removals, additions = [], []
+    for entry in out.split(","):
+        path, removed = entry.rsplit(":", 1)
+        (removals if removed == "1" else additions).append(path)
+    assert removals == [SECOND_PATH]
+    assert sorted(additions) == sorted([BASE_PATH, THIRD_PATH])
+    # Removals are delivered first.
+    assert out.startswith(SECOND_PATH)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_fork_removes_configs_deleted_while_product_disabled():
+    # The child's first read withholds the configs of a disabled product, so it
+    # cannot tell which of them were removed. That must be settled once the
+    # product is enabled, or a config removed meanwhile would stay applied.
+    with _MockAgent([RESPONSES[4], RESPONSES[5]]) as agent:
+        client, _ = _client(agent.url)
+        client.enable_shared_memory()
+        assert client.request() is True  # base + second
+
+        go_read, go_write = os.pipe()
+        read_fd, write_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:  # child
+            os.close(go_write)
+            os.close(read_fd)
+            try:
+                os.read(go_read, 1)
+                sink = _Sink()
+                client._product_callbacks[RemoteConfigProduct.AsmFeatures] = sink
+                client.disable_product(RemoteConfigProduct.AsmFeatures)
+                reader = client.make_reader()
+                client.dispatch_native_changes(reader.read(client.enabled_product_names()))
+                client.enable_product(RemoteConfigProduct.AsmFeatures)
+                client.dispatch_native_changes(reader.read(client.enabled_product_names()))
+                msg = ",".join("%s:%d" % (p.path, p.content is None) for p in sink.last)
+                os.write(write_fd, msg.encode())
+            finally:
+                os.close(write_fd)
+                os._exit(0)
+
+        os.close(go_read)
+        os.close(write_fd)
+        assert client.request() is True  # base + third: second removed after the fork
+        os.write(go_write, b"x")
+        os.close(go_write)
+        out = os.read(read_fd, 4096).decode()
+        os.close(read_fd)
+        os.waitpid(pid, 0)
+
+    removals, additions = [], []
+    for entry in out.split(","):
+        path, removed = entry.rsplit(":", 1)
+        (removals if removed == "1" else additions).append(path)
+    assert removals == [SECOND_PATH]
+    assert sorted(additions) == sorted([BASE_PATH, THIRD_PATH])
+
+
+def test_reader_changes_reconciled_against_products_they_were_read_for():
+    # A product enabled after a read but before its changes are dispatched has
+    # its configs missing from them. They must not be taken for removals.
+    with _MockAgent([RESPONSES[4]]) as agent:
+        client, sink = _client(agent.url)
+        client.enable_shared_memory()
+        assert client.request() is True  # base + second
+
+    reader = client.make_reader()
+    client.dispatch_native_changes(reader.read([]), [])
+    assert all(p.content is not None for batch in sink.batches for p in batch)
+
+    names = client.enabled_product_names()
+    client.dispatch_native_changes(reader.read(names), names)
+    assert sorted((p.path, p.content is None) for p in sink.last) == [(BASE_PATH, False), (SECOND_PATH, False)]
+
+
+def test_failed_reader_read_is_not_reconciled():
+    # A reader that cannot read a consistent snapshot (e.g. during a compaction)
+    # returns None, which must not pass for a snapshot without any config.
+    with _MockAgent([RESPONSES[4]]) as agent:
+        client, sink = _client(agent.url)
+        client.enable_shared_memory()
+        assert client.request() is True  # base + second
+
+    reader = client.make_reader()
+    names = client.enabled_product_names()
+    client.dispatch_native_changes(None, names)
+    assert all(p.content is not None for batch in sink.batches for p in batch)
+
+    client.dispatch_native_changes(reader.read(names), names)
+    assert sorted((p.path, p.content is None) for p in sink.last) == [(BASE_PATH, False), (SECOND_PATH, False)]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
 def test_fork_of_fork_broadcast():
     # A grandchild (a fork of an already-forked consumer) must still receive the
     # full active snapshot. The intermediate child consumed the snapshot into its
@@ -374,6 +585,64 @@ def test_fork_of_fork_broadcast():
     assert json.loads(content) == {"asm": {"enabled": True}}
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_child_subscriber_does_not_delay_fork():
+    # Regression test for #21388: the before-fork hook stops and joins the child
+    # subscriber's thread. If the subscriber waited for changes inside its target
+    # rather than in the PeriodicThread's interruptible wait, every fork from a
+    # forked worker (e.g. a uvloop subprocess spawn) would stall until that wait
+    # timed out, i.e. half the poll interval.
+    from ddtrace.internal.remoteconfig._subscribers import RemoteConfigSubscriber
+    from tests.utils import override_global_config
+
+    with _MockAgent([RESPONSES[1]]) as agent, override_global_config(dict(_remote_config_poll_interval=20.0)):
+        client, _ = _client(agent.url)
+        client.enable_shared_memory()
+        assert client.request() is True
+
+        read_fd, write_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:  # child
+            os.close(read_fd)
+            try:
+                dispatched = threading.Event()
+
+                def dispatch(records, enabled):
+                    client.dispatch_native_changes(records, enabled)
+                    dispatched.set()
+
+                client._product_callbacks[RemoteConfigProduct.AsmFeatures] = _Sink()
+                subscriber = RemoteConfigSubscriber(
+                    client.make_reader(), dispatch, "test", client.enabled_product_names
+                )
+                subscriber.start()
+                try:
+                    assert dispatched.wait(5.0)
+
+                    start = time.monotonic()
+                    cpid = os.fork()
+                    if cpid == 0:  # grandchild
+                        os._exit(0)
+                    elapsed = time.monotonic() - start
+                    os.waitpid(cpid, 0)
+                finally:
+                    subscriber.stop()
+                    subscriber.join()
+                os.write(write_fd, ("%f" % elapsed).encode())
+            finally:
+                os.close(write_fd)
+                os._exit(0)
+
+        os.close(write_fd)
+        out = os.read(read_fd, 4096).decode()
+        os.close(read_fd)
+        os.waitpid(pid, 0)
+
+    assert out, "child did not report the fork duration"
+    # Before the fix, the fork waited for the subscriber's 10s blocking wait.
+    assert float(out) < 2.0
+
+
 def test_poller_runs_periodic_every_cycle_even_when_fetch_fails():
     # Product periodic() housekeeping must run every poller cycle regardless of
     # fetch outcome, so stale-state timeouts (e.g. tracer-flare expiry, DI
@@ -398,6 +667,104 @@ def test_poller_runs_periodic_every_cycle_even_when_fetch_fails():
     assert ticks == [1, 1]
 
 
+class PanicException(BaseException):
+    """Stands in for pyo3_runtime.PanicException, the BaseException a Rust panic raises."""
+
+
+# is_panic_exception matches on the module and class name of pyo3_runtime.PanicException.
+PanicException.__module__ = "pyo3_runtime"
+
+
+def test_poller_thread_survives_a_panic():
+    # The periodic thread ends for good when its target raises. A Rust panic is
+    # not an Exception, so it used to get past every handler in the poller and
+    # end the thread: the process then kept every configuration it had applied,
+    # including probes removed afterwards, until it restarted.
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    polls = []
+    polled_again = threading.Event()
+
+    def poll():
+        polls.append(None)
+        if len(polls) == 1:
+            raise PanicException("simulated panic in the native fetch")
+        polled_again.set()
+
+    poller = RemoteConfigPoller()
+    poller._client._enabled_products.add(RemoteConfigProduct.AsmFeatures)
+    poller._state = poll
+    poller.interval = poller._poll_interval = 0.01
+
+    poller.start()
+    try:
+        assert polled_again.wait(timeout=5), "the poller thread did not survive the panic"
+    finally:
+        poller.stop()
+        poller.join()
+
+
+def test_poller_propagates_non_recoverable_base_exceptions():
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    def poll():
+        raise SystemExit(1)
+
+    poller = RemoteConfigPoller()
+    poller._client._enabled_products.add(RemoteConfigProduct.AsmFeatures)
+    poller._state = poll
+
+    with pytest.raises(SystemExit):
+        poller.periodic()
+
+
+def test_request_reports_a_panic_in_the_native_fetch_as_a_failure(monkeypatch):
+    class _PanickingNative:
+        def fetch(self, products, extra_services):
+            raise PanicException("simulated panic in the native fetch")
+
+    client = RemoteConfigClient()
+    client.enable_product(RemoteConfigProduct.AsmFeatures)
+    monkeypatch.setattr(client, "ensure_native", _PanickingNative)
+
+    assert client.request() is False
+
+
+def test_a_panic_in_one_product_does_not_cost_the_others_their_payloads():
+    # The changes of a fetch are not delivered again, so a product that panics
+    # must not take the payloads of the products after it down with it.
+    class _PanickingSink(_Sink):
+        def __call__(self, payloads):
+            raise PanicException("simulated panic in a product callback")
+
+        def periodic(self):
+            raise PanicException("simulated panic in a product periodic")
+
+    client = RemoteConfigClient()
+    sink = _Sink()
+    client.register_callback(RemoteConfigProduct.AsmFeatures, _PanickingSink())
+    client.register_callback(RemoteConfigProduct.ApmTracing, sink)
+    payload = Payload(None, "datadog/2/APM_TRACING/config/config", {})
+
+    client.run_periodic()
+    client._dispatch_payloads({RemoteConfigProduct.AsmFeatures: [payload], RemoteConfigProduct.ApmTracing: [payload]})
+
+    assert sink.batches == [[payload]]
+
+
+def test_child_subscriber_survives_a_panic():
+    from ddtrace.internal.remoteconfig._subscribers import RemoteConfigSubscriber
+
+    class _PanickingReader:
+        def read(self, enabled):
+            raise PanicException("simulated panic in the native reader")
+
+    subscriber = RemoteConfigSubscriber(_PanickingReader(), lambda records, enabled: None, "test", lambda: [])
+
+    # Raising here would end the subscriber thread.
+    subscriber.periodic()
+
+
 def test_enable_builds_native_runtime_before_registering_fork_hook(monkeypatch):
     # The native client + shared Tokio runtime must be constructed at enable(),
     # BEFORE the _before_fork hook is registered. Otherwise the runtime registers
@@ -418,3 +785,283 @@ def test_enable_builds_native_runtime_before_registering_fork_hook(monkeypatch):
         assert poller.enable() is True
 
     assert order == ["native", "before_fork", "start"], order
+
+
+def test_poller_skips_requests_without_enabled_products():
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    requests = []
+    poller = RemoteConfigPoller()
+    poller._state = lambda: requests.append(1)
+
+    poller.periodic()
+    assert requests == []
+
+    poller.enable_product(RemoteConfigProduct.AsmFeatures)
+    poller._products_enabled_at -= poller._PRODUCT_COLLECTION_WINDOW
+    poller.periodic()
+    assert requests == [1]
+
+
+def test_product_enablements_are_collected_into_one_request():
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    poller = RemoteConfigPoller()
+    window = poller._PRODUCT_COLLECTION_WINDOW
+    requests = []
+    poller._state = lambda: requests.append(set(poller._client._enabled_products))
+
+    burst = {RemoteConfigProduct.AgentConfig, RemoteConfigProduct.AsmFeatures, RemoteConfigProduct.ApmTracing}
+    for product in burst:
+        poller.enable_product(product)
+
+    # While products are being enabled, the poller comes back when the window
+    # closes rather than requesting them.
+    poller.periodic()
+    assert requests == []
+    assert 0 < poller.interval <= window
+
+    poller._products_enabled_at -= window
+    poller.periodic()
+    assert requests == [burst]
+    assert poller.interval == poller._poll_interval
+
+    # A wake-up with no new product, like the ones caused by the products
+    # enabled while collecting, does not repeat the request, and neither does
+    # enabling a product that is already enabled.
+    poller.periodic()
+    poller.enable_product(RemoteConfigProduct.AsmFeatures)
+    poller.periodic()
+    assert requests == [burst]
+
+    # The regular poll does.
+    poller._last_request -= poller._poll_interval
+    poller.periodic()
+    assert requests == [burst] * 2
+
+
+def test_remoteconfig_product_start_failure_disables_the_poller(monkeypatch):
+    # The product manager only marks a product that fails to start as failed,
+    # so the remote configuration product must not leave the poller running.
+    from ddtrace.internal.remoteconfig import worker as worker_module
+    from ddtrace.internal.remoteconfig.products import client as product
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+    from ddtrace.internal.service import ServiceStatus
+    from tests.utils import override_global_config
+
+    poller = RemoteConfigPoller()
+    fork_events = []
+    starts = []
+    monkeypatch.setattr(worker_module, "remoteconfig_poller", poller)
+    monkeypatch.setattr(poller._client, "ensure_native", lambda: None)
+    monkeypatch.setattr(worker_module.forksafe, "register_before_fork", lambda hook: fork_events.append("register"))
+    monkeypatch.setattr(worker_module.forksafe, "unregister_before_fork", lambda hook: fork_events.append("unregister"))
+
+    def start():
+        starts.append(1)
+        poller.status = ServiceStatus.RUNNING
+
+    monkeypatch.setattr(poller, "start", start)
+
+    def fail_after_partial_registration():
+        poller.register_callback(RemoteConfigProduct.AgentConfig, _Sink())
+        poller.enable_product(RemoteConfigProduct.AgentConfig)
+        raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(product, "_register_rc_products", fail_after_partial_registration)
+
+    with override_global_config(dict(_remote_config_enabled=True)):
+        with pytest.raises(RuntimeError, match="registration failed"):
+            product.start()
+
+        assert poller.status == ServiceStatus.STOPPED
+        assert poller._client._product_callbacks == {}
+        assert poller._client._enabled_products == set()
+        assert poller._before_fork_registered is False
+        assert fork_events == ["register", "unregister"]
+
+        # A later registration can start the poller again.
+        assert poller.enable() is True
+
+    assert starts == [1, 1]
+
+
+@contextlib.contextmanager
+def _agentless_settings(**env):
+    """Drive the agentless settings singleton the RC client reads.
+
+    RemoteConfigClient.agentless comes from _agentless.config, which resolves once at import, so
+    override_global_config cannot reach it -- the environment has to be changed and the singleton
+    re-resolved against it. Its own MonkeyPatch keeps the restore to these variables.
+    """
+    from tests.utils import reinitialize_agentless_config
+
+    with pytest.MonkeyPatch.context() as mp:
+        for name, value in env.items():
+            mp.setenv(name, value)
+        reinitialize_agentless_config()
+        yield
+    reinitialize_agentless_config()
+
+
+def test_agentless_client_targets_the_backend_directly(monkeypatch):
+    # DD_AGENTLESS_ENABLED must hand the native client the credentials it needs to
+    # reach config.<site> itself, and the poller must skip the agent handshake
+    # there is no agent to make.
+    from ddtrace.internal.remoteconfig import client as client_mod
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+    from tests.utils import override_global_config
+
+    captured = {}
+
+    def _fake_native(_runtime, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(client_mod, "get_hostname", lambda: "a-host")
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", _fake_native)
+
+    with (
+        _agentless_settings(DD_AGENTLESS_ENABLED="true", DD_API_KEY="an-api-key"),
+        override_global_config(dict(_agentless_enabled=True, _dd_api_key="an-api-key", _dd_site="datad0g.com")),
+    ):
+        poller = worker_mod.RemoteConfigPoller()
+        assert poller._client.agentless is True
+        assert poller._state == poller._online
+
+        poller._client.ensure_native()
+
+    assert captured["site"] == "datad0g.com"
+    assert captured["api_key"] == "an-api-key"
+    assert captured["hostname"] == "a-host"
+
+
+def test_agent_client_is_not_given_intake_credentials(monkeypatch):
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+    from tests.utils import override_global_config
+
+    captured = {}
+
+    def _fake_native(_runtime, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", _fake_native)
+
+    with (
+        _agentless_settings(DD_AGENTLESS_ENABLED="false"),
+        override_global_config(dict(_agentless_enabled=False, _dd_api_key="an-api-key")),
+    ):
+        poller = worker_mod.RemoteConfigPoller()
+        assert poller._client.agentless is False
+        assert poller._state == poller._agent_check
+
+        poller._client.ensure_native()
+
+    assert "site" not in captured
+    assert "api_key" not in captured
+    # Only the agentless fetcher carries a server-recommended interval.
+    assert poller._client.refresh_interval() is None
+
+
+def test_switch_to_agentless_rebuilds_the_client_against_the_intake(monkeypatch):
+    """Callers that settle agentless after import need the client repointed, not disabled."""
+    from ddtrace.internal.remoteconfig import client as client_mod
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+    from tests.utils import override_global_config
+
+    captured = []
+
+    def _fake_native(_runtime, **kwargs):
+        captured.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(client_mod, "get_hostname", lambda: "a-host")
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", _fake_native)
+
+    with _agentless_settings(DD_AGENTLESS_ENABLED="false"):
+        poller = worker_mod.RemoteConfigPoller()
+        poller._client.ensure_native()
+        assert poller._client.agentless is False
+        assert "api_key" not in captured[-1]
+
+        with override_global_config(dict(_dd_api_key="a-late-api-key", _dd_site="datad0g.com")):
+            assert poller.switch_to_agentless() is True
+
+            assert poller._client.agentless is True
+            # No agent left to negotiate /v0.7/config with.
+            assert poller._state == poller._online
+
+            poller._client.ensure_native()
+            assert captured[-1]["api_key"] == "a-late-api-key"
+            assert captured[-1]["site"] == "datad0g.com"
+
+
+def test_switch_to_agentless_keeps_products_and_capabilities(monkeypatch):
+    """The rebuild drops only the native client; what the products registered has to survive."""
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+    from tests.utils import override_global_config
+
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", lambda _runtime, **kwargs: object())
+
+    with _agentless_settings(DD_AGENTLESS_ENABLED="false"):
+        poller = worker_mod.RemoteConfigPoller()
+        poller._client.enable_product(RemoteConfigProduct.AsmFeatures)
+        client_id = poller._client.id
+        products = set(poller._client._enabled_products)
+        capabilities = list(poller._client._capability_values)
+
+        with override_global_config(dict(_dd_api_key="a-late-api-key", _dd_site="datad0g.com")):
+            poller.switch_to_agentless()
+
+        assert poller._client.id == client_id
+        assert set(poller._client._enabled_products) == products
+        assert list(poller._client._capability_values) == capabilities
+
+
+def test_switch_to_agentless_is_a_noop_when_already_agentless(monkeypatch):
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", lambda _runtime, **kwargs: object())
+
+    with _agentless_settings(DD_AGENTLESS_ENABLED="true", DD_API_KEY="an-api-key"):
+        poller = worker_mod.RemoteConfigPoller()
+        native = poller._client.ensure_native()
+
+        assert poller.switch_to_agentless() is True
+        # Already pointed at the intake, so the native client is left alone.
+        assert poller._client.ensure_native() is native
+
+
+def test_switch_to_agentless_refuses_without_an_api_key(monkeypatch):
+    """Nothing to authenticate with, so leave Remote Configuration on the agent."""
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+    from tests.utils import override_global_config
+
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", lambda _runtime, **kwargs: object())
+
+    with _agentless_settings(DD_AGENTLESS_ENABLED="false"):
+        poller = worker_mod.RemoteConfigPoller()
+
+        with override_global_config(dict(_dd_api_key=None)):
+            assert poller.switch_to_agentless() is False
+
+        assert poller._client.agentless is False
+        assert poller._state == poller._agent_check
+
+
+def test_agentless_stays_on_the_agent_when_the_build_lacks_support(monkeypatch):
+    """Serverless builds leave agentless Remote Configuration out, so the agent is used."""
+    from ddtrace.internal.remoteconfig import client as client_mod
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+
+    monkeypatch.setattr(client_mod, "REMOTE_CONFIG_AGENTLESS_SUPPORTED", False)
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", lambda _runtime, **kwargs: object())
+
+    with _agentless_settings(DD_AGENTLESS_ENABLED="true", DD_API_KEY="an-api-key"):
+        poller = worker_mod.RemoteConfigPoller()
+
+        assert poller._client.agentless is False
+        assert poller._state == poller._agent_check
+        assert poller.switch_to_agentless() is False
+        assert poller._client.agentless is False

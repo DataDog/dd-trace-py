@@ -1,6 +1,6 @@
-from typing import Any  # noqa:F401
+from threading import Thread
+from unittest import mock
 
-import mock
 import pytest
 
 import ddtrace
@@ -10,7 +10,8 @@ from ddtrace._trace.processor import TraceProcessor
 from ddtrace._trace.processor import TraceSamplingProcessor
 from ddtrace._trace.processor import TraceTagsProcessor
 from ddtrace._trace.processor.endpoint_call_counter import EndpointCallCounterProcessor
-from ddtrace._trace.sampler import SamplingRule as TraceSamplingRule
+from ddtrace._trace.sampler import DatadogSampler
+from ddtrace._trace.sampling_rule import SamplingRule as TraceSamplingRule
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.constants import _SINGLE_SPAN_SAMPLING_MAX_PER_SEC
 from ddtrace.constants import _SINGLE_SPAN_SAMPLING_MECHANISM
@@ -105,6 +106,35 @@ def test_aggregator_user_processors():
     assert span.get_tag("final_processor") == "user"
 
 
+def test_aggregator_hands_the_writer_the_struct_tags_after_the_trace_processors():
+    """The writer sees the state after the last processor, and the aggregator encodes nothing.
+
+    Encoding belongs to the writer that reads the bytes. A writer that never reads them, like the CI
+    Visibility one, must not pay for a copy.
+    """
+
+    class Proc(TraceProcessor):
+        def process_trace(self, trace):
+            trace[0]._get_struct_tag("edited")["late"] = True
+            trace[0]._set_struct_tag("added", {"v": 1})
+            trace[0]._remove_struct_tag("removed")
+            return trace
+
+    writer = DummyWriter()
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0, user_processors=[Proc()])
+    aggr.writer = writer
+
+    span = Span("span", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(span)
+    span._set_struct_tag("edited", {"early": True})
+    span._set_struct_tag("removed", {"v": 0})
+    span.finish()
+
+    [written] = writer.pop()
+    assert written._get_struct_tags() == {"edited": {"early": True, "late": True}, "added": {"v": 1}}
+    assert not written._has_meta_structs()
+
+
 def _dropped_points(mock_add):
     """Values recorded against the spans_dropped recorder during a patched block.
 
@@ -168,6 +198,172 @@ def test_aggregator_does_not_record_tp_drop_when_nothing_dropped():
 
     assert _dropped_points(mock_add) == []
     assert aggr.writer.pop() == [span]
+
+
+def test_sampling_processor_discard_drops_matching_rejected_trace():
+    """A discard=True rule that rejects the trace drops the whole chunk before the writer sees it."""
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0)
+    aggr.writer = DummyWriter()
+    aggr.sampling_processor.sampler = DatadogSampler(
+        rules=[TraceSamplingRule(sample_rate=0.0, service="noisy-service", discard=True)]
+    )
+
+    span = Span("span", service="noisy-service", on_finish=[aggr.on_span_finish])
+    with mock.patch.object(MetricRecorder, "add", autospec=True) as mock_add:
+        aggr.on_span_start(span)
+        span.finish()
+
+    assert aggr.writer.pop() == []
+    assert _dropped_points(mock_add) == [1]
+
+
+def test_sampling_processor_discard_has_no_effect_when_rule_keeps_trace():
+    """discard=True only applies to chunks the rule rejects; a kept chunk still passes through."""
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0)
+    aggr.writer = DummyWriter()
+    aggr.sampling_processor.sampler = DatadogSampler(
+        rules=[TraceSamplingRule(sample_rate=1.0, service="noisy-service", discard=True)]
+    )
+
+    span = Span("span", service="noisy-service", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(span)
+    span.finish()
+
+    assert aggr.writer.pop() == [span]
+
+
+def test_sampling_processor_non_matching_rule_passes_through():
+    """A rule that doesn't match the span leaves the trace chunk untouched, even with discard=True."""
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0)
+    aggr.writer = DummyWriter()
+    aggr.sampling_processor.sampler = DatadogSampler(
+        rules=[TraceSamplingRule(sample_rate=0.0, service="other-service", discard=True)]
+    )
+
+    span = Span("span", service="noisy-service", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(span)
+    span.finish()
+
+    assert aggr.writer.pop() == [span]
+
+
+def test_sampling_processor_rejected_without_discard_is_kept():
+    """Default behavior (discard=False) is unchanged: a rejected trace is kept with a reject priority."""
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0)
+    aggr.writer = DummyWriter()
+    aggr.sampling_processor.sampler = DatadogSampler(
+        rules=[TraceSamplingRule(sample_rate=0.0, service="noisy-service")]
+    )
+
+    span = Span("span", service="noisy-service", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(span)
+    span.finish()
+
+    assert aggr.writer.pop() == [span]
+    assert span.context.sampling_priority <= 0
+
+
+def test_sampling_processor_discard_decision_frozen_by_early_partial_flush():
+    """Documents a known limitation: the discard decision is made once, against whatever local-root
+    state exists at the time of the FIRST flushed chunk. If partial flushing flushes an early chunk
+    before the local root's matching metadata (e.g. resource) is set, that first chunk is evaluated
+    against the not-yet-updated root and the resulting sampling_priority (and discard decision) is
+    then reused as-is for every later chunk of the same trace, even after the root is updated to
+    match a discard rule.
+    """
+    aggr = SpanAggregator(partial_flush_enabled=True, partial_flush_min_spans=2)
+    aggr.writer = DummyWriter()
+    aggr.sampling_processor.sampler = DatadogSampler(
+        rules=[TraceSamplingRule(sample_rate=0.0, resource="health-check", discard=True)]
+    )
+
+    parent = Span("parent", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(parent)
+    child1 = Span("child1", on_finish=[aggr.on_span_finish])
+    child1.trace_id = parent.trace_id
+    child1.parent_id = parent.span_id
+    child1._local_root = parent
+    aggr.on_span_start(child1)
+    child2 = Span("child2", on_finish=[aggr.on_span_finish])
+    child2.trace_id = parent.trace_id
+    child2.parent_id = parent.span_id
+    child2._local_root = parent
+    aggr.on_span_start(child2)
+
+    # Root doesn't match the discard rule yet: the early partial flush keeps its chunk.
+    child1.finish()
+    child2.finish()
+    assert aggr.writer.pop() == [child1, child2]
+    assert parent.context.sampling_priority is not None
+
+    # Root metadata now matches the discard rule, but the decision was already frozen above.
+    parent.resource = "health-check"
+    parent.finish()
+    assert aggr.writer.pop() == [parent], "the final chunk is NOT retroactively discarded"
+
+
+def test_sampling_processor_discard_persists_across_partial_flush_chunks():
+    """Once an early partial-flush chunk matches a discard=True rule and is dropped, later chunks of
+    the same trace must be dropped too, instead of falling through with the (already-set) reject
+    priority and reaching the writer.
+    """
+    aggr = SpanAggregator(partial_flush_enabled=True, partial_flush_min_spans=2)
+    aggr.writer = DummyWriter()
+    aggr.sampling_processor.sampler = DatadogSampler(rules=[TraceSamplingRule(sample_rate=0.0, discard=True)])
+
+    parent = Span("parent", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(parent)
+    child1 = Span("child1", on_finish=[aggr.on_span_finish])
+    child1.trace_id = parent.trace_id
+    child1.parent_id = parent.span_id
+    child1._local_root = parent
+    aggr.on_span_start(child1)
+    child2 = Span("child2", on_finish=[aggr.on_span_finish])
+    child2.trace_id = parent.trace_id
+    child2.parent_id = parent.span_id
+    child2._local_root = parent
+    aggr.on_span_start(child2)
+
+    child1.finish()
+    child2.finish()
+    assert aggr.writer.pop() == [], "first chunk matches the discard rule and is fully dropped"
+
+    parent.finish()
+    assert aggr.writer.pop() == [], "later chunk of the same trace must also be dropped"
+
+
+def test_sampling_discard_allows_explicit_keep_after_trace_finishes(tracer):
+    aggregator = tracer._span_aggregator
+    aggregator.sampling_processor.sampler = DatadogSampler(rules=[TraceSamplingRule(sample_rate=0.0, discard=True)])
+    with tracer.trace("root") as root:
+        context = root.context.copy(root.trace_id, root.span_id)
+    assert aggregator.writer.pop() == []
+
+    with tracer.start_span("discarded-child", child_of=context):
+        pass
+    assert aggregator.writer.pop() == []
+
+    with tracer.start_span("kept-child", child_of=context) as child:
+        child.set_tag("manual.keep")
+    assert aggregator.writer.pop() == [child]
+
+
+def test_sampling_processor_discard_still_reaches_llmobs_processor():
+    """A discarded chunk still reaches llmobs_processor: LLMObs is sampled independently of the
+    APM trace and must handle a discarded chunk the same way it handles an ordinary (non-discard)
+    rejected one -- discard only means the chunk never reaches stats or the writer.
+    """
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0)
+    aggr.writer = DummyWriter()
+    aggr.sampling_processor.sampler = DatadogSampler(rules=[TraceSamplingRule(sample_rate=0.0, discard=True)])
+
+    with mock.patch.object(aggr.llmobs_processor, "process_trace", side_effect=lambda trace: trace) as mock_llmobs:
+        span = Span("span", on_finish=[aggr.on_span_finish])
+        aggr.on_span_start(span)
+        span.finish()
+
+    mock_llmobs.assert_called_once_with([span])
+    assert aggr.writer.pop() == [], "the chunk itself is still fully dropped from the writer"
 
 
 def test_aggregator_reset_default_args():
@@ -261,9 +457,9 @@ def test_aggregator_reset_with_args():
     assert user_proc in aggr.user_processors
     assert span.trace_id in aggr._traces
     assert aggr.writer._api_version == "v0.5"
-    # Expect the default value of apm_opt_out and compute_stats to be False
+    # Expect the default value of apm_opt_out to be False and compute_stats to be True
     assert aggr.sampling_processor.apm_opt_out is False
-    assert aggr.sampling_processor._compute_stats_enabled is False
+    assert aggr.sampling_processor._compute_stats_enabled is True
     # Reset the aggregator with new args and new user processors and expect the new values to be set
     aggr.reset(user_processors=[], compute_stats=True, reset_buffer=False)
     assert aggr.user_processors == []
@@ -539,12 +735,35 @@ def test_trace_128bit_processor(trace_id, tracer):
     ctx = Context(trace_id=trace_id, span_id=2**64 - 1)
     spans = [Span("hello", trace_id=ctx.trace_id, context=ctx, parent_id=ctx.span_id) for _ in range(10)]
 
-    spans = TraceTagsProcessor().process_trace(spans)
+    spans = TraceTagsProcessor(apm_opt_out=False).process_trace(spans)
 
     chunk_root = spans[0]
     assert chunk_root.trace_id == ctx.trace_id
     assert chunk_root.trace_id >= 2**64
-    assert chunk_root._get_str_attribute(HIGHER_ORDER_TRACE_ID_BITS) == "{:016x}".format(chunk_root.trace_id >> 64)
+    assert chunk_root._get_str_attribute(HIGHER_ORDER_TRACE_ID_BITS) == f"{chunk_root.trace_id >> 64:016x}"
+
+
+@pytest.mark.parametrize("apm_opt_out", [False, True])
+def test_trace_tags_processor_opt_out_shadows_single_span_tagging(tracer, apm_opt_out):
+    """Standalone opt-out shadows the stats preference for single-span tag mirroring.
+
+    Single-sampled spans only outlive their dropped root when stats are actually
+    computed, so TraceTagsProcessor must not mirror the trace tags onto them while
+    opted out, and must when stats are active.
+    """
+    ctx = Context(trace_id=1, span_id=1)
+    root = Span("root", trace_id=ctx.trace_id, context=ctx)
+    single_sampled = Span("child", trace_id=ctx.trace_id, context=ctx, parent_id=ctx.span_id)
+    single_sampled._set_attribute(_SINGLE_SPAN_SAMPLING_MECHANISM, SamplingMechanism.SPAN_SAMPLING_RULE)
+
+    with override_global_config(dict(_trace_compute_stats=True)):
+        TraceTagsProcessor(apm_opt_out=apm_opt_out).process_trace([root, single_sampled])
+
+    assert root.get_tag("language") == "python"
+    if apm_opt_out:
+        assert single_sampled.get_tag("language") is None
+    else:
+        assert single_sampled.get_tag("language") == "python"
 
 
 @pytest.mark.subprocess(
@@ -558,7 +777,7 @@ def test_span_creation_metrics():
     no in-Python batching (the native worker aggregates the points). The integration_name tag is
     resolved at that moment, so a component set during the span is only reflected at finish.
     """
-    import mock
+    from unittest import mock
 
     from ddtrace.internal.telemetry.metrics import MetricRecorder
     from ddtrace.trace import tracer
@@ -601,7 +820,7 @@ def test_span_dropped_metrics():
     There is no in-Python batching left to flush on shutdown - the native worker aggregates the
     points - so the drops arrive one per trace, carrying that trace's dropped span count.
     """
-    import mock
+    from unittest import mock
 
     from ddtrace.internal.telemetry.metrics import MetricRecorder
     from ddtrace.trace import TraceFilter
@@ -810,7 +1029,7 @@ def assert_span_sampling_decision_tags(
     assert span.get_metric(_SINGLE_SPAN_SAMPLING_MECHANISM) == mechanism
     assert span.get_metric(_SINGLE_SPAN_SAMPLING_MAX_PER_SEC) == limit
 
-    if trace_sampling_priority:
+    if trace_sampling_priority is not None:
         assert span.get_metric(_SAMPLING_PRIORITY_KEY) == trace_sampling_priority
 
 
@@ -851,6 +1070,21 @@ def test_endpoint_call_counter_processor_disabled():
     processor.on_span_finish(spanA)
 
     assert processor.reset()[0] == {}
+
+
+def test_endpoint_call_counter_processor_disable():
+    """Disabling the processor drops what it counted and stops counting"""
+    spanA = Span("spanA", resource="a", span_type=SpanTypes.WEB)
+    spanA._local_root = spanA
+
+    processor = EndpointCallCounterProcessor()
+    processor.enable()
+    processor.on_span_finish(spanA)
+
+    processor.disable()
+    processor.on_span_finish(spanA)
+
+    assert processor.reset() == ({}, {})
 
 
 def test_endpoint_call_counter_processor_real_tracer(tracer):
@@ -916,29 +1150,75 @@ def test_register_unregister_span_processor(tracer):
     assert span.get_tag("on_finish") is None
 
 
-def test_configure_agentless_writer_releases_an_unstarted_exporter():
+@pytest.mark.parametrize("agentless", [False, True])
+def test_configure_agentless_writer_releases_an_unstarted_exporter(agentless):
     """Swapping away from a writer that never started must still release its native exporter.
 
-    NativeWriter builds the exporter in __init__ rather than on first write, so stop() raises
-    ServiceStatusError and the periodic-thread teardown is a no-op -- without an explicit release,
-    every enable/disable cycle would leak an exporter and its telemetry subscription.
+    A writer that never started, e.g. in sync mode, has its exporter built in __init__, so stop()
+    raises ServiceStatusError and the periodic-thread teardown is a no-op -- without an explicit
+    release, every enable/disable cycle would leak an exporter and its telemetry subscription.
     """
     from ddtrace._trace.processor import SpanAggregator
 
-    with override_global_config(dict(_trace_agentless_enabled=True, _dd_api_key="an-api-key")):
-        aggregator = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=1)
+    tags = {"team": "core", "region": "us1", "workers": 7, 1: "invalid-key"}
+    with (
+        override_global_config(dict(_trace_agentless_enabled=agentless, _dd_api_key="an-api-key")),
+        # Keep the writers from starting, as in sync mode.
+        mock.patch("ddtrace.internal.writer.writer.start_writer"),
+    ):
+        aggregator = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=1, tracer_tags=tags)
         old_writer = aggregator.writer
-        assert old_writer.agentless is True
+        assert old_writer.agentless is agentless
         assert old_writer.status is ServiceStatus.STOPPED, "writer should not have started yet"
 
         try:
             with mock.patch.object(type(old_writer), "shutdown_exporter", autospec=True) as shutdown:
-                assert aggregator.configure_agentless_writer(False) is True
+                assert aggregator.configure_agentless_writer(not agentless) is True
 
             assert shutdown.called, "the unstarted writer's exporter was never released"
-            assert aggregator.writer.agentless is False
+            assert aggregator.writer.agentless is not agentless
+            assert aggregator.writer._resource_attributes == {"team": "core", "region": "us1"}
         finally:
             try:
                 aggregator.writer.stop()
             except ServiceStatusError:
                 pass
+
+
+def test_resource_tags_update_during_writer_recreation():
+    writer = NativeWriter(
+        "http://localhost:8126", otlp_endpoint="http://localhost:4318/v1/traces", resource_attributes={"team": "core"}
+    )
+    with mock.patch("ddtrace._trace.processor.create_trace_writer", return_value=writer):
+        aggregator = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=1)
+    recreate = writer._recreate
+
+    def update_during_recreation(*args, **kwargs):
+        replacement = recreate(*args, **kwargs)
+        aggregator._set_resource_attributes({"team": "updated"})
+        return replacement
+
+    try:
+        with mock.patch.object(writer, "_recreate", side_effect=update_during_recreation):
+            aggregator.reset()
+        assert aggregator.writer is not writer
+        assert aggregator.writer._resource_attributes == {"team": "updated"}
+    finally:
+        aggregator.writer.shutdown_exporter()
+
+
+@pytest.mark.parametrize("otlp_endpoint", [None, "http://localhost:4318/v1/traces"])
+def test_resource_tags_update_does_not_wait_for_export(otlp_endpoint):
+    writer = NativeWriter("http://localhost:8126", otlp_endpoint=otlp_endpoint, resource_attributes={"team": "core"})
+    with mock.patch("ddtrace._trace.processor.create_trace_writer", return_value=writer):
+        aggregator = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=1)
+    update = Thread(target=aggregator._set_resource_attributes, args=({"team": "updated"},))
+    try:
+        with writer._exporter_lock:
+            update.start()
+            update.join(timeout=2)
+            assert not update.is_alive(), "Tag updates waited for the exporter while holding the aggregation lock"
+        assert writer._resource_attributes == {"team": "updated"}
+    finally:
+        update.join(timeout=2)
+        writer.shutdown_exporter()

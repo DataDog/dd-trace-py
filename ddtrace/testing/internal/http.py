@@ -4,13 +4,13 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 import gzip
-import http.client
+from http import HTTPStatus
 import io
 import json
 import logging
 import os
 import random
-import socket
+import sys
 import threading
 import time
 import typing as t
@@ -18,7 +18,14 @@ from urllib.parse import ParseResult
 from urllib.parse import urlparse
 import uuid
 
+from ddtrace.internal.http_client import HTTPClient
+from ddtrace.internal.logger import logger_name
+from ddtrace.internal.native import ConnectionFailedError
+from ddtrace.internal.native import HttpIoError
+from ddtrace.internal.native import HttpResponse
+from ddtrace.internal.native import TimedOutError
 from ddtrace.internal.settings import env
+from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.testing.internal._protocols import BackendConnectorSetupProtocol
 from ddtrace.testing.internal.constants import DEFAULT_AGENT_HOSTNAME
 from ddtrace.testing.internal.constants import DEFAULT_AGENT_PORT
@@ -28,10 +35,9 @@ from ddtrace.testing.internal.constants import DEFAULT_SITE
 from ddtrace.testing.internal.errors import SetupError
 from ddtrace.testing.internal.telemetry import ErrorType
 from ddtrace.testing.internal.telemetry import TelemetryAPIRequestMetrics
-from ddtrace.testing.internal.utils import asbool
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 _DEFAULT_TIMEOUT_SECONDS = 30.0
 _MAX_TIMEOUT_SECONDS = 300.0  # 5 minutes
@@ -57,8 +63,77 @@ DEFAULT_TIMEOUT_SECONDS = _parse_timeout_millis(env.get("DD_CIVISIBILITY_BACKEND
 
 MAX_ATTEMPTS = 5
 MAX_RETRY_AFTER_SECONDS = 120.0
+_TIMEOUT_BUDGET_EXHAUSTED = "Request timeout budget exhausted"
 
 T = t.TypeVar("T")
+
+
+# How long a request run on gevent's threadpool may take beyond its own timeout, waiting for a free thread.
+_THREADPOOL_GRACE_SECONDS = 1.0
+
+
+def _timeout_ms(timeout_seconds: float) -> int:
+    # The native client rejects a timeout of 0.
+    return max(1, int(timeout_seconds * 1000))
+
+
+def _reason(status: int) -> str:
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return ""
+
+
+def _call_without_blocking_gevent(
+    function: t.Callable[[], T],
+    timeout_seconds: float,
+    *,
+    request_deadline: t.Optional[float] = None,
+) -> T:
+    """Call function, a native call that blocks its thread, without blocking gevent's greenlets.
+
+    Where a gevent hub runs, greenlets share the thread: once gevent has patched threading, the plugin's own threads
+    are greenlets on the thread of the tests. A native call would stop them until it returns, where gevent's sockets
+    let them run, so it runs on the hub's threadpool instead, as gevent does for blocking calls. Waiting for a free
+    thread in the pool counts against timeout_seconds, and a call that hasn't started when the wait ends doesn't run.
+    """
+    # The hub of this thread, without creating one: gevent's own helper, in gevent since 1.3.
+    get_hub_if_exists = getattr(sys.modules.get("gevent._hub_local"), "get_hub_if_exists", None)
+    hub = get_hub_if_exists() if get_hub_if_exists is not None else None
+    if hub is None:
+        return function()
+
+    from gevent import Timeout
+    from gevent import getcurrent
+
+    if getcurrent() is hub:
+        return function()
+
+    abandoned = False
+
+    def call() -> T:
+        if abandoned:
+            raise TimedOutError("Gave up waiting for a thread to send the request")
+        return function()
+
+    # One deadline for both handing the call to the pool, which waits when every thread is busy, and its result.
+    deadline_seconds = timeout_seconds + _THREADPOOL_GRACE_SECONDS
+    if request_deadline is not None:
+        deadline_seconds = min(deadline_seconds, request_deadline - time.perf_counter())
+        if deadline_seconds <= 0:
+            raise TimedOutError(_TIMEOUT_BUDGET_EXHAUSTED)
+    deadline = Timeout(deadline_seconds)
+    deadline.start()
+    try:
+        return hub.threadpool.spawn(call).get()
+    except Timeout as e:
+        if e is not deadline:
+            raise  # Someone else's timeout, such as the tests'.
+        raise TimedOutError(f"Request did not complete within {deadline_seconds:.1f}s")
+    finally:
+        deadline.cancel()
+        # However the wait ended, a call that hasn't started by now must not run.
+        abandoned = True
 
 
 class BackendError(Exception):
@@ -69,7 +144,7 @@ class BackendError(Exception):
 class BackendResult:
     error_type: t.Optional[ErrorType] = None
     error_description: t.Optional[str] = None
-    response: t.Optional[http.client.HTTPResponse] = None
+    response: t.Optional[HttpResponse] = None
     request_length: t.Optional[int] = None
     response_length: t.Optional[int] = None
     response_body: t.Optional[bytes] = None
@@ -122,7 +197,7 @@ class BackendConnectorSetup(BackendConnectorSetupProtocol):
         """
         Detect which backend connection mode to use and return a configured instance of the corresponding subclass.
         """
-        if asbool(env.get("DD_CIVISIBILITY_AGENTLESS_ENABLED")):
+        if agentless_config.ci_visibility:
             log.debug("Connecting to backend in agentless mode")
             return cls._detect_agentless_setup(api_key_override=env.get("_CI_DD_API_KEY"))
 
@@ -138,7 +213,7 @@ class BackendConnectorSetup(BackendConnectorSetupProtocol):
         Unlike :meth:`detect_setup`, this method does not consult any dd-trace-py-internal
         environment variables, making it suitable for use in customer-facing code.
         """
-        if asbool(env.get("DD_CIVISIBILITY_AGENTLESS_ENABLED")):
+        if agentless_config.ci_visibility:
             log.debug("Connecting to backend in agentless mode")
             return cls._detect_agentless_setup()
 
@@ -253,6 +328,12 @@ class BackendConnectorEVPProxySetup(BackendConnectorSetup):
 
 
 class BackendConnector(threading.local):
+    """Sends requests to Datadog or to the agent with ddtrace's native HTTP client.
+
+    The native client opens its connections outside Python's socket module, so the libraries tests use to block or
+    record network access, such as pytest-socket or vcrpy, don't reach them.
+    """
+
     def __init__(
         self,
         url: str,
@@ -262,52 +343,60 @@ class BackendConnector(threading.local):
         use_gzip: bool = False,
     ):
         parsed_url = urlparse(url)
-        self.conn = self._make_connection(parsed_url, timeout_seconds)
+        self.base_url = self._base_url(parsed_url)
+        self.timeout_seconds = timeout_seconds
+        self.client = HTTPClient(
+            self.base_url, timeout_ms=_timeout_ms(timeout_seconds), treat_http_errors_as_errors=False
+        )
         self.default_headers = default_headers or {}
-        self.base_path = base_path if base_path is not None else parsed_url.path.rstrip("/")
+        if base_path is None:
+            # The path of a unix:// URL is the socket's, not a prefix of the request paths.
+            base_path = "" if parsed_url.scheme == "unix" else parsed_url.path.rstrip("/")
+        self.base_path = base_path
         self.use_gzip = use_gzip
         if self.use_gzip:
             self.default_headers["Accept-Encoding"] = "gzip"
 
     def close(self) -> None:
-        # http.client.HTTPConnection.close() raises AttributeError when
-        # sock is None (never connected). Guard against that so callers can
-        # always call close() safely, including thread-teardown code.
-        try:
-            self.conn.close()
-        except AttributeError:
-            pass
+        # The native client pools and closes its connections itself.
+        pass
 
-    def _make_connection(self, parsed_url: ParseResult, timeout_seconds: float) -> http.client.HTTPConnection:
-        if parsed_url.scheme == "http":
+    @staticmethod
+    def _base_url(parsed_url: ParseResult) -> str:
+        if parsed_url.scheme in ("http", "https"):
             if not parsed_url.hostname:
                 raise SetupError(f"No hostname provided in {parsed_url.geturl()}")
-
-            return http.client.HTTPConnection(
-                host=parsed_url.hostname, port=parsed_url.port or 80, timeout=timeout_seconds
-            )
-
-        if parsed_url.scheme == "https":
-            if not parsed_url.hostname:
-                raise SetupError(f"No hostname provided in {parsed_url.geturl()}")
-
-            return http.client.HTTPSConnection(
-                host=parsed_url.hostname, port=parsed_url.port or 443, timeout=timeout_seconds
-            )
-
+            # Without the path, which goes into base_path, or any user info.
+            return f"{parsed_url.scheme}://{parsed_url.netloc.rpartition('@')[2]}"
         if parsed_url.scheme == "unix":
-            # These URLs usually have an empty hostname component, e.g., unix:///var/run/datadog/apm.socket, that is,
-            # unix:// + empty hostname + /var/run/datadog/apm.socket (pathname of the socket). We need to ensure some
-            # hostname is used so the `Host` header will be passed correctly in requests to the agent, so we use the
-            # default hostname (localhost) if none is provided.
-            return UnixDomainSocketHTTPConnection(
-                host=parsed_url.hostname or DEFAULT_AGENT_HOSTNAME,
-                port=parsed_url.port or 80,
-                timeout=timeout_seconds,
-                path=parsed_url.path,
-            )
-
+            # The native client sends requests over the socket with localhost as the Host header.
+            return f"unix://{parsed_url.path}"
         raise SetupError(f"Unknown scheme {parsed_url.scheme} in {parsed_url.geturl()}")
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        data: t.Optional[bytes],
+        headers: dict[str, str],
+        deadline: t.Optional[float],
+    ) -> HttpResponse:
+        kwargs: dict[str, t.Any] = {"headers": list(headers.items())}
+        if data is not None:
+            kwargs["body"] = data
+        send = getattr(self.client, method.lower())
+        timeout_seconds = self.timeout_seconds
+
+        def send_request() -> HttpResponse:
+            attempt_timeout = timeout_seconds
+            if deadline is not None:
+                # A gevent worker may have waited in the pool before getting here.
+                attempt_timeout = min(attempt_timeout, deadline - time.perf_counter())
+                if attempt_timeout < 0.001:
+                    raise TimedOutError(_TIMEOUT_BUDGET_EXHAUSTED)
+            return send(path, timeout_ms=_timeout_ms(attempt_timeout), **kwargs)
+
+        return _call_without_blocking_gevent(send_request, timeout_seconds, request_deadline=deadline)
 
     def _do_single_request(
         self,
@@ -317,6 +406,7 @@ class BackendConnector(threading.local):
         headers: t.Optional[dict[str, str]] = None,
         send_gzip: bool = False,
         is_json_response: bool = False,
+        deadline: t.Optional[float] = None,
     ) -> BackendResult:
         full_headers = self.default_headers | (headers or {})
 
@@ -329,22 +419,24 @@ class BackendConnector(threading.local):
         start_time = time.perf_counter()
 
         try:
-            self.conn.request(method, self.base_path + path, body=data, headers=full_headers)
-            result.response = self.conn.getresponse()
-            result.response_length = int(result.response.headers.get("Content-Length") or "0")
-            result.is_gzip_response = result.response.headers.get("Content-Encoding") == "gzip"
+            result.response = response = self._send(method, self.base_path + path, data, full_headers, deadline)
+            if deadline is not None and time.perf_counter() >= deadline:
+                raise TimedOutError(_TIMEOUT_BUDGET_EXHAUSTED)
+            status = response.status_code
+            result.response_length = int(response.header("Content-Length") or "0")
+            result.is_gzip_response = response.header("Content-Encoding") == "gzip"
             if result.is_gzip_response:
-                result.response_body = response_body = gzip.open(result.response).read()
+                result.response_body = response_body = gzip.decompress(response.body())
             else:
-                result.response_body = response_body = result.response.read()
+                result.response_body = response_body = response.body()
 
-            if not (200 <= result.response.status <= 299):
-                result.error_description = f"{result.response.status} {result.response.reason}"
-                if result.response.status >= 500:
+            if not (200 <= status <= 299):
+                result.error_description = f"{status} {_reason(status)}"
+                if status >= 500:
                     result.error_type = ErrorType.CODE_5XX
-                elif result.response.status == 429:
+                elif status == 429:
                     result.error_type = ErrorType.RATE_LIMITED
-                    reset_header = result.response.headers.get("X-RateLimit-Reset")
+                    reset_header = response.header("X-RateLimit-Reset")
                     if reset_header is not None:
                         try:
                             reset_value = int(reset_header)
@@ -359,14 +451,14 @@ class BackendConnector(threading.local):
                             result.retry_after_seconds = min(delay, MAX_RETRY_AFTER_SECONDS)
                         except ValueError:
                             pass  # Fall back to exponential backoff in the retry loop
-                elif result.response.status >= 400:
+                elif status >= 400:
                     result.error_type = ErrorType.CODE_4XX
                 else:
                     result.error_type = ErrorType.NETWORK
-        except (TimeoutError, socket.timeout) as e:
+        except TimedOutError as e:
             result.error_type = ErrorType.TIMEOUT
             result.error_description = str(e)
-        except (ConnectionError, http.client.HTTPException) as e:
+        except (ConnectionFailedError, HttpIoError) as e:
             result.error_type = ErrorType.NETWORK
             result.error_description = str(e)
         except Exception as e:
@@ -387,9 +479,6 @@ class BackendConnector(threading.local):
                 result.error_type = ErrorType.UNKNOWN
                 result.error_description = str(e)
 
-        if result.error_type:
-            self.conn.close()  # Clean up bad state, ensure subsequent requests start with a fresh connection.
-
         return result
 
     def request(
@@ -402,6 +491,7 @@ class BackendConnector(threading.local):
         is_json_response: bool = False,
         telemetry: t.Optional[TelemetryAPIRequestMetrics] = None,
         max_attempts: int = MAX_ATTEMPTS,
+        deadline: t.Optional[float] = None,
     ) -> BackendResult:
         attempts_so_far = 0
 
@@ -414,7 +504,11 @@ class BackendConnector(threading.local):
                 headers=headers,
                 send_gzip=send_gzip,
                 is_json_response=is_json_response,
+                deadline=deadline,
             )
+            if deadline is not None and time.perf_counter() >= deadline and result.error_type is None:
+                result.error_type = ErrorType.TIMEOUT
+                result.error_description = _TIMEOUT_BUDGET_EXHAUSTED
 
             if telemetry:
                 telemetry.record_request(
@@ -433,6 +527,8 @@ class BackendConnector(threading.local):
                 log.debug(
                     "Retrying %s %s in %.3f seconds (%d attempts so far)", method, path, delay_seconds, attempts_so_far
                 )
+                if deadline is not None and delay_seconds >= deadline - time.perf_counter():
+                    break
                 time.sleep(delay_seconds)
             else:
                 break
@@ -471,6 +567,7 @@ class BackendConnector(threading.local):
         send_gzip: bool = False,
         telemetry: t.Optional[TelemetryAPIRequestMetrics] = None,
         max_attempts: int = MAX_ATTEMPTS,
+        deadline: t.Optional[float] = None,
     ) -> BackendResult:
         headers = {"Content-Type": "application/json"} | (headers or {})
         encoded_data = json.dumps(data).encode("utf-8")
@@ -483,6 +580,7 @@ class BackendConnector(threading.local):
             is_json_response=True,
             telemetry=telemetry,
             max_attempts=max_attempts,
+            deadline=deadline,
         )
 
     def post_files(
@@ -578,21 +676,5 @@ class NoOpBackendConnectorSetup(BackendConnectorSetup):
     default because there is no agent to query.
     """
 
-    def get_connector_for_subdomain(self, subdomain: Subdomain) -> "NoOpBackendConnector":  # type: ignore[override]
+    def get_connector_for_subdomain(self, subdomain: Subdomain) -> NoOpBackendConnector:  # type: ignore[override]
         return NoOpBackendConnector()
-
-
-class UnixDomainSocketHTTPConnection(http.client.HTTPConnection):
-    """An HTTP connection established over a Unix Domain Socket."""
-
-    # It's important to keep the hostname and port arguments here; while there are not used by the connection
-    # mechanism, they are actually used as HTTP headers such as `Host`.
-    def __init__(self, path: str, *args: t.Any, **kwargs: t.Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.path = path
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self.path)
-        self.sock = sock

@@ -1,3 +1,4 @@
+from importlib import metadata
 import os
 import platform
 import shutil
@@ -13,10 +14,10 @@ except ImportError:
 
 import pytest
 
-from ddtrace import __version__
+import ddtrace
 
 
-HOST_DDTRACE_VERSION = __version__
+HOST_DDTRACE_VERSION = ddtrace.__version__
 LIBS_INJECTION_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../lib-injection"))
 LIBS_INJECTION_SRC_DIR = os.path.join(LIBS_INJECTION_DIR, "sources")
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
@@ -29,7 +30,7 @@ def _get_ddtrace_core_dependencies():
     return pyproject["project"]["dependencies"]
 
 
-DDTRACE_CORE_DEPENDENCIES = _get_ddtrace_core_dependencies()
+DDTRACE_CORE_DEPENDENCIES = [req for req in _get_ddtrace_core_dependencies() if not req.startswith("ddtrace-native==")]
 
 
 def get_platform_details():
@@ -54,10 +55,8 @@ def ddtrace_injection_artifact():
     """
     Session-scoped fixture to prepare the injection artifact:
     1. Copies injection source files (sitecustomize.py, etc.) into a temporary directory.
-    2. Copies the host's ddtrace package source into the expected `ddtrace_pkgs/site-packages...` structure.
-    3. Installs build dependencies necessary for setup.py to run.
-    4. Generates package metadata (.egg-info) for entry point discovery using setup.py.
-    5. Writes the host's ddtrace version to the `version` file.
+    2. Copies the installed ddtrace and ddtrace-native packages into the expected site-packages structure.
+    3. Writes the host's ddtrace version to the `version` file.
     Yields: path_to_prepared_sources_dir
     """
     session_tmpdir = tempfile.mkdtemp(prefix="dd_injection_artifact_session_")
@@ -75,39 +74,36 @@ def ddtrace_injection_artifact():
         target_site_packages_path = os.path.join(sources_dir_in_session_tmp, "ddtrace_pkgs", target_site_packages_name)
         os.makedirs(target_site_packages_path, exist_ok=True)
 
-        # 3. Copy the ddtrace source code into our temp site-packages
-        host_ddtrace_path = os.path.join(PROJECT_ROOT, "ddtrace")
+        # 3. Copy the installed ddtrace package and metadata into our temp site-packages
+        host_ddtrace_path = os.path.dirname(ddtrace.__file__)
         target_ddtrace_dir = os.path.join(target_site_packages_path, "ddtrace")
         shutil.copytree(host_ddtrace_path, target_ddtrace_dir, symlinks=True)
 
-        # 4. Install build dependencies necessary for setup.py to run.
-        with open(os.path.join(PROJECT_ROOT, "pyproject.toml"), "rb") as f:
-            pyproject = tomllib.load(f)
-        build_requires = pyproject.get("build-system", {}).get("requires", [])
-        if build_requires:
-            subprocess.check_call(
-                [sys.executable, "-m", "pip", "install"] + build_requires,
-                stderr=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                text=True,
-                timeout=180,
-            )
-
-        setup_py_path = os.path.join(PROJECT_ROOT, "setup.py")
-        if not os.path.exists(setup_py_path):
-            pytest.fail(f"setup.py not found at {setup_py_path}. This test requires it to generate package metadata.")
-
-        # 5. Generate the .egg-info metadata directory right into our site-packages.
-        subprocess.check_call(
-            [sys.executable, "setup.py", "egg_info", f"--egg-base={target_site_packages_path}"],
-            cwd=PROJECT_ROOT,
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            text=True,
-            timeout=120,
+        distribution = metadata.distribution("ddtrace")
+        metadata_file = next(
+            (
+                path
+                for path in distribution.files or ()
+                if (path.name == "METADATA" and path.parent.name.endswith(".dist-info"))
+                or (path.name == "PKG-INFO" and path.parent.name.endswith(".egg-info"))
+            ),
+            None,
         )
+        if metadata_file is None:
+            pytest.fail("Could not locate the installed ddtrace distribution metadata")
+        metadata_dir = distribution.locate_file(metadata_file).parent
+        shutil.copytree(metadata_dir, os.path.join(target_site_packages_path, metadata_dir.name))
 
-        # 5. Write the ddtrace version file
+        native_distribution = metadata.distribution("ddtrace-native")
+        # Copy the wheel's metadata and any shared libraries outside the package too.
+        for path in native_distribution.files or ():
+            if path.is_absolute() or ".." in path.parts or path.suffix == ".pyc":
+                continue
+            target = os.path.join(target_site_packages_path, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy2(native_distribution.locate_file(path), target)
+
+        # 4. Write the ddtrace version file
         version_file_path = os.path.join(sources_dir_in_session_tmp, "version")
         with open(version_file_path, "w") as f:
             f.write(HOST_DDTRACE_VERSION)
@@ -122,7 +118,7 @@ def ddtrace_injection_artifact():
 def test_venv(ddtrace_injection_artifact):
     """
     Function-scoped fixture factory to create a clean venv for a test case,
-    install core ddtrace dependencies (from hardcoded list, excluding ddtrace itself),
+    install core ddtrace dependencies not already supplied by the injection artifact,
     install any other specified packages,
     and provide access to the prepared injection artifact.
     Yields a factory function that takes `packages_to_install` dict.
@@ -140,6 +136,17 @@ def test_venv(ddtrace_injection_artifact):
             python_executable = os.path.join(venv_dir, "bin", "python")
             pip_executable = os.path.join(venv_dir, "bin", "pip")
 
+            # Use the suite's pinned pip instead of the version bundled by the target interpreter.
+            pip_install_cmd = [
+                sys.executable,
+                "-m",
+                "pip",
+                "--python",
+                python_executable,
+                "install",
+                "--no-cache-dir",
+            ]
+
             # Construct the base environment needed to run things in this venv
             base_env = {
                 **os.environ,
@@ -149,7 +156,7 @@ def test_venv(ddtrace_injection_artifact):
             }
 
             if DDTRACE_CORE_DEPENDENCIES:
-                core_install_cmd = [pip_executable, "install", "--no-cache-dir"] + DDTRACE_CORE_DEPENDENCIES
+                core_install_cmd = pip_install_cmd + DDTRACE_CORE_DEPENDENCIES
                 subprocess.run(
                     core_install_cmd,
                     timeout=300,
@@ -170,7 +177,7 @@ def test_venv(ddtrace_injection_artifact):
                         install_specs.append("legacy-cgi")
 
                 if install_specs:
-                    test_install_cmd = [pip_executable, "install", "--no-cache-dir"] + install_specs
+                    test_install_cmd = pip_install_cmd + install_specs
                     subprocess.run(
                         test_install_cmd,
                         timeout=300,

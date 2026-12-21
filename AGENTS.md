@@ -1,140 +1,99 @@
 # AGENTS.md — dd-trace-py
 
-Single source of truth for all AI coding assistants. Tool-specific entry points
-(`.claude/CLAUDE.md`, `.cursor/rules/dd-trace-py.mdc`) import this file.
+Instructions for every coding assistant and sub-agent working in this repository; tool-specific
+entry points refer here. Paths are relative to the repository root. This file holds only what
+applies to every task. Load the skill or document for the task at hand when you need it (see
+[Guidance on demand](#guidance-on-demand)) rather than reading everything up front.
 
-## Project Rules
+## How we work
 
-1. **Testing** — NEVER run `pytest` directly. Use the `run-tests` skill (`scripts/run-tests`). See `docs/contributing-testing.rst`.
-2. **Linting** — NEVER use raw linting tools. Use the `lint` skill (`scripts/lint <subcommand>`).
-3. **Format and lint** — Use the `lint` skill to format files after editing and to run all checks before committing.
-5. **No public API breakage** — Never change public API contracts; real applications depend on them.
-6. **No secrets** — Never commit secrets; use environment variables.
-7. **Don't assume business logic** — Ask when unsure about implementation details.
-8. **AIDEV comments are protected** — Never remove `AIDEV-` comments without explicit human instruction. Update them when modifying related code.
-9. **Test before committing** — Run relevant tests to validate changes before committing.
-10. **Performance matters** — This library runs in production hot paths. Benchmark changes to C/C++/Cython/Rust code.
-11. **Update docs** — Add/update documentation when changing internal or public APIs.
-12. **No stray prints** — Check for and remove unexpected `print()` calls.
-13. **Keep integration skills current** — When modifying integration code in `ddtrace/contrib/internal/` or `ddtrace/llmobs/_integrations/`, review `.claude/skills/apm-integrations/` and `.claude/skills/llmobs-integrations/` and update any reference files that describe the changed patterns.
-14. **Docstrings and comments** — Docstrings Sphinx renders use reStructuredText; everything else is plain prose. See "Docstrings and Comments" below.
-15. **No deferred imports to paper over circular imports** — Never fix (or leave in place) a circular import by moving an `import` inside a function/method body. This hides the structural problem instead of fixing it, and is explicitly banned by the `circular-import-analysis` skill. Use that skill to find the real architectural fix (extract shared types, invert the dependency, or move the code to the module that owns it) any time you add/move a module or see a new cycle reported.
+You are a senior software engineer on a library that runs inside other people's production
+processes. Correctness, fork and thread safety, and startup cost come before speed of delivery.
 
-## Docstrings and Comments
+- Understand before you change. Read the code, its callers and its tests, and find the root cause
+  before proposing a fix. Follow the patterns the surrounding code already uses.
+- Fix problems properly; never cut corners to make something pass. That rules out skipping,
+  weakening or deleting tests; suppressing lint or type errors that point at a real problem;
+  sleeps or retries that hide a race; broad `except` clauses that swallow errors; local imports
+  that hide a cycle; and consumer-specific branches in shared code. If the proper fix is out of
+  scope or needs a decision, stop and say so rather than ship a workaround.
+- Keep the change focused, and report what you notice. Bugs, design smells, missing tests or stale
+  documentation outside the scope are neither fixed silently nor ignored: list them in your reply
+  as suggested follow-ups.
+- Back claims with evidence. Run the relevant tests and checks, and report failures, skipped steps
+  and open doubts as they are.
+- Match the process to the change. Reviews, benchmarks and profiling exist to catch problems in new
+  code; spend them where new code is. A backport of a reviewed commit or a merge-conflict
+  resolution needs a check that the result matches what was reviewed, plus the relevant tests,
+  not a full review. Rigor goes into the work itself; ceremony is scaled.
+- Investigate source, tests and supplied context before asking. Ask when business intent or an
+  architectural decision would materially change the implementation.
+- When you delegate to an agent that does not load these instructions (for example Claude Code's
+  built-in Explore and Plan agents), put the constraints that matter for its task in the brief.
 
-Guild-agreed convention. It splits on **whether Sphinx renders the docstring**, not on whether the
-module is private. Rendered means: the public interface of `ddtrace` (reachable through a
-non-underscored import path), plus anything an `automodule` directive under `docs/` points at — which
-includes the `ddtrace/contrib/internal/<integration>/__init__.py` integration docstrings listed in
-`docs/integrations.rst` (required by `docs/contributing-integrations.rst`). When in doubt, grep
-`docs/` for the module.
+## Rules for every change
 
-**Rendered docstrings** — write them in reStructuredText, because they reach customers:
+- Run tests with the `run-tests` skill and `scripts/run-tests`, never pytest directly
+  (`docs/contributing-testing.rst`).
+- Format and check with the `lint` skill and `scripts/lint`, never raw lint tools. Format edited
+  code and run `scripts/lint checks` before committing.
+- Never install packages into a global Python; use the project tooling or a virtual environment.
+- Preserve public API compatibility (`docs/versioning.rst`). Never commit secrets. Remove
+  accidental debugging output.
+- Do not remove TODO/NOTE comments without explicit human instruction; update them when the related
+  code changes.
+- Update documentation when changing APIs, configuration or contributor workflows. When a change
+  alters a pattern that a skill or rule describes (for example in an integration), update it too.
+- Benchmark changes to native runtime code and other performance-sensitive paths, including
+  startup (`run-benchmarks`), and report missing benchmark coverage. Documentation, comment and
+  test-only edits need no benchmarks.
+- Never hide a circular import or layering violation with a function-local import or a
+  type-checking guard; fix the ownership or the dependency direction (`circular-import-analysis`,
+  `dependency-direction-analysis`).
+- Reach another product only through its public package or the interface it registers in shared
+  code, never its underscore modules or private structs. If that surface lacks what you need, stop
+  and ask its owners (`.github/CODEOWNERS`) instead of changing their internals (LA-9).
+- Before committing a change that touches threads, locks, fork hooks, services, writers, remote
+  config callbacks, module layout or cross-package imports, run `architecture-review` on the diff
+  and fix what it reports. The rules (`FS-*`, `LA-*`) are in `docs/contributing-architecture.rst`.
+- Choose the docstring style by whether Sphinx renders the docstring, not by whether the symbol is
+  private: reStructuredText (with `:param:`/`:raises:` fields when useful) when rendered, plain
+  prose without rST markup otherwise. Details in "Docstrings and Comments" in
+  `docs/contributing.rst`. Do not add `AIDEV-*` anchors.
+- This repository is public. Commits, PR text and release notes describe the change itself, never
+  internal discussions, other teams' tickets or internal system names ("Pull Request Requirements"
+  in `docs/contributing.rst`).
+- Before pushing or opening a pull request, follow the `pull-request` skill: reviews scaled to the
+  change, a Conventional Commits title, the `releasenote` decision, and the PR template.
 
-```python
-def enable(self, flush_interval: float = 1.0) -> None:
-    """Start the writer thread, flushing every ``flush_interval`` seconds.
+## Repository landmarks
 
-    :param flush_interval: Seconds between flushes.
-    :raises RuntimeError: If the writer is already running.
-    """
-```
+Tracing is in `ddtrace/_trace/` (public exports in `ddtrace/trace/`), startup in
+`ddtrace/bootstrap/`, contrib patch modules in `ddtrace/contrib/internal/`, LLMObs extraction in
+`ddtrace/llmobs/_integrations/`, event dispatch in `ddtrace/internal/core/` (tracing subscribers in
+`ddtrace/_trace/subscribers/`), configuration in `ddtrace/internal/settings/`, the Rust extension in `ddtrace-native`, and the Python profiler in `ddtrace/profiling/`, `ddtrace/internal/profiling/` and
+`ddtrace/internal/datadog/profiling/`.
 
-**Everything else** (`_`-prefixed helpers, private modules nothing under `docs/` points at, tests,
-inline comments) — plain text prose optimized for reading in an editor. Nothing renders it, so rST
-inline markup is noise:
+## Guidance on demand
 
-- No rST emphasis around parameter names — write the name as-is. For example, a parameter named
-  `path` should appear as `path`, not as `*path*` (rST's emphasis syntax, which renders as italics
-  in Sphinx but is just stray asterisks everywhere else).
-- No double backticks for inline literals (see the code style rules); plain text reads better.
-- Field lists (`:param:`, `:returns:`) are optional here; a one-line summary is usually enough.
+Skills live in `.agents/skills/<name>/SKILL.md` (`.claude/skills` is a compatibility symlink; edit
+under `.agents/skills`). Assistants discover them by their descriptions; invoke one when the task
+matches, or read its `SKILL.md` if your tool cannot. Read only the sections a task needs. Source
+code defines current signatures and defaults. The rows below add the references a skill
+description does not tell you about.
 
-Either way, aim for **good documentation**: say why the code exists or what invariant it upholds,
-not what the next line already says. Keep it short — a one-line summary covers most helpers.
-Do not add a comment if the comment simply states what the code does, and not why.
-
-## Key Architecture
-
-- **Monkey-patching** is the core instrumentation mechanism. Don't break it; understand it before modifying integrations.
-- **Performance-critical code uses C/C++/Cython/Rust** — profile and benchmark when touching these paths.
-- **Configuration is via environment variables** — follow existing patterns in `ddtrace/internal/settings/`.
-- **Integrations are modular** — each lives under `ddtrace/contrib/` and follows the `Pin`/`patch`/`unpatch` pattern.
-
-## AIDEV Anchor Comments
-
-Add `AIDEV-NOTE:`, `AIDEV-TODO:`, or `AIDEV-QUESTION:` comments as inline knowledge for AI and developers.
-
-- Before scanning files, **grep for existing `AIDEV-*` anchors** in relevant subdirectories first.
-- **Update relevant anchors** when modifying associated code.
-- **Never remove** `AIDEV-NOTE`s without explicit human instruction.
-- Add anchors when code is complex, important, confusing, or potentially buggy.
-
-## PR Guidelines
-
-Follow **`docs/contributing.rst`** ("Pull Request Requirements" and "Branches and Pull Requests" sections).
-
-- Use `.github/PULL_REQUEST_TEMPLATE.md` for PR descriptions.
-- **PR titles must follow Conventional Commits** (`commitlint.config.js`): `type(scope): description`. Common types: `feat`, `fix`, `chore`, `refactor`, `docs`, `test`, `perf`, `ci`. Scope is optional. Example: `fix(tracing): resolve span link propagation issue`.
-- Link relevant issues or JIRA tickets; include a testing plan.
-- When reviewing/generating PRs, check for: missing sections, missing changelog, missing tests, backward-compatibility risks.
-- **Fork PR CI** — External fork PRs cannot run all required CI. A repo-owned branch can start
-  GitLab, but a draft shadow PR into `main` is required for System Tests. The shadow PR moves the
-  fork's code into a credentialed CI context, so the reviewer owns the trust decision. Before
-  mirroring, complete the normal review on the original PR and be willing to merge its exact head
-  SHA pending final CI. Scrutinize everything CI can execute, especially workflows, scripts, tests,
-  build/install configuration, dependency changes, network calls, artifact uploads, and code that
-  accesses credentials or changes permissions; involve code owners or security reviewers where
-  appropriate. Recheck the reviewed SHA immediately before pushing it to a repo-owned branch, and
-  repeat the review if it changed; the branch name need not match the contributor's branch. Give
-  the shadow PR a Conventional Commit
-  title ending in `[DO NOT MERGE]`, and state in its description that it exists only to run CI and
-  must not be merged. Once its checks pass, verify that the original PR still has the tested SHA,
-  then `/merge` the original. After it lands, close the shadow PR without merging it and delete its
-  branch. Never mirror speculative or partially reviewed code merely to obtain CI results: an
-  identical SHA proves source-commit parity, not safety or identical execution context.
-- **Release notes**: use the `releasenote` skill before opening a PR — it decides whether one is needed and, if so, writes it to dd-trace-py's customer-facing conventions (`docs/releasenotes.rst`). If not needed, add the `changelog/no-changelog` label instead.
-
-## Troubleshooting
-
-See `docs/troubleshooting.rst`. Covers common issues including:
-- Installation failures and missing native extensions
-- Traces not appearing in the Datadog app
-- Connection errors sending to the agent
-- Build failures and `ModuleNotFoundError` when running with riot
-
-## Skills
-
-Use the Skill tool to invoke these. **Always prefer skills over raw commands.**
-
-| Skill | Trigger |
-|-------|---------|
-| `run-tests` | Running any tests or validating code changes. **Never run pytest directly.** |
-| `lint` | Formatting, style/type/security checks, or before committing. **Never skip before commits.** |
-| `releasenote` | Creating or updating release notes for the current branch. |
-| `find-cpython-usage` | Investigating CPython API dependencies or adding a new Python version. |
-| `compare-cpython-versions` | Comparing CPython source between two Python versions. |
-| `circular-import-analysis` | Detecting circular imports and proposing architectural fixes. Use when the CI job reports new cycles, or proactively when adding/moving modules. |
-| `dependency-direction-analysis` | Detecting `ddtrace.internal`/`ddtrace.contrib` depending on product code, or products depending on each other, and proposing fixes. Use when the `detect_layering_violations` CI job reports new violations, or proactively when adding/moving modules across those boundaries. |
-| `review-ci` | Reviewing CI results for a branch/commit/PR. Use when CI is failing or to understand what's blocking a PR from merging. Requires Datadog MCP. |
-| `run-benchmarks` | Running performance benchmarks to measure the impact of code changes. Use when touching performance-sensitive code or asked about perf impact. |
-| `debug-build-times` | Diagnosing slow base venv builds or warm rebuild regressions. Use when ext_cache isn't saving time or when CI venv builds are unexpectedly slow. |
-| `apm-integrations` | Creating or modifying contrib integrations (`ddtrace/contrib/internal/`). Covers patch module system, context_with_event, BaseLLMIntegration, streaming, testing with riot, VCR cassettes, and anti-patterns. Use when touching any integration. |
-| `llmobs-integrations` | Creating or modifying LLMObs integrations (`ddtrace/llmobs/_integrations/`). Covers BaseLLMIntegration, stream handling, message/tool extraction, token counting, and VCR-based test patterns. Use when touching LLM/AI library integrations, in addition to `apm-integrations` skill. |
-
-## Domain Guides
-
-**Read the corresponding guide before modifying code in these domains:**
-
-| Domain | Guide | Paths |
-|--------|-------|-------|
-| Application Security (AppSec) | `.cursor/rules/appsec.mdc` | `ddtrace/appsec/`, `tests/appsec/` |
-| IAST | `.cursor/rules/iast.mdc` | `ddtrace/appsec/_iast/`, `tests/appsec/iast*/` |
-| AI Guard | `.cursor/rules/ai-guard.mdc` | `ddtrace/aiguard/`, `tests/aiguard/` |
-| Isolated Responsibility (security vs. shared integrations) | `.cursor/rules/isolated-responsibility.mdc` | `ddtrace/contrib/`, `ddtrace/appsec/` |
-| Native Code (C/C++/Rust/Cython) | `.cursor/rules/native-code.mdc` | `*.c`, `*.cc`, `*.cpp`, `*.h`, `*.hh`, `*.hpp`, `*.rs`, `*.pyx`, `*.pxd` |
-| Internal module (fork safety, periodic threads, forksafe hooks) | `ddtrace/internal/README.md` | `ddtrace/internal/`, `ddtrace/internal/periodic.py`, `ddtrace/internal/threads.py`, `ddtrace/internal/forksafe.py`, `ddtrace/internal/_threads.cpp` |
-| Benchmarking CI (microbenchmarks, SLO gates, flaky benchmarks) | `.gitlab/benchmarks/README.md`, `.gitlab/benchmarks/microbenchmarks.md` | `.gitlab/benchmarks/`, `benchmarks/suitespec.yml` |
-| Repository Structure | `.cursor/rules/repo-structure.mdc` | — |
-| Linting | `.cursor/rules/linting.mdc` | — |
-| Testing | `.cursor/rules/testing.mdc` | — |
+| Task | Load |
+|------|------|
+| Commits, pushing, pull requests, fork PR mirroring | `pull-request`, `releasenote` |
+| Tests, environments | `run-tests`; `docs/contributing-testing.rst` |
+| Authoring or proposing lint or static-analysis rules | `lint`; `.agents/skills/lint/references/authoring-rules.md` |
+| Threads, locks, fork hooks, layering | `architecture-review`; `docs/contributing-architecture.rst`; `ddtrace/internal/README.md` |
+| Contrib integrations | `apm-integrations`; `.cursor/rules/isolated-responsibility.mdc` |
+| LLMObs integrations | `llmobs-integrations` (plus `apm-integrations` for contrib plumbing) |
+| AppSec, IAST | `.cursor/rules/appsec.mdc`; `.cursor/rules/iast.mdc` before touching `ddtrace/appsec/_iast/` |
+| AI Guard | `.cursor/rules/ai-guard.mdc` |
+| C, C++, Rust, Cython | `.cursor/rules/native-code.mdc`; `docs/native-code-review.md` |
+| Profiler (`ddtrace/profiling/`, `ddtrace/internal/{,datadog/}profiling/`) | `ddtrace/internal/datadog/profiling/docs/README.md` |
+| Performance | `run-benchmarks` (whether it changed), `profile` (where and why) |
+| CI scripts (`.gitlab/`, `.github/workflows/`) | "CI Scripts" in `docs/contributing.rst`; `.gitlab/benchmarks/README.md` and `microbenchmarks.md` for benchmark CI and SLOs |
+| Build or installation failures | `docs/troubleshooting.rst`; `debug-build-times` for slow builds |

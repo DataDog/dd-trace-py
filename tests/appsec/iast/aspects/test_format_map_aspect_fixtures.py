@@ -1,6 +1,6 @@
-# -*- encoding: utf-8 -*-
+from collections.abc import Iterator
 import math
-from typing import Any  # noqa:F401
+from typing import Any
 
 import pytest
 
@@ -14,7 +14,45 @@ from tests.appsec.iast.iast_utils import _iast_patched_module
 mod = _iast_patched_module("benchmarks.bm.iast_fixtures.str_methods")
 
 
+class _CustomFormatMapping:
+    def __init__(self) -> None:
+        self.lookups: list[str] = []
+        self.iterations: int = 0
+
+    def __getitem__(self, key: str) -> str:
+        self.lookups.append(key)
+        if key != "key":
+            raise KeyError(key)
+        return "value"
+
+    def __iter__(self) -> Iterator[str]:
+        self.iterations += 1
+        return iter(("key",))
+
+
+@pytest.mark.parametrize(
+    ("field", "expected", "lookups"),
+    [("{key}", "value", ["key"]), ("{{key}}", "{key}", [])],
+)
+def test_format_map_does_not_replay_custom_mapping(field: str, expected: str, lookups: list[str]) -> None:
+    template = _to_tainted_string_with_origin(f":+-<input>template {field}<input>-+:")
+    assert isinstance(template, str)
+    mapping = _CustomFormatMapping()
+
+    result = mod.do_format_map(template, mapping)
+
+    assert result == f"template {expected}"
+    assert mapping.lookups == lookups
+    assert mapping.iterations == 0
+    if not lookups:
+        assert get_ranges(result)
+
+
 class TestOperatorFormatMapReplacement(BaseReplacement):
+    @pytest.fixture(autouse=True)
+    def set_mapping_factory(self, mapping_factory):
+        self.mapping_factory = mapping_factory
+
     def _assert_format_map_result(
         self,
         taint_escaped_template: str,
@@ -23,7 +61,9 @@ class TestOperatorFormatMapReplacement(BaseReplacement):
         escaped_expected_result: str,
     ) -> None:
         template = _to_tainted_string_with_origin(taint_escaped_template)
-        mapping = {key: _to_tainted_string_with_origin(value) for key, value in taint_escaped_mapping.items()}
+        mapping = self.mapping_factory(
+            {key: _to_tainted_string_with_origin(value) for key, value in taint_escaped_mapping.items()}
+        )
 
         assert isinstance(template, str)
         result = mod.do_format_map(template, mapping)
@@ -41,7 +81,7 @@ class TestOperatorFormatMapReplacement(BaseReplacement):
             assert mod.do_format_map("{key}", None) == "None"
 
     def test_format_map_when_no_tainted_strings_then_no_tainted_result(self) -> None:
-        result = mod.do_format_map("template {key}", {"key": "parameter"})
+        result = mod.do_format_map("template {key}", self.mapping_factory(key="parameter"))
         assert result, "template parameter"
         assert not get_ranges(result)
 

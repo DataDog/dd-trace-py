@@ -49,6 +49,65 @@ Alternatively, use :func:`patch() <ddtrace.patch>` to manually enable the OpenAI
     # patch(openai=True, aiohttp=True)
 
 
+Realtime token usage
+~~~~~~~~~~~~~~~~~~~~
+
+LLM Observability preserves the Realtime API's audio and cached-token breakdown
+when reported: ``input_audio_tokens``, ``output_audio_tokens``,
+``cache_audio_read_tokens``, and ``cache_read_input_tokens``. It also records
+``input_text_tokens``, ``output_text_tokens``, ``input_image_tokens``,
+``cache_text_read_tokens``, and ``cache_image_read_tokens`` when reported. Modality and cache counts
+are subsets of the existing input/output totals, so those totals remain unchanged.
+Missing breakdowns remain absent rather than being reported as zero. These metrics
+allow the backend to apply separate text, audio, and cached-audio rates.
+
+
+Realtime input recordings
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Input recordings are trimmed to the provider's speech-start offset, including its
+prefix padding. When an input recording cannot be aligned safely with the speech
+phase, LLM Observability omits its audio attachment and records
+``input_audio_alignment="unavailable"`` in the response metadata. Transcripts and
+audio presence markers remain available.
+
+
+OpenAI Live conversations
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With LLM Observability enabled, the OpenAI integration automatically observes
+synchronous and asynchronous primary WebSocket sessions opened with
+``client.live.connect()`` or ``client.live.forks.connect()``. No application-owned
+spans or audio callbacks are required. Configure and consume the Live session
+normally; instrumentation does not configure the model, delegation, or tools.
+
+Each bounded observation window emits a ``gpt live audio turn`` workflow with
+``user speech``, ``OpenAI.createLiveResponse``, and ``agent speech`` children when
+the corresponding audio is present. Turns share the provider's session ID.
+The LLM span carries transcripts and playable WAV attachments. PCM16 mono at
+16 kHz and 24 kHz, and G.711 mu-law/A-law at 8 kHz, are supported. Queued startup
+sends and raw receive paths are observed at the underlying SDK transport.
+Use one open connection per connection manager. Reconnects keep the routing and
+parent context from that manager entry.
+Capture inherited through ``os.fork()`` is not exported from the child process.
+
+Speech boundaries and projected playback are estimates. Upload stalls of 200 ms
+or more may appear as silence because send timing cannot distinguish them from
+microphone pauses. Live spans always set
+``ttfa_eligible: false`` so the backend and player do not derive a time-to-first-audio
+metric from them. Long or large windows become partial continuations; transcripts
+and audio capture are bounded. Quiet windows flush on subsequent SDK traffic or
+connection close. Closing, transport EOF, and garbage collection finalize pending
+capture without consuming additional events.
+
+Sideband attachments and browser WebRTC/SIP media are not instrumented. Hosted
+Responses delegations are not emitted as separate backend spans by this observer;
+voice usage remains cumulative seconds rather than being converted into tokens.
+Reconnects start a new socket observation and do not imply that a provider session
+was restored. Older SDKs without the Live connection managers remain supported
+for their existing OpenAI operations.
+
+
 Configuration
 ~~~~~~~~~~~~~
 

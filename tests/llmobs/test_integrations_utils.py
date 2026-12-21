@@ -1,14 +1,21 @@
 import base64
+import json
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.evp_proxy.constants import DEFAULT_EVP_EVENT_SIZE_LIMIT
+from ddtrace.internal.utils.openai import openai_construct_message_from_streamed_chunks
+from ddtrace.internal.utils.openai import openai_construct_tool_call_from_streamed_chunk
 from ddtrace.llmobs._constants import IMAGE_FALLBACK_MARKER
 from ddtrace.llmobs._constants import IMAGE_TOO_LARGE_MARKER
 from ddtrace.llmobs._constants import PROMPT_MULTIMODAL
+from ddtrace.llmobs._integrations.agent_manifest import MANUAL_FRAMEWORK_NAME
+from ddtrace.llmobs._integrations.agent_manifest import MANUAL_MANIFEST_KEYS
 from ddtrace.llmobs._integrations.agent_manifest import MAX_WIRE_DEPTH
+from ddtrace.llmobs._integrations.agent_manifest import build_manual_agent_manifest
 from ddtrace.llmobs._integrations.agent_manifest import is_number
 from ddtrace.llmobs._integrations.agent_manifest import prune_empty
 from ddtrace.llmobs._integrations.agent_manifest import wire_value
@@ -30,16 +37,23 @@ from ddtrace.llmobs._integrations.utils import _inline_image_budget
 from ddtrace.llmobs._integrations.utils import _normalize_prompt_variables
 from ddtrace.llmobs._integrations.utils import _openai_parse_input_response_messages
 from ddtrace.llmobs._integrations.utils import _openai_parse_output_response_messages
+from ddtrace.llmobs._integrations.utils import capture_plain_text_tool_usage
+from ddtrace.llmobs._integrations.utils import format_anthropic_tool_result_content
 from ddtrace.llmobs._integrations.utils import format_image_part
 from ddtrace.llmobs._integrations.utils import format_image_part_with_guard
+from ddtrace.llmobs._integrations.utils import get_final_message_converse_stream_message
+from ddtrace.llmobs._integrations.utils import get_messages_from_anthropic_content
+from ddtrace.llmobs._integrations.utils import get_openai_server_tool_usage_metrics
+from ddtrace.llmobs._integrations.utils import get_tool_definitions_from_anthropic_tools
 from ddtrace.llmobs._integrations.utils import is_renderable_image_mime
-from ddtrace.llmobs._integrations.utils import openai_construct_message_from_streamed_chunks
-from ddtrace.llmobs._integrations.utils import openai_construct_tool_call_from_streamed_chunk
+from ddtrace.llmobs._integrations.utils import openai_get_metadata_from_response
 from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_chat
+from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_completion
 from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_response
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_input_messages
 from ddtrace.llmobs._utils import get_llmobs_input_prompt
+from ddtrace.llmobs._utils import get_llmobs_metadata
 from ddtrace.llmobs._utils import get_llmobs_tags
 from ddtrace.llmobs._utils import safe_json
 from tests.utils import override_global_config
@@ -72,7 +86,7 @@ def test_format_image_part_from_base64_string():
 
 
 def _data_url(b64, mime_type="image/png"):
-    return "data:{};base64,{}".format(mime_type, b64)
+    return f"data:{mime_type};base64,{b64}"
 
 
 # Just over the live budget, so the oversize tests exercise the configured value, not a literal.
@@ -226,7 +240,7 @@ def test_extract_content_parts_oversize_inline_image_keeps_marker_and_text():
             {"type": "text", "text": "in one word"},
         ]
     )
-    assert text == "describe this\n{}\nin one word".format(IMAGE_TOO_LARGE_MARKER)
+    assert text == f"describe this\n{IMAGE_TOO_LARGE_MARKER}\nin one word"
     assert image_parts == []
 
 
@@ -493,6 +507,140 @@ def test_chat_streamed_output_does_not_leak_tool_results_into_input(tracer):
     assert tool_results[0]["result"] == "from-input"
 
 
+@pytest.mark.parametrize(
+    "content,expected_name,expected_arguments,expected_observation",
+    [
+        ("Action: search\nAction Input: weather", "search", {"value": "weather"}, None),
+        (
+            'Thought: look it up\nAction: **search**\nAction Input: `{"q": "paris"}`\nObservation: sunny',
+            "search",
+            {"q": "paris"},
+            "sunny",
+        ),
+        ('Action 1: calc\nAction 1 Input 1: "2+2"\nObservation: 4', "calc", {"value": "2+2"}, "4"),
+        ("Action:  search \n\n Action Input:\n  weather\nObservation: done", "search", {"value": "weather"}, "done"),
+        (
+            "Action: first\nAction Input: a\nObservation: 1\nAction: second\nAction Input: b",
+            "first",
+            {"value": "a"},
+            "1\nAction: second\nAction Input: b",
+        ),
+    ],
+)
+def test_capture_plain_text_tool_usage_parses_react_content(
+    tracer, content, expected_name, expected_arguments, expected_observation
+):
+    tool_calls, tool_results = [], []
+    with tracer.trace("openai.request", span_type=SpanTypes.LLM) as span:
+        capture_plain_text_tool_usage(tool_calls, tool_results, content, span, is_input=True)
+
+    assert [(call["name"], call["arguments"]) for call in tool_calls] == [(expected_name, expected_arguments)]
+    assert [result["result"] for result in tool_results] == ([expected_observation] if expected_observation else [])
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Action: search but no input",
+        "Action Input: weather",
+        "no markers at all",
+    ],
+)
+def test_capture_plain_text_tool_usage_ignores_non_react_content(tracer, content):
+    tool_calls, tool_results = [], []
+    with tracer.trace("openai.request", span_type=SpanTypes.LLM) as span:
+        capture_plain_text_tool_usage(tool_calls, tool_results, content, span, is_input=True)
+
+    assert tool_calls == []
+    assert tool_results == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Action:" + " " * 3_000,
+        "Action:" + "\n" * 3_000 + "x",
+        "Action: " * 5_000,
+        "Action" + " " * 60_000,
+    ],
+    ids=["action-colon-spaces", "action-colon-newlines-text", "repeated-action-colon", "action-spaces"],
+)
+def test_capture_plain_text_tool_usage_stays_fast_on_crafted_content(tracer, content):
+    tool_calls, tool_results = [], []
+    with tracer.trace("openai.request", span_type=SpanTypes.LLM) as span:
+        start = time.monotonic()
+        capture_plain_text_tool_usage(tool_calls, tool_results, content, span, is_input=True)
+        elapsed = time.monotonic() - start
+
+    assert tool_calls == []
+    assert elapsed < 1.0
+
+
+def _chat_choice(finish_reason, content="hi"):
+    return SimpleNamespace(message=SimpleNamespace(role="assistant", content=content), finish_reason=finish_reason)
+
+
+class TestOpenAIFinishReasonMetadata:
+    """finish_reason must reach span metadata so content-filtered responses are distinguishable.
+
+    A content-filtered chat completion is a successful (200) response whose content is empty, so
+    without the finish_reason it is indistinguishable from a model that simply returned nothing.
+    """
+
+    def _metadata_from_chat(self, tracer, response):
+        with tracer.trace("openai.request", span_type=SpanTypes.LLM) as span:
+            _annotate_llmobs_span_data(span, kind="llm")
+            openai_set_meta_tags_from_chat(span, {"messages": [{"role": "user", "content": "hi"}]}, response)
+            return get_llmobs_metadata(span)
+
+    def test_chat_content_filter(self, tracer):
+        response = SimpleNamespace(choices=[_chat_choice("content_filter", content=None)])
+        assert self._metadata_from_chat(tracer, response)["finish_reason"] == "content_filter"
+
+    def test_chat_stop(self, tracer):
+        response = SimpleNamespace(choices=[_chat_choice("stop")])
+        assert self._metadata_from_chat(tracer, response)["finish_reason"] == "stop"
+
+    def test_chat_multiple_choices_comma_joined(self, tracer):
+        """n > 1 stays a single string key, comma-joined in choice order."""
+        response = SimpleNamespace(choices=[_chat_choice("stop"), _chat_choice("content_filter")])
+        assert self._metadata_from_chat(tracer, response)["finish_reason"] == "stop,content_filter"
+
+    def test_chat_streamed(self, tracer):
+        streamed = [{"role": "assistant", "content": "", "finish_reason": "content_filter"}]
+        assert self._metadata_from_chat(tracer, streamed)["finish_reason"] == "content_filter"
+
+    def test_chat_absent_when_not_reported(self, tracer):
+        response = SimpleNamespace(choices=[_chat_choice(None)])
+        assert "finish_reason" not in self._metadata_from_chat(tracer, response)
+
+    def test_chat_no_response_leaves_metadata_clean(self, tracer):
+        assert "finish_reason" not in self._metadata_from_chat(tracer, None)
+
+    def test_completion(self, tracer):
+        response = SimpleNamespace(choices=[SimpleNamespace(text="", finish_reason="content_filter")])
+        with tracer.trace("openai.request", span_type=SpanTypes.LLM) as span:
+            _annotate_llmobs_span_data(span, kind="llm")
+            openai_set_meta_tags_from_completion(span, {"prompt": "hi"}, response)
+            assert get_llmobs_metadata(span)["finish_reason"] == "content_filter"
+
+    def test_completion_streamed(self, tracer):
+        streamed = [{"text": "", "finish_reason": "content_filter"}]
+        with tracer.trace("openai.request", span_type=SpanTypes.LLM) as span:
+            _annotate_llmobs_span_data(span, kind="llm")
+            openai_set_meta_tags_from_completion(span, {"prompt": "hi"}, streamed)
+            assert get_llmobs_metadata(span)["finish_reason"] == "content_filter"
+
+    def test_response_api_incomplete_details(self):
+        """The responses API reports the same signal under incomplete_details.reason."""
+        response = SimpleNamespace(incomplete_details=SimpleNamespace(reason="content_filter"))
+        assert openai_get_metadata_from_response(response)["finish_reason"] == "content_filter"
+
+    def test_response_api_completed(self):
+        response = SimpleNamespace(incomplete_details=None)
+        assert "finish_reason" not in openai_get_metadata_from_response(response)
+
+
 def test_basic_functionality():
     """Test basic variable replacement with multiple instructions and roles."""
     instructions = [
@@ -692,6 +840,128 @@ def test_output_computer_call_screenshot_does_not_leak_base64():
         [ComputerCallOutput(Screenshot(image_url="https://example.com/shot.png"))]
     )
     assert remote == [{"content": "https://example.com/shot.png", "role": "user"}]
+
+
+_HOSTED_TOOL_ITEMS = [
+    (
+        {
+            "id": "ws_1",
+            "type": "web_search_call",
+            "status": "completed",
+            "action": {
+                "type": "search",
+                "query": "JFK to LIS nonstop",
+                "queries": ["JFK to LIS nonstop", "JFK LIS December"],
+                "sources": [
+                    {"type": "url", "url": "https://a.example", "title": "A"},
+                    {"type": "url", "url": "https://b.example"},
+                ],
+            },
+        },
+        "web_search",
+        {"type": "search", "query": "JFK to LIS nonstop", "queries": ["JFK to LIS nonstop", "JFK LIS December"]},
+        {"status": "completed", "sources": [{"url": "https://a.example", "title": "A"}, {"url": "https://b.example"}]},
+    ),
+    (
+        {"id": "ws_2", "type": "web_search_call", "status": "failed", "action": {"type": "search", "query": "q"}},
+        "web_search",
+        {"type": "search", "query": "q"},
+        {"status": "failed"},
+    ),
+    (
+        {
+            "id": "fs_1",
+            "type": "file_search_call",
+            "status": "completed",
+            "queries": ["refund policy"],
+            "results": [{"file_id": "file_1", "filename": "policy.pdf", "score": 0.9, "text": "full chunk text"}],
+        },
+        "file_search",
+        {"queries": ["refund policy"]},
+        {"status": "completed", "results": [{"file_id": "file_1", "filename": "policy.pdf", "score": 0.9}]},
+    ),
+    (
+        {"id": "fs_2", "type": "file_search_call", "status": "failed", "queries": ["q"], "results": None},
+        "file_search",
+        {"queries": ["q"]},
+        {"status": "failed"},
+    ),
+    (
+        {
+            "id": "ci_1",
+            "type": "code_interpreter_call",
+            "status": "completed",
+            "code": "print(1)",
+            "container_id": "cntr_1",
+            "outputs": [{"type": "logs", "logs": "1\n"}, {"type": "image", "url": "https://img.example"}],
+        },
+        "code_interpreter",
+        {"code": "print(1)", "container_id": "cntr_1"},
+        {"status": "completed", "outputs": ["1\n", IMAGE_FALLBACK_MARKER]},
+    ),
+    (
+        {"id": "ci_2", "type": "code_interpreter_call", "status": "failed", "code": "1/0", "container_id": "cntr_1"},
+        "code_interpreter",
+        {"code": "1/0", "container_id": "cntr_1"},
+        {"status": "failed"},
+    ),
+    (
+        # Unknown action keys (e.g. a future page-text field) are dropped, not recorded.
+        {
+            "id": "ws_3",
+            "type": "web_search_call",
+            "status": "completed",
+            "action": {"type": "open_page", "url": "https://a.example", "page_text": "full page body"},
+        },
+        "web_search",
+        {"type": "open_page", "url": "https://a.example"},
+        {"status": "completed"},
+    ),
+    (
+        # Large stdout is capped so an oversized event cannot drop the span's whole input and output.
+        {
+            "id": "ci_3",
+            "type": "code_interpreter_call",
+            "status": "completed",
+            "code": "print('x' * 10000)",
+            "container_id": "cntr_1",
+            "outputs": [{"type": "logs", "logs": "x" * 10000}],
+        },
+        "code_interpreter",
+        {"code": "print('x' * 10000)", "container_id": "cntr_1"},
+        {"status": "completed", "outputs": ["x" * 4096]},
+    ),
+]
+
+
+@pytest.mark.parametrize("item,name,arguments,result", _HOSTED_TOOL_ITEMS)
+@pytest.mark.parametrize("direction", ["output", "input"])
+def test_openai_hosted_tool_call_and_result(item, name, arguments, result, direction):
+    """Hosted tool items become a tool call plus its result, on output and when passed back as input."""
+    if direction == "output":
+        processed, tool_call_outputs, _ = _openai_parse_output_response_messages([item])
+        assert tool_call_outputs == []  # no client-side tool span will consume a span link
+    else:
+        processed, tool_call_ids = _openai_parse_input_response_messages([item])
+        assert tool_call_ids == []
+    assert processed == [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"name": name, "arguments": arguments, "tool_id": item["id"], "type": item["type"]}],
+            "tool_results": [{"name": name, "result": safe_json(result), "tool_id": item["id"], "type": "tool_result"}],
+        }
+    ]
+
+
+def test_openai_hosted_tool_call_from_sdk_object():
+    """SDK response objects parse the same as the dict form."""
+    from openai.types.responses import ResponseFunctionWebSearch
+
+    item = ResponseFunctionWebSearch.model_validate(_HOSTED_TOOL_ITEMS[0][0])
+    processed, _, _ = _openai_parse_output_response_messages([item])
+    assert processed[0]["tool_calls"][0]["arguments"] == _HOSTED_TOOL_ITEMS[0][2]
+    assert processed[0]["tool_results"][0]["result"] == safe_json(_HOSTED_TOOL_ITEMS[0][3])
 
 
 def test_normalize_prompt_variables_inline_image_degrades_to_marker():
@@ -1006,7 +1276,7 @@ class TestOpenAIParseInputResponseMessages:
             }
         ]
         processed, _ = _openai_parse_input_response_messages(messages)
-        assert processed == [{"content": "describe: {}".format(IMAGE_TOO_LARGE_MARKER), "role": "user"}]
+        assert processed == [{"content": f"describe: {IMAGE_TOO_LARGE_MARKER}", "role": "user"}]
 
     def test_input_image_remote_url_and_file_id_references_preserved(self):
         """Capture is bytes-only: remote URLs and file_ids keep their existing reference text."""
@@ -1183,6 +1453,74 @@ class TestOpenAIConstructToolCallFromStreamedChunk:
         assert stored[0]["function"]["arguments"] == '{"city": "NYC"}'
 
 
+def _tool_call_choice(index, call_id, name, arguments):
+    function = SimpleNamespace(name=name, arguments=arguments)
+    tool_call = SimpleNamespace(
+        index=index, id=call_id, type="function" if call_id else None, function=function, custom=None
+    )
+    delta = SimpleNamespace(role="assistant", content=None, tool_calls=[tool_call], function_call=None)
+    return SimpleNamespace(index=0, delta=delta, finish_reason=None)
+
+
+class TestOpenAIConstructMessageWithUnindexedToolCalls:
+    """Gemini's OpenAI-compatible endpoint streams each parallel tool call whole in its own chunk and
+    leaves tool_calls[].index unset, so every call arrives with index=None.
+    """
+
+    def test_parallel_calls_without_index_stay_separate(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":"Paris"}'),
+            _tool_call_choice(None, "call_2", "get_weather", '{"city":"Tokyo"}'),
+            SimpleNamespace(index=0, delta=SimpleNamespace(role=None, content=None), finish_reason="stop"),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert [(tc["id"], tc["function"]["arguments"]) for tc in message["tool_calls"]] == [
+            ("call_1", '{"city":"Paris"}'),
+            ("call_2", '{"city":"Tokyo"}'),
+        ]
+
+    def test_unindexed_fragment_without_id_or_name_continues_latest_call(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":'),
+            _tool_call_choice(None, None, None, '"Paris"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert len(message["tool_calls"]) == 1
+        assert message["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
+
+    def test_unindexed_fragments_repeating_the_name_without_an_id_continue_the_call(self):
+        chunks = [
+            _tool_call_choice(None, None, "get_weather", '{"city":'),
+            _tool_call_choice(None, None, "get_weather", '"Paris"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert len(message["tool_calls"]) == 1
+        assert message["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
+
+    def test_unindexed_interleaved_fragments_rejoin_their_call_by_id(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":'),
+            _tool_call_choice(None, "call_2", "get_weather", '{"city":'),
+            _tool_call_choice(None, "call_1", None, '"Paris"}'),
+            _tool_call_choice(None, "call_2", None, '"Tokyo"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert [(tc["id"], tc["function"]["arguments"]) for tc in message["tool_calls"]] == [
+            ("call_1", '{"city":"Paris"}'),
+            ("call_2", '{"city":"Tokyo"}'),
+        ]
+
+    def test_unindexed_fragments_repeating_the_same_id_continue_the_call(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":'),
+            _tool_call_choice(None, "call_1", None, '"Paris"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert len(message["tool_calls"]) == 1
+        assert message["tool_calls"][0]["id"] == "call_1"
+        assert message["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
+
+
 class TestAgentManifestPrimitives:
     """The coercion every integration's manifest needs on the way out.
 
@@ -1267,3 +1605,733 @@ class TestAgentManifestPrimitives:
             "primary": {"region": "us1", "tier": "gold"},
             "replica": {"region": "us1", "tier": "gold"},
         }
+
+
+class TestManualAgentManifest:
+    """The manifest a caller declares by hand: what is reported and what is refused."""
+
+    def test_declared_configuration_is_reported(self):
+        manifest = build_manual_agent_manifest(
+            {
+                "version": "v1",
+                "name": "travel_desk",
+                "instructions": "Book travel.",
+                "model": "gpt-4o",
+                "model_settings": {"temperature": 0.1, "max_tokens": 1024, "top_p": 0.85},
+                "tools": [
+                    {
+                        "name": "get_weather",
+                        "description": "Look up the weather.",
+                        "parameters": {"city": {"type": "string", "required": True}},
+                    }
+                ],
+            }
+        )
+
+        assert manifest == {
+            "framework": MANUAL_FRAMEWORK_NAME,
+            "name": "travel_desk",
+            "instructions": "Book travel.",
+            "model": "gpt-4o",
+            "model_settings": {"temperature": 0.1, "max_tokens": 1024, "top_p": 0.85},
+            "tools": [
+                {
+                    "name": "get_weather",
+                    "description": "Look up the weather.",
+                    "parameters": {"city": {"type": "string", "required": True}},
+                }
+            ],
+        }
+        assert "version" not in manifest, "version identifies the agent as a tag, not as manifest content"
+
+    def test_a_single_declared_field_is_enough(self):
+        """Every key is optional, so a partial declaration reports what it has rather than nothing."""
+        assert build_manual_agent_manifest({"instructions": "Be brief."}) == {
+            "framework": MANUAL_FRAMEWORK_NAME,
+            "instructions": "Be brief.",
+        }
+
+    def test_caller_supplied_framework_is_not_read(self):
+        """framework names where the document came from, so the SDK owns it."""
+        assert build_manual_agent_manifest({"framework": "TotallyRealFramework", "name": "a"}) == {
+            "framework": MANUAL_FRAMEWORK_NAME,
+            "name": "a",
+        }
+
+    @pytest.mark.parametrize("agent", [{}, {"version": "v1"}, "not_a_dict", 42, None, []])
+    def test_nothing_declared_reports_no_manifest(self, agent):
+        """framework alone would render an empty manifest panel, so it does not ship on its own."""
+        assert build_manual_agent_manifest(agent) == {}
+
+    def test_non_string_labels_are_dropped_not_repred(self):
+        """A repr can carry whatever the object holds, so a non-str is dropped, not repr'd."""
+
+        class Connection:
+            def __repr__(self):
+                return "postgres://user:hunter2@db.internal/prod"
+
+        manifest = build_manual_agent_manifest(
+            {"name": Connection(), "instructions": Connection(), "model": Connection()}
+        )
+
+        assert manifest == {}
+        assert "hunter2" not in safe_json(manifest)
+
+    def test_model_settings_outside_the_allowlist_are_dropped(self):
+        """model_settings is the one field whose key set the caller controls."""
+        manifest = build_manual_agent_manifest(
+            {"model_settings": {"temperature": 0.2, "api_key": "sk-secret", "extra_headers": {"x": "y"}}}
+        )
+
+        assert manifest["model_settings"] == {"temperature": 0.2}
+        assert "sk-secret" not in safe_json(manifest)
+
+    def test_model_settings_nested_values_are_dropped(self):
+        """No allowlisted setting nests in its declared type, so a nested one should not arrive."""
+        manifest = build_manual_agent_manifest(
+            {"model_settings": {"temperature": 0.2, "tool_choice": {"function": {"name": "x"}}}}
+        )
+
+        assert manifest["model_settings"] == {"temperature": 0.2}
+
+    def test_model_settings_keeps_zero_and_false(self):
+        """A configured temperature of 0 is not an absent one, which truthiness filtering loses."""
+        manifest = build_manual_agent_manifest(
+            {"model_settings": {"temperature": 0, "parallel_tool_calls": False, "stop_sequences": ["\n"]}}
+        )
+
+        assert manifest["model_settings"] == {
+            "temperature": 0,
+            "parallel_tool_calls": False,
+            "stop_sequences": ["\n"],
+        }
+
+    @pytest.mark.parametrize("tools", [{"name": "x"}, "get_weather", 7])
+    def test_tools_that_are_not_a_list_are_dropped(self, tools):
+        manifest = build_manual_agent_manifest({"name": "a", "tools": tools})
+
+        assert "tools" not in manifest
+        assert manifest["name"] == "a", "one malformed section must not blank the rest"
+
+    def test_unnamed_tools_are_dropped(self):
+        """A tool the manifest cannot name is not identifiable once it ships."""
+        manifest = build_manual_agent_manifest(
+            {"tools": [{"description": "no name"}, {"name": ""}, {"name": 42}, "not_a_dict", {"name": "kept"}]}
+        )
+
+        assert manifest["tools"] == [{"name": "kept"}]
+
+    def test_tool_required_is_omitted_when_false(self):
+        """Optional is the default, so only a required parameter carries the key."""
+        manifest = build_manual_agent_manifest(
+            {
+                "tools": [
+                    {
+                        "name": "book",
+                        "parameters": {
+                            "city": {"type": "string", "required": True},
+                            "when": {"type": "string", "required": False},
+                            "note": {"type": "string"},
+                        },
+                    }
+                ]
+            }
+        )
+
+        assert manifest["tools"] == [
+            {
+                "name": "book",
+                "parameters": {
+                    "city": {"type": "string", "required": True},
+                    "when": {"type": "string"},
+                    "note": {"type": "string"},
+                },
+            }
+        ]
+
+    def test_tool_parameter_type_is_string_only(self):
+        """wire_value coerces rather than drops, so an ungated type would ship a nested mapping."""
+        manifest = build_manual_agent_manifest(
+            {
+                "tools": [
+                    {
+                        "name": "book",
+                        "parameters": {
+                            "city": {"type": "string"},
+                            "count": {"type": 123},
+                            "blob": {"type": {"secret": "hunter2"}},
+                            "flag": {"type": True, "required": True},
+                        },
+                    }
+                ]
+            }
+        )
+
+        assert manifest["tools"] == [
+            {"name": "book", "parameters": {"city": {"type": "string"}, "flag": {"required": True}}}
+        ]
+        assert "hunter2" not in safe_json(manifest)
+
+    def test_tool_parameters_accept_a_json_schema(self):
+        """The shape an OpenAI, Gemini or MCP tool definition carries, flattened like the
+        integrations already flatten it, rather than reported as a tool with no parameters.
+        """
+        manifest = build_manual_agent_manifest(
+            {
+                "tools": [
+                    {
+                        "name": "book",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"city": {"type": "string"}, "note": {"type": "string"}},
+                            "required": ["city"],
+                        },
+                    }
+                ]
+            }
+        )
+
+        assert manifest["tools"] == [
+            {"name": "book", "parameters": {"city": {"type": "string", "required": True}, "note": {"type": "string"}}}
+        ]
+
+    def test_tool_parameters_accept_a_json_schema_without_required(self):
+        """type: object alone marks a schema, so all-optional parameters still flatten."""
+        manifest = build_manual_agent_manifest(
+            {"tools": [{"name": "book", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}]}
+        )
+
+        assert manifest["tools"] == [{"name": "book", "parameters": {"city": {"type": "string"}}}]
+
+    def test_a_parameter_named_properties_is_not_read_as_a_schema(self):
+        """Two markers, not properties alone, so the documented mapping keeps working."""
+        manifest = build_manual_agent_manifest(
+            {"tools": [{"name": "book", "parameters": {"properties": {"type": "string", "required": True}}}]}
+        )
+
+        assert manifest["tools"] == [
+            {"name": "book", "parameters": {"properties": {"type": "string", "required": True}}}
+        ]
+
+    def test_tool_parameters_that_cannot_ship_are_dropped(self):
+        """An unencodable value does not fail politely: the encoder reprs it into the payload."""
+        manifest = build_manual_agent_manifest(
+            {"tools": [{"name": "book", "description": object(), "parameters": {"city": {"type": object()}}}]}
+        )
+
+        assert manifest["tools"] == [{"name": "book"}]
+
+    def test_manual_manifest_keys_match_the_builder(self):
+        """A key a section reads but this set omits would silently stop being reported."""
+        declared = {
+            "name": "travel_desk",
+            "instructions": "Book travel.",
+            "model": "gpt-4o",
+            "model_settings": {"temperature": 0.1},
+            "tools": [{"name": "get_weather"}],
+        }
+
+        assert set(declared) == set(MANUAL_MANIFEST_KEYS)
+        for key, value in declared.items():
+            assert build_manual_agent_manifest({key: value}), f"{key} is in the key set but reports nothing"
+        assert build_manual_agent_manifest({"version": "v1", "framework": "X"}) == {}
+
+    def test_a_malformed_section_costs_only_that_section(self):
+        """An escaping error would cost the whole span event, not just the manifest."""
+
+        class ExplodingSettings(dict):
+            def items(self):
+                raise RuntimeError("boom")
+
+        manifest = build_manual_agent_manifest({"name": "travel_desk", "model_settings": ExplodingSettings(a=1)})
+
+        assert manifest == {"framework": MANUAL_FRAMEWORK_NAME, "name": "travel_desk"}
+
+    def test_malformed_model_settings_does_not_drop_valid_model(self):
+        """model and model_settings are independent sections; a bad settings dict must not discard
+        a valid model string that was already validated before the settings loop ran.
+        """
+
+        class ExplodingSettings(dict):
+            def items(self):
+                raise RuntimeError("boom")
+
+        manifest = build_manual_agent_manifest({"model": "gpt-4o", "model_settings": ExplodingSettings(a=1)})
+
+        assert manifest["model"] == "gpt-4o", "valid model must survive a malformed model_settings"
+        assert "model_settings" not in manifest
+
+    def test_non_string_tool_parameter_names_are_dropped(self):
+        """Non-string parameter names are dropped rather than coerced via str(), which would invoke
+        __repr__ and can serialize secrets embedded in a custom object's string representation.
+        """
+
+        class CredentialKey:
+            def __repr__(self):
+                return "api_key=sk-secret"
+
+            def __str__(self):
+                return "api_key=sk-secret"
+
+        manifest = build_manual_agent_manifest(
+            {
+                "tools": [
+                    {
+                        "name": "book",
+                        "parameters": {
+                            "city": {"type": "string"},
+                            CredentialKey(): {"type": "string"},
+                            42: {"type": "string"},
+                        },
+                    }
+                ]
+            }
+        )
+
+        assert manifest["tools"] == [{"name": "book", "parameters": {"city": {"type": "string"}}}]
+        assert "sk-secret" not in safe_json(manifest)
+
+    def test_tools_key_absent_when_all_entries_are_invalid(self):
+        """When every tool entry fails validation the tools key must be absent, not null."""
+        manifest = build_manual_agent_manifest(
+            {"name": "a", "tools": [{"description": "no name"}, "not_a_dict", {"name": ""}]}
+        )
+
+        assert "tools" not in manifest
+        assert manifest["name"] == "a", "other fields must survive"
+
+
+class TestAnthropicContentBlocks:
+    """Anthropic Messages responses are a list of tagged content blocks.
+
+    The Anthropic SDK and Bedrock InvokeModel integrations both receive this shape, since
+    Bedrock passes Anthropic request/response bodies through unchanged.
+    """
+
+    TOOL_USE = {"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}}
+    TEXT = {"type": "text", "text": "Let me check."}
+    THINKING = {"type": "thinking", "thinking": "They want Paris weather."}
+
+    def test_text_block(self):
+        assert get_messages_from_anthropic_content("assistant", [self.TEXT]) == [
+            {"content": "Let me check.", "role": "assistant"}
+        ]
+
+    def test_string_content(self):
+        assert get_messages_from_anthropic_content("assistant", "hello") == [{"content": "hello", "role": "assistant"}]
+
+    def test_tool_use_block_captures_the_tool_call(self):
+        assert get_messages_from_anthropic_content("assistant", [self.TOOL_USE]) == [
+            {
+                "content": "",
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "name": "get_weather",
+                        "arguments": {"city": "Paris"},
+                        "tool_id": "toolu_01",
+                        "type": "tool_use",
+                    }
+                ],
+            }
+        ]
+
+    def test_tool_use_after_text_does_not_drop_the_text(self):
+        """A block list is walked in full: indexing only the first block loses later blocks."""
+        messages = get_messages_from_anthropic_content("assistant", [self.TOOL_USE, self.TEXT])
+
+        assert len(messages) == 2
+        assert messages[0]["tool_calls"][0]["name"] == "get_weather"
+        assert messages[1]["content"] == "Let me check."
+
+    def test_parallel_tool_use_blocks(self):
+        second = {"type": "tool_use", "id": "toolu_02", "name": "get_time", "input": {"tz": "CET"}}
+
+        messages = get_messages_from_anthropic_content("assistant", [self.TOOL_USE, second])
+
+        assert [m["tool_calls"][0]["name"] for m in messages] == ["get_weather", "get_time"]
+
+    def test_thinking_block_becomes_a_reasoning_message(self):
+        messages = get_messages_from_anthropic_content("assistant", [self.THINKING, self.TEXT])
+
+        assert messages[0] == {"content": "They want Paris weather.", "role": "reasoning"}
+        assert messages[1] == {"content": "Let me check.", "role": "assistant"}
+
+    def test_tool_use_arguments_given_as_a_json_string(self):
+        block = dict(self.TOOL_USE, input='{"city": "Paris"}')
+
+        messages = get_messages_from_anthropic_content("assistant", [block])
+
+        assert messages[0]["tool_calls"][0]["arguments"] == {"city": "Paris"}
+
+    def test_tool_result_block(self):
+        block = {"type": "tool_result", "tool_use_id": "toolu_01", "content": [{"text": "18C"}]}
+
+        messages = get_messages_from_anthropic_content("user", [block])
+
+        assert messages[0]["tool_results"] == [{"result": "18C", "tool_id": "toolu_01", "type": "tool_result"}]
+
+    def test_non_iterable_content(self):
+        assert get_messages_from_anthropic_content("assistant", None) == []
+
+
+class TestBedrockInvokeModelOutputMessages:
+    """`_extract_output_message` handles every Bedrock provider's response shape.
+
+    Non-Anthropic providers hand it a string or list of strings; Anthropic models hand it
+    the Messages API content-block list.
+    """
+
+    @pytest.fixture
+    def extract(self):
+        from ddtrace.llmobs._integrations.bedrock import BedrockIntegration
+
+        return BedrockIntegration._extract_output_message
+
+    def test_plain_string_response(self, extract):
+        assert extract({"text": "hello"}) == [{"content": "hello"}]
+
+    def test_list_of_strings_response(self, extract):
+        assert extract({"text": ["a", "b"]}) == [
+            {"content": "a"},
+            {"content": "b"},
+        ]
+
+    def test_empty_response(self, extract):
+        assert extract({"text": []}) == []
+
+    def test_anthropic_tool_use_only_response(self, extract):
+        """Claude returning only a tool call must still produce a tool call on the span."""
+        response = {"text": [{"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}}]}
+
+        messages = extract(response)
+
+        assert messages == [
+            {
+                "content": "",
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "name": "get_weather",
+                        "arguments": {"city": "Paris"},
+                        "tool_id": "toolu_01",
+                        "type": "tool_use",
+                    }
+                ],
+            }
+        ]
+
+    def test_anthropic_text_and_tool_use_response(self, extract):
+        response = {
+            "text": [
+                {"type": "text", "text": "Let me check."},
+                {"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}},
+            ]
+        }
+
+        messages = extract(response)
+
+        assert len(messages) == 2
+        assert messages[0]["content"] == "Let me check."
+        assert messages[1]["tool_calls"][0]["name"] == "get_weather"
+
+    def test_anthropic_thinking_then_text_response(self, extract):
+        """Extended thinking puts a non-text block first; the answer must survive it."""
+        response = {
+            "text": [
+                {"type": "thinking", "thinking": "They want Paris weather."},
+                {"type": "text", "text": "It is 18C."},
+            ]
+        }
+
+        messages = extract(response)
+
+        assert messages[0]["role"] == "reasoning"
+        assert messages[1]["content"] == "It is 18C."
+
+
+class TestBedrockInvokeModelInputMessages:
+    """Anthropic conversation history sent back to `InvokeModel` contains tool blocks.
+
+    Agent loops replay the assistant's `tool_use` and the user's `tool_result`, so those
+    blocks have to survive input extraction or the trace shows a model answering from nowhere.
+    """
+
+    @pytest.fixture
+    def extract(self):
+        from ddtrace.llmobs._integrations.bedrock import BedrockIntegration
+
+        return BedrockIntegration._extract_input_message
+
+    def test_plain_string_prompt(self, extract):
+        assert extract("hello") == [{"content": "hello"}]
+
+    def test_text_blocks(self, extract):
+        prompt = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+
+        assert extract(prompt) == [{"content": "hi", "role": "user"}]
+
+    def test_tool_use_block_is_captured(self, extract):
+        prompt = [
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}}],
+            }
+        ]
+
+        messages = extract(prompt)
+
+        assert messages == [
+            {
+                "content": "",
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "name": "get_weather",
+                        "arguments": {"city": "Paris"},
+                        "tool_id": "toolu_01",
+                        "type": "tool_use",
+                    }
+                ],
+            }
+        ]
+
+    def test_tool_result_block_is_captured(self, extract):
+        prompt = [
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": [{"text": "18C"}]}],
+            }
+        ]
+
+        messages = extract(prompt)
+
+        assert messages[0]["tool_results"] == [{"result": "18C", "tool_id": "toolu_01", "type": "tool_result"}]
+
+    def test_full_agent_loop_history(self, extract):
+        """The whole replayed conversation must survive, not just its text turns."""
+        prompt = [
+            {"role": "user", "content": [{"type": "text", "text": "weather in Paris?"}]},
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}}],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": [{"text": "18C"}]}],
+            },
+        ]
+
+        messages = extract(prompt)
+
+        assert len(messages) == 3
+        assert messages[0]["content"] == "weather in Paris?"
+        assert messages[1]["tool_calls"][0]["name"] == "get_weather"
+        assert messages[2]["tool_results"][0]["result"] == "18C"
+
+    def test_thinking_block_becomes_reasoning(self, extract):
+        prompt = [{"role": "assistant", "content": [{"type": "thinking", "thinking": "considering"}]}]
+
+        assert extract(prompt) == [{"content": "considering", "role": "reasoning"}]
+
+    def test_unknown_block_type_is_stringified_not_dropped(self, extract):
+        """A block type we do not model yet must still be visible on the span."""
+        prompt = [{"role": "user", "content": [{"type": "some_future_type", "payload": 1}]}]
+
+        messages = extract(prompt)
+
+        assert len(messages) == 1
+        assert "some_future_type" in messages[0]["content"]
+
+
+class TestAnthropicToolDefinitions:
+    """Bedrock `InvokeModel` sends Anthropic-format tool definitions, not the Converse shape."""
+
+    def test_empty(self):
+        assert get_tool_definitions_from_anthropic_tools([]) == []
+        assert get_tool_definitions_from_anthropic_tools(None) == []
+
+    def test_tool_definition(self):
+        tools = [
+            {
+                "name": "get_weather",
+                "description": "Get the weather",
+                "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+            }
+        ]
+
+        assert get_tool_definitions_from_anthropic_tools(tools) == [
+            {
+                "name": "get_weather",
+                "description": "Get the weather",
+                "schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+            }
+        ]
+
+    def test_deferred_tool_omits_description_and_schema(self):
+        tools = [
+            {
+                "name": "deferred",
+                "description": "should not be captured",
+                "input_schema": {"type": "object"},
+                "defer_loading": True,
+            }
+        ]
+
+        assert get_tool_definitions_from_anthropic_tools(tools) == [
+            {"name": "deferred", "description": "", "schema": {}}
+        ]
+
+
+def _web_search_call(status="completed", action_type="search"):
+    return {"type": "web_search_call", "id": "ws_1", "status": status, "action": {"type": action_type}}
+
+
+def _file_search_call(status="completed", queries=("company holiday policy",)):
+    return {"type": "file_search_call", "id": "fs_1", "status": status, "queries": list(queries), "results": None}
+
+
+_MESSAGE_ITEM = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]}
+
+
+class TestOpenAIServerToolUsageMetrics:
+    """Server-side web/file search calls are counted from tool_usage or the Responses output array."""
+
+    def test_no_tool_calls_omits_metrics(self):
+        assert get_openai_server_tool_usage_metrics({"output": [_MESSAGE_ITEM]}) == {}
+        assert get_openai_server_tool_usage_metrics({"output": []}) == {}
+        assert get_openai_server_tool_usage_metrics({}) == {}
+        assert get_openai_server_tool_usage_metrics(None) == {}
+
+    def test_chat_completion_has_no_output(self):
+        assert get_openai_server_tool_usage_metrics({"choices": [{"message": {"content": "hi"}}]}) == {}
+
+    def test_both_tools_interleaved_with_messages(self):
+        # Observed real-world order: tool calls are not grouped ahead of the messages.
+        resp = {"output": [_web_search_call(), _MESSAGE_ITEM, _file_search_call(), _MESSAGE_ITEM]}
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1, "storage_search_count": 1}
+
+    def test_only_search_actions_counted(self):
+        # Only search actions incur a tool call cost; reasoning models' open_page / find_in_page
+        # steps are free. Observed: 2 search + 3 open_page reported tool_usage num_requests=2.
+        resp = {
+            "output": [
+                _web_search_call(action_type="search"),
+                _web_search_call(action_type="open_page"),
+                _web_search_call(action_type="open_page"),
+                _web_search_call(action_type="find_in_page"),
+                _web_search_call(action_type="search"),
+            ]
+        }
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 2}
+
+    def test_only_non_search_actions_omits_metric(self):
+        resp = {"output": [_web_search_call(action_type="open_page"), _web_search_call(action_type="find_in_page")]}
+        assert get_openai_server_tool_usage_metrics(resp) == {}
+
+    def test_web_search_without_action_counted(self):
+        resp = {"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed"}]}
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1}
+
+    def test_multiple_queries_count_as_one_call(self):
+        resp = {"output": [_file_search_call(queries=("a", "b", "c"))]}
+        assert get_openai_server_tool_usage_metrics(resp) == {"storage_search_count": 1}
+
+    @pytest.mark.parametrize("status", ["in_progress", "searching", "incomplete", "failed", None])
+    def test_non_completed_not_counted(self, status):
+        resp = {"output": [_web_search_call(status=status), _file_search_call(status=status)]}
+        assert get_openai_server_tool_usage_metrics(resp) == {}
+
+    def test_sdk_response_objects(self):
+        # _get_attr reads both dicts and SDK model attributes.
+        resp = SimpleNamespace(
+            output=[
+                SimpleNamespace(type="web_search_call", status="completed"),
+                SimpleNamespace(type="message", status="completed"),
+                SimpleNamespace(type="file_search_call", status="completed"),
+            ]
+        )
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1, "storage_search_count": 1}
+
+    def test_tool_usage_web_search_takes_precedence(self):
+        resp = {
+            "output": [_web_search_call(), _file_search_call()],
+            "tool_usage": {"image_gen": {"total_tokens": 0}, "web_search": {"num_requests": 3}},
+        }
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 3, "storage_search_count": 1}
+
+    def test_tool_usage_zero_web_search_omits_metric(self):
+        resp = {"output": [_web_search_call()], "tool_usage": {"web_search": {"num_requests": 0}}}
+        assert get_openai_server_tool_usage_metrics(resp) == {}
+
+    @pytest.mark.parametrize(
+        "tool_usage", [None, {}, {"image_gen": {"total_tokens": 0}}, {"web_search": {}}, {"web_search": None}]
+    )
+    def test_tool_usage_without_web_search_count_falls_back(self, tool_usage):
+        resp = {"output": [_web_search_call(), _web_search_call(action_type="open_page")], "tool_usage": tool_usage}
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1}
+
+
+@pytest.mark.parametrize(
+    "tool_input,expected_arguments",
+    [
+        ('{"city": "Paris"}', {"city": "Paris"}),
+        ({"city": "Paris"}, {"city": "Paris"}),
+        ("not json", {"input": "not json"}),
+        (["Paris"], {"input": ["Paris"]}),
+    ],
+)
+def test_get_final_message_converse_stream_message_tool_input(tool_input, expected_arguments):
+    message = {"role": "assistant", "content_block_indicies": [0]}
+    tool_blocks = {0: {"toolUseId": "tool-1", "name": "get_weather", "input": tool_input}}
+
+    result = get_final_message_converse_stream_message(message, {}, tool_blocks)
+
+    assert result["tool_calls"] == [
+        {"name": "get_weather", "tool_id": "tool-1", "arguments": expected_arguments, "type": "toolUse"}
+    ]
+
+
+def test_format_anthropic_tool_result_content_web_search():
+    """Web search results keep url and title only; error objects stay JSON."""
+    results = [
+        {"type": "web_search_result", "url": "https://a.example", "title": "A", "encrypted_content": "x" * 100},
+        {"type": "web_search_result", "url": "https://b.example", "page_age": "1 day"},
+    ]
+    assert json.loads(format_anthropic_tool_result_content(results)) == {
+        "sources": [{"url": "https://a.example", "title": "A"}, {"url": "https://b.example"}]
+    }
+    error = {"type": "web_search_tool_result_error", "error_code": "max_uses_exceeded"}
+    assert json.loads(format_anthropic_tool_result_content(error)) == error
+    assert format_anthropic_tool_result_content([{"type": "text", "text": "hi"}]) == "hi"
+
+
+def _web_fetch_result(source):
+    return {
+        "type": "web_fetch_result",
+        "url": "https://a.example/doc",
+        "retrieved_at": "2026-11-25T10:00:00Z",
+        "content": {"type": "document", "title": "Doc", "source": source},
+    }
+
+
+def test_format_anthropic_tool_result_content_web_fetch():
+    """Web fetch results keep url, title and capped page text; binary documents become a marker."""
+    text = _web_fetch_result({"type": "text", "media_type": "text/plain", "data": "y" * 10000})
+    assert json.loads(format_anthropic_tool_result_content(text)) == {
+        "url": "https://a.example/doc",
+        "retrieved_at": "2026-11-25T10:00:00Z",
+        "title": "Doc",
+        "text": "y" * 4096,
+    }
+    pdf = _web_fetch_result({"type": "base64", "media_type": "application/pdf", "data": "J" * 100000})
+    result = format_anthropic_tool_result_content(pdf)
+    assert "JJJJ" not in result
+    assert json.loads(result) == {
+        "url": "https://a.example/doc",
+        "retrieved_at": "2026-11-25T10:00:00Z",
+        "title": "Doc",
+        "document": "[document omitted: application/pdf]",
+    }
+    error = {"type": "web_fetch_tool_error", "error_code": "url_not_accessible"}
+    assert json.loads(format_anthropic_tool_result_content(error)) == error

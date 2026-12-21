@@ -1,24 +1,136 @@
 from collections.abc import Mapping
 from collections.abc import Sequence
 import ctypes
-import ctypes.util
 from enum import Enum
 from enum import IntEnum
 from platform import system
 from typing import Any
 from typing import Callable
 from typing import Optional
+from typing import TypedDict
 from typing import Union
 
-from ddtrace.appsec._utils import _observator
-from ddtrace.appsec._utils import unpatching_popen
-from ddtrace.internal.logger import get_logger
+from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.settings.asm import config as asm_config
 
 
 DDWafInputType = Union[None, int, float, str, Sequence["DDWafInputType"], Mapping[str, "DDWafInputType"]]
 
 DDWafOutputType = Union[None, int, float, str, list["DDWafOutputType"], dict[str, "DDWafOutputType"]]
+
+
+class _observator:
+    def __init__(self) -> None:
+        self.string_length: Optional[int] = None
+        self.container_size: Optional[int] = None
+        self.container_depth: Optional[int] = None
+
+    def set_string_length(self, length: int) -> None:
+        if self.string_length is None:
+            self.string_length = length
+        else:
+            self.string_length = max(self.string_length, length)
+
+    def set_container_size(self, size: int) -> None:
+        if self.container_size is None:
+            self.container_size = size
+        else:
+            self.container_size = max(self.container_size, size)
+
+    def set_container_depth(self, depth: int) -> None:
+        if self.container_depth is None:
+            self.container_depth = depth
+        else:
+            self.container_depth = max(self.container_depth, depth)
+
+    def __repr__(self) -> str:
+        return f"_observator(length={self.string_length}, size={self.container_size}, depth={self.container_depth})"
+
+
+class WafEvent(TypedDict, total=False):
+    rule: dict[str, Any]
+    rule_matches: list[dict[str, Any]]
+    span_id: int
+    stack_id: str
+
+
+class DDWaf_result:
+    __slots__ = [
+        "return_code",
+        "data",
+        "actions",
+        "runtime",
+        "total_runtime",
+        "timeout",
+        "truncation",
+        "meta_tags",
+        "metrics",
+        "api_security",
+        "keep",
+    ]
+
+    def __init__(
+        self,
+        return_code: int,
+        data: list[WafEvent],
+        actions: dict[str, Any],
+        runtime: float,
+        total_runtime: float,
+        timeout: bool,
+        truncation: _observator,
+        derivatives: dict[str, Any],
+        keep: bool = False,
+    ) -> None:
+        self.return_code = return_code
+        self.data = data
+        self.actions = actions
+        self.runtime = runtime
+        self.total_runtime = total_runtime
+        self.timeout = timeout
+        self.truncation = truncation
+        self.metrics: dict[str, Union[int, float]] = {}
+        self.meta_tags: dict[str, str] = {}
+        self.api_security: dict[str, str] = {}
+        for k, v in derivatives.items():
+            if k.startswith("_dd.appsec.s."):
+                self.api_security[k] = v
+            elif isinstance(v, str):
+                self.meta_tags[k] = v
+            elif isinstance(v, bool):
+                self.metrics[k] = int(v)
+            else:
+                self.metrics[k] = v
+        self.keep = keep
+
+    def __repr__(self) -> str:
+        return (
+            f"DDWaf_result(return_code: {self.return_code} data: {self.data},"
+            f" actions: {self.actions}, runtime: {self.runtime},"
+            f" total_runtime: {self.total_runtime}, timeout: {self.timeout},"
+            f" truncation: {self.truncation}, meta_tags: {self.meta_tags})"
+            f" metrics: {self.metrics}, api_security: {self.api_security}, keep: {self.keep}"
+        )
+
+
+Binding_error = DDWaf_result(-127, [], {}, 0.0, 0.0, False, _observator(), {})
+
+
+class DDWaf_info:
+    __slots__ = ["loaded", "failed", "errors", "version"]
+
+    def __init__(self, loaded: int, failed: int, errors: str, version: str) -> None:
+        self.loaded = loaded
+        self.failed = failed
+        self.errors = errors
+        self.version = version
+
+    def __repr__(self) -> str:
+        return "{loaded: %d, failed: %d, errors: %s, version: %s}" % (
+            self.loaded,
+            self.failed,
+            self.errors,
+            self.version,
+        )
 
 
 class DDWafSqlTokenizer(str, Enum):
@@ -29,21 +141,29 @@ class DDWafSqlTokenizer(str, Enum):
     SQLITE = "sqlite"
 
 
-log = get_logger(__name__)
-
 #
-# Dynamic loading of libddwaf. For now it requires the file or a link to be in current directory
+# Dynamic loading of libddwaf: either the library bundled in the package, or, when the build
+# bundled none, the names the dynamic linker may resolve (see ddtrace.internal._libddwaf_platform).
 #
 
-if system() == "Linux":
-    try:
-        with unpatching_popen():
-            ctypes.CDLL(ctypes.util.find_library("rt"), mode=ctypes.RTLD_GLOBAL)
-    except Exception:  # nosec
-        pass
 
-with unpatching_popen():
-    ddwaf = ctypes.CDLL(asm_config._asm_libddwaf)
+def _load_libddwaf() -> ctypes.CDLL:
+    candidates = _libddwaf_platform.load_candidates(asm_config._asm_libddwaf, system())
+    failures = []
+    for candidate in candidates:
+        try:
+            library = ctypes.CDLL(candidate)
+        except OSError as e:
+            if len(candidates) == 1:
+                raise
+            failures.append("%s: %s" % (candidate, e))
+            continue
+        asm_config._asm_libddwaf = candidate
+        return library
+    raise OSError("could not load libddwaf (%s)" % ", ".join(failures) or "no candidate")
+
+
+ddwaf = _load_libddwaf()
 #
 # Constants
 #
@@ -101,15 +221,6 @@ class DDWAF_RET_CODE(IntEnum):
     DDWAF_MATCH = 1
 
 
-class DDWAF_LOG_LEVEL(IntEnum):
-    DDWAF_LOG_TRACE = 0
-    DDWAF_LOG_DEBUG = 1
-    DDWAF_LOG_INFO = 2
-    DDWAF_LOG_WARN = 3
-    DDWAF_LOG_ERROR = 4
-    DDWAF_LOG_OFF = 5
-
-
 # An allocator is an opaque pointer (`typedef struct _ddwaf_allocator *ddwaf_allocator;`)
 ddwaf_allocator = ctypes.c_void_p
 ddwaf_handle = ctypes.c_void_p  # mainly an abstract type in the interface
@@ -153,7 +264,6 @@ class ddwaf_object(ctypes.Union):
         """Create a ddwaf_object from a JSON string as bytes."""
         obj = cls.__new__(cls)
         if not ddwaf_object_from_json(obj, data, len(data), DEFAULT_ALLOCATOR):
-            log.debug("Failed to create ddwaf_object from JSON: %s", data)
             # Free any partial allocation (no-op on the zero-initialised INVALID object).
             ddwaf_object_destroy(obj, DEFAULT_ALLOCATOR)
             return None
@@ -192,8 +302,7 @@ class ddwaf_object(ctypes.Union):
             return self.value.f64.val
         if t == DDWAF_OBJ_TYPE.DDWAF_OBJ_NULL or t == DDWAF_OBJ_TYPE.DDWAF_OBJ_INVALID:
             return None
-        log.debug("ddwaf_object struct: unknown object type: %s", repr(t))
-        return None
+        raise ValueError(f"Unknown ddwaf_object type: {t!r}")
 
     def __repr__(self) -> str:
         return repr(self.struct)
@@ -413,6 +522,14 @@ def _build_ddwaf_object(
         ddwaf_object_set_string(self, struct, len(struct), DEFAULT_ALLOCATOR)
     elif struct is None:
         ddwaf_object_set_null(self)
+    elif issubclass(t, str):
+        # Before the Sequence fallback, which would serialize the string as a list of characters. The actual type,
+        # as proxies of strings pass isinstance() but are not strings.
+        encoded = str.encode(struct, "UTF-8", errors="ignore")
+        if len(encoded) > max_string_length:
+            observator.set_string_length(len(encoded))
+            encoded = encoded[:max_string_length]
+        ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
     elif isinstance(struct, Sequence):
         _build_sequence(self, struct, observator, max_objects, max_depth, max_string_length)
     elif isinstance(struct, Mapping):
@@ -423,13 +540,6 @@ def _build_ddwaf_object(
             observator.set_string_length(len(encoded))
             encoded = encoded[:max_string_length]
         ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
-
-
-ddwaf_log_cb = ctypes.POINTER(
-    ctypes.CFUNCTYPE(
-        None, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint64
-    )
-)
 
 
 #
@@ -465,17 +575,6 @@ def ddwaf_object_free(obj: ddwaf_object) -> None:
 #
 # Functions Prototypes (creating python counterpart function from C function)
 #
-
-ddwaf_init: Callable[[ddwaf_object, ddwaf_object], ddwaf_handle] = ctypes.CFUNCTYPE(
-    ddwaf_handle, ddwaf_object_p, ddwaf_object_p
-)(
-    ("ddwaf_init", ddwaf),
-    (
-        (1, "ruleset_map"),
-        (1, "diagnostics", None),
-    ),
-)
-
 
 ddwaf_destroy: Callable[[ddwaf_handle], None] = ctypes.CFUNCTYPE(None, ddwaf_handle)(
     ("ddwaf_destroy", ddwaf),
@@ -636,16 +735,6 @@ ddwaf_object_set_signed: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctype
     )
 )
 
-ddwaf_object_set_unsigned: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_uint64)(
-        ("ddwaf_object_set_unsigned", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
-    )
-)
-
 ddwaf_object_set_bool: Callable[["ctypes._Pointer[ddwaf_object]", bool], "ctypes._Pointer[ddwaf_object]"] = (
     ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_bool)(
         ("ddwaf_object_set_bool", ddwaf),
@@ -738,11 +827,10 @@ ddwaf_get_version: Callable[[], bytes] = ctypes.CFUNCTYPE(ctypes.c_char_p)(
 
 asm_config._ddwaf_version = ddwaf_get_version().decode()
 
-
-ddwaf_set_log_cb: Callable[[Any, int], bool] = ctypes.CFUNCTYPE(ctypes.c_bool, ddwaf_log_cb, ctypes.c_int)(
-    ("ddwaf_set_log_cb", ddwaf),
-    (
-        (1, "cb"),
-        (1, "min_level"),
-    ),
-)
+# A system libddwaf is whatever the linker resolved, and libddwaf sets no SOVERSION upstream,
+# so the major version is only known here.
+if not asm_config._ddwaf_version.startswith("%d." % _libddwaf_platform.ABI_MAJOR):
+    raise RuntimeError(
+        "libddwaf %s loaded from %s is not supported, ddtrace requires %d.x"
+        % (asm_config._ddwaf_version, asm_config._asm_libddwaf, _libddwaf_platform.ABI_MAJOR)
+    )

@@ -1,25 +1,35 @@
-from typing import MutableMapping
+from collections.abc import Callable
+from collections.abc import MutableMapping
+from typing import Any
+from typing import Optional
+from typing import Union
 from typing import cast
 
-from bottle import HTTPError
 from bottle import HTTPResponse
 from bottle import request
 from bottle import response
 
 from ddtrace import config
+from ddtrace.contrib._events.web_framework import WebFrameworkEvents
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.internal import core
+from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.formats import asbool
 
 
-class TracePlugin(object):
+log = get_logger(__name__)
+
+
+class TracePlugin:
     name = "trace"
     api = 2
 
-    def __init__(self, service="bottle", tracer=None, distributed_tracing=None):
+    def __init__(
+        self, service: str = "bottle", tracer: Optional[object] = None, distributed_tracing: Optional[bool] = None
+    ) -> None:
         if tracer is not None:
             deprecate(
                 "The tracer parameter is deprecated",
@@ -32,69 +42,63 @@ class TracePlugin(object):
             config.bottle.distributed_tracing = distributed_tracing
 
     @property
-    def distributed_tracing(self):
-        return config.bottle.distributed_tracing
+    def distributed_tracing(self) -> bool:
+        return cast(bool, config.bottle.distributed_tracing)
 
     @distributed_tracing.setter
-    def distributed_tracing(self, distributed_tracing):
+    def distributed_tracing(self, distributed_tracing: Union[bool, str, None]) -> None:
         config.bottle["distributed_tracing"] = asbool(distributed_tracing)
 
-    def apply(self, callback, route):
-        def wrapped(*args, **kwargs):
+    def apply(self, callback: Callable[..., Any], route: Any) -> Callable[..., Any]:
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
             if not is_tracing_enabled():
                 return callback(*args, **kwargs)
 
-            resource = "{} {}".format(request.method, route.rule)
-
             method = request.method
-            url = request.url
-            full_route = "/".join([request.script_name.rstrip("/"), route.rule.lstrip("/")])
-
-            with core.context_with_event(
-                WebFrameworkRequestEvent(
-                    http_operation="bottle.request",
-                    service=self.service,
-                    resource=resource,
-                    component=config.bottle.integration_name,
-                    request_headers=cast(MutableMapping[str, str], request.headers),
-                    request_url=url,
-                    query=request.query_string,
-                    request_route=full_route,
-                    request_method=method,
-                    integration_config=config.bottle,
-                    headers_case_sensitive=True,
-                    activate_distributed_headers=True,
-                )
-            ) as ctx:
-                code = None
-                result = None
+            event = WebFrameworkRequestEvent(
+                http_operation="bottle.request",
+                service=self.service,
+                resource=f"{method} {route.rule}",
+                component=config.bottle.integration_name,
+                request_headers=cast(MutableMapping[str, str], request.headers),
+                request_url=request.url,
+                query=request.query_string,
+                request_route="/".join([request.script_name.rstrip("/"), route.rule.lstrip("/")]),
+                request_method=method,
+                integration_config=config.bottle,
+                headers_case_sensitive=True,
+                activate_distributed_headers=True,
+            )
+            with core.context_with_event(event):
                 try:
-                    result = callback(*args, **kwargs)
-                    return result
-                except (HTTPError, HTTPResponse) as e:
-                    # you can interrupt flows using abort(status_code, 'message')...
-                    # we need to respect the defined status_code.
-                    # we also need to handle when response is raised as is the
-                    # case with a 4xx status
-                    code = e.status_code
-                    raise
-                except Exception:
-                    # bottle doesn't always translate unhandled exceptions, so
-                    # we mark it here.
-                    code = 500
-                    raise
-                finally:
-                    if isinstance(result, HTTPResponse):
-                        response_code = result.status_code
-                    elif code:
-                        response_code = code
+                    core.dispatch(WebFrameworkEvents.WEB_REQUEST_INSPECT.value, (event,))
+                    if event.response_override is None:
+                        result = callback(*args, **kwargs)
                     else:
-                        # bottle local response has not yet been updated so this
-                        # will be default
-                        response_code = response.status_code
-
-                    event: WebFrameworkRequestEvent = ctx.event
-                    event.response_status_code = response_code
-                    event.response_headers = response.headers
+                        status, headers, body = event.response_override
+                        result = HTTPResponse(body=body, status=status, headers=headers)
+                except BaseException as error:
+                    _complete_request(event, None, error)
+                    raise
+                _complete_request(event, result, None)
+                return result
 
         return wrapped
+
+
+def _complete_request(event: WebFrameworkRequestEvent, result: Any, error: Optional[BaseException]) -> None:
+    try:
+        if isinstance(result, HTTPResponse):
+            event.response_status_code = result.status_code
+            event.response_headers = result.headers
+            event.response_from_exception = False
+        elif isinstance(error, HTTPResponse):
+            event.response_status_code = error.status_code
+            event.response_from_exception = True
+            event.response_headers = error.headers
+        else:
+            event.response_status_code = 500 if isinstance(error, Exception) else response.status_code
+            event.response_headers = response.headers
+            event.response_from_exception = False
+    except Exception:
+        log.debug("Failed to collect Bottle response metadata", exc_info=True)

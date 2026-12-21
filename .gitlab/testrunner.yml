@@ -1,7 +1,8 @@
 variables:
-  TESTRUNNER_IMAGE: registry.ddbuild.io/dd-trace-py:v131882734-d02e020-testrunner@sha256:90890eea305711baf275fcca5824f779708312fe1d9dc1436ee5a303f8d7674d
+  TESTRUNNER_IMAGE: registry.ddbuild.io/dd-trace-py:v160811778-5de174a-testrunner@sha256:85b9f4cfe9637eea0cf5e11207dac468e48291023425e569881564fd0bcedab6
 
 .testrunner:
+  extends: .retry_on_infrastructure_failure
   image:
     name: ${TESTRUNNER_IMAGE}
     docker:
@@ -12,19 +13,21 @@ variables:
   before_script:
     - ulimit -c unlimited
     - git config --global --add safe.directory ${CI_PROJECT_DIR}
-    - pyenv global 3.12 3.9 3.10 3.11 3.13 3.14 3.15-dev
+    - pyenv global 3.12 3.9 3.10 3.11 3.13 3.14 3.15
     - export _CI_DD_AGENT_URL=http://${HOST_IP}:8126/
   after_script:
     - bash .gitlab/scripts/generate-core-backtraces.sh
-  retry: 0
   variables:
     # Default to 4 when `-n auto` is used
     # DEV: auto/logical doesn't work well in k8s so we manually set it
     PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
+    PIP_RETRIES: "10"
+    PIP_DEFAULT_TIMEOUT: "60"
+    PYTEST_ADDOPTS: "-o ddtrace_skippable_tests_timeout_seconds=15"
   artifacts:
     when: always
     paths:
-      - core.*
+      - core-dumps/
     reports:
       junit: test-results/junit*.xml
     expire_in: 1 week

@@ -1,9 +1,8 @@
-# -*- encoding: utf-8 -*-
-
 from __future__ import annotations
 
 import logging
 import os
+import time
 from types import TracebackType
 from typing import TYPE_CHECKING
 from typing import Optional
@@ -19,15 +18,34 @@ if TYPE_CHECKING:
 try:
     from ddtrace.profiling.collector import _memalloc
 except ImportError:
-    logging.getLogger(__name__).debug("failed to import memalloc", exc_info=True)
+    logging.getLogger(__name__).debug("[profiling] failed to import memalloc", exc_info=True)
     _memalloc = None  # type: ignore[assignment]
 
+from ddtrace.internal import forksafe
+from ddtrace.internal import service
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import collector
 
 
 LOG = logging.getLogger(__name__)
+
+# Telemetry: last snapshot wall time in nanoseconds, reset on each read.
+_telemetry_snapshot_wall_time_ns: int = 0
+
+
+@forksafe.register
+def _reset_telemetry_after_fork() -> None:
+    global _telemetry_snapshot_wall_time_ns
+    _telemetry_snapshot_wall_time_ns = 0
+
+
+def _get_and_reset_memalloc_telemetry() -> int:
+    """Return the last snapshot wall time in nanoseconds and reset it."""
+    global _telemetry_snapshot_wall_time_ns
+    val = _telemetry_snapshot_wall_time_ns
+    _telemetry_snapshot_wall_time_ns = 0
+    return val
 
 
 class MemoryCollector:
@@ -49,19 +67,37 @@ class MemoryCollector:
         mem_default: bool = config.memory.mem_domain_enabled
         self.mem_domain_enabled = mem_domain_enabled if mem_domain_enabled is not None else mem_default
 
+    def __repr__(self) -> str:
+        class_name = self.__class__.__name__
+        attrs = {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+        attrs_str = ", ".join(f"{k}={v!r}" for k, v in attrs.items())
+        return f"{class_name}({attrs_str})"
+
+    @property
+    def status(self) -> service.ServiceStatus:
+        if _memalloc is not None and _memalloc.is_started():
+            return service.ServiceStatus.RUNNING
+
+        return service.ServiceStatus.STOPPED
+
     def start(self) -> None:
         """Start collecting memory profiles."""
         if _memalloc is None:
             raise collector.CollectorUnavailable
 
         try:
-            _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
+            hooks_on_top = _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
         except RuntimeError:
             # This happens on fork because we don't call the shutdown hook since
             # the thread responsible for doing so is not running in the child
             # process. Therefore we stop and restart the collector instead.
             _memalloc.stop()
-            _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
+            hooks_on_top = _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
+        if not hooks_on_top:
+            LOG.debug(
+                "[profiling] memalloc did not reinstall its allocator hooks because another allocator was installed "
+                "on top of them; the memory profile may be incomplete"
+            )
 
     def __enter__(self) -> Self:
         self.start()
@@ -83,18 +119,26 @@ class MemoryCollector:
             try:
                 _memalloc.stop()
             except RuntimeError:
-                LOG.debug("Failed to stop memalloc profiling on shutdown", exc_info=True)
+                LOG.debug("[profiling] Failed to stop memalloc profiling on shutdown", exc_info=True)
+
+    def _rollback_start(self) -> None:
+        if _memalloc is not None and _memalloc.is_started():
+            _memalloc.stop()
 
     def snapshot(self) -> None:
         """Take a snapshot of collected data, to be exported."""
+        global _telemetry_snapshot_wall_time_ns
 
+        start = time.monotonic_ns()
         try:
             if _memalloc is None:
                 raise ValueError("Memalloc is not initialized")
             _memalloc.heap()  # Samples are exported directly to pprof, no return value needed
         except (RuntimeError, ValueError):
             # DEV: This can happen if either _memalloc has not been started or has been stopped.
-            LOG.debug("Unable to collect heap events from process %d", os.getpid(), exc_info=True)
+            LOG.debug("[profiling] Unable to collect heap events from process %d", os.getpid(), exc_info=True)
+        finally:
+            _telemetry_snapshot_wall_time_ns = time.monotonic_ns() - start
 
     def snapshot_and_parse_pprof(self, output_filename: str, assert_samples: bool = True) -> pprof_pb2.Profile:
         """Export samples to profile, upload, and parse the pprof profile.

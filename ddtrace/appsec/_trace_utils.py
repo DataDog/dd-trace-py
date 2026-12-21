@@ -1,10 +1,10 @@
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
 from typing import TypeVar
 from typing import Union
 
-from ddtrace._trace.span import Span
 from ddtrace.appsec import _asm_request_context
 from ddtrace.appsec._asm_request_context import call_waf_callback
 from ddtrace.appsec._asm_request_context import get_blocked
@@ -12,16 +12,21 @@ from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import LOGIN_EVENTS_MODE
 from ddtrace.appsec._constants import WAF_ACTIONS
-from ddtrace.appsec._utils import DDWaf_result
 from ddtrace.appsec._utils import _hash_user_id
-from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.trace_utils_base import set_user
 from ddtrace.ext import user
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.security._trace_utils import _asm_manual_keep as _asm_manual_keep
 from ddtrace.internal.settings.asm import config as asm_config
+
+
+if TYPE_CHECKING:
+    # Avoid eagerly loading libddwaf at startup when AppSec is disabled.
+    from ddtrace.appsec._ddwaf import DDWaf_result
 
 
 log = get_logger(__name__)
@@ -36,7 +41,7 @@ _BLOCKING_ACTIONS = frozenset({WAF_ACTIONS.BLOCK_ACTION, WAF_ACTIONS.REDIRECT_AC
 _T = TypeVar("_T")
 
 
-def _is_blocking(res: Optional[DDWaf_result]) -> bool:
+def _is_blocking(res: Optional["DDWaf_result"]) -> bool:
     return res is not None and not _BLOCKING_ACTIONS.isdisjoint(res.actions)
 
 
@@ -46,21 +51,7 @@ def _maybe_hash(value: Optional[_T], mode: str) -> Optional[Union[_T, str]]:
     return value
 
 
-def _asm_manual_keep(span: Span) -> None:
-    from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
-    from ddtrace.internal.constants import TraceSource
-    from ddtrace.internal.sampling import SamplingMechanism
-    from ddtrace.internal.sampling import add_trace_source
-
-    span._override_sampling_decision(USER_KEEP)
-    # set decision maker to ASM = -5
-    span._set_attribute(SAMPLING_DECISION_TRACE_TAG_KEY, f"-{SamplingMechanism.APPSEC}")
-
-    # set trace source propagation tag (_dd.p.ts) with the ASM bit
-    add_trace_source(span, TraceSource.ASM)
-
-
-def _handle_metadata(entry_span: Span, prefix: str, metadata: Mapping[str, object]) -> None:
+def _handle_metadata(entry_span: SpanData, prefix: str, metadata: Mapping[str, object]) -> None:
     MAX_DEPTH = 6
     stack: list[tuple[str, Any, int]] = [(prefix, metadata, 1)]
     while stack:
@@ -87,8 +78,8 @@ def _track_user_login_common(
     login: Optional[str] = None,
     name: Optional[str] = None,
     email: Optional[str] = None,
-    span: Optional[Span] = None,
-) -> Optional[Span]:
+    span: Optional[SpanData] = None,
+) -> Optional[SpanData]:
     if span is None:
         span = _asm_request_context.get_entry_span()
     if not span and (current_span := span_bus.get_span()):
@@ -147,7 +138,7 @@ def track_user_login_success_event(
     session_id: Optional[str] = None,
     propagate: bool = False,
     login_events_mode: str = LOGIN_EVENTS_MODE.SDK,
-    span: Optional[Span] = None,
+    span: Optional[SpanData] = None,
 ) -> None:
     """
     Add a new login success tracking event. The parameters after metadata (name, email,
@@ -284,7 +275,7 @@ def track_user_signup_event(
         if login_events_mode == LOGIN_EVENTS_MODE.SDK:
             span._set_attribute(f"{APPSEC.USER_SIGNUP_EVENT}.sdk", "true")
         else:
-            span._set_attribute(f"{APPSEC.USER_SIGNUP_EVENT_MODE}.auto.mode", login_events_mode)
+            span._set_attribute(APPSEC.USER_SIGNUP_EVENT_MODE, login_events_mode)
 
         return
     else:

@@ -3,8 +3,8 @@ import logging
 import os
 import re
 import subprocess
+from unittest import mock
 
-import mock
 import pytest
 
 import ddtrace
@@ -282,7 +282,13 @@ def test_custom_writer():
     from ddtrace.trace import tracer
 
     class CustomWriter(TraceWriter):
-        def recreate(self) -> TraceWriter:
+        def recreate(
+            self,
+            appsec_enabled: Optional[bool] = None,
+            llmobs_enabled: Optional[bool] = None,
+            compute_stats_enabled: Optional[bool] = None,
+            stats_opt_out: Optional[bool] = None,
+        ) -> TraceWriter:
             return self
 
         def stop(self, timeout: Optional[float] = None) -> None:
@@ -309,7 +315,8 @@ def test_startup_logs_sampling_rules():
     f = debug.collect(TracerDebugInfo.from_tracer(tracer))
 
     assert f.get("sampling_rules") == [
-        "SamplingRule(sample_rate=1.0, service=None, name=None, resource=None, tags={}, provenance=default)"
+        "SamplingRule(sample_rate=1.0, service=None, name=None, resource=None, tags={}, "
+        "provenance=default, discard=False)"
     ], f.get("sampling_rules")
 
 

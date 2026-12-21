@@ -6,8 +6,17 @@ from ddtrace._trace.span import Span
 
 Trace = list[Span]
 
-class ListStringTable(object):
+class ListStringTable:
     def index(self, string: str) -> int: ...
+
+class MsgpackStringTable:
+    def __init__(self, max_size: int) -> None: ...
+    def index(self, string: str) -> int: ...
+    def flush(self) -> bytes: ...
+    @property
+    def size(self) -> int: ...
+    def __len__(self) -> int: ...
+    def __contains__(self, string: object) -> bool: ...
 
 class BufferFull(Exception):
     pass
@@ -15,7 +24,7 @@ class BufferFull(Exception):
 class BufferItemTooLarge(Exception):
     pass
 
-class BufferedEncoder(object):
+class BufferedEncoder:
     content_type: str
     max_size: int
     max_item_size: int
@@ -37,5 +46,3 @@ class MsgpackEncoderBase(BufferedEncoder):
 
 class MsgpackEncoderV04(MsgpackEncoderBase): ...
 class MsgpackEncoderV05(MsgpackEncoderBase): ...
-
-def packb(o: Any, **kwargs) -> bytes: ...

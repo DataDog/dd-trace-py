@@ -3,7 +3,6 @@ import importlib
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import trace_utils
@@ -12,7 +11,9 @@ from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db as dbx
 from ddtrace.ext import net
+from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
@@ -24,6 +25,19 @@ from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
+
+
+def _dispatch_query_event(patch_routine, args, kwargs):
+    if patch_routine == "execute":
+        query = get_argument_value(args, kwargs, 0, "operation")
+    elif patch_routine == "copy":
+        query = get_argument_value(args, kwargs, 0, "sql")
+    else:
+        return
+
+    if isinstance(query, (str, bytes, bytearray, memoryview)):
+        # Vertica only uses UTF-8, the default encoding of byte queries
+        core.dispatch_event(DbQueryEvent(query=query, db_system="vertica"))
 
 
 _PATCHED = False
@@ -56,11 +70,8 @@ def cursor_span_end(instance, cursor, _, conf, *args, **kwargs):
     if "database" in instance.options:
         tags[dbx.NAME] = instance.options["database"]
 
-    pin = Pin(
-        tags=tags,
-        _config=config.vertica["patch"]["vertica_python.vertica.cursor.Cursor"],
-    )
-    pin.onto(cursor)
+    if cursor is not None:
+        cursor._datadog_db_tags = tags
 
 
 # tracing configuration
@@ -178,7 +189,7 @@ def _find_routine_config(config, instance, routine_name):
     """
     bases = instance.__class__.__mro__
     for base in bases:
-        full_name = "{}.{}".format(base.__module__, base.__name__)
+        full_name = f"{base.__module__}.{base.__name__}"
         if full_name not in config["patch"]:
             continue
 
@@ -189,35 +200,15 @@ def _find_routine_config(config, instance, routine_name):
     return {}
 
 
-def _install_init(patch_item, patch_class, patch_mod, config):
-    patch_class_routine = "{}.{}".format(patch_class, "__init__")
-
-    # patch the __init__ of the class with a Pin instance containing the defaults
-    @wrapt.patch_function_wrapper(patch_mod, patch_class_routine)
-    def init_wrapper(wrapped, instance, args, kwargs):
-        r = wrapped(*args, **kwargs)
-
-        # create and attach a pin with the defaults
-        Pin(
-            tags=config.get("tags", {}),
-            _config=config["patch"][patch_item],
-        ).onto(instance)
-        return r
-
-
 def _install_routine(patch_routine, patch_class, patch_mod, config):
-    patch_class_routine = "{}.{}".format(patch_class, patch_routine)
+    patch_class_routine = f"{patch_class}.{patch_routine}"
 
     @wrapt.patch_function_wrapper(patch_mod, patch_class_routine)
     def wrapper(wrapped, instance, args, kwargs):
-        # TODO?: remove Pin dependence
-        pin = Pin.get_from(instance)
+        # TODO?: simplify routine configuration lookup.
+        conf = _find_routine_config(config, instance, patch_routine)
 
-        if patch_routine in pin._config["routines"]:
-            conf = pin._config["routines"][patch_routine]
-        else:
-            conf = _find_routine_config(config, instance, patch_routine)
-
+        _dispatch_query_event(patch_routine, args, kwargs)
         enabled = conf.get("trace_enabled", True)
 
         span = None
@@ -233,7 +224,7 @@ def _install_routine(patch_routine, patch_class, patch_mod, config):
                 operation_name,
                 span_type=conf.get("span_type"),
             ) as span:
-                set_service_and_source(span, trace_utils.ext_service(pin, config), config)
+                set_service_and_source(span, trace_utils.ext_service(None, config), config)
                 span._set_attribute(COMPONENT, config.integration_name)
                 span._set_attribute(dbx.SYSTEM, "vertica")
 
@@ -242,7 +233,7 @@ def _install_routine(patch_routine, patch_class, patch_mod, config):
 
                 if conf.get("measured", False):
                     span._set_attribute(_SPAN_MEASURED_KEY, 1)
-                span.set_tags(pin.tags)
+                span.set_tags(getattr(instance, "_datadog_db_tags", config.get("tags", {})))
 
                 if "span_start" in conf:
                     conf["span_start"](instance, span, conf, *args, **kwargs)
@@ -264,7 +255,6 @@ def _install_routine(patch_routine, patch_class, patch_mod, config):
 def _install(config):
     for patch_class_path in config["patch"]:
         patch_mod, _, patch_class = patch_class_path.rpartition(".")
-        _install_init(patch_class_path, patch_class, patch_mod, config)
 
         for patch_routine in config["patch"][patch_class_path]["routines"]:
             _install_routine(patch_routine, patch_class, patch_mod, config)

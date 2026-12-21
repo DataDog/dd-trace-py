@@ -2,6 +2,7 @@ import atexit
 import contextlib
 from dataclasses import dataclass
 import hashlib
+import io
 from itertools import chain
 import json
 import os
@@ -14,13 +15,10 @@ import subprocess
 import sys
 import sysconfig
 import tarfile
+import tempfile
 import time
 import typing as t
 import warnings
-
-from setuptools_rust import Binding
-from setuptools_rust import RustExtension
-from setuptools_rust import build_rust
 
 try:
     import cmake
@@ -30,7 +28,7 @@ except ImportError:
     cmake = None
 
 
-from setuptools import Distribution, Extension, find_packages, setup  # isort: skip
+from setuptools import Extension, find_packages, setup  # isort: skip
 from setuptools.command.build_ext import build_ext  # isort: skip
 from setuptools.command.build_py import build_py as BuildPyCommand  # isort: skip
 from pathlib import Path  # isort: skip
@@ -42,6 +40,8 @@ from distutils.util import get_platform  # isort: skip
 try:
     # ORDER MATTERS
     # Import this after setuptools or it will fail
+    # NB: Cython ships py.typed but unannotated defs, so calls to cythonize and
+    # CythonExtension below carry type: ignore[no-untyped-call].
     from Cython.Build import cythonize
     from Cython.Distutils.extension import Extension as CythonExtension
 except ImportError:
@@ -71,9 +71,6 @@ CURRENT_OS = platform.system()
 # Cython.Distutils.Extension by default inherits CFLAGS from the Python
 # interpreter, and it usually has -O3 -g. So they're built with debug symbols
 # by default.
-# RustExtension src/native has two build profiles, release and debug, and only
-# DD_COMPILE_MODE=Debug will build with debug profile, and rest will build with
-# release profile, which also has debug symbols by default.
 # And when MinSizeRel or Release is used, we strip the debug symbols from the
 # wheels, see try_strip_symbols() below.
 COMPILE_MODE = "Release" if CURRENT_OS == "Windows" else "RelWithDebInfo"
@@ -110,7 +107,7 @@ _cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
 if "CMAKE_BUILD_PARALLEL_LEVEL" not in os.environ:
     os.environ["CMAKE_BUILD_PARALLEL_LEVEL"] = str(_cpu_count)
 
-# Retry configuration for downloads (handles GitHub API failures like 503, 429)
+# Retry configuration for downloads (handles GitHub failures like 429 and 5xx)
 DOWNLOAD_MAX_RETRIES = int(os.getenv("DD_DOWNLOAD_MAX_RETRIES", "10"))
 DOWNLOAD_INITIAL_DELAY = float(os.getenv("DD_DOWNLOAD_INITIAL_DELAY", "1.0"))
 DOWNLOAD_MAX_DELAY = float(os.getenv("DD_DOWNLOAD_MAX_DELAY", "120"))
@@ -118,29 +115,20 @@ DOWNLOAD_MAX_DELAY = float(os.getenv("DD_DOWNLOAD_MAX_DELAY", "120"))
 IS_PYSTON = hasattr(sys, "pyston_version_info")
 IS_EDITABLE = False  # Set to True if the package is being installed in editable mode
 
-NATIVE_CRATE = HERE / "src" / "native"
 # Standalone cdylib wrapper around libdatadog's published `libdd-profiling-heap-gotter`
-# crate (crates.io). Built out-of-band (opt-in) from the tagged `src/native` build.
-# TODO: Integrate into the `src/native` workspace as a Cargo feature flag (e.g.
-# `[features] heap-gotter = [...]`) rather than maintaining a standalone crate and
-# separate build step. This would let the heap-gotter follow the same compile, link,
-# strip, and packaging path as the other profiling native artifacts.
+# crate (crates.io). Built only on opt-in, separately from ddtrace-native.
+# TODO: Move heap-gotter to the ddtrace-native workspace as a Cargo feature flag
+# so it can share the compile, link, strip, and packaging path of the profiler.
 NATIVE_HEAP_GOTTER_CRATE: Path = HERE / "src" / "native_heap_gotter"
 DDTRACE_DIR = HERE / "ddtrace"
 LIBDDWAF_DOWNLOAD_DIR = DDTRACE_DIR / "appsec" / "_ddwaf" / "libddwaf"
 IAST_DIR = DDTRACE_DIR / "appsec" / "_iast" / "_taint_tracking"
-DDUP_DIR = DDTRACE_DIR / "internal" / "datadog" / "profiling" / "ddup"
-STACK_DIR = DDTRACE_DIR / "internal" / "datadog" / "profiling" / "stack"
 VENDOR_DIR = DDTRACE_DIR / "vendor"
-CARGO_TARGET_DIR = NATIVE_CRATE.absolute() / f"target{sys.version_info.major}.{sys.version_info.minor}"
 DD_CARGO_ARGS = shlex.split(os.getenv("DD_CARGO_ARGS", ""))
 
 
 def _env_truthy(name: str, default: str = "0") -> bool:
     return os.getenv(name, default).lower() in ("1", "yes", "on", "true")
-
-
-BUILD_PROFILING_NATIVE_TESTS = _env_truthy("DD_PROFILING_NATIVE_TESTS")
 
 
 def is_musl_libc() -> bool:
@@ -169,20 +157,76 @@ BUILD_NATIVE_HEAP_GOTTER_TEST_SUPPORT = _env_truthy("DD_PROFILING_NATIVE_HEAP_TE
 
 CURRENT_OS = platform.system()
 SERVERLESS_BUILD = os.getenv("DD_SERVERLESS_BUILD", "0").lower() in ("1", "yes", "on", "true")
-WHEEL_FLAVOR = "-serverless" if SERVERLESS_BUILD else ""
 
-LIBDDWAF_VERSION = "2.0.1"
+LIBDDWAF_VERSION = "2.2.1"
+LIBDDWAF_CHECKSUMS = {
+    "libddwaf-2.2.1-aarch64-linux-musl.tar.gz": "57bacbb8d8d7b8c6c71f33b79251f6ec7086c06bd9cce2b6b9fb533fb49a067e",
+    "libddwaf-2.2.1-x86_64-linux-musl.tar.gz": "d3de83f3f0f4e5d3b87af1902626325ae4e60b585e6783bd41812e8194121f79",
+    "libddwaf-2.2.1-darwin-arm64.tar.gz": "39cee2e4336bd0a527e985e480cb2951ead7a68ede492a99cfd5f14bd891a1dc",
+    "libddwaf-2.2.1-darwin-x86_64.tar.gz": "992bed71f2b4405f09eeb8d96b30d5e9a9b864857fb621ae0ed30d8c0c9201f4",
+    "libddwaf-2.2.1-windows-arm64.tar.gz": "ea50eca8a3370126b67030593d1f05bbe4fe0d9c3da26083a386b24682ed7ead",
+    "libddwaf-2.2.1-windows-win32.tar.gz": "b2042c3d5fd519eec20ff589827ca44c10632ad241025c6b7169ace7d02210de",
+    "libddwaf-2.2.1-windows-x64.tar.gz": "f7514387c2a3561a056bfd95c8ae40ff6633ee1f4b572adfc1748f298716fd18",
+}
 
-# DEV: update this accordingly when src/native upgrades libdatadog dependency.
-# libdatadog v35.0.0 requires rust 1.87.0.
-RUST_MINIMUM_VERSION = "1.87.0"
+# Minimum toolchain for the opt-in standalone heap-gotter.
+RUST_MINIMUM_VERSION = "1.91.1"
 
 
-def interpose_sccache():
+SCCACHE_START_MAX_ATTEMPTS = 3
+SCCACHE_START_TIMEOUT = 60
+
+
+def start_sccache_server(sccache_path: Path) -> bool:
+    """
+    Start the sccache server up front and report whether it is usable.
+
+    The server health-checks the storage backend (S3 in CI) when it starts, and SCCACHE_IGNORE_SERVER_IO_ERROR does
+    not cover that check. Without this, a transient backend error fails the first compile instead of just the cache.
+
+    --dist-status rather than --start-server or --show-stats: it connects to a running server or starts one, and exits
+    nonzero if the storage check fails, as the first compile would. --start-server exits nonzero with "Address in use"
+    when a server is already running, and --show-stats exits 0 with default stats even when no server can start.
+    """
+    for attempt in range(1, SCCACHE_START_MAX_ATTEMPTS + 1):
+        started = time.monotonic()
+        print(
+            "INFO: sccache server check (attempt %d/%d)" % (attempt, SCCACHE_START_MAX_ATTEMPTS),
+            file=sys.stderr,
+            flush=True,
+        )
+        try:
+            subprocess.run(
+                [str(sccache_path), "--dist-status"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=SCCACHE_START_TIMEOUT,
+            )
+            print("INFO: sccache server ready after %.1fs" % (time.monotonic() - started), file=sys.stderr, flush=True)
+            return True
+        except (subprocess.SubprocessError, OSError) as e:
+            # sccache reports why it failed on stderr, not in the exception text
+            reason = (getattr(e, "stderr", None) or "").strip() or e
+            if isinstance(reason, bytes):
+                reason = reason.decode(errors="replace")
+            print(
+                "WARNING: sccache server unavailable (attempt %d/%d) after %.1fs: %s"
+                % (attempt, SCCACHE_START_MAX_ATTEMPTS, time.monotonic() - started, reason),
+                file=sys.stderr,
+                flush=True,
+            )
+            if attempt < SCCACHE_START_MAX_ATTEMPTS:
+                time.sleep(2**attempt)
+    return False
+
+
+def interpose_sccache() -> None:
     """
     Injects sccache into the relevant build commands if it's allowed and we think it'll work
     """
-    if not SCCACHE_COMPILE:
+    # Hashing extensions never invokes a compiler and must not wait for the cache server.
+    if not SCCACHE_COMPILE or "ext_hashes" in sys.argv[1:]:
         return
 
     # Check for sccache.  We don't do multi-step failover (e.g., if the path is set, but the binary is invalid)
@@ -193,6 +237,9 @@ def interpose_sccache():
         return
     sccache_path = Path(_sccache_path)
     if sccache_path.is_file() and os.access(sccache_path, os.X_OK):
+        if not start_sccache_server(sccache_path):
+            print("WARNING: sccache server did not start, building without sccache", file=sys.stderr, flush=True)
+            return
         # Both the cmake and rust toolchains allow the caller to interpose sccache into the compiler commands, but this
         # misses calls from native extension builds.  So we do the normal Rust thing, but modify CC and CXX to point to
         # a wrapper
@@ -214,29 +261,30 @@ def interpose_sccache():
 
 
 def retry_download(
-    max_attempts=DOWNLOAD_MAX_RETRIES,
-    initial_delay=DOWNLOAD_INITIAL_DELAY,
-    max_delay=DOWNLOAD_MAX_DELAY,
-    backoff_factor=1.618,
-):
+    max_attempts: int = DOWNLOAD_MAX_RETRIES,
+    initial_delay: float = DOWNLOAD_INITIAL_DELAY,
+    max_delay: float = DOWNLOAD_MAX_DELAY,
+    backoff_factor: float = 1.618,
+) -> t.Callable[[t.Callable[..., t.Any]], t.Callable[..., t.Any]]:
     """
     Decorator to retry downloads with exponential backoff.
-    Handles HTTP 503, 429, network errors from GitHub API, and cargo install failures.
-    Retriable errors: HTTP 429 (rate limit), 502, 503, 504, network timeouts, and subprocess errors.
+    Handles HTTP 429 and server errors, network errors from GitHub, and cargo install failures.
+    Retriable errors: HTTP 429, 500, 502, 503, 504, network timeouts, and subprocess errors.
     """
 
-    def decorator(func):
+    def decorator(func: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: t.Any, **kwargs: t.Any) -> t.Any:
             for attempt in range(max_attempts):
                 try:
                     return func(*args, **kwargs)
                 except (HTTPError, URLError, TimeoutError, OSError, subprocess.CalledProcessError) as e:
                     # Check if it's a retriable error
                     is_retriable = False
+                    error_code: t.Optional[str] = None
                     if isinstance(e, HTTPError):
-                        # Retry on 429 (rate limit), 502/503/504 (server errors)
-                        is_retriable = e.code in (429, 502, 503, 504)
+                        # Retry on 429 (rate limit) and transient server errors
+                        is_retriable = e.code in (429, 500, 502, 503, 504)
                         error_code = f"HTTP {e.code}"
                     elif isinstance(e, (URLError, TimeoutError)):
                         # Retry on network errors and timeouts
@@ -276,35 +324,14 @@ def retry_download(
     return decorator
 
 
-def verify_checksum_from_file(sha256_filename, filename):
-    # sha256 File format is ``checksum`` followed by two whitespaces, then ``filename`` then ``\n``
-    expected_checksum, expected_filename = list(filter(None, open(sha256_filename, "r").read().strip().split(" ")))
-    actual_checksum = hashlib.sha256(open(filename, "rb").read()).hexdigest()
-    try:
-        assert expected_filename.endswith(Path(filename).name)
-        assert expected_checksum == actual_checksum
-    except AssertionError:
-        print("Checksum verification error: Checksum and/or filename don't match:")
-        print("expected checksum: %s" % expected_checksum)
-        print("actual checksum: %s" % actual_checksum)
-        print("expected filename: %s" % expected_filename)
-        print("actual filename: %s" % filename)
-        sys.exit(1)
+def checksum_mismatch(data: bytes, expected_checksum: str, source: t.Union[Path, str]) -> t.Optional[str]:
+    actual_checksum = hashlib.sha256(data).hexdigest()
+    if actual_checksum == expected_checksum:
+        return None
+    return "Checksum mismatch for %s: expected %s, got %s" % (source, expected_checksum, actual_checksum)
 
 
-def verify_checksum_from_hash(expected_checksum, filename):
-    # sha256 File format is ``checksum`` followed by two whitespaces, then ``filename`` then ``\n``
-    actual_checksum = hashlib.sha256(open(filename, "rb").read()).hexdigest()
-    try:
-        assert expected_checksum == actual_checksum
-    except AssertionError:
-        print("Checksum verification error: Checksum mismatch:")
-        print("expected checksum: %s" % expected_checksum)
-        print("actual checksum: %s" % actual_checksum)
-        sys.exit(1)
-
-
-def is_64_bit_python():
+def is_64_bit_python() -> bool:
     return sys.maxsize > (1 << 32)
 
 
@@ -324,87 +351,31 @@ def get_cmake_command() -> Path:
     return Path(system_cmake).resolve()
 
 
-rust_features = ["stats"]
-if CURRENT_OS in ("Linux", "Darwin") and is_64_bit_python() and sys.version_info < (3, 15):
-    rust_features.append("profiling")
-    if not SERVERLESS_BUILD:
-        rust_features.append("crashtracker")
-if not SERVERLESS_BUILD:
-    rust_features.append("ffe")
-
-
-class PatchedDistribution(Distribution):
-    def __init__(self, attrs: t.Optional[dict[str, t.Any]] = None) -> None:
-        super().__init__(attrs)
-        # Tell ext_hashes about your manually-built Rust artifact
-
-        rust_env = os.environ.copy()
-        rust_env["CARGO_TARGET_DIR"] = str(CARGO_TARGET_DIR)
-        self.rust_extensions = [
-            RustExtension(
-                # The Python import path of your extension:
-                "ddtrace.internal.native._native",
-                # Path to your Cargo.toml so setuptools-rust can infer names
-                path=str(Path(__file__).parent / "src" / "native" / "Cargo.toml"),
-                py_limited_api="auto",
-                binding=Binding.PyO3,
-                debug=COMPILE_MODE.lower() == "debug",
-                features=rust_features,
-                env=rust_env,
-                args=DD_CARGO_ARGS,
-            )
-        ]
-
-
 class ExtensionHashes(build_ext):
     def run(self) -> None:
         try:
             dist = self.distribution
-            for ext in chain(dist.ext_modules, getattr(dist, "rust_extensions", [])):
+            for ext in dist.ext_modules:
                 if isinstance(ext, CMakeExtension):
                     sources = ext.get_sources()
-                elif isinstance(ext, RustExtension):
-                    source_path = Path(ext.path).parent
-                    sources = [
-                        _
-                        for _ in source_path.glob("**/*")
-                        if _.is_file()
-                        and _.relative_to(source_path).parts[0]
-                        != f"target{sys.version_info.major}.{sys.version_info.minor}"
-                    ]
                 else:
                     # Hash the explicit .pyx sources plus all .pxd files found
                     # under ddtrace/.  .pxd files act like C headers — a change
                     # in any of them can affect compiled output for any Cython
                     # extension that imports it.
                     sources = [Path(_) for _ in ext.sources]
+                    # cythonize() lists the C headers a .pyx includes in ext.depends. Their
+                    # contents never reach the generated .c, so hash them directly.
+                    sources.extend(Path(_) for _ in ext.depends)
                     sources.extend(p for p in (HERE / "ddtrace").glob("**/*.pxd") if p.is_file())
 
                 sources_hash = hashlib.sha256()
-                # DEV: Make sure to include the rust features since changing them changes what gets built
-                for feature in rust_features:
-                    sources_hash.update(feature.encode())
                 for source in sorted(sources):
                     sources_hash.update(source.read_bytes())
                 hash_digest = sources_hash.hexdigest()
 
                 entries: list[tuple[str, str, str]] = []
                 entries.append((ext.name, hash_digest, str(Path(self.get_ext_fullpath(ext.name)))))
-
-                # For profiling, these headers are generated by the Rust extension
-                # and they are used to build dd_wrapper shared library. We need
-                # to persist in the extension hash cache so that we can handle
-                # the case where Rust extension is not rebuilt but the dd_wrapper
-                # needs to be rebuilt when its sources changed.
-                if isinstance(ext, RustExtension) and "profiling" in ext.features:
-                    for f in ["common.h", "profiling.h"]:
-                        entries.append(
-                            (
-                                ext.name,
-                                hash_digest,
-                                str(CARGO_TARGET_DIR / "include" / "datadog" / f),
-                            )
-                        )
 
                 # Include any dependencies that might have been built alongside
                 # the extension.
@@ -427,76 +398,6 @@ class ExtensionHashes(build_ext):
             raise e
 
 
-class CustomBuildRust(build_rust):
-    """Custom build_rust command that handles dedup_headers and header copying."""
-
-    def initialize_options(self) -> None:
-        super().initialize_options()
-
-    def is_installed(self, bin_file):
-        """Check if a binary is installed in PATH."""
-        for path in os.environ.get("PATH", "").split(os.pathsep):
-            if os.path.isfile(os.path.join(path, bin_file)):
-                return True
-        return False
-
-    def install_dedup_headers(self):
-        """Install dedup_headers if not already installed."""
-        if not self.is_installed("dedup_headers"):
-            # Create retry-wrapped cargo install function
-            @retry_download(max_attempts=DOWNLOAD_MAX_RETRIES, initial_delay=2.0)
-            def cargo_install_with_retry():
-                """Run cargo install with retry on network failures."""
-                subprocess.run(
-                    [
-                        "cargo",
-                        "install",
-                        "--git",
-                        "https://github.com/DataDog/libdatadog",
-                        "--bin",
-                        "dedup_headers",
-                        "tools",
-                    ],
-                    check=True,
-                )
-
-            cargo_install_with_retry()
-
-    def run(self) -> None:
-        """Run the build process with additional post-processing."""
-
-        has_profiling_feature = False
-        for ext in self.distribution.rust_extensions:
-            if ext.features and "profiling" in ext.features:
-                has_profiling_feature = True
-                break
-
-        if IS_EDITABLE or getattr(self, "inplace", False):
-            self.inplace = True
-
-        super().run()
-
-        # Check if profiling is enabled and run dedup_headers
-        if has_profiling_feature:
-            self.install_dedup_headers()
-
-            # Add cargo binary folder to PATH
-            home = os.path.expanduser("~")
-            cargo_bin = os.path.join(home, ".cargo", "bin")
-            dedup_env = os.environ.copy()
-            dedup_env["PATH"] = cargo_bin + os.pathsep + os.environ["PATH"]
-
-            # Run dedup_headers on the generated headers
-            include_dir = CARGO_TARGET_DIR / "include" / "datadog"
-            if include_dir.exists():
-                subprocess.run(
-                    ["dedup_headers", "common.h", "profiling.h"],
-                    cwd=str(include_dir),
-                    check=True,
-                    env=dedup_env,
-                )
-
-
 class LibraryDownload:
     CACHE_DIR = Path(os.getenv("DD_SETUP_CACHE_DIR", HERE / ".download_cache"))
     USE_CACHE = os.getenv("DD_SETUP_CACHE_DOWNLOADS", "1").lower() in ("1", "yes", "on", "true")
@@ -506,11 +407,11 @@ class LibraryDownload:
     version: t.Optional[str] = None
     url_root: t.Optional[str] = None
     available_releases: dict[str, list[str]] = {}
-    expected_checksums: t.Optional[dict[str, dict[str, str]]] = None
+    expected_checksums: dict[str, str] = {}
     translate_suffix: dict[str, tuple[str, ...]] = {}
 
     @classmethod
-    def download_artifacts(cls):
+    def download_artifacts(cls) -> None:
         suffixes = cls.translate_suffix[CURRENT_OS]
         download_dir = Path(cls.download_dir)
         download_dir.mkdir(parents=True, exist_ok=True)  # No need to check if it exists
@@ -522,11 +423,6 @@ class LibraryDownload:
         if cls.version and version_sentinel.exists() and version_sentinel.read_text().strip() != cls.version:
             shutil.rmtree(download_dir)
             download_dir.mkdir(parents=True, exist_ok=True)
-
-        # If the directory is nonempty (beyond the sentinel), assume we're done
-        non_sentinel = [p for p in download_dir.iterdir() if p.name != ".version"]
-        if non_sentinel:
-            return
 
         for arch in cls.available_releases[CURRENT_OS]:
             if CURRENT_OS == "Linux" and not get_platform().endswith(arch):
@@ -551,12 +447,22 @@ class LibraryDownload:
 
             arch_dir = download_dir / arch
 
-            # If the directory for the architecture exists and is nonempty, assume we're done
-            if arch_dir.is_dir() and any(arch_dir.iterdir()):
-                continue
-
             archive_dir = cls.get_package_name(arch, CURRENT_OS)
             archive_name = cls.get_archive_name(arch, CURRENT_OS)
+            expected_checksum = cls.expected_checksums.get(archive_name)
+            if expected_checksum is None:
+                raise RuntimeError("No pinned checksum for %s, see docs/build_system.rst" % archive_name)
+
+            # A source checkout can be shared between host and container builds.
+            # Only the library for this OS/architecture makes an existing directory complete.
+            lib_dir = arch_dir / "lib"
+            extracted_from = arch_dir / f"{archive_name}.sha256"
+            if (
+                extracted_from.is_file()
+                and extracted_from.read_text() == expected_checksum
+                and all((lib_dir / f"lib{cls.name}{suffix}").is_file() for suffix in suffixes)
+            ):
+                continue
 
             download_address = "%s/%s/%s" % (
                 cls.url_root,
@@ -568,55 +474,68 @@ class LibraryDownload:
             if cls.USE_CACHE and not cls.CACHE_DIR.exists():
                 cls.CACHE_DIR.mkdir(parents=True)
 
-            if not (cls.USE_CACHE and download_dest.exists()):
+            archive = None
+            if cls.USE_CACHE and download_dest.exists():
+                archive = download_dest.read_bytes()
+                mismatch = checksum_mismatch(archive, expected_checksum, download_dest)
+                if mismatch:
+                    print(f"WARNING: Discarding the cached archive. {mismatch}")
+                    archive = None
+                else:
+                    print(f"Using cached {download_dest}")
+
+            if archive is None:
                 print(f"Downloading {archive_name} to {download_dest}")
                 start_ns = time.time_ns()
 
                 # Create retry-wrapped download function
                 @retry_download()
-                def download_file(url, dest):
+                def download_file(url: str, dest: str) -> t.Any:
                     """Download file with automatic retry on transient errors."""
                     return urlretrieve(url, str(dest))
 
-                filename, _ = download_file(download_address, download_dest)
-
-                # Verify checksum of downloaded file
-                if cls.expected_checksums is None:
-                    sha256_address = download_address + ".sha256"
-                    sha256_dest = str(download_dest) + ".sha256"
-                    sha256_filename, _ = download_file(sha256_address, sha256_dest)
-                    verify_checksum_from_file(sha256_filename, str(download_dest))
-                else:
-                    expected_checksum = cls.expected_checksums[CURRENT_OS][arch]
-                    verify_checksum_from_hash(expected_checksum, str(download_dest))
+                fd, partial_dest = tempfile.mkstemp(prefix=f"{archive_name}.", suffix=".part", dir=download_dest.parent)
+                os.close(fd)
+                try:
+                    download_file(download_address, partial_dest)
+                    archive = Path(partial_dest).read_bytes()
+                    mismatch = checksum_mismatch(archive, expected_checksum, download_address)
+                    if mismatch:
+                        raise RuntimeError(mismatch)
+                    if cls.USE_CACHE:
+                        os.replace(partial_dest, download_dest)
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.unlink(partial_dest)
 
                 DebugMetadata.download_times[archive_name] = time.time_ns() - start_ns
-
-            else:
-                # If the file exists in the cache, we will use it
-                filename = str(download_dest)
-                print(f"Using cached {filename}")
 
             # Open the tarfile first to get the files needed.
             # This could be solved with "r:gz" mode, that allows random access
             # but that approach does not work on Windows
-            with tarfile.open(filename, mode="r|gz", errorlevel=2) as tar:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r|gz", errorlevel=2) as tar:
                 dynfiles = [c for c in tar.getmembers() if c.name.endswith(suffixes)]
 
-            with tarfile.open(filename, mode="r|gz", errorlevel=2) as tar:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r|gz", errorlevel=2) as tar:
                 tar.extractall(members=dynfiles, path=HERE)
-                Path(HERE / archive_dir).rename(arch_dir)
+
+            extracted_dir = Path(HERE / archive_dir)
+            if arch_dir.exists():
+                # A host and container can use the same architecture name with different library suffixes.
+                shutil.copytree(extracted_dir, arch_dir, dirs_exist_ok=True)
+                shutil.rmtree(extracted_dir)
+            else:
+                extracted_dir.rename(arch_dir)
 
             # Rename <name>.xxx to lib<name>.xxx so the filename is the same for every OS
             lib_dir = arch_dir / "lib"
             for suffix in suffixes:
-                original_file = lib_dir / "{}{}".format(cls.name, suffix)
+                original_file = lib_dir / f"{cls.name}{suffix}"
                 if original_file.exists():
-                    renamed_file = lib_dir / "lib{}{}".format(cls.name, suffix)
-                    original_file.rename(renamed_file)
+                    renamed_file = lib_dir / f"lib{cls.name}{suffix}"
+                    original_file.replace(renamed_file)
 
-            if not cls.USE_CACHE:
-                Path(filename).unlink()
+            extracted_from.write_text(expected_checksum)
 
         # Record the version so future incremental runs can detect bumps.
         if cls.version:
@@ -627,11 +546,11 @@ class LibraryDownload:
         cls.download_artifacts()
 
     @classmethod
-    def get_package_name(cls, arch, os) -> str:
+    def get_package_name(cls, arch: str, os: str) -> str:
         raise NotImplementedError()
 
     @classmethod
-    def get_archive_name(cls, arch, os):
+    def get_archive_name(cls, arch: str, os: str) -> str:
         return cls.get_package_name(arch, os) + ".tar.gz"
 
 
@@ -640,6 +559,7 @@ class LibDDWafDownload(LibraryDownload):
     download_dir = LIBDDWAF_DOWNLOAD_DIR
     version = LIBDDWAF_VERSION
     url_root = "https://github.com/DataDog/libddwaf/releases/download"
+    expected_checksums = LIBDDWAF_CHECKSUMS
     available_releases = {
         "Windows": ["arm64", "win32", "x64"],
         "Darwin": ["arm64", "x86_64"],
@@ -648,12 +568,12 @@ class LibDDWafDownload(LibraryDownload):
     translate_suffix = {"Windows": (".dll",), "Darwin": (".dylib",), "Linux": (".so",)}
 
     @classmethod
-    def get_package_name(cls, arch, os):
+    def get_package_name(cls, arch: str, os: str) -> str:
         archive_dir = "lib%s-%s-%s-%s" % (cls.name, cls.version, os.lower(), arch)
         return archive_dir
 
     @classmethod
-    def get_archive_name(cls, arch, os):
+    def get_archive_name(cls, arch: str, os: str) -> str:
         os_name = os.lower()
         if os_name == "linux":
             archive_dir = "lib%s-%s-%s-linux-musl.tar.gz" % (cls.name, cls.version, arch)
@@ -687,7 +607,37 @@ _WHEEL_EXCLUDED_EXTENSIONS = frozenset(
 )
 
 
+def _remove_extracted_extensions(package_dir: Path) -> None:
+    """Remove obsolete binaries that would shadow the native-package bridges."""
+    modules = (
+        "internal/native/_native",
+        "internal/native/_threads",
+        "internal/native/_msgpack",
+        "internal/datadog/profiling/ddup/_ddup",
+        "internal/datadog/profiling/stack/_stack",
+        "internal/datadog/profiling/gc_pause/_gc_pause",
+        "profiling/collector/_memalloc",
+        "internal/datadog/profiling/libdd_wrapper",
+    )
+    for module in modules:
+        stem = package_dir / module
+        for path in stem.parent.glob(f"{stem.name}.*"):
+            if path.suffix in {".so", ".pyd", ".dylib", ".dll"} and (path.is_file() or path.is_symlink()):
+                path.unlink()
+
+
 class LibraryDownloader(BuildPyCommand):
+    # Opt out of bundling libddwaf, for distribution packagers that must build
+    # from source and package libddwaf separately. See docs/build_system.rst.
+    user_options = BuildPyCommand.user_options + [
+        ("no-bundle-libddwaf", None, "do not download libddwaf; load the system library at runtime"),
+    ]
+    boolean_options = BuildPyCommand.boolean_options + ["no-bundle-libddwaf"]
+
+    def initialize_options(self) -> None:
+        BuildPyCommand.initialize_options(self)
+        self.no_bundle_libddwaf = 0
+
     def run(self) -> None:
         # The setuptools docs indicate the `editable_mode` attribute of the build_py command class
         # is set to True when the package is being installed in editable mode, which we need to know
@@ -695,6 +645,10 @@ class LibraryDownloader(BuildPyCommand):
         global IS_EDITABLE
         if self.editable_mode:
             IS_EDITABLE = True
+
+        _remove_extracted_extensions(DDTRACE_DIR)
+        if self.build_lib:
+            _remove_extracted_extensions(Path(self.build_lib) / "ddtrace")
 
         # Skip wiping native extensions when incremental builds are enabled.
         # The skip checks in build_extension / build_extension_cmake rely on the
@@ -706,16 +660,39 @@ class LibraryDownloader(BuildPyCommand):
         # version changes even when CleanLibraries.remove_artifacts() is skipped.
         if not CustomBuildExt.INCREMENTAL:
             CleanLibraries.remove_artifacts()
-        LibDDWafDownload.run()
+        if self.no_bundle_libddwaf:
+            if CURRENT_OS not in ("Linux", "FreeBSD"):
+                raise RuntimeError(
+                    "--no-bundle-libddwaf is only supported on Linux and FreeBSD, not on %s: the runtime has no system "
+                    "library to load there (ddtrace.internal._libddwaf_platform.system_library_names), "
+                    "so libddwaf must be bundled" % CURRENT_OS
+                )
+            print("Not bundling libddwaf: the runtime will load the system library")
+            shutil.rmtree(LIBDDWAF_DOWNLOAD_DIR, ignore_errors=True)
+        else:
+            LibDDWafDownload.run()
+        self._clean_staged_libddwaf()
         BuildPyCommand.run(self)
         self._strip_build_artifacts()
 
-    def find_data_files(self, package, src_dir):
+    def _clean_staged_libddwaf(self) -> None:
+        """Drop a previously staged libddwaf so the wheel mirrors the source tree.
+
+        Setuptools copies new and updated files into build_lib but never removes
+        files that disappeared from the source tree, so a library staged by an
+        earlier build would still reach the wheel of a --no-bundle-libddwaf
+        build and shadow the system one at load time.
+        """
+        if not self.build_lib:
+            return
+        shutil.rmtree(Path(self.build_lib) / LIBDDWAF_DOWNLOAD_DIR.relative_to(HERE), ignore_errors=True)
+
+    def find_data_files(self, package: str, src_dir: str) -> list[str]:
         """Strip build/source artifacts from wheel data files."""
-        files = BuildPyCommand.find_data_files(self, package, src_dir)
+        files = BuildPyCommand.find_data_files(self, package, src_dir)  # type: ignore[no-untyped-call]
         return [f for f in files if os.path.splitext(f)[1].lower() not in _WHEEL_EXCLUDED_EXTENSIONS]
 
-    def _strip_build_artifacts(self):
+    def _strip_build_artifacts(self) -> None:
         """Remove source/build artifacts from the build_lib directory after copying.
 
         find_data_files() handles most setuptools code paths, but the PEP 517
@@ -753,14 +730,6 @@ class CleanLibraries(CleanCommand):
         CleanLibraries.remove_native_extensions()
 
     @staticmethod
-    def remove_rust_targets() -> None:
-        """Remove all Rust target dirs (target, target3.9, target3.10, etc.)."""
-        # rmtree is a superset of `cargo clean`; target* catches plain target and versioned
-        for target_dir in NATIVE_CRATE.glob("target*"):
-            if target_dir.is_dir():
-                shutil.rmtree(target_dir, True)
-
-    @staticmethod
     def remove_build_artifacts() -> None:
         """Remove egg-info, dist, .eggs, *.egg, and CMake FetchContent cache.
 
@@ -792,7 +761,9 @@ class CleanLibraries(CleanCommand):
             shutil.rmtree(build_dir, True)
 
     def run(self) -> None:
-        CleanLibraries.remove_rust_targets()
+        for target_dir in (HERE / "src" / "native").glob("target*"):
+            if target_dir.is_dir():
+                shutil.rmtree(target_dir, True)
         CleanLibraries.remove_artifacts()
         CleanLibraries.remove_build_dir()
         if self.all:
@@ -871,19 +842,29 @@ SHARED_DEPS: list[SharedDep] = [
 ]
 
 
+def _first_up_to_date(candidates: list[Path], sources: list[str]) -> t.Optional[Path]:
+    """Return the first candidate artifact that is newer than every source, else None.
+
+    ext_cache restores a .so into the source tree for an editable build and into build/lib
+    for a wheel build, so both are candidates.
+    """
+    for candidate in candidates:
+        if not newer_group(sources, str(candidate), "newer"):
+            return candidate
+    return None
+
+
 class CustomBuildExt(build_ext):
     INCREMENTAL = os.getenv("DD_CMAKE_INCREMENTAL_BUILD", "1").lower() in ("1", "yes", "on", "true")
 
     def run(self) -> None:
-        with _time_phase("build_rust"):
-            self.build_rust()
-
-        # Build libdd_wrapper before building other extensions that depend on it
-        if CURRENT_OS in ("Linux", "Darwin") and is_64_bit_python() and sys.version_info < (3, 15):
-            with _time_phase("build_libdd_wrapper"):
-                self.build_libdd_wrapper()
+        _remove_extracted_extensions(DDTRACE_DIR)
+        if self.build_lib:
+            _remove_extracted_extensions(Path(self.build_lib) / "ddtrace")
+        self.suffix = sysconfig.get_config_var("EXT_SUFFIX")
 
         if BUILD_NATIVE_HEAP_GOTTER and CURRENT_OS == "Linux" and is_64_bit_python():
+            check_rust_toolchain()
             with _time_phase("build_heap_gotter"):
                 self.build_heap_gotter()
         else:
@@ -900,8 +881,7 @@ class CustomBuildExt(build_ext):
 
     def build_extensions(self) -> None:
         # Enable parallel extension builds by default.  All extensions are
-        # independent at this point (Rust and libdd_wrapper are already built
-        # in run()), so they can safely compile concurrently.  The user can
+        # independent at this point, so they can safely compile concurrently. The user can
         # override via ``--parallel N`` / ``-j N`` on the command line, or
         # set DD_BUILD_PARALLEL=0 to disable.
         dd_build_parallel = os.getenv("DD_BUILD_PARALLEL")
@@ -916,148 +896,12 @@ class CustomBuildExt(build_ext):
             self.parallel = _cpu_count
         super().build_extensions()
 
-    def build_rust(self):
-        """Build the Rust component using CustomBuildRust command."""
-        self.suffix = sysconfig.get_config_var("EXT_SUFFIX")
-        native_name = f"_native{self.suffix}"
-
-        if IS_EDITABLE or getattr(self, "inplace", False):
-            self.output_dir = Path(__file__).parent / "ddtrace" / "internal" / "native"
-        else:
-            self.output_dir = Path(__file__).parent / Path(self.build_lib) / "ddtrace" / "internal" / "native"
-
-        library = self.output_dir / native_name
-
-        # Determine the Rust source binary path - need to handle different architectures
-        rust_source = NATIVE_CRATE / "target" / "release" / f"lib_native{self.suffix}"
-        if not rust_source.exists():
-            # Fallback to generic .so extension for cross-platform compatibility
-            rust_source = NATIVE_CRATE / "target" / "release" / "lib_native.so"
-
-        # Check if we need to run the Rust build by checking if sources are newer than the destination
-        should_build = True
-        if library.exists():
-            library_mtime = library.stat().st_mtime
-
-            # Check if any Rust source files are newer than the destination library
-            cargo_files = [NATIVE_CRATE / "Cargo.toml", NATIVE_CRATE / "Cargo.lock"]
-
-            # Get all source files (including subdirectories)
-            source_files: list[Path] = []
-            # Find all .rs files in the crate (including subdirectories)
-            source_files.extend(NATIVE_CRATE.glob("**/*.rs"))
-            # Add cargo files
-            source_files.extend([f for f in cargo_files if f.exists()])
-
-            # Check if any source file is newer than the library
-            newest_source_time: float = 0.0
-            for src_file in source_files:
-                if src_file.exists():
-                    newest_source_time = max(newest_source_time, src_file.stat().st_mtime)
-
-            required_headers = ["common.h"]
-            if "profiling" in rust_features:
-                required_headers.append("profiling.h")
-
-            include_dir = CARGO_TARGET_DIR / "include" / "datadog"
-            headers_exist = include_dir.exists() and all((include_dir / header).exists() for header in required_headers)
-
-            # Only rebuild if source files are newer than the destination OR if any required header is missing
-            should_build = newest_source_time > library_mtime or not headers_exist
-
-        if should_build:
-            # Create and run the CustomBuildRust command
-            build_rust_cmd = CustomBuildRust(self.distribution)
-            build_rust_cmd.initialize_options()
-            build_rust_cmd.finalize_options()
-            # Propagate the inplace flag to the rust build command
-            build_rust_cmd.inplace = getattr(self, "inplace", False)
-            build_rust_cmd.run()
-
-            if not library.exists():
-                raise RuntimeError("Not able to find native library")
-
-            print(f"Built and copied Rust extension: {native_name}")
-            self.built_native = True
-        else:
-            print(f"Skipping Rust extension build (no changes): {native_name}")
-            self.built_native = False
-
-        # Set SONAME (always do this as it's idempotent)
-        if CURRENT_OS == "Linux":
-            subprocess.run(["patchelf", "--set-soname", native_name, library], check=True)
-        elif CURRENT_OS == "Darwin":
-            subprocess.run(["install_name_tool", "-id", native_name, library], check=True)
-
-    def build_libdd_wrapper(self):
-        """Build libdd_wrapper shared library as a dependency for profiling extensions."""
-        dd_wrapper_dir = DDUP_DIR.parent / "dd_wrapper"
-
-        # Determine output directory (profiling directory).
-        # Store as self.wrapper_output_dir so _get_common_cmake_args can pass
-        # DD_WRAPPER_DIR to downstream extensions (ddup, stack, memalloc).
-        if IS_EDITABLE or getattr(self, "inplace", False):
-            wrapper_output_dir = Path(__file__).parent / "ddtrace" / "internal" / "datadog" / "profiling"
-        else:
-            wrapper_output_dir = (
-                Path(__file__).parent / Path(self.build_lib) / "ddtrace" / "internal" / "datadog" / "profiling"
-            )
-        self.wrapper_output_dir = wrapper_output_dir
-
-        wrapper_name = f"libdd_wrapper{self.suffix}"
-        wrapper_library = wrapper_output_dir / wrapper_name
-
-        # Check if we need to build libdd_wrapper by checking if sources are newer
-        should_build = True
-        if wrapper_library.exists():
-            wrapper_mtime = wrapper_library.stat().st_mtime
-
-            # Check dd_wrapper source files
-            source_files: list[Path] = []
-            source_files.extend(dd_wrapper_dir.glob("**/*.cpp"))
-            source_files.extend(dd_wrapper_dir.glob("**/*.hpp"))
-            source_files.extend([dd_wrapper_dir / "CMakeLists.txt"])
-
-            # Check if any source file is newer than the wrapper library
-            newest_source_time: float = 0.0
-            for src_file in source_files:
-                if src_file.exists():
-                    newest_source_time = max(newest_source_time, src_file.stat().st_mtime)
-
-            # Rebuild if source files changed OR if _native.so was rebuilt (our dependency)
-            source_files_changed = newest_source_time > wrapper_mtime
-            should_build = source_files_changed or getattr(self, "built_native", False)
-
-        if should_build:
-            # Build libdd_wrapper using CMake
-            cmake_build_dir = Path(self.build_lib.replace("lib.", "cmake."), "libdd_wrapper_build").resolve()
-            cmake_build_dir.mkdir(parents=True, exist_ok=True)
-
-            cmake_args = self._get_common_cmake_args(dd_wrapper_dir, cmake_build_dir, wrapper_output_dir, wrapper_name)
-
-            build_args = [f"--config {COMPILE_MODE}"]
-            if "CMAKE_BUILD_PARALLEL_LEVEL" not in os.environ:
-                if hasattr(self, "parallel") and self.parallel:
-                    build_args += [f"-j{self.parallel}"]
-
-            install_args = [f"--config {COMPILE_MODE}"]
-
-            cmake_command = get_cmake_command()
-            subprocess.run([cmake_command, *cmake_args], cwd=cmake_build_dir, check=True)
-            subprocess.run([cmake_command, "--build", ".", *build_args], cwd=cmake_build_dir, check=True)
-            subprocess.run([cmake_command, "--install", ".", *install_args], cwd=cmake_build_dir, check=True)
-
-            print(f"Built libdd_wrapper shared library: {wrapper_name}")
-        else:
-            print(f"Skipping libdd_wrapper build (no changes): {wrapper_name}")
-
     def build_heap_gotter(self) -> None:
         """Build the native heap-gotter cdylib via cargo and stage it for packaging.
 
         Produces ``libdd_heap_gotter<EXT_SUFFIX>.so`` under
-        ``ddtrace/internal/datadog/profiling/`` (mirroring the ``_native`` /
-        ``libdd_wrapper`` naming so the ctypes activator can resolve it with the
-        same EXT_SUFFIX logic). The wrapper crate has no Python linkage, so a
+        ``ddtrace/internal/datadog/profiling/`` so the ctypes activator can resolve it with the
+        same EXT_SUFFIX logic. The wrapper crate has no Python linkage, so a
         single ``target/`` dir is shared across interpreter versions.
         """
         suffix: str = getattr(self, "suffix", None) or sysconfig.get_config_var("EXT_SUFFIX")
@@ -1120,7 +964,7 @@ class CustomBuildExt(build_ext):
         shutil.copy2(built, gotter_library)
         print(f"Built and copied heap-gotter cdylib: {gotter_name}")
 
-        # Set SONAME so the loader records the staged name, matching build_rust.
+        # Set SONAME so the loader records the staged name.
         if CURRENT_OS == "Linux":
             subprocess.run(["patchelf", "--set-soname", gotter_name, gotter_library], check=True)
         elif CURRENT_OS == "Darwin":
@@ -1215,18 +1059,14 @@ class CustomBuildExt(build_ext):
         print(f"{dep.name} built and installed to {dep.install_dir}")
 
     @staticmethod
-    def try_strip_symbols(so_file):
+    def try_strip_symbols(so_file: str) -> None:
         if CURRENT_OS == "Linux" and shutil.which("strip") is not None:
             try:
                 subprocess.run(["strip", "-g", so_file], check=True)
             except subprocess.CalledProcessError as e:
-                print(
-                    "WARNING: stripping '{}' returned non-zero exit status ({}), ignoring".format(so_file, e.returncode)
-                )
+                print(f"WARNING: stripping '{so_file}' returned non-zero exit status ({e.returncode}), ignoring")
             except Exception as e:
-                print(
-                    "WARNING: An error occurred while stripping the symbols from '{}', ignoring: {}".format(so_file, e)
-                )
+                print(f"WARNING: An error occurred while stripping the symbols from '{so_file}', ignoring: {e}")
 
     @staticmethod
     def _should_strip_heap_gotter() -> bool:
@@ -1241,7 +1081,7 @@ class CustomBuildExt(build_ext):
         """Extract debug symbols from a staged shared library and strip it in place.
 
         Mirrors ``scripts/extract_debug_symbols.create_and_strip_debug_symbols`` so
-        shipping wheels match the linux/wheel CI path (_native and other .so files
+        shipping wheels match the linux/wheel CI path (native extension .so files
         are stripped post-build; heap-gotter is stripped at staging time because it
         is built out-of-band from setuptools extensions).
         """
@@ -1272,12 +1112,12 @@ class CustomBuildExt(build_ext):
             try:
                 self.build_extension_cmake(ext)
             except subprocess.CalledProcessError as e:
-                print("WARNING: Command '{}' returned non-zero exit status {}.".format(e.cmd, e.returncode))
+                print(f"WARNING: Command '{e.cmd}' returned non-zero exit status {e.returncode}.")
                 if ext.optional:
                     return
                 raise
             except Exception as e:
-                print("WARNING: An error occurred while building the CMake extension {}, {}.".format(ext.name, e))
+                print(f"WARNING: An error occurred while building the CMake extension {ext.name}, {e}.")
                 if ext.optional:
                     return
                 raise
@@ -1286,13 +1126,10 @@ class CustomBuildExt(build_ext):
             # sources.  ext.sources contains the .c files (post-cythonize), so
             # if Cython regenerated a .c due to a .pxd or .pyx change the .c
             # will be newer and this guard will correctly let the build proceed.
-            # We use the inplace path (source-tree location) explicitly because
-            # that is where ext_cache always restores .so files (it runs
-            # ext_hashes --inplace), regardless of the current self.inplace.
             if self.INCREMENTAL:
                 # get_ext_filename gives the package-relative path, e.g.
                 # "ddtrace/profiling/collector/_lock.cpython-313-darwin.so"
-                ext_inplace = Path(self.get_ext_filename(ext.name)).resolve()
+                ext_inplace = Path(self.get_ext_filename(ext.name)).resolve()  # type: ignore[no-untyped-call]
                 full_path = Path(self.get_ext_fullpath(ext.name))
 
                 # Use the .pyx sources (not the generated .c files) for the
@@ -1308,17 +1145,15 @@ class CustomBuildExt(build_ext):
                     return str(pyx.resolve()) if pyx.exists() else str(p.resolve())
 
                 sources_for_check = [_pyx_or_c(s) for s in ext.sources]
+                sources_for_check.extend(str(Path(_).resolve()) for _ in ext.depends)
                 # Also include all .pxd files so declaration changes invalidate the cache.
                 sources_for_check.extend(str(p.resolve()) for p in (HERE / "ddtrace").glob("**/*.pxd") if p.is_file())
-                if not newer_group(
-                    sources_for_check,
-                    str(ext_inplace),
-                    "newer",
-                ):
+                cached = _first_up_to_date([ext_inplace, full_path.resolve()], sources_for_check)
+                if cached is not None:
                     print(f"skipping '{ext.name}' extension (up-to-date)")
                     full_path.parent.mkdir(parents=True, exist_ok=True)
-                    if ext_inplace != full_path.resolve():
-                        shutil.copy(ext_inplace, full_path)
+                    if cached != full_path.resolve():
+                        shutil.copy(cached, full_path)
                 else:
                     super().build_extension(ext)
             else:
@@ -1331,7 +1166,7 @@ class CustomBuildExt(build_ext):
                 print(f"WARNING: An error occurred while building the extension: {e}")
 
     @staticmethod
-    def _base_cmake_args(build_type: t.Optional[str] = None) -> list:
+    def _base_cmake_args(build_type: t.Optional[str] = None) -> list[str]:
         """CMake arguments shared by every invocation: build type, download cache, sccache.
 
         Both ``_build_shared_dep`` and ``_get_common_cmake_args`` use this so the two
@@ -1351,8 +1186,15 @@ class CustomBuildExt(build_ext):
             ]
         return args
 
-    def _get_common_cmake_args(self, source_dir, build_dir, output_dir, extension_name, build_type=None):
-        """Get common CMake arguments used by both libdd_wrapper and extensions."""
+    def _get_common_cmake_args(
+        self,
+        source_dir: Path,
+        build_dir: Path,
+        output_dir: Path,
+        extension_name: str,
+        build_type: t.Optional[str] = None,
+    ) -> list[str]:
+        """Get the common CMake arguments for extensions."""
         # Use base_prefix (not prefix) to get the actual Python installation path even when in a venv
         # Resolve symlinks so CMake can find include/lib directories relative to the real installation
         python_root = Path(sys.base_prefix).resolve()
@@ -1366,16 +1208,8 @@ class CustomBuildExt(build_ext):
             f"-DLIB_INSTALL_DIR={output_dir}",
             f"-DEXTENSION_NAME={extension_name}",
             f"-DEXTENSION_SUFFIX={self.suffix}",
-            f"-DNATIVE_EXTENSION_LOCATION={self.output_dir}",
-            f"-DRUST_GENERATED_HEADERS_DIR={CARGO_TARGET_DIR / 'include'}",
             f"-DCMAKE_MODULE_PATH={HERE / 'cmake'}",
         ]
-        # Pass DD_WRAPPER_DIR for ddup/stack/memalloc cmake builds to find libdd_wrapper
-        if hasattr(self, "wrapper_output_dir"):
-            cmake_args += [
-                f"-DDD_WRAPPER_DIR={self.wrapper_output_dir}",
-            ]
-
         # Forward the install path of every successfully pre-built shared dep so
         # each consuming extension's CMakeLists.txt can use find_package() instead
         # of running its own FetchContent build.
@@ -1434,18 +1268,15 @@ class CustomBuildExt(build_ext):
             else:
                 dependencies = []
 
-            if not (
-                force
-                or newer_group(
-                    [str(_.resolve()) for _ in ext.get_sources()] + dependencies, str(ext_path.resolve()), "newer"
-                )
-            ):
+            sources_for_check = [str(_.resolve()) for _ in ext.get_sources()] + dependencies
+            cached = None if force else _first_up_to_date([ext_path.resolve(), full_path.resolve()], sources_for_check)
+            if cached is not None:
                 print(f"skipping '{ext.name}' CMake extension (up-to-date)")
 
                 # We need to copy the binary where setuptools expects it
                 full_path.parent.mkdir(parents=True, exist_ok=True)
-                if ext_path.resolve() != full_path.resolve():
-                    shutil.copy(ext_path, full_path)
+                if cached != full_path.resolve():
+                    shutil.copy(cached, full_path)
 
                 return
             else:
@@ -1466,32 +1297,29 @@ class CustomBuildExt(build_ext):
             ext.source_dir, cmake_build_dir, output_dir, extension_basename, ext.build_type
         )
 
-        if BUILD_PROFILING_NATIVE_TESTS:
-            cmake_args += ["-DBUILD_TESTING=ON"]
-        else:
-            cmake_args += ["-DBUILD_TESTING=OFF"]
+        cmake_args += ["-DBUILD_TESTING=OFF"]
 
         # If this is an inplace build, propagate this fact to CMake in case it's helpful
         # In particular, this is needed for build products which are not otherwise managed
         # by setuptools/distutils
         if IS_EDITABLE:
             # the INPLACE_LIB_INSTALL_DIR should be the source dir of the extension
-            cmake_args.append("-DINPLACE_LIB_INSTALL_DIR={}".format(ext.source_dir))
+            cmake_args.append(f"-DINPLACE_LIB_INSTALL_DIR={ext.source_dir}")
 
         # Arguments to the cmake --build command
         build_args = ext.build_args or []
-        build_args += ["--config {}".format(ext.build_type)]
+        build_args += [f"--config {ext.build_type}"]
         if "CMAKE_BUILD_PARALLEL_LEVEL" not in os.environ:
             # CMAKE_BUILD_PARALLEL_LEVEL works across all generators
             # self.parallel is a Python 3 only way to set parallel jobs by hand
             # using -j in the build_ext call, not supported by pip or PyPA-build.
             # DEV: -j is supported in CMake 3.12+ only.
             if hasattr(self, "parallel") and self.parallel:
-                build_args += ["-j{}".format(self.parallel)]
+                build_args += [f"-j{self.parallel}"]
 
         # Arguments to cmake --install command
         install_args = ext.install_args or []
-        install_args += ["--config {}".format(ext.build_type)]
+        install_args += [f"--config {ext.build_type}"]
 
         # platform/version-specific arguments--may go into cmake, build, or install as needed
         if CURRENT_OS == "Windows":
@@ -1539,7 +1367,7 @@ class DebugMetadata:
     phase_times: dict[str, int] = {}  # phase name → elapsed_ns
 
     @classmethod
-    def dump_metadata(cls):
+    def dump_metadata(cls) -> None:
         if not cls.enabled or not cls.build_times:
             return
 
@@ -1601,19 +1429,19 @@ class DebugMetadata:
                     f.write(f"\t{n}: {elapsed_s:0.2f}s ({ext_percent:0.2f}%)\n")
 
 
-def debug_build_extension(fn):
-    def wrapper(self, ext, *args, **kwargs):
+def debug_build_extension(fn: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
+    def wrapper(self: t.Any, ext: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
         start = time.time_ns()
         try:
             return fn(self, ext, *args, **kwargs)
         finally:
-            DebugMetadata.build_times[ext] = time.time_ns() - start
+            DebugMetadata.build_times[ext.name] = time.time_ns() - start
 
     return wrapper
 
 
-def debug_build_shared_dep(fn):
-    def wrapper(self, dep, *args, **kwargs):
+def debug_build_shared_dep(fn: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
+    def wrapper(self: t.Any, dep: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
         start = time.time_ns()
         try:
             return fn(self, dep, *args, **kwargs)
@@ -1624,7 +1452,7 @@ def debug_build_shared_dep(fn):
 
 
 @contextlib.contextmanager
-def _time_phase(name: str):
+def _time_phase(name: str) -> t.Iterator[None]:
     """Record elapsed time for a named build phase in DebugMetadata.phase_times."""
     start = time.time_ns()
     try:
@@ -1641,7 +1469,6 @@ if DebugMetadata.enabled:
     CustomBuildExt._build_shared_dep = (  # type: ignore[method-assign]
         debug_build_shared_dep(CustomBuildExt._build_shared_dep)
     )
-    build_rust.build_extension = debug_build_extension(CustomBuildRust.build_extension)
     atexit.register(DebugMetadata.dump_metadata)
 
 
@@ -1696,32 +1523,26 @@ class CMakeExtension(Extension):
         ]
 
 
-def check_rust_toolchain():
+def check_rust_toolchain() -> None:
     try:
         rustc_res = subprocess.run(["rustc", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         cargo_res = subprocess.run(["cargo", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if rustc_res.returncode != 0:
-            raise EnvironmentError("rustc required to build Rust extensions")
+            raise OSError("rustc required to build Rust extensions")
         if cargo_res.returncode != 0:
-            raise EnvironmentError("cargo required to build Rust extensions")
+            raise OSError("cargo required to build Rust extensions")
 
         # Now check valid minimum versions.  These are hardcoded for now, but should be canonized in some other way
         rustc_ver = rustc_res.stdout.decode().split(" ")[1]
         cargo_ver = cargo_res.stdout.decode().split(" ")[1]
-        if rustc_ver < RUST_MINIMUM_VERSION:
-            raise EnvironmentError(f"rustc version {RUST_MINIMUM_VERSION} or later required, {rustc_ver} found")
-        if cargo_ver < RUST_MINIMUM_VERSION:
-            raise EnvironmentError(f"cargo version {RUST_MINIMUM_VERSION} or later required, {cargo_ver} found")
+        minimum_version = tuple(map(int, RUST_MINIMUM_VERSION.split(".")))
+        # Compare numeric components, preserving support for -nightly and -beta toolchains.
+        if tuple(map(int, rustc_ver.split("-")[0].split("."))) < minimum_version:
+            raise OSError(f"rustc version {RUST_MINIMUM_VERSION} or later required, {rustc_ver} found")
+        if tuple(map(int, cargo_ver.split("-")[0].split("."))) < minimum_version:
+            raise OSError(f"cargo version {RUST_MINIMUM_VERSION} or later required, {cargo_ver} found")
     except FileNotFoundError:
-        raise EnvironmentError("Rust toolchain not found. Please install Rust from https://rustup.rs/")
-
-
-# Before adding any extensions, check that system pre-requisites are satisfied
-try:
-    check_rust_toolchain()
-except EnvironmentError as e:
-    print(f"{e}")
-    sys.exit(1)
+        raise OSError("Rust toolchain not found. Please install Rust from https://rustup.rs/")
 
 
 if CURRENT_OS == "Windows":
@@ -1752,24 +1573,14 @@ else:
 
 
 if not IS_PYSTON:
-    ext_modules: list[t.Union[Extension, CythonExtension, RustExtension]] = [
-        Extension(
-            "ddtrace.internal._threads",
-            sources=["ddtrace/internal/_threads.cpp"],
-            extra_compile_args=(
-                ["-std=c++20", "-Wall", "-Wextra"] + fast_build_args
-                if CURRENT_OS != "Windows"
-                else ["/std:c++20", "/MT"]
-            ),
-        ),
-    ]
+    ext_modules: list[t.Union[Extension, CythonExtension]] = []
 
     if platform.system() not in ("Windows", ""):
         ext_modules.append(
             Extension(
-                "ddtrace.appsec._shared._stacktrace",
+                "ddtrace.internal.security._stacktrace",
                 sources=[
-                    "ddtrace/appsec/_shared/_stacktrace.c",
+                    "ddtrace/internal/security/_stacktrace.c",
                 ],
                 extra_compile_args=extra_compile_args + debug_compile_args + fast_build_args,
             )
@@ -1787,46 +1598,6 @@ if not IS_PYSTON:
             CMakeExtension("ddtrace.appsec._iast._taint_tracking._native", source_dir=IAST_DIR, optional=False)
         )
 
-    if CURRENT_OS in ("Linux", "Darwin") and is_64_bit_python() and sys.version_info < (3, 15):
-        # Memory profiler now uses CMake to support Abseil dependency
-        MEMALLOC_DIR = HERE / "ddtrace" / "profiling" / "collector"
-        memalloc_cmake_args = []
-        if os.environ.get("DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY", "0") not in ("0", ""):
-            memalloc_cmake_args.append("-DMEMALLOC_ASSERT_ON_REENTRY=ON")
-        ext_modules.append(
-            CMakeExtension(
-                "ddtrace.profiling.collector._memalloc",
-                source_dir=MEMALLOC_DIR,
-                cmake_args=memalloc_cmake_args,
-                optional=False,
-            )
-        )
-
-        ext_modules.append(
-            CMakeExtension(
-                "ddtrace.internal.datadog.profiling.ddup._ddup",
-                source_dir=DDUP_DIR,
-                extra_source_dirs=[
-                    DDUP_DIR / ".." / "cmake",
-                    DDUP_DIR / ".." / "dd_wrapper",
-                ],
-                optional=False,
-            )
-        )
-
-        ext_modules.append(
-            CMakeExtension(
-                "ddtrace.internal.datadog.profiling.stack._stack",
-                source_dir=STACK_DIR,
-                extra_source_dirs=[
-                    STACK_DIR / ".." / "cmake",
-                    STACK_DIR / ".." / "dd_wrapper",
-                ],
-                optional=False,
-            ),
-        )
-
-
 else:
     ext_modules = []
 
@@ -1835,54 +1606,58 @@ cython_exts = []
 if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
     with _time_phase("cythonize"):
         _cython_sources = [
-            CythonExtension(
+            CythonExtension(  # type: ignore[no-untyped-call]
                 "ddtrace.internal._tagset",
                 sources=["ddtrace/internal/_tagset.pyx"],
                 language="c",
             ),
+            # The msgpack headers live next to _msgpack, which moves to ddtrace-native with them.
+            # _encoding's trace encoders also compile against them.
             Extension(
                 "ddtrace.internal._encoding",
                 ["ddtrace/internal/_encoding.pyx"],
-                include_dirs=["."],
+                # cythonize() records pack.h but not the headers it #includes.
+                depends=["ddtrace/internal/native/pack_template.h", "ddtrace/internal/native/sysdep.h"],
+                include_dirs=[".", "ddtrace/internal/native"],
                 libraries=encoding_libraries,
                 define_macros=[(f"__{sys.byteorder.upper()}_ENDIAN__", "1")],
             ),
         ]
 
-        if sys.version_info < (3, 15):
+        if sys.version_info < (3, 16):
             _cython_sources += [
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling._threading",
                     sources=["ddtrace/profiling/_threading.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._task",
                     sources=["ddtrace/profiling/collector/_task.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._exception",
                     sources=["ddtrace/profiling/collector/_exception.pyx"],
                     language="c",
                 ),
-                CythonExtension(
-                    "ddtrace.profiling.collector._fast_poisson",
-                    sources=["ddtrace/profiling/collector/_fast_poisson.pyx"],
+                CythonExtension(  # type: ignore[no-untyped-call]
+                    "ddtrace.profiling.collector._fast_sampling",
+                    sources=["ddtrace/profiling/collector/_fast_sampling.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._sampler",
                     sources=["ddtrace/profiling/collector/_sampler.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._lock",
                     sources=["ddtrace/profiling/collector/_lock.pyx"],
                     language="c",
                 ),
             ]
-        cython_exts = cythonize(
+        cython_exts = cythonize(  # type: ignore[no-untyped-call]
             _cython_sources,
             compile_time_env={
                 "PY_MAJOR_VERSION": sys.version_info.major,
@@ -1896,53 +1671,60 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
             cache=True,
         )
 
-PACKAGE_NAME = f"ddtrace{WHEEL_FLAVOR}"
-if PACKAGE_NAME != "ddtrace":
-    subprocess.run(["sed", "-i", "-e", f's/^name = ".*"/name = "{PACKAGE_NAME}"/g', "pyproject.toml"])
-print(f"INFO: building package '{PACKAGE_NAME}'")
+
+@contextlib.contextmanager
+def _wheel_metadata() -> t.Iterator[None]:
+    if not SERVERLESS_BUILD:
+        yield
+        return
+    pyproject = HERE / "pyproject.toml"
+    original = pyproject.read_text(encoding="utf-8")
+    metadata = original.replace('\nname = "ddtrace"\n', '\nname = "ddtrace-serverless"\n', 1)
+    metadata = metadata.replace('"ddtrace-native==', '"ddtrace-native-serverless==')
+    pyproject.write_text(metadata, encoding="utf-8")
+    try:
+        yield
+    finally:
+        pyproject.write_text(original, encoding="utf-8")
+
 
 interpose_sccache()
-setup(
-    name="ddtrace",
-    packages=find_packages(
-        exclude=[
-            "tests*",
-            "benchmarks*",
-            "scripts*",
-            # pybind11 vendor is a build-time dependency only; nothing in ddtrace imports it at runtime
-            "ddtrace.appsec._iast._taint_tracking._vendor.pybind11*",
-            # C++ test helpers, not needed at runtime
-            "ddtrace.internal.datadog.profiling.ddup.test*",
-        ]
-    ),
-    include_package_data=False,
-    package_data={
-        # Type stubs and markers for all packages
-        "": ["*.pyi", "py.typed"],
-        "ddtrace.appsec": ["rules.json"],
-        "ddtrace.appsec._ddwaf": ["libddwaf/*/lib/libddwaf.*"],
-        "ddtrace.appsec.sca": ["_cve_data.json"],
-        "ddtrace.internal": ["third-party.tar.gz"],
-        "ddtrace.internal.datadog.profiling": (
-            ["libdd_wrapper*.*"]
-            + (["libdd_heap_gotter*.so", "libdd_heap_gotter*.dylib"] if BUILD_NATIVE_HEAP_GOTTER else [])
-            + (["test/*"] if BUILD_PROFILING_NATIVE_TESTS else [])
+with _wheel_metadata():
+    setup(
+        name="ddtrace",
+        packages=find_packages(
+            exclude=[
+                "tests*",
+                "benchmarks*",
+                "scripts*",
+                # pybind11 vendor is a build-time dependency only; nothing in ddtrace imports it at runtime
+                "ddtrace.appsec._iast._taint_tracking._vendor.pybind11*",
+            ]
         ),
-    },
-    zip_safe=False,
-    cmdclass={
-        "build_ext": CustomBuildExt,
-        "build_py": LibraryDownloader,
-        "build_rust": CustomBuildRust,
-        "clean": CleanLibraries,
-        "ext_hashes": ExtensionHashes,
-    },
-    setup_requires=[
-        "cython",
-        "cmake>=3.24.2,<3.28",
-        "setuptools-rust<2",
-        "patchelf>=0.17.0.0; sys_platform == 'linux'",
-    ],
-    ext_modules=ext_modules + cython_exts,  # type: ignore[arg-type]
-    distclass=PatchedDistribution,
-)
+        include_package_data=False,
+        package_data={
+            # Type stubs and markers for all packages
+            "": ["*.pyi", "py.typed"],
+            "ddtrace.appsec": ["rules.json"],
+            "ddtrace.appsec._ddwaf": ["libddwaf/*/lib/libddwaf.*"],
+            "ddtrace.appsec._iast._taint_tracking": ["_native/*.pyi"],
+            "ddtrace.appsec.sca": ["_cve_data.json"],
+            "ddtrace.internal": ["third-party.tar.gz"],
+            "ddtrace.internal.datadog.profiling": (
+                ["libdd_heap_gotter*.so", "libdd_heap_gotter*.dylib"] if BUILD_NATIVE_HEAP_GOTTER else []
+            ),
+        },
+        zip_safe=False,
+        cmdclass={
+            "build_ext": CustomBuildExt,
+            "build_py": LibraryDownloader,
+            "clean": CleanLibraries,
+            "ext_hashes": ExtensionHashes,
+        },
+        setup_requires=[
+            "cython",
+            "cmake>=3.24.2,<3.28",
+            "patchelf>=0.17.0.0; sys_platform == 'linux'",
+        ],
+        ext_modules=ext_modules + cython_exts,  # type: ignore[arg-type]
+    )

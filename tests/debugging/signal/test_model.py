@@ -3,13 +3,17 @@ import threading
 from time import monotonic
 from unittest import mock
 
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._expressions import DDExpression
+from ddtrace.debugging._expressions import DDExpressionEvaluationError
 from ddtrace.debugging._expressions import dd_compile
-from ddtrace.debugging._probe.model import DEFAULT_SNAPSHOT_PROBE_RATE
+from ddtrace.debugging._probe.model import ProbeEvalTiming
+from ddtrace.debugging._session import Session
 from ddtrace.debugging._signal.model import Signal
 from ddtrace.debugging._signal.model import SignalState
-from ddtrace.internal.rate_limiter import BudgetRateLimiterWithJitter
 from tests.debugging.utils import create_log_function_probe
+from tests.debugging.utils import create_log_line_probe
 from tests.debugging.utils import create_snapshot_line_probe
 
 
@@ -191,58 +195,106 @@ def test_repeated_eval_errors_set_throttle():
 
 
 # ---------------------------------------------------------------------------
-# SKIP_RATE_GLOBAL vs SKIP_RATE_PROBE
+# Probe event budget
 # ---------------------------------------------------------------------------
 
 
-def _exhausted_limiter():
-    """Return a BudgetRateLimiterWithJitter whose budget is already consumed."""
-    limiter = BudgetRateLimiterWithJitter(limit_rate=1.0, raise_on_exceed=False)
-    limiter.limit()  # consume the single token
-    return limiter
-
-
-def test_do_line_global_limiter_sets_skip_rate_global():
-    """When the global rate limiter is exhausted, do_line sets SKIP_RATE_GLOBAL."""
-    probe = create_snapshot_line_probe(
+def test_spent_budget_skips_the_condition():
+    probe = create_log_line_probe(
         probe_id="test",
         source_file="test.py",
         line=1,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="True", callable=dd_compile(True)),
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+        rate=float("inf"),
     )
-    global_limiter = _exhausted_limiter()
+    assert probe.budget is not None
+
     signal = _make_signal(probe)
-    signal.do_line(global_limiter)
-    assert signal.state is SignalState.SKIP_RATE_GLOBAL
+    signal.do_line()
+    assert signal.state is SignalState.DONE
+
+    # Once spent, the budget turns firings away before their condition.
+    signal = _make_signal(probe)
+    with mock.patch.object(probe.condition, "callable", side_effect=AssertionError("condition evaluated")):
+        signal.do_line()
+    assert signal.state is SignalState.SKIP_PROBE_BUDGET
 
 
-def test_rate_limit_exceeded_sets_skip_rate_probe():
-    """When the per-probe rate limiter is exhausted, _rate_limit_exceeded sets SKIP_RATE_PROBE."""
-    probe = create_snapshot_line_probe(
+def test_condition_errors_are_charged_to_the_budget():
+    def condition(scope):
+        raise DDExpressionEvaluationError("x", ValueError("boom"))
+
+    probe = create_log_line_probe(
         probe_id="test",
         source_file="test.py",
         line=1,
-        rate=DEFAULT_SNAPSHOT_PROBE_RATE,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="x", callable=condition),
+        condition_error_rate=float("inf"),
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+        rate=float("inf"),
     )
-    probe.limiter.limit()  # consume the single token
 
+    # The error is emitted, as an event of the probe.
     signal = _make_signal(probe)
-    exceeded = signal._rate_limit_exceeded()
-    assert exceeded is True
-    assert signal.state is SignalState.SKIP_RATE_PROBE
+    signal.do_line()
+    assert signal.state is SignalState.COND_ERROR
+
+    # And so it spent the budget.
+    signal = _make_signal(probe)
+    signal.do_line()
+    assert signal.state is SignalState.SKIP_PROBE_BUDGET
 
 
-def test_do_line_probe_limiter_sets_skip_rate_probe():
-    """When only the probe limiter is exhausted (global OK), do_line sets SKIP_RATE_PROBE."""
-    probe = create_snapshot_line_probe(
+def test_condition_errors_in_a_session_are_capped_by_the_session_budget():
+    def condition(scope):
+        raise DDExpressionEvaluationError("x", ValueError("boom"))
+
+    probe = create_log_line_probe(
         probe_id="test",
         source_file="test.py",
         line=1,
-        rate=DEFAULT_SNAPSHOT_PROBE_RATE,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="x", callable=condition),
+        condition_error_rate=float("inf"),
+        budget_spec=BudgetSpec(1000, BudgetUnit.TOTAL),
+        rate=float("inf"),
+        tags={"session_id": "session"},
     )
-    probe.limiter.limit()  # exhaust probe budget
+    session = Session("session", 1)
+    for _ in range(probe.__session_budget__):
+        session.count_probe(probe.probe_id)
 
-    # Fresh global limiter (not exhausted)
-    global_limiter = BudgetRateLimiterWithJitter(limit_rate=1000.0, raise_on_exceed=False)
     signal = _make_signal(probe)
-    signal.do_line(global_limiter)
-    assert signal.state is SignalState.SKIP_RATE_PROBE
+    with mock.patch.object(Session, "lookup", return_value=session):
+        signal._eval_condition({})
+
+    # Over the session budget, the error is not emitted, nor charged to the
+    # probe budget.
+    assert signal.state is SignalState.SKIP_SESSION_BUDGET
+    assert all(probe.budget.try_acquire() for _ in range(1000))
+
+
+def test_exit_probe_records_the_version_it_fires_at():
+    probe = create_log_function_probe(
+        probe_id="test",
+        module="tests.submod.stuff",
+        func_qname="foo",
+        evaluate_at=ProbeEvalTiming.EXIT,
+        template="",
+        segments=[],
+        rate=float("inf"),
+    )
+    signal = _make_signal(probe)
+    assert signal.probe_version == 0
+
+    # Updated in place while the function runs.
+    probe.version = 1
+    signal.do_exit(None, (None, None, None), 0)
+
+    assert signal.probe_version == 1

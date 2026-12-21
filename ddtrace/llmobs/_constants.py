@@ -22,9 +22,20 @@ class LLMObsExportMode(str, Enum):
 
 CACHED_LLMOBS_EVENT_CTX_KEY = "_llmobs.cached_event"
 CACHED_LLMOBS_EXPORT_MODE_CTX_KEY = "_llmobs.export_mode"
+LLMOBS_SAMPLING = "_llmobs.sampling"
+# Routing context captured at span start. Stamped on the span because a span may finish in a
+# different execution context than the one it started in, at which point the contextvar is gone.
+CACHED_LLMOBS_ROUTING_CTX_KEY = "_llmobs.routing"
+# LLMObs trace ID of a routed span. Its meta_struct is removed when the span finishes, so this keeps
+# the ID that the tenant intake received available to export_span().
+CACHED_LLMOBS_TRACE_ID_CTX_KEY = "_llmobs.trace_id"
 
 
 SESSION_ID = "_ml_obs.session_id"
+# Span tag the backend turns into the Subject (@usr.id) of evaluations, so they join to experiment exposures.
+SUBJECT_IDENTIFIER_TAG = "subject_identifier"
+CAPTURED_USER = "_ml_obs.captured_user"
+LLMOBS_PROPAGATION_TAG_PREFIXES = ("_dd.p.llmobs_", "_ml_obs.")
 ML_APP = "_ml_obs.meta.ml_app"
 ML_APP_DEFAULT = "unnamed-ml-app"
 PROPAGATED_PARENT_ID_KEY = "_dd.p.llmobs_parent_id"
@@ -50,6 +61,38 @@ PROPAGATED_SESSION_ID_KEY = "_dd.p.llmobs_sid"
 # the x-datadog-tags budget (see _utils.py).
 PROPAGATED_PARENT_AGENT_ID_KEY = "_dd.p.llmobs_pagent_span_id"
 PROPAGATED_PARENT_AGENT_NAME_KEY = "_dd.p.llmobs_pagent_name"
+
+# W3C baggage carrier for distributed LLMObs context (independent of APM trace headers).
+BAGGAGE_PARENT_ID_KEY = "llmobs.parent_id"
+BAGGAGE_LLMOBS_TRACE_ID_KEY = "llmobs.trace_id"
+BAGGAGE_ML_APP_KEY = "llmobs.ml_app"
+BAGGAGE_SESSION_ID_KEY = "llmobs.session_id"
+BAGGAGE_SAMPLE_RATE_KEY = "llmobs.sample_rate"
+BAGGAGE_SAMPLING_DECISION_KEY = "llmobs.sampling_decision"
+BAGGAGE_PARENT_AGENT_ID_KEY = "llmobs.parent_agent_span_id"
+BAGGAGE_PARENT_AGENT_NAME_KEY = "llmobs.parent_agent_name"
+
+# Limits on encoded (percent-escaped) bytes, because that is what the 8192-byte baggage budget counts.
+# The agent name is truncated to its limit. Any other value over its limit is not sent: one oversized
+# value would otherwise stop the encoder and drop every item after it.
+BAGGAGE_AGENT_NAME_MAX_ENCODED_BYTES = 128
+BAGGAGE_VALUE_MAX_ENCODED_BYTES = 512
+
+# Process-local slot for the canonical hex LLMObs trace ID on an LLMObs parent Context. Not
+# `_dd.p.`-prefixed, so it is never injected. Local reads use this, never `llmobs.*` baggage:
+# baggage is shared by the whole trace, so a value read back from it can belong to another trace.
+LLMOBS_TRACE_ID_HEX_CTX_KEY = "_ml_obs.llmobs_trace_id_hex"
+
+PROPAGATED_KEY_TO_BAGGAGE_KEY = {
+    PROPAGATED_PARENT_ID_KEY: BAGGAGE_PARENT_ID_KEY,
+    PROPAGATED_ML_APP_KEY: BAGGAGE_ML_APP_KEY,
+    PROPAGATED_SESSION_ID_KEY: BAGGAGE_SESSION_ID_KEY,
+    PROPAGATED_SAMPLE_RATE: BAGGAGE_SAMPLE_RATE_KEY,
+    PROPAGATED_SAMPLING_DECISION: BAGGAGE_SAMPLING_DECISION_KEY,
+    PROPAGATED_PARENT_AGENT_ID_KEY: BAGGAGE_PARENT_AGENT_ID_KEY,
+    PROPAGATED_PARENT_AGENT_NAME_KEY: BAGGAGE_PARENT_AGENT_NAME_KEY,
+}
+
 LLMOBS_TRACE_ID = "_ml_obs.llmobs_trace_id"  # Deprecated: use get_llmobs_trace_id() from ddtrace.llmobs._utils
 
 UNKNOWN_MODEL_PROVIDER = "unknown"
@@ -80,6 +123,12 @@ BILLABLE_CHARACTER_COUNT_METRIC_KEY = "billable_character_count"
 REASONING_OUTPUT_TOKENS_METRIC_KEY = "reasoning_output_tokens"
 CACHE_WRITE_1H_INPUT_TOKENS_METRIC_KEY = "ephemeral_1h_input_tokens"
 CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY = "ephemeral_5m_input_tokens"
+CACHE_WRITE_30M_INPUT_TOKENS_METRIC_KEY = "ephemeral_30m_input_tokens"
+CACHE_WRITE_12H_INPUT_TOKENS_METRIC_KEY = "ephemeral_12h_input_tokens"
+
+# Server-side tool calls billed per call by the provider, on top of token costs.
+WEB_SEARCH_COUNT_METRIC_KEY = "web_search_count"
+STORAGE_SEARCH_COUNT_METRIC_KEY = "storage_search_count"
 
 # Cost metric keys (USD). When set on a span, these take precedence over any cost estimated from
 # token metrics. Integrations set them when a provider returns the actual cost (e.g. OpenRouter).
@@ -96,6 +145,20 @@ LLMOBS_APM_SHADOW_SPAN_KIND_TAG_KEY = "_dd.llmobs.span_kind"
 LLMOBS_APM_SHADOW_MODEL_NAME_TAG_KEY = "_dd.llmobs.model_name"
 LLMOBS_APM_SHADOW_MODEL_PROVIDER_TAG_KEY = "_dd.llmobs.model_provider"
 LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY = "_dd.llmobs.enabled"
+LLMOBS_ARTIFICIAL_GEN_AI_TAGS_KEY = "_dd.llmobs.artificial_gen_ai_tags"
+
+GEN_AI_OPERATION_NAME_TAG_KEY = "gen_ai.operation.name"
+GEN_AI_REQUEST_MODEL_TAG_KEY = "gen_ai.request.model"
+GEN_AI_PROVIDER_NAME_TAG_KEY = "gen_ai.provider.name"
+GEN_AI_APPLICATION_NAME_TAG_KEY = "gen_ai.application.name"
+GEN_AI_CONVERSATION_ID_TAG_KEY = "gen_ai.conversation.id"
+
+GEN_AI_USAGE_INPUT_TOKENS_METRIC_KEY = "gen_ai.usage.input_tokens"
+GEN_AI_USAGE_OUTPUT_TOKENS_METRIC_KEY = "gen_ai.usage.output_tokens"
+GEN_AI_USAGE_TOTAL_TOKENS_METRIC_KEY = "gen_ai.usage.total_tokens"
+GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS_METRIC_KEY = "gen_ai.usage.cache_read_input_tokens"
+GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS_METRIC_KEY = "gen_ai.usage.cache_write_input_tokens"
+GEN_AI_USAGE_REASONING_OUTPUT_TOKENS_METRIC_KEY = "gen_ai.usage.reasoning_output_tokens"
 
 TIME_TO_FIRST_TOKEN_METRIC_KEY = "time_to_first_token"  # nosec B105
 TIME_IN_QUEUE_METRIC_KEY = "time_in_queue"
@@ -109,9 +172,9 @@ SPAN_ENDPOINT = "/api/v2/llmobs"
 SPAN_SUBDOMAIN_NAME = "llmobs-intake"
 EVAL_SUBDOMAIN_NAME = "api"
 EXP_SUBDOMAIN_NAME = "api"
-AGENTLESS_SPAN_BASE_URL = "https://{}".format(SPAN_SUBDOMAIN_NAME)
-AGENTLESS_EVAL_BASE_URL = "https://{}".format(EVAL_SUBDOMAIN_NAME)
-AGENTLESS_EXP_BASE_URL = "https://{}".format(EXP_SUBDOMAIN_NAME)
+AGENTLESS_SPAN_BASE_URL = f"https://{SPAN_SUBDOMAIN_NAME}"
+AGENTLESS_EVAL_BASE_URL = f"https://{EVAL_SUBDOMAIN_NAME}"
+AGENTLESS_EXP_BASE_URL = f"https://{EXP_SUBDOMAIN_NAME}"
 
 # from https://docs.datadoghq.com/getting_started/site/#access-the-datadog-site
 DD_SITES_NEEDING_APP_SUBDOMAIN = {"datadoghq.com", "datadoghq.eu", "ddog-gov.com"}
@@ -137,10 +200,16 @@ PROMPT_MULTIMODAL = "prompt_multimodal"
 INSTRUMENTATION_METHOD_AUTO = "auto"
 INSTRUMENTATION_METHOD_ANNOTATED = "annotated"
 
-# Agent tracking tag. Set on agent spans only, at span finish.
+# Agent tracking tag set at span finish.
 AGENT_VERSION_TAG_KEY = "agent_version"
 # Holds the version an annotation supplied, until the span kind is known at finish.
-AGENT_ANNOTATION = "_ml_obs.agent_annotation"
+AGENT_VERSION = "_ml_obs.agent_annotation"
+# Holds the version of the nearest agent ancestor, resolved at activation. Also carried on the
+# in-process context handed to asyncio tasks and threads. It is never propagated across services.
+PARENT_AGENT_VERSION = "_ml_obs.parent_agent_version"
+# Holds the manifest the annotations declared, for the same reason. Each annotation is validated
+# and shallow-merged into it as it runs.
+AGENT_MANIFEST = "_ml_obs.agent_declaration_annotation"
 
 DISPATCH_ON_TOOL_CALL_OUTPUT_USED = "on_tool_call_output_used"
 DISPATCH_ON_LLM_TOOL_CHOICE = "on_llm_tool_choice"
@@ -154,11 +223,13 @@ DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH = "on_openai_agent_span_finish"
 # When there are no tool call args, we use this as a place-holder lookup key
 OAI_HANDOFF_TOOL_ARG = "{}"
 
-LITELLM_ROUTER_INSTANCE_KEY = "_dd.router_instance"
-
 PROXY_REQUEST = "llmobs.proxy_request"
 
 REQUEST_BASE_URL = "llmobs.request_base_url"
+
+# Kind of the LLM gateway that serves a request, such as "litellm". LLMObs sets it on the core
+# context of the request. Each LLMObs span that starts in that context keeps a copy.
+GATEWAY = "llmobs.gateway"
 
 # experiment span baggage keys to be propagated across boundaries
 EXPERIMENT_ID_KEY = "_ml_obs.experiment_id"
@@ -212,6 +283,7 @@ class LLMOBS_STRUCT:
     TRACE_ID: Final = "trace_id"
     ML_APP: Final = "ml_app"
     SESSION_ID: Final = "session_id"
+    USR: Final = "usr"
     TAGS: Final = "tags"
     COST_TAGS: Final = "cost_tags"
     INTEGRATION: Final = "integration"
@@ -223,6 +295,8 @@ class LLMOBS_STRUCT:
     SCOPE: Final = "scope"
     SAMPLE_RATE: Final = "sample_rate"
     SAMPLING_DECISION: Final = "sampling_decision"
+    AB_BASE_MODEL: Final = "ab_base_model"
+    AB_ERROR: Final = "ab_error"
     SPAN_LINKS: Final = "span_links"
     META: Final = "meta"
     ERROR: Final = "error"
@@ -236,6 +310,7 @@ class LLMOBS_STRUCT:
     MESSAGES: Final = "messages"
     DOCUMENTS: Final = "documents"
     AGENT_MANIFEST: Final = "agent_manifest"
+    GATEWAY: Final = "gateway"
     SPAN: Final = "span"
     KIND: Final = "kind"
     MODEL_NAME: Final = "model_name"
@@ -247,7 +322,9 @@ class LLMOBS_STRUCT:
 SUPPORTED_LLMOBS_INTEGRATIONS: dict[str, str] = {
     "anthropic": "anthropic",
     "bedrock": "botocore",
+    "aws_sdk_bedrock_runtime": "aws_sdk_bedrock_runtime",
     "openai": "openai",
+    "elevenlabs": "elevenlabs",
     "langchain": "langchain",
     "google_adk": "google_adk",
     "google_genai": "google_genai",
@@ -260,6 +337,7 @@ SUPPORTED_LLMOBS_INTEGRATIONS: dict[str, str] = {
     "mistralai": "mistralai",
     "pydantic_ai": "pydantic_ai",
     "claude_agent_sdk": "claude_agent_sdk",
+    "typesafe": "typesafe",
 }
 
 # Deprecated constants kept for backwards compatibility with downstream consumers of ddtrace internals.

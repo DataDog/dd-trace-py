@@ -1,12 +1,16 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
 from typing import TYPE_CHECKING
 from typing import ClassVar
-from typing import Mapping
 from typing import Optional
 
+from ddtrace.ext import SpanKind
+from ddtrace.ext import SpanTypes
 from ddtrace.internal.core.events import Event
+from ddtrace.internal.core.events import event_field
+from ddtrace.internal.core.events.database import DatabaseOperationBaseEvent
 from ddtrace.internal.settings.integration import IntegrationConfig
 
 
@@ -29,6 +33,9 @@ class TracingEvent(Event):
 
     span_type: ClassVar[str]
     span_kind: ClassVar[str]
+    # If False, finishing the span does not resolve its service again. Events whose spans
+    # outlive the code that set the service (for example, streamed responses) disable it.
+    resolve_service_on_end: ClassVar[bool] = True
 
     # These attributes are required but can be known only at instance-creation time.
     component: str = field()
@@ -68,6 +75,7 @@ class TracingEvent(Event):
         resource: Optional[str] = None,
         measured: bool = True,
         activate_distributed_headers: bool = False,
+        resolve_service_on_end: bool = True,
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
         without having to define a subclass when the span has no additional properties.
@@ -91,4 +99,18 @@ class TracingEvent(Event):
         event.operation_name = operation_name
         setattr(event, "span_type", span_type)
         setattr(event, "span_kind", span_kind)
+        if not resolve_service_on_end:
+            setattr(event, "resolve_service_on_end", False)
         return event
+
+
+@dataclass
+class DatabaseOperationEvent(DatabaseOperationBaseEvent, TracingEvent):
+    """A traced SQL query, connection, or transaction operation."""
+
+    event_name = "database.operation"
+    span_kind = SpanKind.CLIENT
+    span_type = SpanTypes.SQL
+
+    # TracingEvent derives operation_name in __post_init__; database callers pass the schematized name.
+    operation_name: str = event_field()

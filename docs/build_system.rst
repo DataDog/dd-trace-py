@@ -6,13 +6,13 @@ Build System
 Native Pre-Dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Some native extensions are written in Rust, Cython, or C++, requiring specific dependencies to build them.
-
-For Rust, you need the `rustc` and `cargo` tools installed. Install them by following these steps:
-
-.. code-block:: bash
-
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --default-toolchain stable -y
+``ddtrace`` builds its Cython and C/C++ extensions locally and installs the
+tracer's Rust extension and the native profiler from ``ddtrace-native``.
+When a matching native wheel is available, Rust and Cargo are required only for
+the opt-in ``native_heap_gotter`` build or for installing tools such as ``sccache``.
+Installing ``ddtrace-native`` from source, including with ``--no-binary``, still
+requires its Rust and native build toolchain. Consumer build flags such as
+``DD_COMPILE_MODE`` do not change an already-built native wheel.
 
 For C++, requirements vary by system, but you’ll need a C++ compiler and `cmake`. Install them as follows:
 
@@ -41,13 +41,14 @@ To see the current build dependencies, check the `[build-system]` section in the
 .. code-block:: toml
 
     [build-system]
-    requires = ["cython", "cmake>=3.24.2,<3.28; python_version>='3.8'", "setuptools-rust<2"]
+    requires = ["setuptools", "cython", "cmake>=3.24.2,<3.28", "patchelf>=0.17.0.0; sys_platform == 'linux'"]
 
 To install all dependencies in one step, use:
 
 .. code-block:: bash
 
-    pip install 'cython' 'cmake>=3.24.2,<3.28' 'setuptools-rust<2'
+    pip install 'setuptools' 'cython' 'cmake>=3.24.2,<3.28'
+    # On Linux, also install patchelf.
 
 Note that `pip install -e` (described below) also installs these build dependencies automatically.
 
@@ -88,13 +89,17 @@ with an editable or `PYTHONPATH` install would not find the one in the repositor
 
 .. code-block:: bash
 
-    python -m ddtrace.commands.ddtrace_run python my_traced_app.py
+    python -m ddtrace_commands.ddtrace_run python my_traced_app.py
+
+For a source checkout, install the pinned ``ddtrace-native`` wheel before
+running with ``PYTHONPATH``. Use a wheel matching your Python and platform.
+The native-profiler build and native tests live with ``ddtrace-native``.
 
 Using `sccache` to Speed Up Builds
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If you frequently rebuild native extensions or deploy to multiple containers, consider using `sccache` to accelerate compilation.
-`sccache` caches compilation results, reducing build times. Install it using `cargo`, which you should have if you followed the Rust installation steps earlier:
+`sccache` caches compilation results, reducing build times. Install Rust and Cargo first if needed, then install `sccache`:
 
 .. code-block:: bash
 
@@ -201,17 +206,6 @@ These environment variables modify aspects of the build process.
     version_added:
         v3.3.0:
 
-  DD_PROFILING_NATIVE_TESTS:
-    type: Boolean
-    default: False
-
-    description: |
-        If set to 1, it compiles the profiling native tests. This is useful only when modifying the library’s profiling features and
-        is disabled by default.
-
-    version_added:
-        v2.16.0:
-
   DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY:
     type: Boolean
     default: False
@@ -294,26 +288,103 @@ These environment variables modify aspects of the build process.
         Override the output filename for ``DebugMetadata`` timing data when ``_DD_DEBUG_EXT``
         is set.
 
+Verifying the bundled libddwaf
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Each libddwaf archive is checked against the SHA-256 checksum pinned for it in ``LIBDDWAF_CHECKSUMS`` in ``setup.py``,
+both right after a download and before an archive from the download cache is reused. A cached archive that does not
+match is downloaded again; a downloaded archive that does not match fails the build and is not cached. A library already
+extracted in the source tree is only reused if it was extracted from an archive with the pinned checksum.
+
+Bumping ``LIBDDWAF_VERSION`` therefore means replacing every entry of ``LIBDDWAF_CHECKSUMS`` with the checksum of the
+matching archive of the new release. This script does both:
+
+.. code-block:: bash
+
+    python scripts/update-libddwaf-checksums.py <version>
+
+It takes each checksum from the digest GitHub computed when the archive was uploaded, requires it to match the
+``.sha256`` asset published next to the archive, and only rewrites ``setup.py`` when every archive the build bundles
+checks out. Set ``GITHUB_TOKEN`` to avoid the GitHub API rate limit.
+
+A unit test fails if the table has no entry for an archive the build uses, or an entry for one it does not.
+
+Using a system-provided libddwaf
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default the build downloads the prebuilt libddwaf binaries from GitHub releases and bundles the one matching the target
+architecture into the package. Distribution packagers cannot do that: they build from source with no network access, and
+package libddwaf separately rather than vendoring it.
+
+The ``build_py`` command therefore takes a ``--no-bundle-libddwaf`` option. With it, nothing is downloaded and no library is
+bundled. Being a command option rather than an environment variable, it is set through ``setup.cfg``, which is how it
+reaches ``build_py`` through a PEP 517 frontend such as ``pip``:
+
+.. code-block:: ini
+
+    [build_py]
+    no_bundle_libddwaf = 1
+
+It can also be passed on the command line for a direct ``python setup.py build_py --no-bundle-libddwaf`` invocation. Default
+builds read no such section and bundle the library as before.
+
+How the library is found at runtime
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The loader uses the bundled library when the package contains one. When it does not — which is what the option produces,
+but also what a partial or damaged install looks like — it asks the dynamic linker instead, trying ``libddwaf.so.2`` and
+then ``libddwaf.so``. Both names are tried because libddwaf's own CMake sets no ``SOVERSION``: an install built from
+upstream sources is plain ``libddwaf.so``, while a distribution that adds a ``SOVERSION`` ships ``libddwaf.so.2`` in its
+runtime package and keeps ``libddwaf.so`` in ``-devel``. The versioned name is tried first so that the runtime package is
+preferred over a development symlink.
+
+Because an unversioned SONAME guarantees no ABI, the loader checks ``ddwaf_get_version()`` once the library is in: anything
+that is not 2.x is refused.
+
+What the packaging must guarantee
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- The library is installed where the dynamic linker looks for it — a normal ``/usr/lib64`` install registered in
+  ``ld.so.cache`` is enough, and ``-devel`` is not required since the versioned name is tried first. ``LD_LIBRARY_PATH``
+  also works.
+- The package declares a runtime dependency on libddwaf. The library is loaded at import time, not linked at build time, so
+  the build succeeds whether or not libddwaf is installed.
+- libddwaf 2.x, at least 2.0.0: every ``ddwaf_*`` symbol ddtrace resolves is present in 2.0.0, whose public header is
+  identical to 2.0.1's. ``LIBDDWAF_VERSION`` in ``setup.py`` is the version ddtrace pins and tests against, so prefer that
+  one; a 3.x will need a new ddtrace release.
+
+If the library cannot be loaded, or is not 2.x, AppSec logs a warning and disables itself; the rest of the tracer is
+unaffected. The version actually loaded is reported in telemetry, so a mismatch is visible.
+
+Linux and FreeBSD only: elsewhere the runtime has no system library to fall back to, so the build fails rather than
+produce a package that AppSec cannot load.
+
 Debugging Build Performance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The build system compiles many native extensions (CMake C++, Cython, Rust). In CI,
-``ext_cache.py`` caches compiled ``.so`` files between runs. On a warm run (extensions
-already in cache), the entire ``pip install -e .`` should complete in **under 30s**.
+With ``DD_USE_SCCACHE=1``, setup reports each cache-server health-check attempt,
+its duration, and any failure on stderr before falling back to compilation without caching.
+The ``ext_hashes`` command skips this check because hashing does not compile anything.
+CI wheel builds retain the complete output in ``debugwheelhouse/build_*.log`` and
+stream cache health messages to the job log. On stalled macOS ``amd64`` jobs, the watchdog
+also prints the latest build log's last 100 lines before collecting process samples.
+
+The build system compiles native extensions (CMake C++ and Cython plus the
+opt-in Rust ``native_heap_gotter``). In CI, ``ext_cache.py`` caches compiled
+``.so`` files between runs. On a warm run (extensions already in cache), the
+entire ``pip install -e .`` should complete in **under 30s**.
 
 How the Build Works
 ^^^^^^^^^^^^^^^^^^^
 
 .. code-block:: text
 
-    riot generate
+    scripts/run-tests
       └─ pip install -e .
            ├─ build_py  → LibraryDownloader.run()
            │    ├─ CleanLibraries.remove_artifacts()  ← SKIPPED when INCREMENTAL=1
            │    └─ LibDDWafDownload.run()
            └─ build_ext → CustomBuildExt.run()
-                ├─ build_rust()          → Rust _native extension
-                ├─ build_libdd_wrapper() → libdd_wrapper.so (C++)
                 ├─ build_shared_deps()   → absl (once, cached by sentinel file)
                 └─ super().run()         → build_extension() for every ext
                      ├─ CMakeExtension  → build_extension_cmake()
@@ -327,6 +398,40 @@ How the Build Works
     ext_cache.py restore  →  copies .so files into source tree
     pip install -e .      →  skip checks fire, nothing recompiles
     ext_cache.py save     →  copies .so files into cache
+
+macOS Wheel Cache Pilot
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Use a branch under ``macos-cache-pilot/`` to opt its push pipelines into the
+CPython 3.12 macOS ``amd64`` wheel cache. The normal wheel job downloads the cache
+artifact from the latest successful pipeline on protected ``main`` in the same
+project. The main build publishes the artifact after the wheel smoke test.
+
+The job checks tracked build inputs, build flags, Python and compiler versions,
+extension source hashes, and the UUIDs of the binaries and their debug symbols.
+Python package and test modules, documentation, and release notes can change
+between the two builds. A missing or incompatible entry leaves the job to
+compile from source. Packaging still extracts or reuses matching debug symbols
+and smoke-tests the final wheel.
+
+Use the ``macOS wheel cache`` messages in the job trace to identify hits and
+misses and measure artifact download and restore time.
+
+macOS Wheels in PR CI
+^^^^^^^^^^^^^^^^^^^^^
+
+PR and merge queue pipelines use one job per macOS architecture. The Intel job
+builds the CPython 3.12 wheel. The Apple Silicon job builds the CPython 3.10,
+3.12, and 3.14 wheels used by the macOS tests. The package check still requires
+the source distribution and the full wheel matrix for Linux and Windows.
+
+The full macOS matrix runs on ``main``, ``staging``, release branches and tags,
+and in scheduled and nightly pipelines.
+
+In the smaller pipeline, use the pipeline ID to find the combined wheel
+index. Add ``ci:macos-full`` to the latest commit message to request the
+full matrix and the commit SHA index. Use a full run for private pre-release
+publishing, profiling benchmarks, or reliability deployment.
 
 Key Files
 ^^^^^^^^^
@@ -369,7 +474,7 @@ Known Root Causes of Warm Rebuilds
 
 2. **CMakeExtension skip check gated on ``IS_EDITABLE``**
 
-   The skip check ``if IS_EDITABLE and self.INCREMENTAL`` never fired during riot's
+   The skip check ``if IS_EDITABLE and self.INCREMENTAL`` never fired during the test environment's
    ``pip install -e .`` because ``IS_EDITABLE`` was never set in that context. Fixed
    by removing the ``IS_EDITABLE`` guard.
 

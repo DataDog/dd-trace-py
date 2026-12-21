@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from ddtrace.testing.internal.constants import DD_TEST_OPTIMIZATION_MANIFEST_FILE
+from ddtrace.testing.internal.constants import XDIST_SKIPPABLE_TESTS_FALLBACK
 from ddtrace.testing.internal.offline_mode import reset_offline_mode
 from ddtrace.testing.internal.telemetry import TelemetryAPI
 from tests.testing._itr_env import clear_itr_rollout_env  # noqa: F401
@@ -28,7 +29,7 @@ def set_env() -> None:
     Make sure that we don't send inner tests to Datadog.
     """
     os.environ["DD_API_KEY"] = "test-key"
-    # The riotfile enables out-of-session retries globally (_DD_CIVISIBILITY_OUT_OF_SESSION_RETRIES_ENABLED=1)
+    # The test environment enables out-of-session retries globally.
     # for dd-trace-py's own test runs. These plugin tests drive the plugin via pytester.inline_run,
     # which shares this process's environment, so we force OSR off here and let the OSR tests opt in explicitly
     # (see test_pytest_osr.py).
@@ -94,18 +95,19 @@ def git_shallow_repo(git_repo: str, tmpdir: t.Any) -> tuple[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def clear_outer_manifest_env() -> t.Iterator[None]:
-    """Do not let the manifest of an outer xdist session leak into these tests.
+def clear_outer_xdist_env() -> t.Iterator[None]:
+    """Isolate nested pytest sessions from the outer xdist worker's Test Optimization state.
 
-    These tests run inside an xdist worker, which shares its process environment with the controller that generated
-    the manifest -- so unlike a subprocess, they cannot rely on the plugin's ownership check to ignore it.  Reset the
-    cached OfflineMode too, since it is resolved from the environment on first use.
+    In-process pytester runs share the worker's environment and parent PID, so the manifest and failed-lookup
+    marker still look like they belong to the nested session. Reset the cached OfflineMode after clearing them.
     """
     os.environ.pop(DD_TEST_OPTIMIZATION_MANIFEST_FILE, None)
+    os.environ.pop(XDIST_SKIPPABLE_TESTS_FALLBACK, None)
     reset_offline_mode()
     yield
-    # Again after the test: some tests set the var themselves while building subprocess environments.
+    # Again after the test: some tests set the vars themselves while building subprocess environments.
     os.environ.pop(DD_TEST_OPTIMIZATION_MANIFEST_FILE, None)
+    os.environ.pop(XDIST_SKIPPABLE_TESTS_FALLBACK, None)
     reset_offline_mode()
 
 

@@ -14,8 +14,6 @@
       "Bash(pyenv virtualenv:*)",
       "Bash(mkdir:*)",
       "Bash(docker compose build:*)",
-      "Bash(riot list:*)",
-      "Bash(riot -v run:*)",
       "Bash(scripts/lint:*)",
       "Bash(cargo:*)",
       "Bash(source:*)",
@@ -48,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/hooks/detect-native-build-error.py"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/detect-native-build-error.py"
           }
         ]
       }
@@ -59,7 +57,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/hooks/detect-native-build-error.py"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/detect-native-build-error.py"
           }
         ]
       }

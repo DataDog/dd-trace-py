@@ -1,11 +1,11 @@
 from importlib import import_module
 from types import TracebackType
-from typing import Any  # noqa:F401
-from typing import Callable  # noqa:F401
+from typing import Any
+from typing import Callable
 from typing import Optional
 
 
-class require_modules(object):
+class require_modules:
     """Context manager to check the availability of required modules."""
 
     def __init__(self, modules: list[str]) -> None:
@@ -37,4 +37,5 @@ def func_name(f: Callable[..., Any]) -> str:
 
 def module_name(instance: Any) -> str:
     """Return the instance module name."""
-    return instance.__class__.__module__.split(".")[0]
+    module: str = instance.__class__.__module__
+    return module.split(".")[0]

@@ -1,9 +1,8 @@
 #!/usr/bin/env python
-# coding: utf-8
 
 from msgpack import unpackb
 
-from ddtrace.internal._encoding import packb
+from ddtrace.internal.native._msgpack import packb
 
 
 def test_unpack_bytearray():

@@ -231,3 +231,118 @@ def test_override_user_ddtrace_prefers_injected_in_child_process(test_venv, mock
         pytest.fail(f"Subprocess failed:\nExit Code: {e.returncode}\nstdout:\n{e.stdout}\nstderr:\n{e.stderr}")
     except subprocess.TimeoutExpired as e:
         pytest.fail(f"Subprocess timed out:\nstdout:\n{e.stdout}\nstderr:\n{e.stderr}")
+
+
+def _make_user_native_stub(stub_root):
+    """Create a minimal stub ``_ddtrace_native`` package, the import name of ``ddtrace-native``.
+
+    Returns the directory that should be added to ``PYTHONPATH``.
+    """
+    stub_pkg_dir = os.path.join(stub_root, "_ddtrace_native")
+    os.makedirs(stub_pkg_dir, exist_ok=True)
+    with open(os.path.join(stub_pkg_dir, "__init__.py"), "w") as f:
+        f.write("")
+    return stub_root
+
+
+# Script that reports where ddtrace and the native extension were loaded from, if anywhere.
+REPORT_NATIVE_SCRIPT = """
+import importlib.util
+
+spec = importlib.util.find_spec("ddtrace")
+print("DDTRACE_ORIGIN=" + str(spec.origin if spec else None))
+if spec is not None:
+    import _ddtrace_native._native
+
+    print("NATIVE_EXTENSION_FILE=" + str(_ddtrace_native._native.__file__))
+"""
+
+
+def _native_env(base_env, sitecustomize_dir, extra_paths, override):
+    env = base_env.copy()
+    env["PYTHONPATH"] = os.pathsep.join([sitecustomize_dir, *extra_paths, base_env.get("PYTHONPATH", "")])
+    env["DD_TRACE_DEBUG"] = "true"
+    env["DD_INJECTION_ENABLED"] = "true"
+    env["DD_TRACE_AGENT_URL"] = "http://localhost:9126"
+    env["DD_INJECT_FORCE"] = "false"
+    if override:
+        env["DD_INJECT_EXPERIMENTAL_OVERRIDE_USER_DDTRACE"] = "true"
+    return env
+
+
+def _run_native_report(python_executable, env, venv_dir):
+    try:
+        return subprocess.run(
+            [python_executable, "-c", REPORT_NATIVE_SCRIPT],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=venv_dir,
+            check=True,
+            timeout=180,
+        )
+    except subprocess.CalledProcessError as e:
+        pytest.fail(f"Subprocess failed:\nExit Code: {e.returncode}\nstdout:\n{e.stdout}\nstderr:\n{e.stderr}")
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"Subprocess timed out:\nstdout:\n{e.stdout}\nstderr:\n{e.stderr}")
+
+
+def _report_value(stdout, key):
+    return next((line[len(key) + 1 :] for line in stdout.splitlines() if line.startswith(key + "=")), None)
+
+
+def test_user_ddtrace_native_present_without_override_aborts(test_venv, mock_telemetry_forwarder, tmp_path):
+    """ddtrace-native is only installed alongside ddtrace, so a copy on its own aborts injection
+    like a user-installed ddtrace does.
+    """
+    python_executable, sitecustomize_dir, base_env, venv_dir = test_venv({})
+    user_site = _make_user_native_stub(str(tmp_path / "user_site"))
+    env = _native_env(base_env, sitecustomize_dir, [user_site], override=False)
+    telemetry_file = mock_telemetry_forwarder(env, python_executable)
+
+    result = _run_native_report(python_executable, env, venv_dir)
+
+    assert "user-installed ddtrace-native found" in result.stderr, f"expected abort log, stderr: {result.stderr}"
+    # The bundle was not added to the path, so ddtrace is not importable.
+    assert _report_value(result.stdout, "DDTRACE_ORIGIN") == "None", result.stdout
+
+    telemetry_data = json.loads(telemetry_file.read_text())
+    assert telemetry_data["metadata"]["result"] == "abort"
+    assert telemetry_data["metadata"]["result_class"] == "already_instrumented"
+    (abort_metric,) = telemetry_data["points"]
+    assert abort_metric["name"] == "library_entrypoint.abort"
+    assert "reason:ddtrace_native_already_present" in abort_metric["tags"]
+
+
+def test_override_user_ddtrace_native_prefers_injected(test_venv, mock_telemetry_forwarder, tmp_path):
+    """With the override flag, the bundled ddtrace and native extension win over a user copy of
+    ddtrace-native.
+    """
+    python_executable, sitecustomize_dir, base_env, venv_dir = test_venv({})
+    user_site = _make_user_native_stub(str(tmp_path / "user_site"))
+    env = _native_env(base_env, sitecustomize_dir, [user_site], override=True)
+    telemetry_file = mock_telemetry_forwarder(env, python_executable)
+
+    result = _run_native_report(python_executable, env, venv_dir)
+
+    assert "ddtrace_pkgs" in (_report_value(result.stdout, "DDTRACE_ORIGIN") or ""), result.stdout
+    native_file = _report_value(result.stdout, "NATIVE_EXTENSION_FILE") or ""
+    assert "ddtrace_pkgs" in native_file and "user_site" not in native_file, result.stdout
+
+    telemetry_data = json.loads(telemetry_file.read_text())
+    assert telemetry_data["metadata"]["result"] == "success"
+
+
+def test_injection_loads_bundled_native_extension(test_venv, mock_telemetry_forwarder):
+    """Without a user copy, injection loads the native extension from the bundle."""
+    python_executable, sitecustomize_dir, base_env, venv_dir = test_venv({})
+    env = _native_env(base_env, sitecustomize_dir, [], override=False)
+    telemetry_file = mock_telemetry_forwarder(env, python_executable)
+
+    result = _run_native_report(python_executable, env, venv_dir)
+
+    assert "ddtrace_pkgs" in (_report_value(result.stdout, "DDTRACE_ORIGIN") or ""), result.stdout
+    assert "ddtrace_pkgs" in (_report_value(result.stdout, "NATIVE_EXTENSION_FILE") or ""), result.stdout
+
+    telemetry_data = json.loads(telemetry_file.read_text())
+    assert telemetry_data["metadata"]["result"] == "success"

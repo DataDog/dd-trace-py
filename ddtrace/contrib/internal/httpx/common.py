@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Awaitable
@@ -6,6 +8,8 @@ from typing import Optional
 
 from wrapt import wrap_function_wrapper as _w
 
+from ddtrace._trace.otel.http.tags import otel_client_url
+from ddtrace.contrib._events.http_client import HttpClientEvents
 from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.contrib._events.http_client import HttpClientSendEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
@@ -26,14 +30,10 @@ class HttpxPatcher:
     def __init__(
         self,
         module: Any,
-        integration_config: "IntegrationConfig",
-        request_event_name: Optional[str] = None,
-        send_event_name: Optional[str] = None,
+        integration_config: IntegrationConfig,
     ) -> None:
         self._module = module
         self._integration_config = integration_config
-        self._request_event_name = request_event_name
-        self._send_event_name = send_event_name
 
     def _wrapped_sync_send_single_request(
         self,
@@ -51,7 +51,7 @@ class HttpxPatcher:
                 request_headers=request.headers,
                 request_body=lambda: request.content,
             ),
-            context_name_override=self._send_event_name,
+            context_name_override=HttpClientEvents.HTTPX_SEND_REQUEST.value,
         ) as ctx:
             response = None
             try:
@@ -77,7 +77,7 @@ class HttpxPatcher:
                 request_headers=request.headers,
                 request_body=lambda: request.content,
             ),
-            context_name_override=self._send_event_name,
+            context_name_override=HttpClientEvents.HTTPX_SEND_REQUEST.value,
         ) as ctx:
             response = None
             try:
@@ -108,7 +108,7 @@ class HttpxPatcher:
                 query=ensure_text(request.url.query),
                 target_host=request.url.host,
             ),
-            context_name_override=self._request_event_name,
+            context_name_override=HttpClientEvents.HTTPX_REQUEST.value,
         ) as ctx:
             response = None
             try:
@@ -139,7 +139,7 @@ class HttpxPatcher:
                 query=ensure_text(request.url.query),
                 target_host=request.url.host,
             ),
-            context_name_override=self._request_event_name,
+            context_name_override=HttpClientEvents.HTTPX_REQUEST.value,
         ) as ctx:
             response = None
             try:
@@ -183,10 +183,10 @@ def httpx_url_to_str(url: Any) -> str:
         url += b":" + ensure_binary(str(port))
     url += raw_path
 
-    return ensure_text(url)
+    return otel_client_url(ensure_text(url), scheme, host, port, raw_path)
 
 
-def httpx_get_service_name(request: Any, integration_config: "IntegrationConfig") -> Optional[str]:
+def httpx_get_service_name(request: Any, integration_config: IntegrationConfig) -> Optional[str]:
     if integration_config.split_by_domain:
         if hasattr(request.url, "netloc"):
             return ensure_text(request.url.netloc, errors="backslashreplace")

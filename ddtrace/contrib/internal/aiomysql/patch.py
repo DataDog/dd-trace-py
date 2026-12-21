@@ -1,25 +1,29 @@
+from typing import Any
+from typing import Callable
+
 import aiomysql
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib import dbapi
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
+from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
+from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
+from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils.wrappers import unwrap
 from ddtrace.propagation._database_monitoring import _DBM_Propagator
-from ddtrace.trace import tracer
+
+
+log = get_logger(__name__)
 
 
 config._add(
@@ -56,62 +60,65 @@ async def patched_connect(connect_func, _, args, kwargs):
             tags[tag] = _convert_to_string(getattr(conn, attr, None))
     tags[db.SYSTEM] = "mysql"
 
-    c = AIOTracedConnection(conn)
-    Pin(tags=tags).onto(c)
-    return c
+    return AIOTracedConnection(conn, db_tags=_normalize_db_tags(tags))
 
 
 class AIOTracedCursor(wrapt.ObjectProxy):
     """TracedCursor wraps a aiomysql cursor and traces its queries."""
 
-    def __init__(self, cursor, pin):
-        super(AIOTracedCursor, self).__init__(cursor)
-        pin.onto(self)
+    def __init__(self, cursor, db_tags):
+        super().__init__(cursor)
         self._self_datadog_name = schematize_database_operation("mysql.query", database_provider="mysql")
+        self._self_db_tags = db_tags
 
-    async def _trace_method(self, method, resource, extra_tags, *args, **kwargs):
-        pin = Pin.get_from(self)
-        if not pin or not pin.enabled():
+    def _dbapi_query_encoding(self) -> str:
+        return self.__wrapped__.connection.encoding
+
+    async def _trace_method(
+        self, method: Callable[..., Any], resource: Any, extra_tags: dict[str, Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        if not is_tracing_enabled():
             result = await method(*args, **kwargs)
             return result
 
-        with tracer.trace(
-            self._self_datadog_name,
+        event = DatabaseOperationEvent(
+            component=config.aiomysql.integration_name,
+            integration_config=config.aiomysql,
+            operation_name=self._self_datadog_name,
             resource=resource,
-            span_type=SpanTypes.SQL,
-        ) as s:
-            set_service_and_source(s, trace_utils.ext_service(pin, config.aiomysql), config.aiomysql)
-            s._set_attribute(COMPONENT, config.aiomysql.integration_name)
-
-            # set span.kind to the type of request being performed
-            s._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-            s._set_attribute(_SPAN_MEASURED_KEY, 1)
-            s.set_tags(pin.tags)
-            s.set_tags(extra_tags)
-
+            service=trace_utils.ext_service(None, config.aiomysql),
+            tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
+        )
+        with core.context_with_event(event) as ctx:
             # dispatch DBM
-            result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                "aiomysql.execute", (config.aiomysql, s, args, kwargs)
-            ).result
-            if result:
-                s, args, kwargs = result.value
+            injection = DatabaseQueryPrepareEvent(
+                context=ctx, args=args, kwargs=kwargs, integration_config=config.aiomysql
+            )
+            core.dispatch_event(injection)
+            args, kwargs = injection.args, injection.kwargs
 
             try:
                 result = await method(*args, **kwargs)
                 return result
             finally:
-                s._set_attribute(db.ROWCOUNT, self.rowcount)
-                if self.rownumber is not None:
-                    s._set_attribute("db.rownumber", self.rownumber)
+                try:
+                    ctx.event.result = DatabaseResultEvent(
+                        context=ctx, row_count=self.rowcount, row_number=self.rownumber
+                    )
+                except Exception:
+                    log.debug("Error publishing database result metadata", exc_info=True)
 
     async def executemany(self, query, *args, **kwargs):
+        if isinstance(query, (str, bytes, bytearray, memoryview)):
+            core.dispatch_event(DbQueryEvent(query=query, db_system="mysql", get_encoding=self._dbapi_query_encoding))
         result = await self._trace_method(
             self.__wrapped__.executemany, query, {"sql.executemany": "true"}, query, *args, **kwargs
         )
         return result
 
     async def execute(self, query, *args, **kwargs):
+        if isinstance(query, (str, bytes, bytearray, memoryview)):
+            core.dispatch_event(DbQueryEvent(query=query, db_system="mysql", get_encoding=self._dbapi_query_encoding))
         result = await self._trace_method(self.__wrapped__.execute, query, {}, query, *args, **kwargs)
         return result
 
@@ -125,20 +132,15 @@ class AIOTracedCursor(wrapt.ObjectProxy):
 
 
 class AIOTracedConnection(wrapt.ObjectProxy):
-    def __init__(self, conn, pin=None, cursor_cls=AIOTracedCursor):
-        super(AIOTracedConnection, self).__init__(conn)
-        name = dbapi._get_vendor(conn)
-        db_pin = pin or Pin(service=name)
-        db_pin.onto(self)
+    def __init__(self, conn, db_tags, cursor_cls=AIOTracedCursor):
+        super().__init__(conn)
         # wrapt requires prefix of `_self` for attributes that are only in the
         # proxy (since some of our source objects will use `__slots__`)
         self._self_cursor_cls = cursor_cls
+        self._self_db_tags = db_tags
 
     def cursor(self, *args, **kwargs):
         ctx_manager = self.__wrapped__.cursor(*args, **kwargs)
-        pin = Pin.get_from(self)
-        if not pin:
-            return ctx_manager
 
         # The result of `cursor()` is an `aiomysql.utils._ContextManager`
         #   which wraps a coroutine (a future) and adds async context manager
@@ -154,7 +156,7 @@ class AIOTracedConnection(wrapt.ObjectProxy):
         #   will cause issues with `async with conn.cursor() as cur:` usage.
         async def _wrap_cursor():
             cursor = await ctx_manager
-            return self._self_cursor_cls(cursor, pin)
+            return self._self_cursor_cls(cursor, self._self_db_tags)
 
         return type(ctx_manager)(_wrap_cursor())
 

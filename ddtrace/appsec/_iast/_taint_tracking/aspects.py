@@ -1,7 +1,10 @@
 import _io
+import builtins
 from builtins import bytearray as builtin_bytearray
 from builtins import bytes as builtin_bytes
 import codecs
+from collections.abc import Iterator
+from collections.abc import Sequence
 import json
 import os
 from re import Match
@@ -10,13 +13,10 @@ from types import BuiltinFunctionType
 from types import ModuleType
 from typing import Any
 from typing import Callable
-from typing import Iterator
 from typing import Optional
-from typing import Text
 from typing import Union
 
-from ddtrace.appsec._constants import IAST
-from ddtrace.appsec._iast._iast_request_context_base import is_iast_request_enabled
+from ddtrace.appsec._iast._constants import IAST
 from ddtrace.appsec._iast._logs import iast_propagation_error_log
 from ddtrace.appsec._iast._taint_tracking import TagMappingMode
 from ddtrace.appsec._iast._taint_tracking import TaintRange
@@ -43,23 +43,28 @@ from ddtrace.appsec._iast._taint_tracking import new_pyobject_id
 from ddtrace.appsec._iast._taint_tracking import parse_params
 from ddtrace.appsec._iast._taint_tracking import shift_taint_range
 from ddtrace.appsec._iast._taint_tracking._native import aspects  # noqa: F401
+from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import TaintRange_
 from ddtrace.appsec._iast._taint_tracking._taint_objects import copy_ranges_to_iterable_with_strings
 from ddtrace.appsec._iast._taint_tracking._taint_objects import copy_ranges_to_string
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject_with_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import is_pyobject_tainted
+from ddtrace.appsec._iast._taint_utils import _taint_structure_eager
 from ddtrace.appsec._iast._taint_utils import taint_structure
+from ddtrace.appsec._iast_context import is_iast_request_enabled
 
 
 TEXT_TYPES = Union[str, bytes, bytearray]
+_FROZENDICT_TYPE = getattr(builtins, "frozendict", None)
+_DICT_TYPES = (dict,) if _FROZENDICT_TYPE is None else (dict, _FROZENDICT_TYPE)
 
 _extend_aspect = aspects.extend_aspect
 _join_aspect = aspects.join_aspect
 add_aspect = aspects.add_aspect
 add_inplace_aspect = aspects.add_inplace_aspect
 index_aspect = aspects.index_aspect
-_modulo_aspect = aspects.modulo_aspect
+modulo_aspect = aspects.modulo_aspect
 rsplit_aspect = _aspect_rsplit
 slice_aspect = aspects.slice_aspect
 split_aspect = _aspect_split
@@ -452,7 +457,7 @@ def format_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
     if not args:
         return orig_function(*args, **kwargs)
 
-    candidate_text: Text = args[0]
+    candidate_text: str = args[0]
     args = args[flag_added_args:]
 
     result = candidate_text.format(*args, **kwargs)
@@ -480,7 +485,7 @@ def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *
 
         return orig_function(*args, **kwargs)
 
-    candidate_text: Text = args[0]
+    candidate_text: str = args[0]
     args = args[flag_added_args:]
 
     result = candidate_text.format_map(*args, **kwargs)
@@ -490,10 +495,11 @@ def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *
 
     try:
         mapping = parse_params(0, "mapping", None, *args, **kwargs)
-        mapping_tuple = tuple(mapping if not isinstance(mapping, dict) else mapping.values())
+        is_builtin_mapping = isinstance(mapping, _DICT_TYPES)
+        mapping_values = tuple(mapping.values()) if is_builtin_mapping else ()
         ranges_orig, candidate_text_ranges = are_all_text_all_ranges(
             candidate_text,
-            args + mapping_tuple,
+            args + mapping_values,
         )
         if not ranges_orig:
             return result
@@ -510,8 +516,9 @@ def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *
                     )
                     for key, value in mapping.items()
                 }
-                if isinstance(mapping, dict)
-                else tuple(mapping)
+                if is_builtin_mapping
+                # Do not repeat custom lookups. A template with no fields still works.
+                else {}
             ),
             ranges_orig=ranges_orig,
         )
@@ -597,47 +604,43 @@ def format_value_aspect(
 
 
 def incremental_translation(self, incr_coder, funcode, empty):
+    """Encode or decode self one item at a time, mapping each taint range to its output position.
+
+    Ranges are expected in ascending, non-overlapping order. A range covers the output produced
+    while consuming its input. A character split across a range boundary is produced by the item
+    that completes it, so it belongs to the range holding its last byte.
+    """
     tainted_ranges = iter(get_tainted_ranges(self))
     result_list, new_ranges = [], []
     result_length, i = 0, 0
     tainted_range = next(tainted_ranges, None)
-    tainted_new_length = 0
-    in_tainted = False
     tainted_start = 0
-    bytes_iterated = 0
     try:
         for i in range(len(self)):
             if tainted_range is None:
-                # no more tainted ranges, finish decoding all at once
+                # No ranges left to map, so the rest can be converted in a single call.
                 new_prod = funcode(self[i:])
                 result_list.append(new_prod)
                 break
             if i == tainted_range.start:
-                # start new tainted range
-                tainted_start = bytes_iterated
-                tainted_new_length = 0
-                in_tainted = True
+                tainted_start = result_length
 
             new_prod = funcode(self[i : i + 1])
             result_list.append(new_prod)
             result_length += len(new_prod)
 
-            if in_tainted:
-                tainted_new_length += len(new_prod)
-            else:
-                bytes_iterated += len(new_prod)
-
-            if i + 1 == tainted_range.start + tainted_range.length and tainted_new_length > 0:
-                # end range. Do no taint partial multi-bytes character that comes next.
-                new_ranges.append(
-                    TaintRange(
-                        start=tainted_start,
-                        length=tainted_new_length,
-                        source=tainted_range.source,
-                        secure_marks=tainted_range.secure_marks,
+            if i + 1 == tainted_range.start + tainted_range.length:
+                # A range holding only part of a character produces no output and is dropped,
+                # but the next range must still be mapped.
+                if result_length > tainted_start:
+                    new_ranges.append(
+                        TaintRange(
+                            start=tainted_start,
+                            length=result_length - tainted_start,
+                            source=tainted_range.source,
+                            secure_marks=tainted_range.secure_marks,
+                        )
                     )
-                )
-
                 tainted_range = next(tainted_ranges, None)
         result_list.append(funcode(self[:0], True))
     except UnicodeDecodeError as e:
@@ -732,7 +735,7 @@ def lower_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
 def _distribute_ranges_and_escape(
     split_elements: list[Optional[TEXT_TYPES]],
     len_separator: int,
-    ranges: tuple[TaintRange, ...],
+    ranges: Sequence[TaintRange_],
 ) -> list[Optional[TEXT_TYPES]]:
     # FIXME: converts to set, and then to list again, probably to remove
     # duplicates. This should be removed once the ranges values on the
@@ -1111,7 +1114,7 @@ def re_findall_aspect(
             string = args[0]
             ranges = get_tainted_ranges(string)
             if ranges:
-                result = copy_ranges_to_iterable_with_strings(result, ranges)
+                result = copy_ranges_to_iterable_with_strings(result, ranges, type(result))
     except Exception as e:
         iast_propagation_error_log("re_findall_aspect", e)
 
@@ -1333,7 +1336,7 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
         return result
 
     try:
-        return copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+        return copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
     except Exception as e:
         iast_propagation_error_log("re_groups_aspect", e)
         return result
@@ -1356,7 +1359,7 @@ def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
 
     try:
         if isinstance(result, tuple):
-            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
         else:
             result = copy_ranges_to_string(result, get_ranges(self))
     except Exception as e:
@@ -1483,7 +1486,9 @@ def json_loads_aspect(*args: Any, **kwargs: Any) -> Any:
             ranges = get_tainted_ranges(args[0])
             if ranges and obj:
                 source = ranges[0].source
-                if isinstance(obj, (dict, list)):
+                if isinstance(obj, (dict, list)) or (
+                    type(obj) is _FROZENDICT_TYPE and taint_structure is _taint_structure_eager
+                ):
                     obj = taint_structure(obj, source.origin, source.origin)
                 elif isinstance(obj, IAST.TEXT_TYPES):
                     obj = taint_pyobject(obj, source.name, source.value, source.origin)
@@ -1609,14 +1614,3 @@ def _strip_lstrip_aspect(candidate_text, result) -> None:
                 )
                 ranges_new.append(new_range)
         taint_pyobject_with_ranges(result, tuple(ranges_new))
-
-
-def modulo_aspect(*args: Any, **kwargs: Any) -> Any:
-    result = args[0] % args[1]
-    if result is not None and isinstance(args[0], IAST.TEXT_TYPES):
-        try:
-            return _modulo_aspect(args[0], args[1], result)
-        except Exception as e:
-            iast_propagation_error_log("modulo_aspect", e)
-
-    return result

@@ -1,5 +1,8 @@
 from abc import ABC
 from abc import abstractmethod
+from collections.abc import Awaitable
+from collections.abc import Iterator
+from collections.abc import Sequence
 from copy import copy
 from copy import deepcopy
 from dataclasses import dataclass
@@ -11,13 +14,10 @@ import time
 import traceback
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import Awaitable
 from typing import Callable
-from typing import Iterator
 from typing import Literal
-from typing import Mapping
 from typing import Optional
-from typing import Sequence
+from typing import Protocol
 from typing import TypedDict
 from typing import Union
 from typing import cast
@@ -56,9 +56,14 @@ from ddtrace.internal.native import rand64bits
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs._constants import DD_SITE_STAGING
 from ddtrace.llmobs._constants import DD_SITES_NEEDING_APP_SUBDOMAIN
+from ddtrace.llmobs._event_types import JSONType as JSONType
+from ddtrace.llmobs._event_types import LLMObsExperimentEvalMetricEvent
+from ddtrace.llmobs._integration_api import _LLMObsService
+from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import convert_tags_dict_to_list
 from ddtrace.llmobs._utils import get_asyncio
+from ddtrace.llmobs._utils import offline_experiment_evaluation
 from ddtrace.llmobs._utils import resolve_llmobs_git_metadata
 from ddtrace.llmobs._utils import safe_json
 from ddtrace.llmobs._utils import validate_tags_list
@@ -66,21 +71,99 @@ from ddtrace.version import __version__
 
 
 if TYPE_CHECKING:
+    import asyncio
+
     import pandas as pd
 
-    from ddtrace.llmobs import LLMObs
-    from ddtrace.llmobs._writer import LLMObsExperimentEvalMetricEvent
-    from ddtrace.llmobs._writer import LLMObsExperimentsClient
     from ddtrace.llmobs.types import ExportedLLMObsSpan
 
 logger = get_logger(__name__)
 
-JSONType = Union[str, int, float, bool, None, Sequence["JSONType"], Mapping[str, "JSONType"]]
 ConfigType = dict[str, JSONType]
 ContextTransformFn = Callable[["EvaluatorContext"], dict[str, Any]]
 
 TaskType = Callable[..., JSONType]
 AsyncTaskType = Callable[..., Awaitable[JSONType]]
+
+
+class _ExperimentsClient(Protocol):
+    """Dataset and experiment transport operations required by the engine."""
+
+    def dataset_bulk_upload(
+        self, dataset_id: str, records: list["DatasetRecord"], deduplicate: bool = True
+    ) -> None: ...
+
+    def dataset_batch_update(
+        self,
+        dataset_id: str,
+        project_id: str,
+        insert_records: list["DatasetRecord"],
+        update_records: list["DatasetRecordUpdateWithId"],
+        delete_record_ids: list[str],
+        deduplicate: bool = True,
+        create_new_version: bool = True,
+    ) -> tuple[int, list[str], list[Optional[str]]]: ...
+
+    def project_create_or_get(self, name: Optional[str] = None) -> "Project": ...
+
+    def experiment_create(
+        self,
+        name: str,
+        dataset_id: str,
+        project_id: str,
+        dataset_version: int = 0,
+        exp_config: Optional[dict[str, JSONType]] = None,
+        tags: Optional[list[str]] = None,
+        description: Optional[str] = None,
+        runs: Optional[int] = 1,
+        ensure_unique: bool = True,
+        parent_experiment_id: Optional[str] = None,
+    ) -> tuple[str, str]: ...
+
+    def experiment_update(
+        self, experiment_id: str, status: Optional[str] = None, error: Optional[str] = None
+    ) -> None: ...
+
+    def experiment_eval_post(
+        self,
+        experiment_id: str,
+        events: list[LLMObsExperimentEvalMetricEvent],
+        tags: list[str],
+        spans: Optional[list[dict[str, Any]]] = None,
+    ) -> None: ...
+
+
+# The span returned by the experiment service is an opaque handle owned by the
+# tracing product. The engine calls a handful of attributes/methods on it
+# (start_ns, duration_ns, get_tag, set_exc_info) and hands it back to the
+# service, but it does not own the type. Typing it as Any keeps the llmobs
+# product from importing tracing's private ddtrace._trace.span module.
+_ExperimentSpan = Any
+
+
+class _ExperimentService(_LLMObsService, Protocol):
+    """The experiment engine's service contract, independent of concrete LLMObs."""
+
+    @property
+    def _dne_client(self) -> _ExperimentsClient: ...
+
+    def flush(self) -> None: ...
+
+    def export_span(self, span: Optional[_ExperimentSpan] = None) -> Optional["ExportedLLMObsSpan"]: ...
+
+    def _experiment(
+        self,
+        *,
+        name: Optional[str] = None,
+        experiment_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+        run_iteration: Optional[int] = None,
+        dataset_name: Optional[str] = None,
+        dataset_id: Optional[str] = None,
+        project_name: Optional[str] = None,
+        project_id: Optional[str] = None,
+        experiment_name: Optional[str] = None,
+    ) -> _ExperimentSpan: ...
 
 
 class EvaluatorResult:
@@ -109,6 +192,7 @@ class EvaluatorResult:
         assessment: Optional[str] = None,
         metadata: Optional[dict[str, JSONType]] = None,
         tags: Optional[dict[str, JSONType]] = None,
+        higher_is_better: Optional[bool] = None,
     ) -> None:
         """Initialize an EvaluatorResult.
 
@@ -117,7 +201,17 @@ class EvaluatorResult:
         :param assessment: Optional categorical assessment (e.g., "pass", "fail", "good", "bad")
         :param metadata: Optional dictionary of additional metadata about the evaluation
         :param tags: Optional dictionary of tags to categorize or label the evaluation
+        :param higher_is_better: For numeric scores, set to False when a decrease is an improvement,
+            or True when an increase is an improvement. This argument takes precedence over metadata.
+            When omitted, experiment comparisons use a boolean metadata["higher_is_better"] if present.
+            Otherwise, the default experiment comparison applies.
         """
+        if higher_is_better is not None:
+            if not isinstance(higher_is_better, bool):
+                raise TypeError("higher_is_better must be a boolean")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError("higher_is_better requires a numeric score")
+        self.higher_is_better = higher_is_better
         self.value = value
         self.reasoning = reasoning
         self.assessment = assessment
@@ -489,9 +583,9 @@ class RemoteEvaluator(BaseEvaluator):
         self._eval_name = eval_name.strip()
         self._transform_fn = transform_fn if transform_fn is not None else _default_context_transform
 
-        from ddtrace.llmobs import LLMObs
-
-        self._llmobs_service = LLMObs
+        # NOTE: Keep the registered class so LLMObs._instance replacements are observed
+        # without importing the public package back from the experiment engine.
+        self._llmobs_service = get_llmobs_service()
 
     def evaluate(self, context: EvaluatorContext) -> Union[JSONType, EvaluatorResult]:
         """Evaluate using the remote LLM-as-Judge evaluator.
@@ -508,7 +602,8 @@ class RemoteEvaluator(BaseEvaluator):
             context=self._transform_fn(context),
         )
 
-        value = result.get("value")
+        # The client response is untyped JSON.
+        value: JSONType = result.get("value")
         reasoning = result.get("reasoning")
         assessment = result.get("assessment")
         status = result.get("status")
@@ -826,7 +921,7 @@ if PydanticEvaluator is not None:
     from pydantic_evals.reporting import ReportCase as PydanticReportCase
     from pydantic_evals.reporting import ScalarResult as PydanticScalarResult
 
-    def get_mapping_result(_eval_result: Mapping) -> EvaluatorResult:
+    def get_mapping_result(_eval_result: Mapping[str, Any]) -> EvaluatorResult:
         eval_result_list = list(_eval_result.values())
         eval_result = EvaluatorResult(
             value=None,
@@ -1018,7 +1113,9 @@ if PydanticEvaluator is not None:
                 raise TypeError(
                     "Pydantic report evaluator returned a non-scalar result; only a scalar result is allowed"
                 )
-            return result.value
+            # pydantic_evals is untyped here; scalar result values are JSON-compatible.
+            scalar_value: JSONType = result.value
+            return scalar_value
 
         wrapped_evaluator.__name__ = evaluator.get_serialization_name()
         return wrapped_evaluator
@@ -1114,7 +1211,9 @@ if PydanticEvaluator is not None:
                 raise TypeError(
                     "Pydantic report evaluator returned a non-scalar result; only a scalar result is allowed"
                 )
-            return result.value
+            # pydantic_evals is untyped here; scalar result values are JSON-compatible.
+            scalar_value: JSONType = result.value
+            return scalar_value
 
         wrapped_evaluator.__name__ = evaluator.get_serialization_name()
         return wrapped_evaluator
@@ -1317,10 +1416,10 @@ class ExperimentRun:
                 "Please install it via `pip install pandas`."
             ) from e
 
-        column_tuples: set = set()
+        column_tuples: set[tuple[str, Any]] = set()
         data_rows = []
         for row in self.rows:
-            flat: dict = {}
+            flat: dict[tuple[str, Any], Any] = {}
 
             input_data = row.get("input", {})
             if isinstance(input_data, dict):
@@ -1383,7 +1482,7 @@ def _build_span_copies(
     prior_rows: list[ExperimentRowResult],
     new_experiment_id: str,
     base_tags: list[str],
-) -> tuple[list[dict], dict[str, str], str]:
+) -> tuple[list[dict[str, Any]], dict[str, str], str]:
     """Build semantically identical span dicts with fresh UUIDs and an offset timestamp.
 
     For each row with a span_id, a new span dict is produced with:
@@ -1418,7 +1517,7 @@ def _build_span_copies(
         tags.append(f"experiment_id:{new_experiment_id}")
         tags.append(f"parent_experiment_span_id:{row['span_id']}")
 
-        span: dict = {
+        span: dict[str, Any] = {
             "span_id": id_map[row["span_id"]],
             "trace_id": new_trace_id,
             "name": row.get("span_name") or "experiment_record",
@@ -1469,7 +1568,7 @@ def _task_results_from_previous(
     ]
 
 
-def _parse_experiment_result(response: dict) -> ExperimentResult:
+def _parse_experiment_result(response: dict[str, Any]) -> ExperimentResult:
     """Deserialise a backend ``/events`` response into an ``ExperimentResult``.
 
     Response shape (single JSON:API object):
@@ -1491,7 +1590,7 @@ def _parse_experiment_result(response: dict) -> ExperimentResult:
     rows: list[ExperimentRowResult] = []
     for i, span in enumerate(spans):
         meta = span.get("meta") or {}
-        metadata: dict = meta.get("metadata") or {}
+        metadata: dict[str, Any] = meta.get("metadata") or {}
 
         idx: int = i
 
@@ -1504,7 +1603,7 @@ def _parse_experiment_result(response: dict) -> ExperimentResult:
 
         # Convert eval_metrics list → evaluations dict keyed by label.
         # Multiple events per label are possible (original run + re-run); keep latest by timestamp_ms.
-        evaluations: dict = {}
+        evaluations: dict[str, Any] = {}
         latest_ts: dict[str, int] = {}
         for em in span.get("eval_metrics") or []:
             label = em.get("label", "")
@@ -1524,6 +1623,8 @@ def _parse_experiment_result(response: dict) -> ExperimentResult:
                 "status": em.get("status"),
                 "error": em.get("error"),
             }
+            if isinstance(em.get("higher_is_better"), bool):
+                evaluations[label]["higher_is_better"] = em["higher_is_better"]
 
         # Normalise error: the API returns an empty dict {} when there is no error.
         raw_error = meta.get("error") or {}
@@ -1574,6 +1675,8 @@ def _parse_experiment_result(response: dict) -> ExperimentResult:
             "status": sm.get("status"),
             "error": sm.get("error"),
         }
+        if isinstance(sm.get("higher_is_better"), bool):
+            summary_evaluations[label]["higher_is_better"] = sm["higher_is_better"]
 
     run_info = _ExperimentRunInfo(run_interation=0)
     experiment_run = ExperimentRun(run_info, summary_evaluations=summary_evaluations, rows=rows)
@@ -1589,7 +1692,7 @@ class Dataset:
     _records_by_id: dict[str, DatasetRecord]
     _version: int
     _latest_version: int
-    _dne_client: "LLMObsExperimentsClient"
+    _dne_client: _ExperimentsClient
     _new_records_by_record_id: dict[str, DatasetRecord]
     _updated_record_ids_to_new_fields: dict[str, DatasetRecordUpdateWithId]
     _deleted_record_ids: list[str]
@@ -1606,7 +1709,7 @@ class Dataset:
         description: str,
         latest_version: int,
         version: int,
-        _dne_client: "LLMObsExperimentsClient",
+        _dne_client: _ExperimentsClient,
         filter_tags: Optional[list[str]] = None,
     ) -> None:
         self.name = name
@@ -1629,7 +1732,7 @@ class Dataset:
         deduplicate: bool = True,
         create_new_version: bool = True,
         bulk_upload: Optional[bool] = None,
-    ):
+    ) -> None:
         """Pushes any local changes in this dataset since the last push.
 
         :param deduplicate:
@@ -1659,17 +1762,13 @@ class Dataset:
     ) -> bool:
         if not self._id:
             raise ValueError(
-                (
-                    "Dataset ID is required to push data to Experiments. "
-                    "Use LLMObs.create_dataset() or LLMObs.pull_dataset() to create a dataset."
-                )
+                "Dataset ID is required to push data to Experiments. "
+                "Use LLMObs.create_dataset() or LLMObs.pull_dataset() to create a dataset."
             )
         if not self._dne_client:
             raise ValueError(
-                (
-                    "LLMObs client is required to push data to Experiments. "
-                    "Use LLMObs.create_dataset() or LLMObs.pull_dataset() to create a dataset."
-                )
+                "LLMObs client is required to push data to Experiments. "
+                "Use LLMObs.create_dataset() or LLMObs.pull_dataset() to create a dataset."
             )
 
         data_changed = False
@@ -1950,7 +2049,7 @@ class Dataset:
     def __iter__(self) -> Iterator[DatasetRecord]:
         return iter(self._records)
 
-    def as_dataframe(self) -> None:
+    def as_dataframe(self) -> "pd.DataFrame":
         try:
             import pandas as pd
         except ImportError as e:
@@ -1961,7 +2060,7 @@ class Dataset:
         column_tuples = set()
         data_rows = []
         for record in self._records:
-            flat_record = {}  # type: dict[Union[str, tuple[str, str]], Any]
+            flat_record: dict[Union[str, tuple[str, str]], Any] = {}
 
             input_data = record.get("input_data", {})
             if isinstance(input_data, dict):
@@ -1981,7 +2080,8 @@ class Dataset:
                 flat_record[("expected_output", "")] = expected_output
                 column_tuples.add(("expected_output", ""))
 
-            metadata = record.get("metadata", {})
+            # Typed as object: records loaded from the backend may carry malformed metadata.
+            metadata: object = record.get("metadata", {})
             if isinstance(metadata, dict):
                 for metadata_col, metadata_val in metadata.items():
                     flat_record[("metadata", metadata_col)] = metadata_val
@@ -2018,7 +2118,7 @@ class Experiment:
     _summary_evaluators: Sequence[Union[SummaryEvaluatorType, AsyncSummaryEvaluatorType]]
 
     @classmethod
-    def _NO_OP_TASK(cls, input_data, config):
+    def _NO_OP_TASK(cls, input_data: JSONType, config: Optional[ConfigType]) -> None:
         """No-op task used when initializing distributed experiment objects on remote hosts."""
         return None
 
@@ -2032,7 +2132,7 @@ class Experiment:
         description: str = "",
         tags: Optional[dict[str, str]] = None,
         config: Optional[ConfigType] = None,
-        _llmobs_instance: Optional["LLMObs"] = None,
+        _llmobs_instance: Optional[_ExperimentService] = None,
         summary_evaluators: Optional[Sequence[Union[SummaryEvaluatorType, AsyncSummaryEvaluatorType]]] = None,
         runs: Optional[int] = None,
         is_distributed: Optional[bool] = False,
@@ -2082,9 +2182,9 @@ class Experiment:
         self._dataset_id: Optional[str] = dataset._id if dataset is not None else None
         self._dataset_version: Optional[int] = dataset._version if dataset is not None else None
         self._run_name: Optional[str] = None
-        self.experiment_span: Optional["ExportedLLMObsSpan"] = None
+        self.experiment_span: Optional[ExportedLLMObsSpan] = None
         self.result: Optional[ExperimentResult] = None
-        self._run_results: list["ExperimentRun"] = []
+        self._run_results: list[ExperimentRun] = []
         self._interrupted: bool = False
         self._has_errors: bool = False
 
@@ -2152,6 +2252,7 @@ class Experiment:
         metadata: Optional[dict[str, JSONType]] = None,
         tags: Optional[dict[str, str]] = None,
         eval_source_type: Optional[str] = None,
+        higher_is_better: JSONType = None,
     ) -> "LLMObsExperimentEvalMetricEvent":
         if eval_value is None:
             metric_type = "categorical"
@@ -2164,7 +2265,7 @@ class Experiment:
         else:
             metric_type = "categorical"
             eval_value = str(eval_value).lower()
-        eval_metric: "LLMObsExperimentEvalMetricEvent" = {
+        eval_metric: LLMObsExperimentEvalMetricEvent = {
             "metric_source": source,
             "span_id": span_id,
             "trace_id": trace_id,
@@ -2184,6 +2285,8 @@ class Experiment:
             eval_metric["assessment"] = assessment
         if metadata:
             eval_metric["metadata"] = metadata
+        if metric_type == "score" and isinstance(higher_is_better, bool):
+            eval_metric["higher_is_better"] = higher_is_better
         if eval_source_type:
             eval_metric["eval_source_type"] = eval_source_type
         return eval_metric
@@ -2217,6 +2320,7 @@ class Experiment:
                     assessment=str(eval_data.get("assessment"))
                     if isinstance(eval_data.get("assessment"), str)
                     else None,
+                    higher_is_better=eval_data.get("higher_is_better"),
                     metadata=cast(dict[str, JSONType], eval_data.get("metadata"))
                     if isinstance(eval_data.get("metadata"), dict)
                     else None,
@@ -2245,6 +2349,7 @@ class Experiment:
                 assessment=str(summary_eval_data.get("assessment"))
                 if isinstance(summary_eval_data.get("assessment"), str)
                 else None,
+                higher_is_better=summary_eval_data.get("higher_is_better"),
                 metadata=cast(dict[str, JSONType], summary_eval_data.get("metadata"))
                 if isinstance(summary_eval_data.get("metadata"), dict)
                 else None,
@@ -2264,7 +2369,7 @@ class Experiment:
         span_id = task_result.get("span_id", "")
         trace_id = task_result.get("trace_id", "")
         timestamp_ns = cast(int, task_result.get("timestamp", 0))
-        metrics: list["LLMObsExperimentEvalMetricEvent"] = []
+        metrics: list[LLMObsExperimentEvalMetricEvent] = []
         for eval_name, eval_data in evaluations.items():
             if not eval_data:
                 continue
@@ -2280,6 +2385,7 @@ class Experiment:
                     assessment=str(eval_data.get("assessment"))
                     if isinstance(eval_data.get("assessment"), str)
                     else None,
+                    higher_is_better=eval_data.get("higher_is_better"),
                     metadata=cast(dict[str, JSONType], eval_data.get("metadata"))
                     if isinstance(eval_data.get("metadata"), dict)
                     else None,
@@ -2301,7 +2407,7 @@ class Experiment:
             )
         if sample_size is not None and sample_size < len(self._dataset):
             subset_records = [deepcopy(record) for record in self._dataset._records[:sample_size]]
-            subset_name = "[Test subset of {} records] {}".format(sample_size, self._dataset.name)
+            subset_name = f"[Test subset of {sample_size} records] {self._dataset.name}"
             return Dataset(
                 name=subset_name,
                 project=self._dataset.project,
@@ -2320,6 +2426,9 @@ class Experiment:
     ) -> tuple[JSONType, dict[str, JSONType]]:
         extra_return_values: dict[str, JSONType] = {}
         if isinstance(eval_result, EvaluatorResult):
+            higher_is_better = getattr(eval_result, "higher_is_better", None)
+            if higher_is_better is not None:
+                extra_return_values["higher_is_better"] = higher_is_better
             if eval_result.reasoning:
                 extra_return_values["reasoning"] = eval_result.reasoning
             if eval_result.assessment:
@@ -2522,7 +2631,7 @@ class Experiment:
         if retry_delay is None:
             retry_delay = _default_retry_delay
         elif not callable(retry_delay):
-            raise TypeError("retry_delay must be a callable, got {}".format(type(retry_delay).__name__))
+            raise TypeError(f"retry_delay must be a callable, got {type(retry_delay).__name__}")
         if jobs < 1:
             raise ValueError("jobs must be at least 1")
         if max_retries < 0:
@@ -2570,7 +2679,7 @@ class Experiment:
         return result
 
     @staticmethod
-    def _build_result(run_results: list) -> ExperimentResult:
+    def _build_result(run_results: list[ExperimentRun]) -> ExperimentResult:
         return {
             "summary_evaluations": run_results[0].summary_evaluations if run_results else {},
             "rows": run_results[0].rows if run_results else [],
@@ -2582,11 +2691,11 @@ class Experiment:
         parts: list[str] = []
 
         if self._interrupted:
-            parts.append("Experiment '{}' was interrupted after {}/{} runs.".format(self.name, len(runs), self._runs))
+            parts.append(f"Experiment '{self.name}' was interrupted after {len(runs)}/{self._runs} runs.")
 
         for run_idx, run in enumerate(runs):
             rows = run.rows
-            run_label = "Run {}/{}".format(run_idx + 1, self._runs) if self._runs > 1 else ""
+            run_label = f"Run {run_idx + 1}/{self._runs}" if self._runs > 1 else ""
             task_error_count = sum(
                 1 for row in rows if isinstance(row.get("error"), dict) and row["error"].get("message")
             )
@@ -2598,12 +2707,12 @@ class Experiment:
                     if isinstance(data, dict) and data.get("error"):
                         stats["errors"] += 1
 
-            header = "Experiment '{}'".format(self.name)
+            header = f"Experiment '{self.name}'"
             if run_label:
-                header += " - {}".format(run_label)
-            parts.append("{}: {} rows, {} evaluator(s).".format(header, len(rows), len(eval_stats)))
+                header += f" - {run_label}"
+            parts.append(f"{header}: {len(rows)} rows, {len(eval_stats)} evaluator(s).")
             if task_error_count:
-                parts.append("  Task errors: {}/{}".format(task_error_count, len(rows)))
+                parts.append(f"  Task errors: {task_error_count}/{len(rows)}")
             for eval_name, stats in eval_stats.items():
                 if stats["errors"]:
                     parts.append(
@@ -2627,7 +2736,9 @@ class Experiment:
                 err = row.get("error")
                 if isinstance(err, dict) and err.get("message"):
                     errors.append("{}: {}".format(err.get("type", "Error"), err["message"]))
-                for name, data in (row.get("evaluations") or {}).items():
+                for name, eval_data in (row.get("evaluations") or {}).items():
+                    # Typed as object: pulled rows may carry non-dict evaluation entries.
+                    data: object = eval_data
                     if not isinstance(data, dict):
                         continue
                     eval_err = data.get("error")
@@ -2648,7 +2759,7 @@ class Experiment:
         self,
         idx_record: tuple[int, DatasetRecord],
         run: _ExperimentRunInfo,
-        semaphore,
+        semaphore: "asyncio.Semaphore",
         max_retries: int = 0,
         retry_delay: Callable[[int], float] = lambda attempt: 0.1 * (attempt + 1),
     ) -> Optional[TaskResult]:
@@ -2704,7 +2815,7 @@ class Experiment:
                 output_data = None
                 last_exc_info = None
                 record_metadata = record.get("metadata") or {}
-                task_args: list = [input_data, self._config]
+                task_args: list[Any] = [input_data, self._config]
                 if self._task_accepts_metadata:
                     task_args.append(record_metadata)
                 for attempt in range(1 + max_retries):
@@ -2718,9 +2829,7 @@ class Experiment:
                     except Exception as e:
                         last_exc_info = sys.exc_info()
                         if attempt < max_retries:
-                            self._retries.append(
-                                "task row {}: attempt {}/{} failed: {}".format(idx, attempt + 1, max_retries + 1, e)
-                            )
+                            self._retries.append(f"task row {idx}: attempt {attempt + 1}/{max_retries + 1} failed: {e}")
                             semaphore.release()
                             try:
                                 await asyncio.sleep(retry_delay(attempt))
@@ -2816,11 +2925,12 @@ class Experiment:
         self._llmobs_instance.flush()  # Ensure spans get submitted in serverless environments
         return task_results
 
+    @offline_experiment_evaluation
     async def _evaluate_record(
         self,
         record: DatasetRecord,
         task_result: TaskResult,
-        semaphore,
+        semaphore: "asyncio.Semaphore",
         raise_errors: bool = False,
         max_retries: int = 0,
         retry_delay: Callable[[int], float] = lambda attempt: 0.1 * (attempt + 1),
@@ -2909,9 +3019,8 @@ class Experiment:
                         eval_err = self._build_evaluator_error(e)
                         if attempt < max_retries:
                             self._retries.append(
-                                "evaluator '{}' row {}: attempt {}/{} failed: {}".format(
-                                    evaluator_name, idx, attempt + 1, max_retries + 1, e
-                                )
+                                f"evaluator '{evaluator_name}' row {idx}: "
+                                f"attempt {attempt + 1}/{max_retries + 1} failed: {e}"
                             )
                             semaphore.release()
                             try:
@@ -2999,7 +3108,7 @@ class Experiment:
             return [], []
         subset_dataset = self._get_subset_dataset(sample_size)
         semaphore = asyncio.Semaphore(jobs)
-        pending_evals: list["LLMObsExperimentEvalMetricEvent"] = []
+        pending_evals: list[LLMObsExperimentEvalMetricEvent] = []
         flush_threshold = jobs
 
         async def _process_and_evaluate(
@@ -3069,6 +3178,7 @@ class Experiment:
         self._llmobs_instance.flush()
         return task_results, evaluations
 
+    @offline_experiment_evaluation
     async def _run_summary_evaluators(
         self,
         task_results: list[TaskResult],
@@ -3193,7 +3303,7 @@ class Experiment:
                 (cast(int, r.get("timestamp", 0)) for r in task_results),
                 default=0,
             )
-            metrics: list["LLMObsExperimentEvalMetricEvent"] = []
+            metrics: list[LLMObsExperimentEvalMetricEvent] = []
             for name, summary_eval_data in evals_dict.items():
                 if not summary_eval_data:
                     continue
@@ -3212,6 +3322,7 @@ class Experiment:
                         assessment=str(summary_eval_data.get("assessment"))
                         if isinstance(summary_eval_data.get("assessment"), str)
                         else None,
+                        higher_is_better=summary_eval_data.get("higher_is_better"),
                         metadata=cast(dict[str, JSONType], summary_eval_data.get("metadata"))
                         if isinstance(summary_eval_data.get("metadata"), dict)
                         else None,
@@ -3262,6 +3373,7 @@ class Experiment:
         assessment: Optional[str] = None,
         metadata: Optional[dict[str, JSONType]] = None,
         tags: Optional[dict[str, str]] = None,
+        higher_is_better: Optional[bool] = None,
     ) -> None:
         """Submit an evaluation metric for a distributed experiment.
 
@@ -3275,6 +3387,7 @@ class Experiment:
         :param assessment: Optional assessment string
         :param metadata: Optional metadata dict
         :param tags: Optional tags dict
+        :param higher_is_better: Whether an increase in a numeric score is an improvement
         """
         if not self._is_distributed:
             raise ValueError("this method is only used for distributed experiments")
@@ -3307,6 +3420,7 @@ class Experiment:
             source="summary" if is_summary_eval else "custom",
             reasoning=reasoning,
             assessment=assessment,
+            higher_is_better=higher_is_better,
             metadata=metadata,
             tags=tags,
         )
@@ -3332,7 +3446,7 @@ class SyncExperiment:
         description: str = "",
         tags: Optional[dict[str, str]] = None,
         config: Optional[ConfigType] = None,
-        _llmobs_instance: Optional["LLMObs"] = None,
+        _llmobs_instance: Optional[_ExperimentService] = None,
         summary_evaluators: Optional[Sequence[Union[SummaryEvaluatorType, AsyncSummaryEvaluatorType]]] = None,
         runs: Optional[int] = None,
         _experiment: Optional["Experiment"] = None,
@@ -3428,6 +3542,8 @@ class SyncExperiment:
             max_retries=max_retries,
             retry_delay=retry_delay,
         )
+        # get_asyncio() is typed as a plain module, so asyncio.run() results are Any.
+        result: ExperimentResult
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -3566,7 +3682,7 @@ class SyncExperiment:
         asyncio = get_asyncio()
         if missing_task_strategy not in ("raise", "skip", "retry"):
             raise ValueError(
-                "missing_task_strategy must be 'raise', 'skip', or 'retry', got '{}'.".format(missing_task_strategy)
+                f"missing_task_strategy must be 'raise', 'skip', or 'retry', got '{missing_task_strategy}'."
             )
 
         # rerun produces a single child experiment with one run; only the first original run is rescored.
@@ -3622,9 +3738,9 @@ class SyncExperiment:
                 fallback_records[row["idx"]] = {
                     "record_id": row.get("record_id") or "",
                     "canonical_id": None,
-                    "input_data": cast(dict, row.get("input") or {}),
+                    "input_data": cast(dict[str, Any], row.get("input") or {}),
                     "expected_output": row.get("expected_output"),
-                    "metadata": cast(dict, row.get("metadata") or {}),
+                    "metadata": cast(dict[str, Any], row.get("metadata") or {}),
                     "tags": [],
                 }
 
@@ -3773,15 +3889,18 @@ class SyncExperiment:
                 rerun_exp._update_status("failed")
                 raise
 
+        # get_asyncio() is typed as a plain module, so asyncio.run() results are Any.
+        rerun: SyncExperiment
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(_run())
+            rerun = asyncio.run(_run())
         else:
             import concurrent.futures
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                return pool.submit(asyncio.run, _run()).result()
+                rerun = pool.submit(asyncio.run, _run()).result()
+        return rerun
 
     async def _retry_failed_rows(
         self,
@@ -3828,8 +3947,8 @@ class SyncExperiment:
         self,
         experiment: Experiment,
         task_results: list[TaskResult],
-        evaluations: list,
-        span_copies: list,
+        evaluations: list[Any],
+        span_copies: list[Any],
         new_experiment_id: str,
     ) -> bool:
         """Post replay spans and eval metrics in a single experiment_eval_post call.
@@ -3840,7 +3959,7 @@ class SyncExperiment:
         if not experiment._llmobs_instance:
             return False
 
-        pending_metrics: list["LLMObsExperimentEvalMetricEvent"] = []
+        pending_metrics: list[LLMObsExperimentEvalMetricEvent] = []
         for task_result, evaluation in zip(task_results, evaluations):
             if evaluation:
                 pending_metrics.extend(experiment._generate_metrics_for_record(task_result, evaluation))
@@ -3873,10 +3992,10 @@ class SyncExperiment:
         self,
         experiment: Experiment,
         task_results: list[TaskResult],
-        evaluations: list,
+        evaluations: list[Any],
         raise_errors: bool,
         jobs: int,
-    ) -> list:
+    ) -> list[Any]:
         """Run summary evaluators against the rerun clone.
 
         The clone already carries the override list (set in ``_rerun_evaluators._run``),

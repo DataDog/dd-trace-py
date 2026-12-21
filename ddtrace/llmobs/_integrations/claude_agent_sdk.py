@@ -5,19 +5,24 @@ from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import get_argument_value
+from ddtrace.internal.utils.formats import _get_attr
 from ddtrace.llmobs._constants import CACHE_READ_INPUT_TOKENS_METRIC_KEY
+from ddtrace.llmobs._constants import CACHE_WRITE_1H_INPUT_TOKENS_METRIC_KEY
+from ddtrace.llmobs._constants import CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import CACHE_WRITE_INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import OUTPUT_TOKENS_METRIC_KEY
+from ddtrace.llmobs._constants import REASONING_OUTPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import TOTAL_TOKENS_METRIC_KEY
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
+from ddtrace.llmobs._integrations.utils import anthropic_cache_write_split
+from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
-from ddtrace.llmobs._utils import _get_attr
+from ddtrace.llmobs._utils import add_span_link
 from ddtrace.llmobs._utils import safe_json
 from ddtrace.llmobs.types import Message
 from ddtrace.llmobs.types import ToolCall
 from ddtrace.llmobs.types import ToolResult
-from ddtrace.trace import Span
 
 
 log = get_logger(__name__)
@@ -26,20 +31,47 @@ CLAUDE_OPTIONS_KEYS = ("max_turns", "max_thinking_tokens", "max_budget_usd")
 _CONTEXT_EXCLUDED_SECTIONS = {"Free space", "Autocompact buffer"}
 
 
+def _system_message_subtype(msg: Any, data: dict[str, Any]) -> str:
+    """Return a SystemMessage's subtype. Old SDK versions only carry it inside data."""
+    return _get_attr(msg, "subtype", None) or data.get("subtype") or ""
+
+
+def _ends_with_assistant_text(messages: list[Message], text: str) -> bool:
+    """Whether the trailing assistant messages already hold text, as one message or split across several."""
+    trailing: list[str] = []
+    for message in reversed(messages):
+        if message.get("role") != "assistant":
+            break
+        content = message.get("content") or ""
+        if content:
+            trailing.insert(0, content)
+    return text in trailing or text in ("".join(trailing), "\n".join(trailing))
+
+
 class ClaudeAgentSdkIntegration(BaseLLMIntegration):
     _integration_name = "claude_agent_sdk"
-    # span_link emission lives in ddtrace/contrib/internal/claude_agent_sdk/_streaming.py
-    # because links are driven by SDK stream events (AssistantMessage / UserMessage / etc.)
-    # processed in the per-invocation ClaudeAgentSdkAsyncStreamHandler.
+    # The span links are chosen in ddtrace/contrib/internal/claude_agent_sdk/_streaming.py,
+    # because they are driven by SDK stream events (AssistantMessage / UserMessage / etc.)
+    # processed in the per-invocation ClaudeAgentSdkAsyncStreamHandler, which passes them
+    # as (span_id, trace_id) pairs in kwargs["span_links"].
+
+    def _set_base_span_tags(self, span: _LLMObsSpan, **kwargs: Any) -> None:
+        """claude_agent_sdk spans carry no provider or model tags at start."""
+
+    def _llmobs_span_kind(self, operation_id: str, span: _LLMObsSpan, **kwargs: Any) -> Optional[str]:
+        # Known at start for agent attribution.
+        return "agent" if kwargs.get("operation") in ("query", "request") else None
 
     def _llmobs_set_tags(
         self,
-        span: Span,
+        span: _LLMObsSpan,
         args: list[Any],
         kwargs: dict[str, Any],
         response: Optional[Any] = None,
         operation: str = "",
     ) -> None:
+        for span_id, trace_id in kwargs.get("span_links") or ():
+            add_span_link(span, span_id, trace_id, "output", "input")
         if operation == "tool":
             self._llmobs_set_tool_tags(span, kwargs)
         elif operation in ("llm", "step"):
@@ -49,7 +81,14 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
 
     _APM_SHADOW_SPAN_KIND_BY_OPERATION = {"tool": "tool", "step": "step", "llm": "llm"}
 
-    def _set_apm_shadow_tags(self, span, args, kwargs, response=None, operation=""):
+    def _set_apm_shadow_tags(
+        self,
+        span: _LLMObsSpan,
+        args: list[Any],
+        kwargs: dict[str, Any],
+        response: Optional[Any] = None,
+        operation: str = "",
+    ) -> None:
         span_kind = self._APM_SHADOW_SPAN_KIND_BY_OPERATION.get(operation, "agent")
         metrics: dict[str, int] = {}
         model_name = None
@@ -68,14 +107,18 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             model_provider=model_provider,
         )
 
-    def extract_llm_input_messages(self, args: list, kwargs: dict, span: Span) -> list[Message]:
-        """Return the user prompt as input messages for the first LLM span."""
-        if not self.llmobs_enabled:
-            return []
-        return self._extract_input_messages(get_argument_value(args, kwargs, 0, "prompt", optional=True) or "", span)
+    def _extract_llm_input_messages(self, kwargs: dict[str, Any]) -> list[Message]:
+        """Return the input of an llm or step span: the prompt followed by the conversation so far.
+
+        kwargs["history"] holds the (role, SDK content) turns that followed the prompt.
+        """
+        messages = self._extract_input_messages(kwargs.get("prompt") or "", kwargs.get("prompt_values"))
+        for role, content in kwargs.get("history") or ():
+            messages.extend(self.parse_content_blocks(role, content))
+        return messages
 
     def _llmobs_set_llm_tags(
-        self, span: Span, response: Optional[Any], kwargs: Optional[dict[str, Any]] = None, kind: str = "llm"
+        self, span: _LLMObsSpan, response: Optional[Any], kwargs: Optional[dict[str, Any]] = None, kind: str = "llm"
     ) -> None:
         model = (_get_attr(response, "model", "") or "") if response is not None else ""
         output_messages: list[Message] = []
@@ -90,7 +133,7 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
                 span.error = 1
                 span.set_tag(ERROR_TYPE, error_type)
                 span.set_tag(ERROR_MSG, error_message)
-        input_messages: list[Message] = (kwargs or {}).get("input_messages") or []
+        input_messages = self._extract_llm_input_messages(kwargs or {})
         _annotate_llmobs_span_data(
             span,
             kind=kind,
@@ -101,7 +144,7 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             metrics=metrics or None,
         )
 
-    def _llmobs_set_tool_tags(self, span: Span, kwargs: dict[str, Any]) -> None:
+    def _llmobs_set_tool_tags(self, span: _LLMObsSpan, kwargs: dict[str, Any]) -> None:
         tool_input = kwargs.get("tool_input", {})
         tool_output = kwargs.get("tool_output", "")
         tool_id = kwargs.get("tool_id", "")
@@ -112,7 +155,7 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
 
     def _llmobs_set_agent_tags(
         self,
-        span: Span,
+        span: _LLMObsSpan,
         args: list[Any],
         kwargs: dict[str, Any],
         response: Optional[Any] = None,
@@ -120,9 +163,12 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
         prompt = get_argument_value(args, kwargs, 0, "prompt", optional=True) or ""
         model = span.get_tag("claude_agent_sdk.request.model") or ""
 
-        metadata = self._extract_metadata(kwargs)
+        metadata = self._extract_metadata(kwargs, self._extract_model_context_window(response, model))
 
-        input_messages = self._extract_input_messages(prompt, span)
+        prompt_wrapper = kwargs.get("prompt_wrapper")
+        input_messages = self._extract_input_messages(
+            prompt, list(prompt_wrapper.captured_values) if prompt_wrapper is not None else None
+        )
 
         output_messages: list[Message] = [Message(content="")]
         metrics: dict[str, int] = {}
@@ -169,12 +215,15 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             manifest["max_iterations"] = metadata["max_turns"]
         return manifest
 
-    def _extract_input_messages(self, prompt: Any, span: Span) -> list[Message]:
-        prompt_wrapper = span._get_ctx_item("_dd_prompt_wrapper") if span else None
+    def _extract_input_messages(self, prompt: Any, prompt_values: Optional[list[Any]]) -> list[Message]:
+        """Return the prompt as messages.
 
-        if prompt_wrapper and hasattr(prompt_wrapper, "captured_values"):
+        prompt_values holds the messages captured from an AsyncIterable prompt, or None for a
+        string prompt.
+        """
+        if prompt_values is not None:
             messages = []
-            for captured_msg in prompt_wrapper.captured_values:
+            for captured_msg in prompt_values:
                 if isinstance(captured_msg, dict) and "message" in captured_msg:
                     message = captured_msg.get("message", {}) or {}
                     content = message.get("content", "") or ""
@@ -210,8 +259,11 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
                 text = _get_attr(block, "text", "") or ""
                 messages.append(Message(content=str(text), role=role))
             elif block_type == "ThinkingBlock":
+                # Models that omit thinking text (display "omitted") send an empty block that carries only a
+                # signature. Reporting it would show a blank reply.
                 thinking = _get_attr(block, "thinking", "") or ""
-                messages.append(Message(content=str(thinking), role=role))
+                if thinking:
+                    messages.append(Message(content=str(thinking), role=role))
             elif block_type == "ToolUseBlock":
                 tool_name = _get_attr(block, "name", "unknown_tool")
                 tool_id = _get_attr(block, "id", "")
@@ -262,11 +314,12 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
                 if not assistant_error[0]:
                     assistant_error = self._extract_assistant_error(msg)
             elif msg_type == "SystemMessage":
+                # SystemMessages are control frames from the CLI to the SDK (init, status, thinking_tokens, ...)
+                # that the model never sees, so none of them belong in the output. Only the init frame describes
+                # the agent; the CLI sends other frames after it, which must not replace it.
                 data = _get_attr(msg, "data", {}) or {}
-                if data:
-                    init_system_message = data if isinstance(data, dict) else {}
-                    content = safe_json(data) or ""
-                    output_messages.append(Message(content=content, role="system"))
+                if isinstance(data, dict) and _system_message_subtype(msg, data) == "init":
+                    init_system_message = data
             elif msg_type == "UserMessage":
                 content = _get_attr(msg, "content", "") or ""
                 output_messages.extend(self.parse_content_blocks("user", content))
@@ -276,7 +329,8 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
                 if not metrics:
                     metrics = self._extract_usage(msg)
                 result = _get_attr(msg, "result", "") or ""
-                if result:
+                # result repeats the final assistant text, which is already in the output.
+                if result and not _ends_with_assistant_text(output_messages, str(result)):
                     output_messages.append(Message(content=str(result), role="assistant"))
                 structured_output = _get_attr(msg, "structured_output", None)
                 if structured_output is not None:
@@ -328,24 +382,59 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
                 metrics[TOTAL_TOKENS_METRIC_KEY] = metrics[INPUT_TOKENS_METRIC_KEY] + metrics[OUTPUT_TOKENS_METRIC_KEY]
             if cache_creation:
                 metrics[CACHE_WRITE_INPUT_TOKENS_METRIC_KEY] = cache_creation
+                # The TTL split lets 1h cache writes be priced at their own rate instead of the 5m rate.
+                cache_creation_1h, cache_creation_5m = anthropic_cache_write_split(usage, cache_creation)
+                metrics[CACHE_WRITE_1H_INPUT_TOKENS_METRIC_KEY] = cache_creation_1h
+                metrics[CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY] = cache_creation_5m
             if cache_read:
                 metrics[CACHE_READ_INPUT_TOKENS_METRIC_KEY] = cache_read
+            output_tokens_details = usage.get("output_tokens_details") or {}
+            thinking_tokens = (
+                output_tokens_details.get("thinking_tokens") if isinstance(output_tokens_details, dict) else None
+            )
+            if thinking_tokens:
+                metrics[REASONING_OUTPUT_TOKENS_METRIC_KEY] = thinking_tokens
         return metrics
 
-    def _extract_metadata(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+    def _extract_metadata(self, kwargs: dict[str, Any], context_window: Optional[int] = None) -> dict[str, Any]:
         metadata = {}
         options = kwargs.get("options")
         for key in CLAUDE_OPTIONS_KEYS:
             if hasattr(options, key) and getattr(options, key):
                 metadata[key] = getattr(options, key)
-        self._format_context(metadata, kwargs)
+        self._format_context(metadata, kwargs, context_window)
         return metadata
 
-    def _format_context(self, metadata: dict[str, Any], kwargs: dict[str, Any]) -> None:
+    def _extract_model_context_window(self, response: Any, model: str) -> Optional[int]:
+        """Return the context window the SDK reports for the agent's model in ResultMessage.model_usage.
+
+        This is the model's window, used only when the /context output has no window size.
+
+        model_usage is keyed by model and can list other models the CLI used (for example a subagent's),
+        so the agent's own model is preferred and an ambiguous report yields None.
+        """
+        if not response or not isinstance(response, list):
+            return None
+        for msg in reversed(response):
+            if type(msg).__name__ != "ResultMessage":
+                continue
+            model_usage = _get_attr(msg, "model_usage", None)
+            if not model_usage or not isinstance(model_usage, dict):
+                return None
+            entry = model_usage.get(model) if model else None
+            if entry is None and len(model_usage) == 1:
+                entry = next(iter(model_usage.values()))
+            context_window = entry.get("contextWindow") if isinstance(entry, dict) else None
+            return context_window if isinstance(context_window, int) and context_window > 0 else None
+        return None
+
+    def _format_context(
+        self, metadata: dict[str, Any], kwargs: dict[str, Any], context_window: Optional[int] = None
+    ) -> None:
         after_context = kwargs.get("_dd_context")
         before_context = kwargs.get("_dd_before_context")
 
-        context_delta = self._parse_context_delta(before_context, after_context)
+        context_delta = self._parse_context_delta(before_context, after_context, context_window)
         if context_delta is not None:
             metadata.setdefault("_dd", {})["context_delta"] = context_delta
 
@@ -353,10 +442,14 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
         self,
         before_context: Optional[list[Any]],
         after_context: Optional[list[Any]],
+        context_window: Optional[int] = None,
     ) -> Optional[dict[str, Any]]:
         """Parse before/after /context message lists into a context_delta dict.
 
-        Returns None if no token data could be extracted from either snapshot.
+        The window size comes from the /context headline, because the CLI measures the used tokens, free space and
+        autocompact buffer in its table against that size. context_window, the model's window from the SDK's
+        model_usage, is a fallback for when neither snapshot has a headline; it can be larger than the window the
+        CLI runs with. Returns None if no token data could be extracted from either snapshot.
         """
         before = self._parse_snapshot(before_context)
         after = self._parse_snapshot(after_context)
@@ -368,7 +461,7 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
 
         first_tokens = first_tokens or 0
         last_tokens = last_tokens or 0
-        context_window = after.get("total_tokens") or before.get("total_tokens") or 0
+        context_window = after.get("total_tokens") or before.get("total_tokens") or context_window or 0
         first_pct = round(first_tokens / context_window * 100, 1) if context_window > 0 else 0.0
         last_pct = round(last_tokens / context_window * 100, 1) if context_window > 0 else 0.0
 

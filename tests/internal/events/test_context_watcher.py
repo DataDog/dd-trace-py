@@ -1,5 +1,6 @@
 import contextvars
 import sys
+import sysconfig
 import threading
 
 import pytest
@@ -8,15 +9,15 @@ from ddtrace.internal import core
 
 
 pytestmark = pytest.mark.skipif(
-    sys.implementation.name != "cpython" or sys.version_info < (3, 14),
-    reason="requires the CPython 3.14 context watcher",
+    sys.implementation.name != "cpython" or sys.version_info < (3, 14) or sysconfig.get_config_var("Py_GIL_DISABLED"),
+    reason="requires the context watcher on GIL-enabled CPython 3.14 or newer",
 )
 
 
 @pytest.fixture(autouse=True)
 def _register_context_watcher():
-    from ddtrace.internal.native._native import is_context_watcher_registered
-    from ddtrace.internal.native._native import register_context_watcher
+    from ddtrace.internal._context_watcher import is_context_watcher_registered
+    from ddtrace.internal._context_watcher import register_context_watcher
 
     assert register_context_watcher()
     assert is_context_watcher_registered()
@@ -108,8 +109,8 @@ def test_context_watcher_slot_exhaustion_disables_watcher():
         raise AssertionError("context watcher slots were not exhausted")
 
     try:
-        from ddtrace.internal.native._native import is_context_watcher_registered
-        from ddtrace.internal.native._native import register_context_watcher
+        from ddtrace.internal._context_watcher import is_context_watcher_registered
+        from ddtrace.internal._context_watcher import register_context_watcher
 
         assert register_context_watcher() is False
         assert is_context_watcher_registered() is False
@@ -127,8 +128,8 @@ def test_context_watcher_registration_is_idempotent():
     from contextvars import Context
 
     from ddtrace.internal import core
-    from ddtrace.internal.native._native import is_context_watcher_registered
-    from ddtrace.internal.native._native import register_context_watcher
+    from ddtrace.internal._context_watcher import is_context_watcher_registered
+    from ddtrace.internal._context_watcher import register_context_watcher
 
     assert is_context_watcher_registered() is False
 

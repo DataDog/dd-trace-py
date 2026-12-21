@@ -14,31 +14,55 @@ variables:
   REPO_NOTIFICATION_CHANNEL: "#apm-python-release"
   RELEASE_ALLOW_TEST_FAILURES: false
   RELEASE_ALLOW_BENCHMARK_FAILURES: false
+  # Build OpenTelemetry Operator-compatible Python images through one-pipeline.
+  CI_OTEL_OPERATOR_IMAGES_ENABLED: "true"
+  CI_OTEL_OPERATOR_LANGUAGE: python
   # VPA Template configuration
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
-  # Automatically managed, use scripts/update-system-tests-version to update
-  SYSTEM_TESTS_REF: "72ed6ee7d6b33d2d3a080b939c10a6d3d9077746"
+  # Keep the system-tests source and runner image pins in sync with scripts/update-system-tests-version.py.
+  SYSTEM_TESTS_REF: "f5ef5a8c5891329a13545d049b6aa4f92a9f2f87"
+  SYSTEM_TESTS_CI_IMAGE: "registry.ddbuild.io/system-tests/ci-runner:ab333436f5c1"
 
-  # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
-  PROFILING_NATIVE_IMAGE: "registry.ddbuild.io/dd-trace-py:v103334885-be1888c-profiling_native"
   # Repository URL for CI Visibility
   DD_GIT_REPOSITORY_URL: "https://github.com/DataDog/dd-trace-py.git"
   # General purpose CI image (built from dd/images/dd-trace-py/ci-utils)
-  CI_UTILS_IMAGE: "registry.ddbuild.io/dd-trace-py:v130207166-153cbe2-ci-utils@sha256:816d1defebb9f049f3bc2e9987ce90d47f7a6c0316b7fc720c30f56376be63ed"
+  CI_UTILS_IMAGE: "registry.ddbuild.io/dd-trace-py:v149816936-0fbc9e3-ci-utils@sha256:c94e6149a7aae045ee27c9e8c5b30a16f84addb5e92d690024d920d12d8df83c"
+
+  # Only trunk pipelines publish to the compiled-extension cache. Feature branches read it
+  # but never write, so a branch that touches native code cannot evict trunk's entries.
+  EXT_CACHE_POLICY: "pull"
 
   # One pipeline injection package size ratchet
   OCI_PACKAGE_MAX_SIZE_BYTES: 80_000_000
-  LIB_INJECTION_IMAGE_MAX_SIZE_BYTES: 100_000_000
+  # 110M/109M with 3.15 dep wheels; keep a little headroom above that.
+  LIB_INJECTION_IMAGE_MAX_SIZE_BYTES: 120_000_000
+  SUPPORTED_VERSIONS_GENERATOR: "scripts/integration_registry/generate_supported_versions.py"
+
+  # Use Depot as the default PyPI mirror for Python packages.
+  PIP_INDEX_URL: "https://depot-read-api-python.us1.ddbuild.io/datadog/python/@current/simple/"
+  UV_DEFAULT_INDEX: "https://depot-read-api-python.us1.ddbuild.io/datadog/python/@current/simple/"
+  # Also use the wheels that .gitlab/third-party-wheels.yml builds for packages that have no
+  # PyPI wheel for some Python versions or platforms. This index has only those wheels and
+  # does not mirror PyPI, thus it must be an extra index.
+  PIP_EXTRA_INDEX_URL: "https://depot-read-api-python.us1.ddbuild.io/datadog/dd-trace-py-wheels/@current/simple/"
+  UV_EXTRA_INDEX_URL: "https://depot-read-api-python.us1.ddbuild.io/datadog/dd-trace-py-wheels/@current/simple/"
+  # By default, uv uses only the first index that has a package, and uv examines the extra
+  # index first. Thus, uv would not find the PyPI wheels of a package that the extra index
+  # has for one Python version only. This strategy compares the versions of all indexes.
+  UV_INDEX_STRATEGY: "unsafe-best-match"
+
+  # Speedlab checkout ref — must match the include ref below.
+  SPEEDLAB_REF: 'main'
 
 default:
   interruptible: true
 
 
-.is_main: $CI_COMMIT_REF_NAME == "main"
-.is_release: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$/
+.is_main: &is_main $CI_COMMIT_REF_NAME == "main"
+.is_release: &is_release $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$/
 .is_non_rc_release: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
-.is_release_branch: $CI_COMMIT_BRANCH =~ /^[0-9]+\.[0-9]+$/
+.is_release_branch: &is_release_branch $CI_COMMIT_BRANCH =~ /^[0-9]+\.[0-9]+$/
 .is_gh_merge_queue: $CI_COMMIT_BRANCH =~ /^gh-readonly-queue\/.*$/
 .is_devflow_merge_queue: $CI_COMMIT_BRANCH =~ /^mq-working-branch-.*$/
 
@@ -48,20 +72,33 @@ workflow:
     on_new_commit: interruptible
   rules:
     - if: !reference [.is_main]
+      variables:
+        EXT_CACHE_POLICY: "pull-push"
       auto_cancel:
         on_new_commit: none
     - if: !reference [.is_release_branch]
       variables:
         DD_GIT_REPOSITORY_URL: "https://github.com/DataDog/dd-trace-py-release.git"
+        EXT_CACHE_POLICY: "pull-push"
       auto_cancel:
         on_new_commit: none
     - when: always
 
 include:
+  - project: 'ddoghq/llm-validation-platform'
+    ref: fefb77b8fd046dc73e64a0696860c08d63b272b0  # v0.1.8
+    file: '/ci/llm-validation.gitlab-ci.yml'
   - local: ".gitlab/ci-templates.yml" # Reusable templates (setup_ci_deps, etc.)
+  - local: ".gitlab/retry-policies.yml"
+  # Included after the base policies so main pipelines override them without
+  # duplicating concrete job definitions or changing job identities.
+  - local: ".gitlab/retry-policies-main.yml"
+    rules:
+      - if: $CI_COMMIT_REF_NAME == "main"
   - local: ".gitlab/one-pipeline.locked.yml"
   - local: ".gitlab/services.yml" # Include early so others can use the definitions
   - local: ".gitlab/package.yml"
+  - local: ".gitlab/third-party-wheels.yml"
   - local: ".gitlab/release.yml"
   - local: ".gitlab/testrunner.yml"
   - local: ".gitlab/debugging-exploration.yml"
@@ -69,8 +106,33 @@ include:
   - local: ".gitlab/benchmarks/serverless.yml"
   - local: ".gitlab/native.yml"
   - local: ".gitlab/system-tests.yml"
-  - local: ".gitlab/fuzz.yml"
   - local: ".gitlab/config-registry.yml"
+  # Speedlab synthetic profiling benchmark on a dedicated m7i.metal-24xl host.
+  # ref and SPEEDLAB_REF must name the same speedlab ref.
+  - project: 'DataDog/apm-reliability/speedlab'
+    file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
+    ref: 'main'
+    inputs:
+      stage: benchmarks
+      speedlab_ref: 'main'
+  - local: ".gitlab/macos-wheel-smoke.yml"
+    # Keep this include after the speedlab one: a later include overrides the jobs of an earlier one.
+    rules:
+      # Use YAML aliases here because GitLab resolves !reference after includes.
+      - if: *is_main
+        when: never
+      - if: *is_release_branch
+        when: never
+      - if: *is_release
+        when: never
+      # Staging publishes a branch index. Nightly runs publish dogfooding wheels.
+      - if: >-
+          $CI_COMMIT_REF_NAME == "staging" ||
+          $CI_PIPELINE_SOURCE == "schedule" ||
+          $NIGHTLY_BUILD == "true" ||
+          $CI_COMMIT_MESSAGE =~ /ci:macos-(intel-)?full/
+        when: never
+      - when: always
 
 "pipeline variables":
   stage: .pre
@@ -88,7 +150,7 @@ include:
 
 tests-gen:
   stage: tests
-  extends: .testrunner
+  extends: .ci_utils
   variables:
     UNPIN_DEPENDENCIES: "${UNPIN_DEPENDENCIES:-}"
     NIGHTLY_BUILD: "${NIGHTLY_BUILD:-}"
@@ -112,13 +174,20 @@ tests-gen:
       - .gitlab/tests-gen.yml
       - .gitlab/benchmarks/microbenchmarks-gen.yml
       - .gitlab/benchmarks/bp-runner.microbenchmarks.fail-on-breach.yml
+    expire_in: 1 week
 
 run-tests-trigger:
  stage: tests
- needs: [ tests-gen ]
+ needs:
+   - tests-gen
+   # Provides ddtrace wheels for running tests
+   - job: "upload manylinux2014_x86_64"
+     artifacts: false
  variables:
+   PARENT_PIPELINE_ID: $CI_PIPELINE_ID
    UNPIN_DEPENDENCIES: "${UNPIN_DEPENDENCIES:-}"
    NIGHTLY_BUILD: "${NIGHTLY_BUILD:-}"
+   DD_TEST_RUNTIME_PROBE: "$DD_TEST_RUNTIME_PROBE"
  # Allow the child job to fail if explicitly asked
  rules:
    - if: $RELEASE_ALLOW_TEST_FAILURES == "true"
@@ -152,10 +221,13 @@ serverless lambda tests:
 
 # Validate the ast-grep rule's test suite in .sg/tests
 "ast-grep rules":
-  extends: .testrunner
+  extends: .ci_utils
   stage: tests
   needs: []
-  script:
+  variables:
+    # scripts/lint pins Python 3.10, which uv downloads here. The image's default
+    # managed Python directory is root-owned, so install into the checkout instead.
+    UV_PYTHON_INSTALL_DIR: "${CI_PROJECT_DIR}/.cache/uv-python"
   script:
     - |
       echo -e "\e[0Ksection_start:`date +%s`:sg_test[collapsed=true]\r\e[0KValidate ast-grep rules"
@@ -174,8 +246,8 @@ microbenchmarks:
       parallel:
         matrix:
           - ARCH_TAG: "amd64"
-            PYTHON_TAG: "cp39-cp39"
-            IMAGE_TAG: "v113741238-d2b8243-manylinux2014_x86_64"
+            PYTHON_TAG: "cp312-cp312"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
   rules:
     # Allow failures if explicitly asked
     - if: $RELEASE_ALLOW_BENCHMARK_FAILURES == "true"
@@ -196,18 +268,6 @@ microbenchmarks:
     # so downstream code must treat that literal as unset.
     BP_EXTERNAL_S3_URL: $BP_EXTERNAL_S3_URL
 
-apm-sdk-benchmarks:
-  stage: benchmarks
-  when: manual
-  allow_failure: true
-  needs:
-    - job: "upload all"
-  trigger:
-    project: DataDog/apm-reliability/apm-sdks-benchmarks
-    branch: main
-  variables:
-    TARGET_REF: $CI_PIPELINE_ID
-
 macrobenchmarks:
   stage: benchmarks
   needs:
@@ -216,7 +276,7 @@ macrobenchmarks:
         matrix:
           - ARCH_TAG: "amd64"
             PYTHON_TAG: "cp39-cp39"
-            IMAGE_TAG: "v113741238-d2b8243-manylinux2014_x86_64"
+            IMAGE_TAG: "v160797555-863049e-manylinux2014_x86_64"
   trigger:
     include: .gitlab/benchmarks/macrobenchmarks.yml
   variables:
@@ -237,7 +297,7 @@ macrobenchmarks:
     - if: $RELEASE_ALLOW_BENCHMARK_FAILURES == "true"
       allow_failure: true
     # Always run on tagged releases and release branches
-    - if: $CI_COMMIT_BRANCH =~ /^[0-9]+\.[0-9]+$/
+    - if: !reference [.is_release_branch]
       when: always
     - if: !reference [.is_release]
       when: always
@@ -245,10 +305,167 @@ macrobenchmarks:
     - when: manual
       allow_failure: true
 
+apm-sdks-benchmarks:
+  stage: benchmarks
+  needs:
+    # The benchmark uses only the cp312 Linux x86_64 and aarch64 wheels. This job
+    # uploads them right after the Linux builds. Thus the benchmark does not wait
+    # for the macOS and Windows builds or for "ddtrace package".
+    - job: "upload manylinux2014"
+  variables:
+    # https://github.com/DataDog/apm-sdks-benchmarks/blob/main/tracing-libs/python/fetch-tracing-libs.sh
+    # falls back to $CI_PIPELINE_ID to locate the wheels uploaded by "upload
+    # manylinux2014". Inside a child pipeline that variable is the child's own ID, not
+    # this (parent) pipeline's, so it must be passed explicitly.
+    TARGET_REF: $CI_PIPELINE_ID
+    # "upload manylinux2014" writes this index under TARGET_REF. Without this value,
+    # the script reads index.html, which "upload all" writes later.
+    WHEEL_INDEX_FILE: "index-manylinux2014.html"
+    # Forward BP_EXTERNAL_S3_URL so an external orchestrator can override the S3 destination.
+    # This avoids 'forward: pipeline_variables: true', which forwards every parent variable and may be unsafe.
+    # When the orchestrator leaves it unset, GitLab forwards the literal '$BP_EXTERNAL_S3_URL' (not empty),
+    # so downstream code must treat that literal as unset.
+    BP_EXTERNAL_S3_URL: $BP_EXTERNAL_S3_URL
+  trigger:
+    include: .gitlab/benchmarks/apm-sdks-benchmarks.yml
+    strategy: depend
+  rules:
+    # Allow failures if explicitly asked
+    - if: $RELEASE_ALLOW_BENCHMARK_FAILURES == "true"
+      when: on_success
+      allow_failure: true
+    # Always run on tagged releases and release branches
+    - if: !reference [.is_release_branch]
+      when: on_success
+    - if: !reference [.is_release]
+      when: on_success
+    - if: !reference [.is_main]
+      when: on_success
+    # Flaky benchmark monitoring runs this branch unattended from a parent pipeline,
+    # and pushes to it need the same automatic run while that setup is developed.
+    - if: $CI_COMMIT_BRANCH == "performance/flaky-benchmarks-monitoring"
+      when: on_success
+    # No $NIGHTLY_BUILD rule here: apm-sdks-benchmarks already runs its own nightly
+    # schedule in that project's own CI, independent of dd-trace-py's pipeline.
+    # Otherwise, run manually
+    - when: manual
+      allow_failure: true
+
+# Speedlab profiling: dedicated bare-metal benchmarks measuring the CPU
+# overhead of ddtrace's profiler on the synthetic workload app. Provisions an
+# m7i.metal-24xl instance with pinned CPUs and SMT off.
+# Auto-runs when profiling source files change; manual otherwise.
+speedlab-python-synthetic-profiling:
+  needs:
+    - job: "upload manylinux2014_x86_64"
+      optional: true
+      artifacts: false
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - |
+      # Compute the merge base so the baseline build matches the branch point,
+      # not the target branch's tip. Uses resolve-base-branch.sh to find the
+      # correct target (main, a release branch, etc.) instead of hardcoding main.
+      if [ "$CI_PROJECT_NAME" = "dd-trace-py" ] && [ -n "${CI_COMMIT_BRANCH:-}" ]; then
+        BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
+        if [ "$CI_COMMIT_BRANCH" != "$BASE_BRANCH" ]; then
+          git fetch origin "$BASE_BRANCH"
+          MERGE_BASE=$(git merge-base "origin/${BASE_BRANCH}" HEAD)
+          # Try commit SHA first (available when the merge base is a main commit
+          # whose "upload all" wrote the unsuffixed index). Fall back to the
+          # pipeline ID (PR branches only write pipeline-keyed indexes due to
+          # macos-wheel-smoke.yml overriding "upload all"). Fail if no wheels
+          # can be found for the merge base.
+          CURL_RETRY="--retry 5 --retry-delay 2 --retry-connrefused"
+          S3_BASE="https://dd-trace-py-builds.s3.amazonaws.com"
+          if curl -sf ${CURL_RETRY} --head "${S3_BASE}/${MERGE_BASE}/index.html" > /dev/null 2>&1; then
+            export SPEEDLAB_BASELINE="commit:${MERGE_BASE}"
+            echo "Baseline set to merge base commit with ${BASE_BRANCH}: ${MERGE_BASE}"
+          else
+            # Look up pipelines for the merge base commit via GitLab API.
+            # Iterate newest-first: a canceled or failed pipeline may not have
+            # uploaded wheels, but an earlier one might.
+            GITLAB_API="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}"
+            echo "Looking up pipelines for merge base ${MERGE_BASE}..."
+            PIPELINE_IDS=$(curl -sf ${CURL_RETRY} --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+              "${GITLAB_API}/pipelines?sha=${MERGE_BASE}&per_page=10&sort=desc&order_by=id" \
+              | python3 -c "import sys,json; [print(p['id']) for p in json.load(sys.stdin)]" 2>/dev/null || true)
+            echo "Pipelines found: ${PIPELINE_IDS:-none}"
+            BASELINE_FOUND=""
+            for PIPELINE_ID in $PIPELINE_IDS; do
+              # Main commits have unsuffixed index.html; PR branches only have
+              # the suffixed index (macos-wheel-smoke overrides "upload all").
+              # Speedlab's resolver accepts pipeline:<id>@manylinux2014_x86_64
+              # for the suffixed variant.
+              if curl -sf ${CURL_RETRY} --head "${S3_BASE}/${PIPELINE_ID}/index.html" > /dev/null 2>&1; then
+                export SPEEDLAB_BASELINE="pipeline:${PIPELINE_ID}"
+                echo "Baseline set to merge base pipeline with ${BASE_BRANCH}: pipeline:${PIPELINE_ID} (commit ${MERGE_BASE})"
+                BASELINE_FOUND=1
+                break
+              elif curl -sf ${CURL_RETRY} --head "${S3_BASE}/${PIPELINE_ID}/index-manylinux2014_x86_64.html" > /dev/null 2>&1; then
+                export SPEEDLAB_BASELINE="pipeline:${PIPELINE_ID}@manylinux2014_x86_64"
+                echo "Baseline set to merge base pipeline with ${BASE_BRANCH}: pipeline:${PIPELINE_ID}@manylinux2014_x86_64 (commit ${MERGE_BASE})"
+                BASELINE_FOUND=1
+                break
+              fi
+              echo "Pipeline ${PIPELINE_ID} has no wheels on S3, trying next..."
+            done
+            # Also check the commit-keyed suffixed index (upload manylinux2014_x86_64
+            # always writes <commit-sha>/index-manylinux2014_x86_64.html).
+            if [ -z "$BASELINE_FOUND" ] && curl -sf ${CURL_RETRY} --head "${S3_BASE}/${MERGE_BASE}/index-manylinux2014_x86_64.html" > /dev/null 2>&1; then
+              export SPEEDLAB_BASELINE="commit:${MERGE_BASE}@manylinux2014_x86_64"
+              echo "Baseline set to merge base commit (suffixed) with ${BASE_BRANCH}: commit:${MERGE_BASE}@manylinux2014_x86_64"
+              BASELINE_FOUND=1
+            fi
+            if [ -z "$BASELINE_FOUND" ]; then
+              echo "ERROR: Merge base ${MERGE_BASE} has no wheels on S3 (tried commit and ${PIPELINE_IDS:-no} pipelines)" >&2
+              exit 1
+            fi
+          fi
+        fi
+      fi
+    - !reference [.speedlab-sdk-benchmark, before_script]
+  rules:
+    # Auto-run on main pushes when profiling files changed (previous-commit
+    # comparison; no compare_to needed since main is not a new branch).
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"
+      changes:
+        - ddtrace/profiling/**/*
+        - ddtrace/internal/datadog/profiling/**/*
+        - ddtrace/internal/profiling/**/*
+      when: on_success
+      allow_failure: true
+    # Auto-run on non-main pushes when profiling files changed. compare_to
+    # prevents new-branch pipelines from always evaluating changes as true.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH != "main"
+      changes:
+        paths:
+          - ddtrace/profiling/**/*
+          - ddtrace/internal/datadog/profiling/**/*
+          - ddtrace/internal/profiling/**/*
+        compare_to: refs/heads/main
+      when: on_success
+      allow_failure: true
+    # Otherwise, manual.
+    - when: manual
+      allow_failure: true
+
+# Override the included PR comment job so the root definition takes priority
+# over macos-wheel-smoke.yml's `when: never`. On non-main branches it runs
+# automatically after the benchmark; on main it stays manual.
+speedlab-python-synthetic-profiling-pr-comment:
+  rules:
+    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
+      when: on_success
+      allow_failure: true
+    - when: manual
+      allow_failure: true
+
 check_new_flaky_tests:
   stage: tests
   needs: ["run-tests-trigger"]
-  extends: .testrunner
+  extends: .ci_utils
   script:
     - export DD_SITE=datadoghq.com
     - export DD_API_KEY=$(aws ssm get-parameter --region us-east-1 --name ci.${CI_PROJECT_NAME}.dd-api-key-qualitygate --with-decryption --query "Parameter.Value" --out text)
@@ -311,28 +528,34 @@ requirements_json_test:
 check_requirements_lockfiles:
   stage: tests
   needs: []
-  extends: .testrunner
-  variables:
-    # DD_DISABLE_VPA is required: without it VPA overrides KUBERNETES_MEMORY_*
-    # (see "overridden by VPA" in runner logs) and clamps the build container
-    # down to ~4 GiB based on its learned model. compile-and-prune-test-
-    # requirements pip-compiles every riot lockfile sequentially and peaks
-    # above that when resolving the full venv matrix (including 3.15 venvs),
-    # causing OOMKilled (exit 137).
-    DD_DISABLE_VPA: "true"
-    KUBERNETES_MEMORY_REQUEST: "8Gi"
-    KUBERNETES_MEMORY_LIMIT: "8Gi"
+  extends: .ci_utils
   script:
-    - pip install toml==0.10.2 pyyaml==6.0.2
-    - scripts/compile-and-prune-test-requirements
-    - scripts/check-diff '.riot/requirements/' 'Mismatches found between .riot/requirements/*.txt and riotfile.py. Run scripts/compile-and-prune-test-requirements and commit the result.'
-    - python scripts/requirements_to_csv.py
+    - scripts/test-requirements check
+    - uv run --no-project --with toml==0.10.2 python scripts/requirements_to_csv.py
     - scripts/check-diff 'requirements.csv' 'Tracer dependency requirements in requirements.csv is out of date. Run `python scripts/requirements_to_csv.py` and commit the result.'
+
+# A queue candidate can change when its base moves, even if the PR head is unchanged.
+check_merge_queue_typing:
+  extends: .testrunner
+  stage: tests
+  needs: []
+  allow_failure: false
+  rules:
+    - if: !reference [.is_gh_merge_queue]
+    - if: !reference [.is_devflow_merge_queue]
+  script:
+    - |
+      if [ "$(git rev-parse HEAD)" != "${CI_COMMIT_SHA}" ]; then
+        echo "Type checking requires the merge queue candidate checkout."
+        exit 1
+      fi
+      echo "Type checking merge queue candidate ${CI_COMMIT_SHA}"
+    - scripts/lint ty
 
 check_ci_dependencies:
   stage: tests
   needs: []
-  extends: .testrunner
+  extends: .ci_utils
   script:
     - scripts/check-ci-dependencies
 
@@ -399,7 +622,7 @@ codeowners:
 detect_circular_imports:
   stage: tests
   needs: []
-  extends: .testrunner
+  extends: .ci_utils
   rules:
     - if: $RELEASE_ALLOW_TEST_FAILURES == "true"
       allow_failure: true
@@ -408,7 +631,6 @@ detect_circular_imports:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
   script:
-    - pip install uv
     - cd ..
     # Keep copies of PR scripts so they survive the git checkout of the base branch below
     - cp dd-trace-py/scripts/import-analysis/cycles.py cycles.py
@@ -417,11 +639,10 @@ detect_circular_imports:
     - cat cycles-pr.json
     - |
       cd dd-trace-py
-      if [ -z "${GH_TOKEN:-}" ]; then
-        export GH_TOKEN=$(dd-octo-sts token --scope DataDog/dd-trace-py --policy gitlab.github-access.read)
-      fi
+      # resolve-base-branch.sh mints its own token only if it hits the API,
+      # so don't acquire one unconditionally here.
       BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
-      git fetch origin "${BASE_BRANCH}"
+      git fetch origin -- "${BASE_BRANCH}"
       MERGE_BASE=$(git merge-base FETCH_HEAD HEAD)
       git checkout "${MERGE_BASE}"
       cd ..
@@ -440,7 +661,7 @@ detect_circular_imports:
 detect_layering_violations:
   stage: tests
   needs: []
-  extends: .testrunner
+  extends: .ci_utils
   rules:
     - if: $RELEASE_ALLOW_TEST_FAILURES == "true"
       allow_failure: true
@@ -449,7 +670,6 @@ detect_layering_violations:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
   script:
-    - pip install uv
     - cd ..
     # Keep copies of PR scripts (and their config) so they survive the git checkout of the base branch below
     - cp dd-trace-py/scripts/import-analysis/layers.py layers.py
@@ -482,7 +702,7 @@ detect_layering_violations:
 check_added_file_size:
   stage: tests
   needs: []
-  extends: .testrunner
+  extends: .ci_utils
   variables:
     # Needs full history to reliably compute a merge-base against the fetched
     # base branch; a shallow clone can leave HEAD and FETCH_HEAD without a
@@ -511,6 +731,89 @@ check_added_file_size:
       BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
       git fetch origin "${BASE_BRANCH}"
     - python3 scripts/check_added_file_size.py --base-ref FETCH_HEAD
+
+check_no_new_aidev_anchors:
+  stage: tests
+  needs: []
+  extends: .ci_utils
+  variables:
+    # Needs full history to reliably compute a merge-base against the fetched
+    # base branch; a shallow clone can leave HEAD and FETCH_HEAD without a
+    # common ancestor.
+    GIT_DEPTH: "0"
+  rules:
+    - if: !reference [.is_main]
+      when: never
+    - if: !reference [.is_release]
+      when: never
+    - if: !reference [.is_release_branch]
+      when: never
+    - if: !reference [.is_gh_merge_queue]
+      when: never
+    - if: !reference [.is_devflow_merge_queue]
+      when: never
+    - when: on_success
+  id_tokens:
+    DDOCTOSTS_ID_TOKEN:
+      aud: dd-octo-sts
+  script:
+    - |
+      if [ -z "${GH_TOKEN:-}" ]; then
+        export GH_TOKEN=$(dd-octo-sts token --scope DataDog/dd-trace-py --policy gitlab.github-access.read)
+      fi
+      BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
+      git fetch origin "${BASE_BRANCH}"
+    - unset GH_TOKEN DDOCTOSTS_ID_TOKEN
+    - python3 scripts/check_no_new_aidev_anchors.py --base-ref FETCH_HEAD
+
+check_type_comments:
+  stage: tests
+  needs: []
+  extends: .ci_utils
+  script:
+    - python3 scripts/check_type_comments.py
+
+# Unit tests for resolve-base-branch.sh. They only need bash+jq and stub git/curl
+# (no network).
+test_resolve_base_branch:
+  extends: .ci_utils
+  stage: tests
+  needs: []
+  timeout: 5m
+  script:
+    - .gitlab/scripts/resolve-base-branch.test.sh
+
+# Exercises cache startup, build logging, and process cleanup without a real compiler cache.
+test_sccache_watchdog:
+  extends: .ci_utils
+  stage: tests
+  needs: []
+  timeout: 5m
+  script:
+    - python3 .gitlab/scripts/test_setup_sccache.py -v
+    - python3 .gitlab/scripts/test_sccache_watchdog.py -v
+
+# Fails when test jobs stop collecting core dumps and backtraces on crash.
+# Runs the collector in script, since after_script failures don't fail the job.
+coredump_smoke:
+  extends: .testrunner
+  stage: tests
+  needs: []
+  timeout: 5m
+  script:
+    - bash .gitlab/scripts/coredump-smoke.sh
+  after_script: []
+
+# Runs in the image of package-oci, so that the tests use the same python3 and
+# GNU realpath as prepare-oci-package.sh.
+test_oci_package_scripts:
+  stage: tests
+  needs: []
+  image: $PACKAGING_IMAGE
+  tags: [ "arch:amd64" ]
+  timeout: 5m
+  script:
+    - python3 .gitlab/scripts/test_make_symlinks_relative.py -v
 
 
 "summarize failures":
@@ -570,23 +873,28 @@ deploy_to_di_backend:manual:
     UPSTREAM_PACKAGE_JOB: build
 
 # Trigger profiling correctness tests with just-built wheels.
-# Runs the prof-correctness test suite (Python scenarios) against the wheels
-# uploaded to S3 for this commit.
+# Runs selected 3.14/3.15 prof-correctness scenarios against the wheels uploaded
+# to S3 for this pipeline (Python-only; see downstream-python.yml). Soft for now
+# (allow_failure); do not block merge until a later PR promotes these checks.
 prof-correctness:
   stage: tests
   image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
   tags: ["arch:amd64"]
   needs:
     - job: "upload all"
+  timeout: 60m
   allow_failure: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_REF_NAME == "main"
-    - changes:
+    # Bare rules:changes is true for web/API/tag pipelines; require a push.
+    - if: $CI_PIPELINE_SOURCE == "push"
+      changes:
+        - .github/workflows/prof-correctness.yml
         - .gitlab-ci.yml
+        - .gitlab/scripts/gh-retry.sh
         - ddtrace/internal/datadog/profiling/**/*
         - ddtrace/profiling/**/*
-        - src/native/**/*
     - when: manual
       allow_failure: true
   id_tokens:
@@ -595,17 +903,57 @@ prof-correctness:
   script:
     - |
       if [ -z "${GH_TOKEN:-}" ]; then
-        export GH_TOKEN=$(dd-octo-sts token --scope DataDog/prof-correctness --policy dd-trace-py.gitlab.trigger-ci)
+        export GH_TOKEN="$(dd-octo-sts token --scope DataDog/prof-correctness --policy dd-trace-py.gitlab.trigger-ci)"
       fi
-    - |
-      echo "Triggering prof-correctness for commit ${CI_COMMIT_SHA}"
-      # Trigger pipeline, but do not wait for the job to complete
-      gh workflow run downstream-python.yml \
+      if [ -z "${GH_TOKEN:-}" ]; then
+        echo "error: GH_TOKEN is empty after dd-octo-sts (policy dd-trace-py.gitlab.trigger-ci)" >&2
+        exit 1
+      fi
+      . .gitlab/scripts/gh-retry.sh
+      TEST_SCENARIOS='python_(mem_domain|exceptions|async_gen|lock)_3\.(14|15)'
+      # downstream-python.yml run-name: "dd-trace-py downstream (<sha>)"
+      TRIGGERED_AT="$(date -u -d "@$(($(date +%s) - 30))" +%Y-%m-%dT%H:%M:%SZ)"
+      echo "Triggering prof-correctness for commit ${CI_COMMIT_SHA} (scenarios: ${TEST_SCENARIOS})"
+      # A dispatch that fails can still start a run, so a retry can start a second
+      # run. The lookup below picks the newest run for this commit.
+      gh_retry workflow run downstream-python.yml \
         --repo DataDog/prof-correctness \
-        -f dd_trace_py_commit_sha="${CI_COMMIT_SHA}"
+        -f dd_trace_py_commit_sha="${CI_COMMIT_SHA}" \
+        -f "ddtrace_install_url=https://dd-trace-py-builds.s3.amazonaws.com/${CI_PIPELINE_ID}/install.sh" \
+        -f "test_scenarios=${TEST_SCENARIOS}"
+
+      RUN_ID=""
+      for _ in $(seq 1 30); do
+        # If the lookup fails, RUN_ID is empty and the loop polls again.
+        RUN_ID="$(gh run list \
+          --repo DataDog/prof-correctness \
+          --workflow=downstream-python.yml \
+          --event workflow_dispatch \
+          --limit 20 \
+          --json databaseId,displayTitle,headSha,event,createdAt \
+          --jq "[.[] | select(.displayTitle == \"dd-trace-py downstream (${CI_COMMIT_SHA})\" and .createdAt >= \"${TRIGGERED_AT}\")][0].databaseId // empty" \
+          || true)"
+        if [ -n "${RUN_ID}" ]; then
+          break
+        fi
+        sleep 2
+      done
+
+      if [ -z "${RUN_ID}" ]; then
+        echo "error: no DataDog/prof-correctness downstream-python run found for sha ${CI_COMMIT_SHA} (expected title 'dd-trace-py downstream (${CI_COMMIT_SHA})') dispatched at/after ${TRIGGERED_AT}" >&2
+        exit 1
+      fi
+
+      echo "Watching prof-correctness run ${RUN_ID}"
+      gh_retry run watch "${RUN_ID}" --repo DataDog/prof-correctness
+      CONCLUSION="$(gh_retry run view "${RUN_ID}" --repo DataDog/prof-correctness --json conclusion --jq .conclusion)"
+      if [ "${CONCLUSION}" != "success" ]; then
+        echo "error: prof-correctness run ${RUN_ID} completed with '${CONCLUSION}'" >&2
+        exit 1
+      fi
 
 lib_injection_tests:
-  # tests for sitecustomize safety that intentionally run outside of riot to simulate a fresh system
+  # These sitecustomize safety tests intentionally run outside managed test environments to simulate a fresh system.
   needs: []
   stage: tests
   tags: [ "arch:amd64" ]
@@ -623,85 +971,6 @@ lib_injection_tests:
       pyenv exec python lib-injection/sources/sitecustomize.py
       echo -e "\e[0Ksection_end:`date +%s`:test_${python_version}\r\e[0K"
     done
-
-# Profiling native tests with sanitizers
-# Uses dedicated profiling-native image with Python, Rust, valgrind, and clang pre-installed
-# Image built from: dd/images/dd-trace-py/profiling_native
-# Only runs when profiling-related files change
-.profiling_native_base:
-  needs: []
-  stage: tests
-  tags: [ "arch:amd64" ]
-  image: ${PROFILING_NATIVE_IMAGE}
-  timeout: 15m
-  variables:
-    CMAKE_BUILD_PARALLEL_LEVEL: "12"
-    CARGO_BUILD_JOBS: "12"
-  before_script:
-    - ulimit -c unlimited
-    - git config --global --add safe.directory ${CI_PROJECT_DIR}
-    - export PYENV_VERSION=${PYTHON_VERSION}
-  script:
-    - python --version
-    # All profiling tests use EXPECT_EXIT (death tests) which fork child processes.
-    # LSAN's signal handler in forked children conflicts with gtest, causing spurious crashes.
-    # Disable leak detection for "safety" - Valgrind jobs already cover leak detection.
-    - if [ "${SANITIZER}" == "safety" ]; then export ASAN_OPTIONS=detect_leaks=0; fi
-    - ./ddtrace/internal/datadog/profiling/build_standalone.sh --${SANITIZER} RelWithDebInfo stack_test
-
-# Run on PRs where files in the native Profiling build graph changed.
-# build_standalone.sh compiles Rust (setup.py build_rust) then builds C++ tests
-# via CMake, so Rust, C/C++, Cython, and CMake files should all trigger it.
-# Extension-based patterns keep Python and docs out automatically; non-extension
-# build files (CMakeLists.txt, .sh, .supp) are listed separately.
-profiling_native:
-  extends: .profiling_native_base
-  retry: 2
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-    - if: $CI_COMMIT_REF_NAME == "main"
-    - changes:
-        - .gitlab-ci.yml
-        # Native source files by extension (C, C++, Cython, CMake modules)
-        - ddtrace/internal/datadog/profiling/**/*.cpp
-        - ddtrace/internal/datadog/profiling/**/*.cc
-        - ddtrace/internal/datadog/profiling/**/*.h
-        - ddtrace/internal/datadog/profiling/**/*.hpp
-        - ddtrace/internal/datadog/profiling/**/*.pyx
-        - ddtrace/internal/datadog/profiling/**/*.cmake
-        - ddtrace/profiling/**/*.cpp
-        - ddtrace/profiling/**/*.h
-        - ddtrace/profiling/**/*.hpp
-        - ddtrace/profiling/**/*.pxd
-        - ddtrace/profiling/**/*.pyx
-        # Build/test config files (not matchable by extension alone)
-        - ddtrace/internal/datadog/profiling/**/CMakeLists.txt
-        - ddtrace/internal/datadog/profiling/**/*.sh
-        - ddtrace/internal/datadog/profiling/**/*.supp
-        - ddtrace/profiling/**/CMakeLists.txt
-        # Rust source (build_standalone.sh compiles Rust first; CMake links
-        # against generated FFI headers from src/native/target/.../include/)
-        - src/native/**/*.rs
-        - src/native/**/*.toml
-        - src/native/**/*.txt
-        - src/native/**/Cargo.lock
-        # Standalone heap-gotter cdylib crate (opt-in build via setup.py)
-        - src/native_heap_gotter/**/*.rs
-        - src/native_heap_gotter/**/*.toml
-        - src/native_heap_gotter/**/Cargo.lock
-        # Top-level build config
-        - setup.py
-        - pyproject.toml
-  parallel:
-    matrix:
-      - PYTHON_VERSION: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
-        SANITIZER: ["safety", "thread", ""]
-      # Valgrind on subset only: ASAN/LSAN (in "safety") already cover leaks, buffer overflows,
-      # and use-after-free. Valgrind's main added value is detecting uninitialized memory usage,
-      # which is worth checking on a few versions without the slowdown on all runs.
-      # If needed, please add more versions to the list.
-      - PYTHON_VERSION: ["3.12", "3.14"]
-        SANITIZER: ["valgrind"]
 
 test-dd-sts:
   stage: tests
@@ -724,10 +993,12 @@ package-oci:
       artifacts: true
     - job: "build linux"
       artifacts: true
-    - job: "download_dependency_wheels"
-      artifacts: true
 
 configure_system_tests:
+  # The job only renders the child pipeline from environment variables and the
+  # system-tests checkout in its image. It reads no artifacts, so it does not
+  # wait for the image publish jobs. The system_tests trigger keeps those needs.
+  needs: []
   variables:
     SYSTEM_TESTS_SCENARIOS_GROUPS: "simple_onboarding,simple_onboarding_profiling,simple_onboarding_appsec,docker-ssi,lib-injection"
 
@@ -744,3 +1015,25 @@ deploy_to_reliability_env:
 # stage-based ordering and waits for all prior stages before publishing.
 publishing-gate:
   needs: null
+  # The gate only echoes; without this, stage ordering downloads every prior job's artifacts.
+  dependencies: []
+
+"llm validation":
+  variables:
+    LLMVAL_PLATFORM_PROJECT: "ddoghq/llm-validation-platform"  # canonical mirror; the DataDog/ mirror is stale (frozen ~v0.1.1)
+    LLMVAL_BASE_REF: "main"
+    LLMVAL_PLATFORM_REF: "fefb77b8fd046dc73e64a0696860c08d63b272b0"  # v0.1.8 (keep identical to the include ref above)
+
+# A GitLab monthly schedule selects setup-full and sets LLMVAL_SETUP_ENABLED=true.
+# Other pipelines can opt in with the same enable flag.
+"llm validation (setup smoke)":
+  allow_failure: true
+  variables:
+    LLMVAL_SETUP_PRESET: "setup-calibration"
+  rules:
+    - if: '$LLMVAL_SETUP_ENABLED == "true"'
+      when: on_success
+    - when: never
+  artifacts:
+    # Retain the shared setup artifact paths and preserve monthly evidence for a year.
+    expire_in: 13 mos

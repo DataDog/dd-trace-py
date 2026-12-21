@@ -1,3 +1,4 @@
+import builtins
 import sys
 
 from hypothesis import given
@@ -67,7 +68,12 @@ def test_small_objects(obj, res):
         (CaseInsensitiveDict({"SomeHeader": "SomeValue"}), {"SomeHeader": "SomeValue"}),
         (range(1, 4), [1, 2, 3]),
         ((1, 2, 3), [1, 2, 3]),
-    ],
+    ]
+    + (
+        [pytest.param(builtins.frozendict({"test": "truc"}), {"test": "truc"}, id="frozendict")]
+        if hasattr(builtins, "frozendict")
+        else []
+    ),
 )
 def test_mappings_and_sequences(obj, res):
     dd_obj = ddwaf_object(obj)
@@ -95,6 +101,42 @@ def test_limits(obj, res, trunc):
     dd_obj = ddwaf_object(obj, observator=obs, max_objects=1, max_depth=1, max_string_length=2)
     assert dd_obj.struct == res
     assert (obs.string_length, obs.container_size, obs.container_depth) == trunc
+
+
+class _Text(str):
+    pass
+
+
+def test_str_subclass_is_a_string():
+    obs = _observator()
+    dd_obj = ddwaf_object({"k": _Text("toast")}, observator=obs, max_string_length=2)
+    assert dd_obj.struct == {"k": "to"}
+    assert obs.string_length == 5
+
+
+class _StrProxy:
+    """Forwards to a string, as werkzeug's LocalProxy does: it passes isinstance(proxy, str) without being one."""
+
+    def __init__(self, value):
+        self._value = value
+
+    @property
+    def __class__(self):
+        return str
+
+    def __len__(self):
+        return len(self._value)
+
+    def __iter__(self):
+        return iter(self._value)
+
+    def __getitem__(self, index):
+        return self._value[index]
+
+
+def test_str_proxy_is_serialized():
+    assert isinstance(_StrProxy("ab"), str)
+    assert ddwaf_object({"k": _StrProxy("ab")}).struct == {"k": ["a", "b"]}
 
 
 @pytest.mark.parametrize(

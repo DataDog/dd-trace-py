@@ -10,6 +10,7 @@ from ddtrace import config
 from ddtrace._trace.span import Span
 from ddtrace.aiguard import AIGuardClient
 from ddtrace.aiguard._api_client import Message
+from ddtrace.aiguard._api_client import _TransportResponse
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.internal.settings.aiguard import aiguard_config
 from tests.utils import TracerSpanContainer
@@ -24,7 +25,7 @@ def find_ai_guard_span(test_spans: TracerSpanContainer) -> Span:
     assert len(spans) == 1
     span = spans[0]
     assert span.name == AI_GUARD.RESOURCE_TYPE
-    return span
+    return span  # type: ignore[no-any-return]
 
 
 def assert_ai_guard_span(
@@ -51,7 +52,9 @@ def mock_evaluate_response(
     sds_findings: Optional[list[Any]] = None,
     tag_probs: Optional[dict[str, float]] = None,
     redaction_replacements: Optional[Any] = None,
-) -> Mock:
+    extra_tags: Optional[Any] = None,
+    extra_metastruct: Optional[Any] = None,
+) -> _TransportResponse:
     mock_response = Mock()
     mock_response.status = 200
     attributes = {
@@ -66,8 +69,27 @@ def mock_evaluate_response(
         attributes["tag_probs"] = tag_probs
     if redaction_replacements is not None:
         attributes["redaction_replacements"] = redaction_replacements
+    if extra_tags is not None:
+        attributes["extra_tags"] = extra_tags
+    if extra_metastruct is not None:
+        attributes["extra_metastruct"] = extra_metastruct
     mock_response.get_json.return_value = {"data": {"attributes": attributes}}
-    return mock_response
+    return _TransportResponse(mock_response)
+
+
+def mock_evaluate_policies_response(
+    action: str, reason: str = "", block: bool = True, policy: Optional[dict[str, Any]] = None
+) -> _TransportResponse:
+    """A 200 policies evaluation response for one target: the blocking setting is top-level, not in the result."""
+    result: dict[str, Any] = {"action": action, "reason": reason}
+    if policy is not None:
+        result["policy"] = policy
+    mock_response = Mock()
+    mock_response.status = 200
+    mock_response.get_json.return_value = {
+        "data": {"attributes": {"action": action, "is_blocking_enabled": block, "results": [result]}}
+    }
+    return _TransportResponse(mock_response)
 
 
 def assert_mock_execute_request_call(

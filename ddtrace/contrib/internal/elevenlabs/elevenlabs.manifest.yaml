@@ -1,0 +1,11 @@
+_v: 1
+name: elevenlabs
+display_name: ElevenLabs
+description: Instruments ElevenLabs Python Agents conversations and standalone speech-to-text and text-to-speech calls in LLM Observability.
+packages:
+- name: elevenlabs
+category:
+- gen_ai
+systems:
+- elevenlabs
+creation_date: '2026-10-06'

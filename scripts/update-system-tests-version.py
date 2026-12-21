@@ -3,7 +3,8 @@
 # requires-python = ">=3.12"
 # ///
 
-import subprocess
+import re
+import subprocess  # nosec B404
 
 
 system_tests_repo = "https://github.com/DataDog/system-tests.git"
@@ -12,13 +13,34 @@ gitlab_ci_path = ".gitlab-ci.yml"
 
 
 def get_latest_system_tests_version() -> str:
-    result = subprocess.check_output(["git", "ls-remote", system_tests_repo, "refs/heads/main"])
+    result = subprocess.check_output(  # nosec B603 B607
+        ["git", "ls-remote", system_tests_repo, "refs/heads/main"]
+    )
     commit_hash, _, _ = result.decode("utf-8").partition("\t")
     return commit_hash
 
 
+def get_system_tests_ci_image(version: str) -> str:
+    if not re.fullmatch(r"[a-f0-9]{40}", version):
+        raise ValueError(f"Invalid system-tests commit SHA: {version!r}")
+
+    url = f"https://raw.githubusercontent.com/DataDog/system-tests/{version}/utils/ci/gitlab/main.yml"
+    content = subprocess.check_output(  # nosec B603 B607
+        ["curl", "-fsS", "--retry", "5", "--retry-delay", "2", "--retry-connrefused", url],
+        text=True,
+    )
+    match = re.search(
+        r'^  CI_IMAGE: "(registry\.ddbuild\.io/system-tests/ci-runner:[a-f0-9]{12})"[ \t]*$',
+        content,
+        re.MULTILINE,
+    )
+    if match is None:
+        raise ValueError(f"Could not find a system-tests CI runner image at {version}.")
+    return match.group(1)
+
+
 def get_current_system_tests_version() -> str:
-    with open(system_tests_workflows_path, "r") as file:
+    with open(system_tests_workflows_path) as file:
         content = file.read()
 
     lines = content.splitlines()
@@ -29,9 +51,9 @@ def get_current_system_tests_version() -> str:
     raise ValueError(f"Could not find the current system-tests version in {system_tests_workflows_path}.")
 
 
-def update_system_tests_version(latest_version: str) -> None:
+def update_system_tests_version(latest_version: str, ci_image: str) -> None:
     # Update GitHub workflow file
-    with open(system_tests_workflows_path, "r") as file:
+    with open(system_tests_workflows_path) as file:
         content = file.read()
 
     lines = content.splitlines()
@@ -48,26 +70,20 @@ def update_system_tests_version(latest_version: str) -> None:
         if lines[i] == f"    uses: DataDog/system-tests/.github/workflows/system-tests.yml@{current_version}":
             lines[i] = f"    uses: DataDog/system-tests/.github/workflows/system-tests.yml@{latest_version}"
 
+    workflow_content = "\n".join(lines)
+
+    with open(gitlab_ci_path) as file:
+        gitlab_content = file.read()
+
+    for name, value in {"SYSTEM_TESTS_REF": latest_version, "SYSTEM_TESTS_CI_IMAGE": ci_image}.items():
+        gitlab_content, matches = re.subn(rf"(^  {name}:)[^\n]*", rf'\1 "{value}"', gitlab_content, flags=re.MULTILINE)
+        if matches != 1:
+            raise ValueError(f"Expected one {name} assignment in {gitlab_ci_path}, found {matches}.")
+
     with open(system_tests_workflows_path, "w") as file:
-        file.write("\n".join(lines))
-
-    # Update GitLab CI file
-    with open(gitlab_ci_path, "r") as file:
-        content = file.read()
-
-    lines = content.splitlines()
-    for i in range(len(lines)):
-        # Look for the SYSTEM_TESTS_REF variable
-        if lines[i].strip().startswith("SYSTEM_TESTS_REF:"):
-            # Replace the entire line with the new commit hash
-            indent = len(lines[i]) - len(lines[i].lstrip())
-            lines[i] = f'{" " * indent}SYSTEM_TESTS_REF: "{latest_version}"'
-            break
-
-    if lines and lines[-1]:
-        lines.append("")
+        file.write(workflow_content)
     with open(gitlab_ci_path, "w") as file:
-        file.write("\n".join(lines))
+        file.write(gitlab_content)
 
 
 if __name__ == "__main__":
@@ -75,5 +91,7 @@ if __name__ == "__main__":
     print(f"Current system-tests version: {current_version}")
     latest_version = get_latest_system_tests_version()
     print(f"Latest system-tests version: {latest_version}")
-    update_system_tests_version(latest_version)
+    ci_image = get_system_tests_ci_image(latest_version)
+    print(f"System-tests CI runner image: {ci_image}")
+    update_system_tests_version(latest_version, ci_image)
     print(f"Updated {system_tests_workflows_path} and {gitlab_ci_path} with the latest version.")

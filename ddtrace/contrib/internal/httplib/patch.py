@@ -1,24 +1,29 @@
-import functools
 import http.client as httplib
 import sys
+from typing import Any
+from typing import Callable
 from urllib import parse
 
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
+from ddtrace._trace.otel.http.tags import otel_client_url
+from ddtrace._trace.otel.http.tags import set_method_tag
+from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import trace_utils
+from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
+from ddtrace.internal import integration_hooks
 from ddtrace.internal.constants import _HTTPLIB_NO_TRACE_REQUEST
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
-from ddtrace.internal.settings.asm import config as asm_config
+from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import tracer
@@ -46,15 +51,19 @@ def _supported_versions() -> dict[str, str]:
     return {"http.client": "*"}
 
 
-def _wrap_init(func, instance, args, kwargs):
-    Pin(service=None, _config=config.httplib).onto(instance)
+def _wrap_init(
+    func: Callable[..., Any], instance: httplib.HTTPConnection, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    config.httplib["service_name"] = None
+    try:
+        setattr(instance, "_datadog_trace_eligible", True)
+    except AttributeError:
+        log.debug("can't mark connection for tracing. skipping", exc_info=True)
     return func(*args, **kwargs)
 
 
 def _wrap_getresponse(func, instance, args, kwargs):
-    # Use any attached tracer if available, otherwise use the global tracer
-    pin = Pin.get_from(instance)
-    if not pin or not pin.enabled():
+    if not getattr(instance, "_datadog_trace_eligible", False) or not is_tracing_enabled():
         return func(*args, **kwargs)
 
     resp = None
@@ -77,24 +86,24 @@ def _wrap_getresponse(func, instance, args, kwargs):
             log.debug("error applying request tags", exc_info=True)
 
 
-def _call_asm_wrap(func, instance, *args, **kwargs):
-    from ddtrace.appsec._common_module_patches import wrapped_request_D8CB81E472AF98A2 as _wrap_request_asm
-
-    _wrap_request_asm(func, instance, args, kwargs)
+def _finish_span(instance, exc_info=None):
+    """Finish the connection's span and detach it: _wrap_putrequest adopts any span still
+    attached, so a finished one left behind silences the next request on that connection.
+    """
+    span = getattr(instance, "_datadog_span", None)
+    if span is None:
+        return
+    if exc_info is not None:
+        span.set_exc_info(*exc_info)
+    span.finish()
+    delattr(instance, "_datadog_span")
 
 
 def _wrap_request(func, instance, args, kwargs):
-    # Use any attached tracer if available, otherwise use the global tracer
-    if asm_config._asm_enabled and asm_config._ep_enabled:
-        func_to_call = functools.partial(_call_asm_wrap, func, instance)
-    else:
-        func_to_call = func
+    if should_skip_request(instance):
+        return func(*args, **kwargs)
 
-    pin = Pin.get_from(instance)
-    if should_skip_request(pin, instance):
-        return func_to_call(*args, **kwargs)
-
-    cfg = pin._config
+    cfg = config.httplib
 
     try:
         # Create a new span and attach to this instance (so we can retrieve/update/close later on the response)
@@ -107,6 +116,14 @@ def _wrap_request(func, instance, args, kwargs):
 
         instance._datadog_span = span
 
+        if config._otel_trace_semantics_enabled:
+            # Name the span before injection: the sampling decision made there must see the
+            # OTel resource.
+            method = get_argument_value(args, kwargs, 0, "method")
+            if isinstance(method, str):
+                set_method_tag(span, method)
+                set_otel_resource_for_method(span, method)
+
         # propagate distributed tracing headers
         if cfg.get("distributed_tracing"):
             if len(args) > 3:
@@ -116,25 +133,19 @@ def _wrap_request(func, instance, args, kwargs):
             HTTPPropagator.inject(span.context, headers)
     except Exception:
         log.debug("error configuring request", exc_info=True)
-        span = getattr(instance, "_datadog_span", None)
-        if span:
-            span.finish()
+        _finish_span(instance)
 
     try:
-        return func_to_call(*args, **kwargs)
-    except Exception:
-        span = getattr(instance, "_datadog_span", None)
-        exc_info = sys.exc_info()
-        if span:
-            span.set_exc_info(*exc_info)
-            span.finish()
+        return func(*args, **kwargs)
+    except BaseException:
+        # AIDEV-NOTE: AppSec RASP blocks an outgoing request by raising BlockingException, which
+        # derives from BaseException, so this guard must not be narrowed to Exception.
+        _finish_span(instance, sys.exc_info())
         raise
 
 
 def _wrap_putrequest(func, instance, args, kwargs):
-    # Use any attached tracer if available, otherwise use the global tracer
-    pin = Pin.get_from(instance)
-    if should_skip_request(pin, instance):
+    if should_skip_request(instance):
         return func(*args, **kwargs)
 
     try:
@@ -154,11 +165,11 @@ def _wrap_putrequest(func, instance, args, kwargs):
 
         method, path = args[:2]
         scheme = "https" if isinstance(instance, httplib.HTTPSConnection) else "http"
-        port = ":{port}".format(port=instance.port)
+        port = f":{instance.port}"
 
         if (scheme == "http" and instance.port == 80) or (scheme == "https" and instance.port == 443):
             port = ""
-        url = "{scheme}://{host}{port}{path}".format(scheme=scheme, host=instance.host, port=port, path=path)
+        url = otel_client_url(f"{scheme}://{instance.host}{port}{path}", scheme, instance.host, instance.port, path)
 
         # sanitize url
         parsed = parse.urlparse(url)
@@ -168,25 +179,18 @@ def _wrap_putrequest(func, instance, args, kwargs):
         trace_utils.set_http_meta(
             span, config.httplib, method=method, url=sanitized_url, target_host=instance.host, query=parsed.query
         )
-        if config._otel_trace_semantics_enabled:
-            span.resource = method.upper()
 
     except Exception:
         log.debug("error applying request tags", exc_info=True)
 
         # Close the span to prevent memory leaks.
-        span = getattr(instance, "_datadog_span", None)
-        if span:
-            span.finish()
+        _finish_span(instance)
 
     try:
         return func(*args, **kwargs)
-    except Exception:
-        span = getattr(instance, "_datadog_span", None)
-        exc_info = sys.exc_info()
-        if span:
-            span.set_exc_info(*exc_info)
-            span.finish()
+    except BaseException:
+        # AIDEV-NOTE: see the anchor in _wrap_request; a RASP block raises BaseException.
+        _finish_span(instance, sys.exc_info())
         raise
 
 
@@ -199,12 +203,12 @@ def _wrap_putheader(func, instance, args, kwargs):
     return func(*args, **kwargs)
 
 
-def should_skip_request(pin, request):
+def should_skip_request(request):
     """Helper to determine if the provided request should be traced"""
     if getattr(request, _HTTPLIB_NO_TRACE_REQUEST, False):
         return True
 
-    if not pin or not pin.enabled():
+    if not getattr(request, "_datadog_trace_eligible", False) or not is_tracing_enabled():
         return True
 
     # httplib is used to send apm events (profiling,di, tracing, etc.) to the datadog agent
@@ -229,6 +233,7 @@ def patch():
     httplib.HTTPConnection.request = wrapt.FunctionWrapper(httplib.HTTPConnection.request, _wrap_request)
     httplib.HTTPConnection.putrequest = wrapt.FunctionWrapper(httplib.HTTPConnection.putrequest, _wrap_putrequest)
     httplib.HTTPConnection.putheader = wrapt.FunctionWrapper(httplib.HTTPConnection.putheader, _wrap_putheader)
+    integration_hooks.on_patch("httplib")
 
 
 def unpatch():
@@ -237,6 +242,8 @@ def unpatch():
         return
     httplib.__datadog_patch = False
 
+    # Products wrap on top of the integration, so they unwrap first.
+    integration_hooks.on_unpatch("httplib")
     _u(httplib.HTTPConnection, "__init__")
     _u(httplib.HTTPConnection, "getresponse")
     _u(httplib.HTTPConnection, "request")

@@ -5,11 +5,13 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+from typing import Any
 from unittest.mock import Mock
 from unittest.mock import patch
 
 import pytest
 
+from ddtrace.internal.coverage.coverage_lines import CoverageLines
 from ddtrace.testing.internal.http import NoOpBackendConnectorSetup
 import ddtrace.testing.internal.offline_mode as offline_module
 from ddtrace.testing.internal.offline_mode import write_payload_file
@@ -214,6 +216,35 @@ class TestPayloadFileCoverageWriter:
         assert written_files[0]["bitmap"] == base64.b64encode(bitmap_data).decode("ascii")
         assert written_files[1]["bitmap"] == base64.b64encode(b"\xde\xad").decode("ascii")
 
+    def test_coverage_bytearray_bitmaps_are_base64_encoded(self, tmp_path):
+        """CoverageLines.to_bytes() returns a bytearray, not bytes; it must be encoded too.
+
+        Otherwise json.dump rejects the payload and write_payload_file drops it
+        (only a .tmp file is left behind), losing all coverage in payload-files mode.
+        """
+        cov_dir = tmp_path / "coverage"
+        writer = PayloadFileCoverageWriter(connector_setup=_noop, output_dir=str(cov_dir))
+        covered_lines = CoverageLines.from_list([1, 2, 9])
+        bitmap = covered_lines.to_bytes()
+        assert isinstance(bitmap, bytearray)
+        events: list[Event] = [
+            {
+                "test_session_id": 1,
+                "test_suite_id": 2,
+                "span_id": 3,
+                "files": [{"filename": "src/foo.py", "bitmap": bitmap}],
+            }
+        ]
+        writer._send_events(events)
+
+        files = list(cov_dir.glob("coverage-*.json"))
+        assert len(files) == 1
+        # The payload file must exist and decode: json.dump would have raised on a
+        # raw bytearray, leaving only a .tmp file behind.
+        data = json.loads(files[0].read_text())
+        written_bitmap = data["coverages"][0]["files"][0]["bitmap"]
+        assert base64.b64decode(written_bitmap) == bytes(bitmap)
+
     def test_coverage_bitmap_encoding_does_not_mutate_original_events(self, tmp_path):
         """Base64 encoding should not modify the original event dicts."""
         cov_dir = tmp_path / "coverage"
@@ -266,7 +297,7 @@ class TestTelemetryPayloadFileNaming:
 # ---------------------------------------------------------------------------
 
 
-def _collect_events(telemetry_dir) -> list[dict]:
+def _collect_events(telemetry_dir) -> list[dict[str, Any]]:
     """Return all events from all telemetry payload files as a flat list.
 
     The writer mirrors the HTTP protocol: some requests are standalone (``app-started``,

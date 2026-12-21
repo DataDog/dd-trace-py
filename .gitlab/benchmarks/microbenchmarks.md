@@ -15,16 +15,18 @@ Four things define the suite:
 **`benchmarks/suitespec.yml`** — Declares each scenario: which paths it is relevant to, and how many
 CPUs one run needs. This is what decides whether your commit runs a given scenario at all.
 
-**`microbenchmarks.yml`** — The child pipeline template — job definitions, image pins, and the
-`benchmarking-platform` commit pin. Its `microbenchmarks` job has an intentionally empty
-`parallel:matrix`.
+**`microbenchmarks.yml`** — The child pipeline template — job definitions and image pins. Its
+`microbenchmarks` job has an intentionally empty `parallel:matrix`.
 
 **`bp-runner.yml`** — `bp-runner` experiment used only by scenarios named `flask_*` or `django_*`,
-which need a live Datadog agent alongside the benchmark. Everything else goes straight to the
-platform's `run-benchmarks.sh`.
+which need a live Datadog agent alongside the benchmark. Everything else goes straight to
+`steps/run-benchmarks.sh`.
 
-**`bp-runner.microbenchmarks.fail-on-breach.template.yml`** — The SLOs the `check-slo-breaches` gate
-checks results against: one threshold per scenario config. Scenario names here are
+**`bp-runner.microbenchmarks.fail-on-breach.template.yml`** is no longer the source of truth;
+the SLOs now live in one per-team file under **`.gitlab/benchmarks/slos/`** (see [SLO ownership](#slo-ownership)).
+`scripts/gen_gitlab_config.py` merges those into the single generated
+`bp-runner.microbenchmarks.fail-on-breach.yml` that the `check-slo-breaches` gate checks results
+against: one threshold per scenario config. Scenario names are
 `<lowercased scenario class name>-<config name>` — the `start-finish` config of the `Span` class in
 `benchmarks/span/` is `span-start-finish`.
 
@@ -35,11 +37,13 @@ Execution, once per pipeline:
    SLO template down to the matching scenarios. Nothing relevant changed means a
    `microbenchmark-noop` job and no benchmarks.
 2. `baseline:detect` resolves the comparison point, `baseline:build` produces its wheel (PyPI,
-   then S3, then a source build), and `candidate` takes the `cp39` wheel from the parent
-   pipeline.
+   then S3 — waiting for the upload if the merge-base is fresh on main — and only as a last
+   resort a biased from-source build, whose wheel is never cached), and `candidate` takes the
+   `cp312` wheel from the parent pipeline.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;
-   `benchmarks-pr-comment` posts the table on the pull request.
+   `benchmarks-upload` sends them to the Benchmarking API and `benchmarks-pr-comment` posts the
+   table on the pull request.
 
 ## Adding a benchmark
 
@@ -78,7 +82,7 @@ Execution, once per pipeline:
    `type: 'microbenchmark'` is required; the generator selects on it. `cpus_per_run` groups
    scenarios into jobs — leave it at `1` unless the scenario genuinely needs more.
 
-4. Add an SLO per config to `bp-runner.microbenchmarks.fail-on-breach.template.yml` so
+4. Add an SLO per config to your team's file under `.gitlab/benchmarks/slos/` so
    `check-slo-breaches` gates on it, keyed `<lowercased class name>-<config name>`:
 
    ```yaml
@@ -88,7 +92,12 @@ Execution, once per pipeline:
    ```
 
    Base the number on your local run with a small margin above it (roughly 10%), not on the
-   measurement exactly. A scenario with no entry here runs and reports but is not gated.
+   measurement exactly. A scenario with no entry runs and reports but is not gated.
+
+   Each file under `slos/` is owned by a team via `.github/CODEOWNERS` (the file name is the
+   team slug, e.g. `apm-sdk-capabilities.yml`), so editing a threshold routes review to
+   that team automatically. If your team has no file yet, add one named `<team-slug>.yml`, add a
+   matching CODEOWNERS rule, and push — `tests-gen` validates SLO integrity via gen_gitlab_config.py.
 
 5. Verify the generated config before pushing:
 
@@ -103,6 +112,14 @@ Execution, once per pipeline:
 6. Run `scripts/lint suitespec-check`, then push. The first pipeline compares against a baseline
    that does not contain the scenario, so there is nothing to compare; from the next commit on it
    is gated normally.
+
+   The scenario code always comes from your checkout and runs against both wheels. On a pull
+   request the baseline is the merge base with the target branch, but on `main`, release branches
+   and release tags it is an earlier final release. So a scenario that passes on its pull request
+   can still fail on `main` when it uses an API that has not been released yet. When the new API
+   is missing, fall back to an older one that does the same work, as
+   `benchmarks/telemetry_add_metric/` does. Otherwise the comparison on `main` measures something
+   else.
 
 ## Marking a benchmark as known flaky
 
@@ -130,69 +147,88 @@ Add the scenario name to `FLAKY_BENCHMARKS_REGEX` in `microbenchmarks.yml`. It i
 `|`-delimited regex matched against scenario names. A flagged benchmark still runs and still
 reports its numbers, so trends stay visible; it just does not fail the pipeline.
 
-> [!NOTE]
-> `FLAKY_BENCHMARKS_REGEX` is not declared in `microbenchmarks.yml` yet, and the gate does not
-> read it yet either — the `check-slo-breaches` job currently runs `bp-runner` against the SLO
-> file and nothing consults a flaky list. Adding the empty variable declaration, and the gate
-> support behind it, is tracked separately.
->
-> This is nonetheless the intended mechanism, so record the name here when the declaration lands
-> rather than reaching for something else. In particular, do not work around it by deleting the
-> scenario's thresholds from the SLO template: that drops the benchmark out of reporting as well as
-> out of gating, so nobody sees the trend either.
-
 Marking a benchmark flaky is a stopgap, not a resolution: it means nothing is watching that code
 path for regressions. Open an issue to either stabilize the scenario or remove it.
 
+## SLO ownership
+
+SLO thresholds live in one per-team file under `.gitlab/benchmarks/slos/`, named
+`<team-slug>.yml` (e.g. `apm-sdk-capabilities.yml`). Each file is owned by its team via
+`.github/CODEOWNERS`, so editing a threshold routes review to that team automatically — GitHub
+CODEOWNERS is file-level, so splitting the SLOs by team into separate files is what lets the gate
+route per team. `scripts/gen_gitlab_config.py` merges all of these into the single generated
+`bp-runner.microbenchmarks.fail-on-breach.yml` consumed by `check-slo-breaches`.
+
+`gen_gitlab_config.py` also validates structural integrity every time it runs (i.e. on every PR
+via the `tests-gen` job) and fails the build if an SLO gets orphaned — specifically if:
+
+- an SLO points at a benchmark class or config that no longer exists,
+- an SLO appears in more than one team file (two teams must not own the same gate), or
+- a benchmark config has no SLO entry.
+
+When you add, rename, or delete a benchmark scenario, config, or SLO threshold, push and fix
+what `tests-gen` reports in the same PR.
+
 ## Rebuilding the CI Docker image
 
-`MICROBENCHMARKS_CI_IMAGE` (`ci/benchmarking-platform:dd-trace-py`) is **not** built from this
-repository. Its Dockerfile lives on the `dd-trace-py` branch of
-[DataDog/benchmarking-platform](https://github.com/DataDog/benchmarking-platform), along with the
-step scripts the jobs call. Do not look for a `container/` directory here — there is none.
+`MICROBENCHMARKS_CI_IMAGE` is built **from this repository**, by the manual
+`build-benchmark-ci-images` job in the `microbenchmarks` child pipeline. The job comes from the
+[`build-ci-images.template.yml`](https://github.com/DataDog/benchmarking-platform-tools/blob/main/images/templates/gitlab/build-ci-images.template.yml)
+template and builds `.gitlab/benchmarks/container/`, pushing to
+`registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-<pipeline id>`.
 
-You need a rebuild when the image contents change: a new Python version, a new system package, or a
-change to the `bp-runner` tooling. You do **not** need one to change a scenario, a threshold, or a
-`suitespec.yml` entry — those are read from your checkout at run time.
+You need a rebuild when the image contents change: a new Python version, a new system package, or
+a change to the `bp-runner` tooling. You do **not** need one to change a scenario, a threshold, or
+a `suitespec.yml` entry — those are read from your checkout at run time.
 
-1. Open a pull request against the `dd-trace-py` branch of `benchmarking-platform` with the
-   Dockerfile or step change. Its CI builds and publishes the image.
-2. Note the published image tag.
-3. In `microbenchmarks.yml`, point `BENCHMARKING_COMMIT_SHA` at the merged commit. Bump
-   `MICROBENCHMARKS_CI_IMAGE` too if the tag itself changed — the jobs both run *in* the image and
-   clone the repo at `BENCHMARKING_COMMIT_SHA` for its steps, so leaving the two at different
-   revisions is a real source of confusing failures.
-4. Push and confirm a green `microbenchmarks` child pipeline before merging.
+1. Open a pull request here changing `.gitlab/benchmarks/container/` (the Dockerfile or
+   `install-base-deps.sh`).
+2. On the branch's pipeline, trigger the manual `build-benchmark-ci-images` job and wait for it
+   to finish. Its log shows the tag it pushed:
+   `registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-<pipeline id>`.
+3. In `microbenchmarks.yml`, repin `MICROBENCHMARKS_CI_IMAGE` to that tag and push.
+4. Confirm a green `microbenchmarks` child pipeline before merging.
 
-The macrobenchmark image (`dd-trace-py-macrobenchmarks`) and the `python/macrobenchmarks` branch
-follow the same pattern from `macrobenchmarks.yml`.
+The image's base layer (`INTERMEDIATE_CI_IMAGE` in the Dockerfile) is built from this
+repository's own `benchmarks/Dockerfile` by the `dd-trace-py` branch pipeline of
+[DataDog/benchmarking-platform](https://github.com/DataDog/benchmarking-platform) and published
+as `ci/benchmarking-platform:cache-dd-trace-py`; the `FROM` pins it by digest. To pick up a
+change to `benchmarks/Dockerfile`, run that branch's manual `build-ci-images` job, take the new
+`cache-dd-trace-py` digest from its log, and update the `ARG INTERMEDIATE_CI_IMAGE` default.
+
+The step scripts in `steps/` are not part of the image — the jobs run them from the checkout —
+so changing one needs no rebuild.
+
+The macrobenchmark image (`dd-trace-py-macrobenchmarks`) is still built from the
+`python/macrobenchmarks` branch of `benchmarking-platform`; see `macrobenchmarks.yml`.
 
 ## Testing the CI Docker image locally
 
-Pulling `MICROBENCHMARKS_CI_IMAGE` requires credentials for the `486234852809` ECR registry, so
-authenticate with whichever AWS credential helper you normally use for Datadog build accounts:
+Pulling `MICROBENCHMARKS_CI_IMAGE` requires credentials for the `registry.ddbuild.io` registry, so
+authenticate with whichever Datadog credential helper you normally use for it:
 
 ```bash
-aws ecr get-login-password --region us-east-1 \
-  | docker login --username AWS --password-stdin 486234852809.dkr.ecr.us-east-1.amazonaws.com
-
-docker pull 486234852809.dkr.ecr.us-east-1.amazonaws.com/ci/benchmarking-platform:dd-trace-py
+docker pull registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-<pipeline id>
 ```
 
-Run a scenario the way CI does, with the repository mounted:
+Run a scenario the way CI does, with the repository mounted. `run-benchmarks.sh` installs the
+candidate from a wheel, so build one first with `pip wheel . --no-deps -w dist/` (or download the
+`cp312` wheel from the branch pipeline), and pass it through:
 
 ```bash
 docker run --rm -it \
   -v "$(pwd)":/dd-trace-py -w /dd-trace-py \
   -e SCENARIO=<name> \
-  486234852809.dkr.ecr.us-east-1.amazonaws.com/ci/benchmarking-platform:dd-trace-py bash
+  -e CANDIDATE_WHL=dist/<wheel>.whl \
+  registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-<pipeline id> bash
 ```
 
-Inside the container, clone the platform steps and put them on `PATH` as the job does:
+Set `BASELINE_WHL` the same way for a comparison run; without it the baseline is skipped.
+
+Inside the container, put the step scripts from the checkout on `PATH` as the job does:
 
 ```bash
-git clone --branch dd-trace-py https://github.com/DataDog/benchmarking-platform /platform
-export PATH="$PATH:/platform/steps"
+export PATH="$PATH:/dd-trace-py/.gitlab/benchmarks/steps"
 export REPORTS_DIR="$(pwd)/reports/<name>/" && mkdir -p "$REPORTS_DIR"
 run-benchmarks.sh
 ```

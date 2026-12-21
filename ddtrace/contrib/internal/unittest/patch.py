@@ -9,12 +9,6 @@ import wrapt
 import ddtrace
 from ddtrace import config
 from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib.internal.coverage.patch import get_coverage_data
-from ddtrace.contrib.internal.coverage.patch import patch as patch_coverage
-from ddtrace.contrib.internal.coverage.patch import run_coverage_report
-from ddtrace.contrib.internal.coverage.patch import unpatch as unpatch_coverage
-from ddtrace.contrib.internal.coverage.utils import _is_coverage_invoked_by_coverage_run
-from ddtrace.contrib.internal.coverage.utils import _is_coverage_patched
 from ddtrace.contrib.internal.trace_utils import set_service_and_source
 from ddtrace.contrib.internal.unittest.constants import COMPONENT_VALUE
 from ddtrace.contrib.internal.unittest.constants import FRAMEWORK
@@ -53,6 +47,13 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap as _u
+from ddtrace.testing.internal.coverage_py.patch import get_coverage_data
+from ddtrace.testing.internal.coverage_py.patch import patch as patch_coverage
+from ddtrace.testing.internal.coverage_py.patch import run_coverage_report
+from ddtrace.testing.internal.coverage_py.patch import unpatch as unpatch_coverage
+from ddtrace.testing.internal.coverage_py.utils import _is_coverage_invoked_by_coverage_run
+from ddtrace.testing.internal.coverage_py.utils import _is_coverage_patched
+from ddtrace.trace import Tracer
 
 
 log = get_logger(__name__)
@@ -96,7 +97,7 @@ def _initialize_unittest_data():
         _CIVisibility._unittest_data["unskippable_tests"] = set()
 
 
-def _set_tracer(tracer: ddtrace.tracer):
+def _set_tracer(tracer: Tracer) -> None:
     """Manually sets the tracer instance to `unittest.`"""
     unittest._datadog_tracer = tracer
 
@@ -270,19 +271,19 @@ def _extract_module_file_path(item) -> str:
 
 
 def _generate_test_resource(suite_name: str, test_name: str) -> str:
-    return "{}.{}".format(suite_name, test_name)
+    return f"{suite_name}.{test_name}"
 
 
 def _generate_suite_resource(test_suite: str) -> str:
-    return "{}".format(test_suite)
+    return f"{test_suite}"
 
 
 def _generate_module_resource(test_module: str) -> str:
-    return "{}".format(test_module)
+    return f"{test_module}"
 
 
 def _generate_session_resource(test_command: str) -> str:
-    return "{}".format(test_command)
+    return f"{test_command}"
 
 
 def _set_test_skipping_tags_to_span(span: ddtrace.trace.Span):
@@ -338,7 +339,7 @@ def _is_invoked_by_text_test_runner() -> bool:
 
 
 def _generate_module_suite_path(test_module_path: str, test_suite_name: str) -> str:
-    return "{}.{}".format(test_module_path, test_suite_name)
+    return f"{test_module_path}.{test_suite_name}"
 
 
 def _populate_suites_and_modules(test_objects: list, seen_suites: dict, seen_modules: dict):
@@ -586,9 +587,7 @@ def handle_test_wrapper(func, instance, args: tuple, kwargs: dict):
                     span._set_attribute(test.ITR_UNSKIPPABLE, "true")
                     test_module_span._set_attribute(test.ITR_UNSKIPPABLE, "true")
                     test_session_span._set_attribute(test.ITR_UNSKIPPABLE, "true")
-                test_module_suite_path_without_extension = "{}/{}".format(
-                    os.path.splitext(test_module_path)[0], test_suite_name
-                )
+                test_module_suite_path_without_extension = f"{os.path.splitext(test_module_path)[0]}/{test_suite_name}"
                 if _should_be_skipped_by_itr(args, test_module_suite_path_without_extension, test_name, instance):
                     if _is_marked_as_unskippable(instance):
                         span._set_attribute(test.ITR_FORCED_RUN, "true")

@@ -4,11 +4,12 @@ import re
 import typing as t
 
 from ddtrace.ext.ci import github_actions
+from ddtrace.internal.logger import logger_name
 from ddtrace.testing.internal import git
 from ddtrace.testing.internal.git import GitTag
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 class CITag:
@@ -50,6 +51,7 @@ class CITag:
 
     # Workspace Path
     WORKSPACE_PATH = "ci.workspace_path"
+    GIT_MERGE_COMMIT_SHA = "ci.git.merge_commit_sha"
 
     # CI Visibility env vars used for pipeline correlation ID
     _CI_ENV_VARS = "_dd.ci.env_vars"
@@ -205,7 +207,7 @@ def extract_buildkite(env: t.MutableMapping[str, str]) -> dict[str, t.Optional[s
         if env_variable.startswith(buildkite_agent_meta_data_prefix):
             key = env_variable.replace(buildkite_agent_meta_data_prefix, "").lower()
             value = env.get(env_variable)
-            node_label_list.append("{}:{}".format(key, value))
+            node_label_list.append(f"{key}:{value}")
     return {
         GitTag.BRANCH: env.get("BUILDKITE_BRANCH"),
         GitTag.COMMIT_SHA: env.get("BUILDKITE_COMMIT"),
@@ -346,9 +348,9 @@ def extract_jenkins(env: t.MutableMapping[str, str]) -> dict[str, t.Optional[str
     branch = env.get("GIT_BRANCH", "")
     name = env.get("JOB_NAME")
     if name and branch:
-        name = re.sub("/{0}".format(git.normalize_ref(branch)), "", name)
+        name = re.sub(f"/{git.normalize_ref(branch)}", "", name)
     if name:
-        name = "/".join((v for v in name.split("/") if v and "=" not in v))
+        name = "/".join(v for v in name.split("/") if v and "=" not in v)
     node_labels_list: list[str] = []
     node_labels_env = env.get("NODE_LABELS")
     if node_labels_env:

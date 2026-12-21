@@ -2,6 +2,7 @@
 components:
   profiling:
     - ddtrace/profiling/*
+    - ddtrace/internal/profiling/*
     - ddtrace/internal/datadog/profiling/*
     - ddtrace/_trace/processor/endpoint_call_counter.py
     - ddtrace/internal/settings/profiling.py
@@ -9,39 +10,203 @@ suites:
   profile:
     env:
       DD_TRACE_AGENT_URL: ''
-    venvs_per_job: 1
+    venvs_per_job: 3
     paths:
       - '@bootstrap'
-      - '@core'
       - '@profiling'
       - '@vendor'
       - tests/profiling/suitespec.yml
       - tests/profiling/*
     pattern: profile$
     retry: 2
-  profile-uwsgi:
+    matrix:
+      command: >-
+        pytest -v --capture=no
+        --ignore='tests/profiling/collector/test_memalloc.py' --ignore='tests/profiling/test_memalloc_fork.py'
+        --ignore='tests/profiling/collector/stack' --ignore='tests/profiling/collector/lock'
+        --ignore='tests/profiling/wsgi'
+        {cmdargs} tests/profiling
+      env:
+        CPUCOUNT: '12'
+        DD_CIVISIBILITY_ITR_ENABLED: 'false'
+        DD_PROFILING_ENABLE_ASSERTS: '1'
+        PYTHONWARNINGS: ignore::UserWarning:gevent.events
+        _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
+      variants:
+        - name: profile
+          python: ['3.9', '3.10']
+          dependencies: [jsonschema, zstandard, pytest-randomly, 'protobuf==3.19.0']
+        - name: profile
+          dependencies: [jsonschema, zstandard, pytest-randomly, protobuf]
+        - name: profile
+          dependencies: [jsonschema, zstandard, pytest-randomly, gevent, protobuf]
+          env:
+            DD_PROFILE_TEST_GEVENT: '1'
+        # TODO(py-315): protobuf 4.22.0 has no cp315 wheels and its sdist does not
+        # build for the test jobs, so the environment fails at setup on 3.15.
+        # Only the unpinned protobuf row (7.x) covers 3.15; the 3.19.0 row stays
+        # on 3.9 and 3.10. Re-add 3.15 here only with a protobuf 4.x pin that
+        # supports it.
+        - name: profile
+          python: ['3.11', '3.12', '3.13']
+          dependencies: [jsonschema, zstandard, pytest-randomly, 'protobuf==4.22.0']
+  profile-stack:
+    venvs_per_job: 2
     env:
       DD_TRACE_AGENT_URL: ''
-    venvs_per_job: 1
     paths:
       - '@bootstrap'
-      - '@core'
+      - '@profiling'
+      - '@vendor'
+      - tests/profiling/suitespec.yml
+      - tests/profiling/*
+    pattern: profile-stack
+    retry: 2
+    matrix:
+      command: >-
+        pytest -v --capture=no {cmdargs} tests/profiling/collector/stack
+      env:
+        CPUCOUNT: '12'
+        DD_CIVISIBILITY_ITR_ENABLED: 'false'
+        DD_PROFILING_ENABLE_ASSERTS: '1'
+        PYTHONWARNINGS: ignore::UserWarning:gevent.events
+        _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
+      variants:
+        - name: profile-stack
+          dependencies: [zstandard, pytest-randomly, numpy, protobuf]
+        - name: profile-stack
+          dependencies: [zstandard, pytest-randomly, numpy, gevent, protobuf]
+          env:
+            DD_PROFILE_TEST_GEVENT: '1'
+        # TODO: lift the pin once uvloop stops passing eager_start to the task factory on
+        # Python 3.13. uvloop 0.23.0 does, and asyncio.eager_task_factory there rejects it,
+        # which breaks test_asyncio_gather_eager_children.
+        - name: profile-stack
+          dependencies: [zstandard, pytest-randomly, numpy, 'uvloop<0.23', protobuf]
+          env:
+            USE_UVLOOP: '1'
+  profile-lock:
+    venvs_per_job: 30
+    env:
+      DD_TRACE_AGENT_URL: ''
+    paths:
+      - '@bootstrap'
+      - '@profiling'
+      - '@vendor'
+      - tests/profiling/suitespec.yml
+      - tests/profiling/*
+    pattern: profile-lock
+    retry: 2
+    matrix:
+      command: >-
+        pytest -v --capture=no {cmdargs} tests/profiling/collector/lock
+      env:
+        CPUCOUNT: '12'
+        DD_CIVISIBILITY_ITR_ENABLED: 'false'
+        DD_PROFILING_ENABLE_ASSERTS: '1'
+        PYTHONWARNINGS: ignore::UserWarning:gevent.events
+        _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
+      variants:
+        - name: profile-lock
+          dependencies: [zstandard, pytest-asyncio, pytest-randomly, protobuf]
+        - name: profile-lock
+          dependencies: [zstandard, pytest-asyncio, pytest-randomly, gevent, protobuf]
+          env:
+            DD_PROFILE_TEST_GEVENT: '1'
+        - name: profile-lock
+          dependencies: [zstandard, pytest-asyncio, pytest-randomly, uvloop, protobuf]
+          env:
+            USE_UVLOOP: '1'
+  profile-wsgi:
+    venvs_per_job: 4
+    env:
+      DD_TRACE_AGENT_URL: ''
+    paths:
+      - '@bootstrap'
+      - '@profiling'
+      - '@vendor'
+      - tests/profiling/suitespec.yml
+      - tests/profiling/*
+    pattern: profile-wsgi
+    retry: 2
+    matrix:
+      command: >-
+        pytest -v --capture=no {cmdargs} tests/profiling/wsgi
+      env:
+        CPUCOUNT: '12'
+        DD_CIVISIBILITY_ITR_ENABLED: 'false'
+        DD_PROFILING_ENABLE_ASSERTS: '1'
+        PYTHONWARNINGS: ignore::UserWarning:gevent.events
+        # uWSGI leaves native objects in uv's shared source cache across Python builds,
+        # which breaks any job that builds more than one environment.
+        UV_NO_CACHE: '1'
+        _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
+      variants:
+        - name: profile-wsgi
+          dependencies: [gunicorn, uwsgi, zstandard, pytest-randomly, typing_extensions, protobuf]
+        - name: profile-wsgi
+          dependencies: [gunicorn, 'gunicorn[gevent]', gevent, uwsgi, zstandard, pytest-randomly, typing_extensions, protobuf]
+          env:
+            DD_PROFILE_TEST_GEVENT: '1'
+  profile-uwsgi:
+    # TODO(py-315): uwsgi 2.0.29 does not build on 3.15 (PyThreadState has no
+    # c_recursion_remaining member). Re-add 3.15 once uwsgi supports it or the
+    # <2.0.30 pin is lifted.
+    venvs_per_job: 1
+    env:
+      DD_TRACE_AGENT_URL: ''
+    paths:
+      - '@bootstrap'
       - '@profiling'
       - '@vendor'
       - tests/profiling/suitespec.yml
       - tests/profiling/*
     pattern: profile-uwsgi
     retry: 2
+    matrix:
+      command: >-
+        pytest -v --capture=no {cmdargs} tests/profiling/wsgi/test_uwsgi.py
+      env:
+        CPUCOUNT: '12'
+        DD_CIVISIBILITY_ITR_ENABLED: 'false'
+        DD_PROFILING_ENABLE_ASSERTS: '1'
+        PYTHONWARNINGS: ignore::UserWarning:gevent.events
+        _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
+      python: ['3.9', '3.10', '3.11', '3.12', '3.13']
+      variants:
+        - name: profile-uwsgi
+          dependencies: ['uwsgi<2.0.30', zstandard, pytest-randomly, protobuf]
   profile-memalloc:
+    venvs_per_job: 3
     env:
       DD_TRACE_AGENT_URL: ''
-    venvs_per_job: 1
     paths:
       - '@bootstrap'
-      - '@core'
       - '@profiling'
       - '@vendor'
       - tests/profiling/suitespec.yml
       - tests/profiling/*
     pattern: profile-memalloc
     retry: 2
+    matrix:
+      command: >-
+        pytest -v --capture=no --benchmark-disable
+        {cmdargs} tests/profiling/collector/test_memalloc.py tests/profiling/test_memalloc_fork.py
+      env:
+        CPUCOUNT: '12'
+        DD_CIVISIBILITY_ITR_ENABLED: 'false'
+        DD_PROFILING_ENABLE_ASSERTS: '1'
+        PYTHONWARNINGS: ignore::UserWarning:gevent.events
+        _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
+      runs:
+        - env:
+            PYTHONMALLOC: malloc
+        - env:
+            PYTHONMALLOC: pymalloc
+        - env:
+            PYTHONMALLOC: malloc_debug
+        - env:
+            PYTHONMALLOC: pymalloc_debug
+      variants:
+        - name: profile-memalloc
+          dependencies: [gunicorn, jsonschema, zstandard, pytest-benchmark, 'py-cpuinfo~=8.0.0', 'pytest-asyncio==0.21.1', pytest-randomly, numpy, protobuf]

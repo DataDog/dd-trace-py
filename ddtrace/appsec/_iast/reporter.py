@@ -2,27 +2,35 @@ import dataclasses
 from functools import reduce
 import json
 import operator
-from typing import Any
 from typing import Optional
+from typing import Sequence
+from typing import Union
 import zlib
 
-from ddtrace.appsec._constants import STACK_TRACE
-from ddtrace.appsec._exploit_prevention.stack_traces import report_stack
+from ddtrace.appsec._iast import _report_types
 from ddtrace.appsec._iast._evidence_redaction._sensitive_handler import sensitive_handler
-from ddtrace.appsec._iast._iast_request_context_base import is_iast_request_enabled
-from ddtrace.appsec._iast._utils import _get_source_index
+from ddtrace.appsec._iast._report_types import Source as Source
+from ddtrace.appsec._iast._utils import _SourceIndex
 from ddtrace.appsec._iast.constants import VULN_INSECURE_HASHING_TYPE
+from ddtrace.appsec._iast.constants import VULN_UNTRUSTED_SERIALIZATION
 from ddtrace.appsec._iast.constants import VULN_WEAK_CIPHER_TYPE
 from ddtrace.appsec._iast.constants import VULN_WEAK_RANDOMNESS
+from ddtrace.appsec._iast_context import is_iast_request_enabled
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.security._constants import STACK_TRACE
+from ddtrace.internal.security.stack_traces import report_stack
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings.asm import config as asm_config
 
 
 log = get_logger(__name__)
 
-ATTRS_TO_SKIP = frozenset({"_ranges", "_evidences_with_no_sources", "dialect"})
+ReportData = dict[str, list[dict[str, object]]]
+
 EVIDENCES_WITH_NO_SOURCES = [VULN_INSECURE_HASHING_TYPE, VULN_WEAK_CIPHER_TYPE, VULN_WEAK_RANDOMNESS]
+# Types renamed after release keep hashing with their old name, so existing findings keep their hash.
+_LEGACY_HASH_TYPES = {VULN_UNTRUSTED_SERIALIZATION: "UNTRUSTED_SERIALIZATION"}
 
 # Default truncation length if environment variable is not set
 DEFAULT_EVIDENCE_TRUNCATION_LENGTH = 250
@@ -38,57 +46,23 @@ def _truncate_evidence_value(value: Optional[str]) -> Optional[str]:
     return value
 
 
-class NotNoneDictable:
-    def _to_dict(self):
-        return dataclasses.asdict(
-            self,
-            dict_factory=lambda x: {k: v for k, v in x if v is not None and k not in ATTRS_TO_SKIP},
-        )
-
-
-@dataclasses.dataclass(eq=False)
-class Evidence(NotNoneDictable):
-    dialect: Optional[str] = None
-    value: Optional[str] = None
-    _ranges: list[dict] = dataclasses.field(default_factory=list)
-    valueParts: Optional[list] = None
-
-    def _valueParts_hash(self):
-        if not self.valueParts:
-            return
-
-        _hash = 0
-        for part in self.valueParts:
-            json_str = json.dumps(part, sort_keys=True)
-            part_hash = zlib.crc32(json_str.encode())
-            _hash ^= part_hash
-
-        return _hash
-
-    def __hash__(self):
-        return hash((self.value, self._valueParts_hash()))
-
-    def __eq__(self, other):
-        return self.value == other.value and self._valueParts_hash() == other._valueParts_hash()
-
-
 @dataclasses.dataclass(unsafe_hash=True)
 class Location:
-    spanId: int = dataclasses.field(compare=False, hash=False, repr=False)
+    spanId: Optional[int] = dataclasses.field(compare=False, hash=False, repr=False)
     stackId: Optional[int] = dataclasses.field(init=False, compare=False)
     path: Optional[str] = None
     line: Optional[int] = None
     method: Optional[str] = dataclasses.field(compare=False, hash=False, repr=False, default="")
     class_name: Optional[str] = dataclasses.field(compare=False, hash=False, repr=False, default="")
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.hash = zlib.crc32(repr(self).encode())
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Location(path='{self.path}', line={self.line})"
 
-    def _to_dict(self):
-        result = {}
+    def _to_dict(self) -> dict[str, Union[int, str]]:
+        result: dict[str, Union[int, str]] = {}
         if self.spanId is not None:
             result["spanId"] = self.spanId
         if self.path:
@@ -107,48 +81,28 @@ class Location:
 @dataclasses.dataclass(unsafe_hash=True)
 class Vulnerability:
     type: str
-    evidence: Evidence
+    evidence: _report_types.Evidence
     location: Location
     hash: int = dataclasses.field(init=False, compare=False, hash=("PYTEST_CURRENT_TEST" in env), repr=False)
 
-    def __post_init__(self):
-        self.hash = zlib.crc32(repr(self).encode())
+    def __post_init__(self) -> None:
+        hash_type = _LEGACY_HASH_TYPES.get(self.type, self.type)
+        self.hash = zlib.crc32(f"Vulnerability(type='{hash_type}', location={self.location})".encode())
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Vulnerability(type='{self.type}', location={self.location})"
 
-    def _to_dict(self):
-        to_dict = {
+    def _to_dict(self) -> dict[str, object]:
+        return {
             "type": self.type,
             "evidence": self.evidence._to_dict(),
             "location": self.location._to_dict(),
             "hash": self.hash,
         }
-        return to_dict
 
 
 @dataclasses.dataclass
-class Source(NotNoneDictable):
-    origin: str
-    name: str
-    redacted: Optional[bool] = dataclasses.field(default=None, repr=False)
-    value: Optional[str] = dataclasses.field(default=None, repr=False)
-    pattern: Optional[str] = dataclasses.field(default=None, repr=False)
-
-    def __hash__(self):
-        """origin & name serve as hashes. This approach aims to mitigate false positives when searching for
-        identical sources in a list, especially when sources undergo changes. The provided example illustrates how
-        two sources with different attributes could actually represent the same source. For example:
-        Source(origin=<OriginType.PARAMETER: 0>, name='string1', redacted=False, value="password", pattern=None)
-        could be the same source as the one below:
-        Source(origin=<OriginType.PARAMETER: 0>, name='string1', redacted=True, value=None, pattern='ab')
-        :return:
-        """
-        return hash((self.origin, self.name))
-
-
-@dataclasses.dataclass
-class IastSpanReporter(NotNoneDictable):
+class IastSpanReporter(_report_types.NotNoneDictable):
     """
     Class representing an IAST span reporter.
     """
@@ -156,6 +110,7 @@ class IastSpanReporter(NotNoneDictable):
     stacktrace_id: int = 0
     sources: list[Source] = dataclasses.field(default_factory=list)
     vulnerabilities: set[Vulnerability] = dataclasses.field(default_factory=set)
+    report_span: Optional[SpanData] = dataclasses.field(default=None, repr=False, compare=False)
 
     def __hash__(self) -> int:
         """
@@ -166,7 +121,7 @@ class IastSpanReporter(NotNoneDictable):
         """
         return reduce(operator.xor, (hash(obj) for obj in set(self.sources) | self.vulnerabilities))
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """
         Populates the stacktrace_id of provided vulnerabilities if any.
         """
@@ -190,123 +145,27 @@ class IastSpanReporter(NotNoneDictable):
         self.stacktrace_id += 1
 
         str_id = str(self.stacktrace_id)
-        if not report_stack(stack_id=str_id, namespace=STACK_TRACE.IAST):
+        if not report_stack(span=self.report_span, stack_id=str_id, namespace=STACK_TRACE.IAST):
             vulnerability.location.stackId = None
         else:
             vulnerability.location.stackId = self.stacktrace_id
 
-    def _merge_json(self, json_str: str) -> None:
-        """
-        Merges the current IAST span reporter with another IAST span reporter from a JSON string.
-
-        Args:
-        - json_str (str): JSON string.
-        """
-        other = IastSpanReporter()
-        other.stacktrace_id = self.stacktrace_id
-        other._from_dict(json.loads(json_str))
-        self._merge(other)
-        self.stacktrace_id = other.stacktrace_id
-
-    def _merge_dict(self, data: dict[str, Any]) -> None:
-        """
-        Merges the current IAST span reporter with another IAST span reporter from a dictionary.
-
-        Args:
-        - data (dict[str, Any]): dictionary.
-        """
-        other = IastSpanReporter()
-        other.stacktrace_id = self.stacktrace_id
-        other._from_dict(data)
-        self._merge(other)
-        self.stacktrace_id = other.stacktrace_id
-
-    def _merge(self, other: "IastSpanReporter") -> None:
-        """
-        Merges the current IAST span reporter with another IAST span reporter.
-
-        Args:
-        - other (IastSpanReporter): IAST span reporter to merge.
-        """
-        len_previous_sources = len(self.sources)
-        self.sources = self.sources + other.sources
-        self._update_vulnerabilities(other, len_previous_sources)
-
-    def _update_vulnerabilities(self, other: "IastSpanReporter", offset: int):
-        for vuln in other.vulnerabilities:
-            if (
-                hasattr(vuln, "evidence")
-                and hasattr(vuln.evidence, "valueParts")
-                and vuln.evidence.valueParts is not None
-            ):
-                for part in vuln.evidence.valueParts:
-                    if "source" in part:
-                        part["source"] = part["source"] + offset
-            self.vulnerabilities.add(vuln)
-
-    def _from_dict(self, data: dict[str, Any]):
-        """Initializes the IAST span reporter from a dictionary."""
-        from ._taint_tracking import str_to_origin
-
-        self.sources = []
-        for i in data["sources"]:
-            source = Source(
-                origin=str_to_origin(i["origin"]),
-                name=i["name"],
-            )
-            if "value" in i:
-                source.value = i["value"]
-            if "redacted" in i:
-                source.redacted = i["redacted"]
-            if "pattern" in i:
-                source.pattern = i["pattern"]
-            self.sources.append(source)
-
-        self.vulnerabilities = set()
-        for i in data["vulnerabilities"]:
-            evidence = Evidence()
-            if "ranges" in i["evidence"]:
-                evidence._ranges = i["evidence"]["ranges"]
-            if "value" in i["evidence"]:
-                evidence.value = _truncate_evidence_value(i["evidence"]["value"])
-            if "valueParts" in i["evidence"]:
-                evidence.valueParts = i["evidence"]["valueParts"]
-            if "dialect" in i["evidence"]:
-                evidence.dialect = i["evidence"]["dialect"]
-            self._append_vulnerability(
-                Vulnerability(
-                    type=i["type"],
-                    evidence=evidence,
-                    location=Location(
-                        spanId=i["location"]["spanId"],
-                        path=i["location"]["path"],
-                        line=i["location"]["line"],
-                    ),
-                )
-            )
-
-    def _to_dict(self):
+    def _to_dict(self) -> ReportData:
         return {
             "sources": [i._to_dict() for i in self.sources],
             "vulnerabilities": [i._to_dict() for i in self.vulnerabilities],
         }
 
     @staticmethod
-    def taint_ranges_as_evidence_info(pyobject: Any) -> tuple[list[Source], list[dict]]:
-        """
-        Extracts tainted ranges as evidence information.
-
-        Args:
-        - pyobject (Any): Python object.
-
-        Returns:
-        - tuple[set[Source], list[dict]]: Set of Source objects and list of tainted ranges as dictionaries.
-        """
+    def taint_ranges_as_evidence_info(
+        pyobject: object,
+    ) -> tuple[list[Source], list[_report_types.TaintedEvidenceRange]]:
+        """Return the sources and tainted evidence ranges for a Python object."""
         from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 
         sources = list()
         tainted_ranges = get_tainted_ranges(pyobject)
-        tainted_ranges_to_dict = list()
+        tainted_ranges_to_dict: list[_report_types.TaintedEvidenceRange] = []
         if not len(tainted_ranges):
             return [], []
 
@@ -320,7 +179,7 @@ class IastSpanReporter(NotNoneDictable):
             )
         return sources, tainted_ranges_to_dict
 
-    def add_ranges_to_evidence_and_extract_sources(self, vuln):
+    def add_ranges_to_evidence_and_extract_sources(self, vuln: Vulnerability) -> None:
         if not is_iast_request_enabled():
             log.debug(
                 "iast::propagation::context::add_ranges_to_evidence_and_extract_sources. "
@@ -333,19 +192,15 @@ class IastSpanReporter(NotNoneDictable):
             if source not in self.sources:
                 self.sources = self.sources + [source]
 
-    def build_and_scrub_value_parts(self) -> dict[str, Any]:
-        """
-        Builds and scrubs value parts of vulnerabilities.
-
-        Returns:
-        - dict[str, Any]: Dictionary representation of the IAST span reporter.
-        """
+    def build_and_scrub_value_parts(self) -> ReportData:
+        """Build and scrub evidence value parts, then serialize the report."""
         if not is_iast_request_enabled():
             log.debug(
                 "iast::propagation::context::build_and_scrub_value_parts. "
                 "No request quota or this vulnerability is outside the context"
             )
             return {}
+        all_redacted_sources: set[int] = set()
         for vuln in self.vulnerabilities:
             scrubbing_result = sensitive_handler.scrub_evidence(
                 vuln.type, vuln.evidence, vuln.evidence._ranges, self.sources
@@ -356,45 +211,38 @@ class IastSpanReporter(NotNoneDictable):
                 for part in redacted_value_parts:
                     if "value" in part:
                         part["value"] = _truncate_evidence_value(part["value"])
-                redacted_sources = scrubbing_result["redacted_sources"]
-                i = 0
-                for source in self.sources:
-                    if i in redacted_sources:
-                        source.value = None
+                all_redacted_sources.update(scrubbing_result["redacted_sources"])
                 vuln.evidence.valueParts = redacted_value_parts
                 vuln.evidence.value = None
+                vuln.evidence._ranges = []
             elif vuln.evidence.value is not None and vuln.type not in EVIDENCES_WITH_NO_SOURCES:
                 vuln.evidence.valueParts = self.get_unredacted_value_parts(
                     vuln.evidence.value, vuln.evidence._ranges, self.sources
                 )
                 vuln.evidence.value = None
+                vuln.evidence._ranges = []
+        for i in all_redacted_sources:
+            self.sources[i].value = None
         return self._to_dict()
 
-    def get_unredacted_value_parts(self, evidence_value: str, ranges: list[dict], sources: list[Any]) -> list[dict]:
-        """
-        Gets unredacted value parts of evidence.
-
-        Args:
-        - evidence_value (str): Evidence value.
-        - ranges (list[dict]): list of tainted ranges.
-        - sources (list[Any]): list of sources.
-
-        Returns:
-        - list[dict]: list of unredacted value parts.
-        """
-        value_parts = []
+    def get_unredacted_value_parts(
+        self, evidence_value: str, ranges: Sequence[_report_types.EvidenceRange], sources: Sequence[Source]
+    ) -> list[_report_types.EvidenceValuePart]:
+        """Split evidence into unredacted value parts with source indices."""
+        value_parts: list[_report_types.EvidenceValuePart] = []
         from_index = 0
+        source_index_lookup = _SourceIndex(sources)
 
         for range_ in ranges:
             if from_index < range_["start"]:
                 value_parts.append({"value": _truncate_evidence_value(evidence_value[from_index : range_["start"]])})
 
-            source_index = _get_source_index(sources, range_["source"])
+            source_index = source_index_lookup.find(range_["source"])
 
             value_parts.append(
                 {
                     "value": _truncate_evidence_value(evidence_value[range_["start"] : range_["end"]]),
-                    "source": source_index,  # type: ignore[dict-item]
+                    "source": source_index,
                 }
             )
 
@@ -405,7 +253,7 @@ class IastSpanReporter(NotNoneDictable):
 
         return value_parts
 
-    def _to_str(self, dict_data=None) -> str:
+    def _to_str(self, dict_data: Optional[ReportData] = None) -> str:
         """
         Converts the IAST span reporter to a JSON string.
 
@@ -416,11 +264,10 @@ class IastSpanReporter(NotNoneDictable):
         from ._taint_tracking import origin_to_str
 
         class OriginTypeEncoder(json.JSONEncoder):
-            def default(self, obj):
-                if isinstance(obj, OriginType):
-                    # if the obj is uuid, we simply return the value of uuid
-                    return origin_to_str(obj)
-                return json.JSONEncoder.default(self, obj)
+            def default(self, o: object) -> object:
+                if isinstance(o, OriginType):
+                    return origin_to_str(o)
+                return super().default(o)
 
         if dict_data:
             return json.dumps(dict_data, cls=OriginTypeEncoder)

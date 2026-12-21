@@ -4,15 +4,15 @@ from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
+from ddtrace.internal import core
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils import get_argument_value
+from ddtrace.internal.utils.wrappers import iswrapped
 
 
-def langchain_listen(core):
+def langchain_listen() -> None:
     if not asm_config._iast_enabled:
         return
-    core.on("langchain.patch", _langchain_patch)
-    core.on("langchain.unpatch", _langchain_unpatch)
     core.on("langchain.llm.generate.after", _langchain_llm_generate_after)
     core.on("langchain.llm.agenerate.after", _langchain_llm_generate_after)
     core.on("langchain.chatmodel.generate.after", _langchain_chatmodel_generate_after)
@@ -20,7 +20,7 @@ def langchain_listen(core):
     core.on("langchain.stream.chunk.callback", _langchain_stream_chunk_callback)
 
 
-def _langchain_patch():
+def _on_langchain_patch():
     """
     Patch langchain for IAST. MUST NOT be called directly, only as a callback
     from ddtrace.contrib.internal.langchain.patch import wrap
@@ -30,6 +30,8 @@ def _langchain_patch():
 
     wrap("langchain_core", "prompts.prompt.PromptTemplate.format", _wrapper_prompt_template_format)
     wrap("langchain_core", "prompts.prompt.PromptTemplate.aformat", _wrapper_prompt_template_aformat)
+    wrap("langchain_core", "prompts.chat.ChatPromptTemplate.format", _wrapper_prompt_template_format)
+    wrap("langchain_core", "prompts.chat.ChatPromptTemplate.aformat", _wrapper_prompt_template_aformat)
 
     agent_output_parser_classes = (
         "agents.chat.output_parser.ChatOutputParser",
@@ -80,15 +82,15 @@ def _langchain_patch():
                 continue  # Class or method doesn't exist, skip it
 
 
-def _langchain_unpatch():
-    if asm_config._iast_enabled:
-        return
+def _on_langchain_unpatch():
     try:
         import langchain_core
     except ImportError:
         return
-    unwrap(langchain_core.prompts.prompt.PromptTemplate, "format")
-    unwrap(langchain_core.prompts.prompt.PromptTemplate, "aformat")
+    for template in (langchain_core.prompts.prompt.PromptTemplate, langchain_core.prompts.chat.ChatPromptTemplate):
+        for method in ("format", "aformat"):
+            if iswrapped(template, method):
+                unwrap(template, method)
 
 
 def _langchain_llm_generate_after(prompts, completions):
@@ -132,7 +134,7 @@ def _langchain_llm_generate_after(prompts, completions):
                 )
                 setattr(gen, text_attr, new_text)
     except Exception as e:
-        iast_error("propagation::source::langchain _langchain_llm_generate_after", e)
+        iast_error("propagation::source::langchain _langchain_llm_generate_after", exc=e)
 
 
 def _langchain_chatmodel_generate_after(messages, completions):
@@ -200,7 +202,7 @@ def _langchain_chatmodel_generate_after(messages, completions):
                                 if isinstance(arguments, str):
                                     function_call["arguments"] = _iast_taint_if_str(source, arguments)
     except Exception as e:
-        iast_error("propagation::source::langchain _langchain_chatmodel_generate_after", e)
+        iast_error("propagation::source::langchain _langchain_chatmodel_generate_after", exc=e)
 
 
 def _langchain_stream_chunk_callback(interface_type, args, kwargs):
@@ -218,7 +220,7 @@ def _create_taint_chunk_callback(source):
         try:
             _langchain_iast_taint_chunk(source, chunk)
         except Exception as e:
-            iast_error("propagation::source::langchain _langchain_iast_taint_chunk", e)
+            iast_error("propagation::source::langchain _langchain_iast_taint_chunk", exc=e)
 
     return _iast_chunk_taint
 
@@ -333,7 +335,7 @@ def _propagate_prompt_template_format(kwargs, result):
                 source = ranges[0].source
                 return taint_pyobject(result, source.name, source.value, source.origin)
     except Exception as e:
-        iast_error("propagation::source::langchain iast_propagate_prompt_template_format", e)
+        iast_error("propagation::source::langchain iast_propagate_prompt_template_format", exc=e)
     return result
 
 
@@ -364,5 +366,5 @@ def _propagante_agentoutput_parse(args, kwargs, result):
                 values = result.return_values
                 values["output"] = taint_pyobject(values["output"], source.name, source.value, source.origin)
     except Exception as e:
-        iast_error("propagation::source::langchain taint_parser_output", e)
+        iast_error("propagation::source::langchain taint_parser_output", exc=e)
     return result

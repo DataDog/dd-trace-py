@@ -4,20 +4,33 @@ This file is organized with high-level feature tests first, followed by unit tes
 Integration tests are in tests/test_integration.py.
 """
 
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections import defaultdict
+import json
 import os
 from pathlib import Path
+import re
+import subprocess
+import sys
+import textwrap
+import time
 import typing as t
 from unittest.mock import MagicMock
 from unittest.mock import Mock
 from unittest.mock import patch
 
+from _pytest.pytester import Pytester
 import pytest
 
 from ddtrace.testing.internal.constants import ITRSkippingLevel
+from ddtrace.testing.internal.pytest._xdist import CrashRetryBudget
+from ddtrace.testing.internal.pytest._xdist import XdistTestOptPlugin
+from ddtrace.testing.internal.pytest._xdist import read_atr_crash_retry_state
 from ddtrace.testing.internal.pytest.plugin import DISABLED_BY_TEST_MANAGEMENT_REASON
 from ddtrace.testing.internal.pytest.plugin import SKIPPED_BY_ITR_REASON
 from ddtrace.testing.internal.pytest.plugin import TestOptPlugin
-from ddtrace.testing.internal.pytest.plugin import XdistTestOptPlugin
 from ddtrace.testing.internal.pytest.plugin import _get_exception_tags
 from ddtrace.testing.internal.pytest.plugin import _get_module_path_from_item
 from ddtrace.testing.internal.pytest.plugin import _get_source_lines
@@ -25,18 +38,22 @@ from ddtrace.testing.internal.pytest.plugin import _get_test_command
 from ddtrace.testing.internal.pytest.plugin import _get_test_location_info
 from ddtrace.testing.internal.pytest.plugin import _get_test_original_name
 from ddtrace.testing.internal.pytest.plugin import _get_user_property
+from ddtrace.testing.internal.pytest.plugin import setup_coverage_collection
 from ddtrace.testing.internal.pytest.utils import _encode_test_parameter
 from ddtrace.testing.internal.pytest.utils import _get_test_parameters_json
 from ddtrace.testing.internal.pytest.utils import item_to_test_ref
 from ddtrace.testing.internal.pytest.utils import nodeid_to_names
 from ddtrace.testing.internal.test_data import TestStatus
 from ddtrace.testing.internal.test_data import TestTag
+from tests.testing.mocks import EventCapture
 from tests.testing.mocks import MockDefaults
 from tests.testing.mocks import TestDataFactory
+from tests.testing.mocks import mock_api_client_settings
 from tests.testing.mocks import mock_test
 from tests.testing.mocks import mock_test_session
 from tests.testing.mocks import pytest_item_mock
 from tests.testing.mocks import session_manager_mock
+from tests.testing.mocks import setup_standard_mocks
 from tests.testing.mocks import test_report
 
 
@@ -516,6 +533,7 @@ class TestSkippingAndITRFeatures:
             plugin.pytest_sessionfinish(mock_session)
 
         assert mock_session.exitstatus == pytest.ExitCode.OK
+        plugin.session.set_status.assert_called_once_with(TestStatus.SKIP)
         if coverage_pct is not None:
             assert plugin.session.metrics[TestTag.CODE_COVERAGE_LINES_PCT] == coverage_pct
 
@@ -611,6 +629,83 @@ class TestSkippingAndITRFeatures:
 
         mock_manager.coverage_writer.put_coverage.assert_called_once()
         mock_manager.coverage_writer.put_suite_coverage.assert_not_called()
+
+    def test_coverage_collection_skipped_when_coverage_disabled(self) -> None:
+        """When coverage is disabled, the per-test coverage CM must not be entered.
+
+        ModuleCodeCollector is only installed when settings.coverage_enabled is True.
+        Entering coverage_collection() without it made
+        ModuleCodeCollector.coverage_enabled() report True for the duration of every
+        test and called the global sys.monitoring restart_events() per test, for a
+        collector that does not exist. The plugin substitutes an empty CoverageData,
+        which is what the disabled collector yielded anyway.
+        """
+        test_ref = TestDataFactory.create_test_ref("", "test_suite.py", "test_function")
+
+        mock_manager = session_manager_mock().build_mock()  # coverage_enabled defaults to False
+        plugin = TestOptPlugin(session_manager=mock_manager)
+
+        test = mock_test(test_ref)
+        mock_manager.discover_test.return_value = (test.module, test.suite, test)
+        plugin.tests_by_nodeid = {"/test_suite.py::test_function": test}
+        mock_item = pytest_item_mock("/test_suite.py::test_function").build()
+
+        with (
+            patch("ddtrace.testing.internal.pytest.plugin.trace_context"),
+            patch("ddtrace.testing.internal.pytest.plugin.coverage_collection") as mock_coverage_collection,
+        ):
+            list(plugin.pytest_runtest_protocol_wrapper(mock_item, None))
+
+        # The real coverage_collection CM was never entered.
+        mock_coverage_collection.assert_not_called()
+        # Coverage is still dispatched (with empty bitmaps) via the same put_coverage path.
+        mock_manager.coverage_writer.put_coverage.assert_called_once()
+
+    @pytest.mark.parametrize("coverage_enabled", [False, True])
+    def test_coverage_telemetry_follows_coverage_enabled(self, coverage_enabled: bool, mock_telemetry: Mock) -> None:
+        """code_coverage_started/finished must describe coverage running, not a test running.
+
+        The legacy plugin only reaches record_code_coverage_started() when
+        InternalTestSession.should_collect_coverage() is true, so emitting these per test
+        regardless of the setting over-reports coverage activity.
+        """
+        test_ref = TestDataFactory.create_test_ref("", "test_suite.py", "test_function")
+
+        mock_manager = session_manager_mock().build_mock()
+        mock_manager.settings.coverage_enabled = coverage_enabled
+        plugin = TestOptPlugin(session_manager=mock_manager)
+
+        test = mock_test(test_ref)
+        mock_manager.discover_test.return_value = (test.module, test.suite, test)
+        plugin.tests_by_nodeid = {"/test_suite.py::test_function": test}
+        mock_item = pytest_item_mock("/test_suite.py::test_function").build()
+
+        with (
+            patch("ddtrace.testing.internal.pytest.plugin.trace_context"),
+            patch("ddtrace.testing.internal.pytest.plugin.coverage_collection"),
+        ):
+            list(plugin.pytest_runtest_protocol_wrapper(mock_item, None))
+
+        expected = 1 if coverage_enabled else 0
+        assert mock_telemetry.record_coverage_started.call_count == expected
+        assert mock_telemetry.record_coverage_finished.call_count == expected
+
+
+class TestSetupCoverageCollection:
+    @pytest.mark.parametrize("file_level_coverage", [True, False])
+    def test_installs_coverage_in_the_mode_used_for_skippable_requests(self, file_level_coverage: bool) -> None:
+        """The collector mode and the skippable-tests coverage header must come from the same decision."""
+        with (
+            patch("ddtrace.testing.internal.pytest.plugin.get_workspace_path", return_value=Path("/repo")),
+            patch(
+                "ddtrace.testing.internal.pytest.plugin.is_file_level_coverage_enabled",
+                return_value=file_level_coverage,
+            ),
+            patch("ddtrace.testing.internal.pytest.plugin.install_coverage") as mock_install_coverage,
+        ):
+            setup_coverage_collection()
+
+        mock_install_coverage.assert_called_once_with(Path("/repo"), file_level_coverage=file_level_coverage)
 
 
 class TestFinalStatusFeatures:
@@ -782,6 +877,60 @@ class TestSessionManagement:
 
         assert plugin.is_xdist_worker is True
 
+    def test_patch_all_enabled_via_command_line_option(self) -> None:
+        """The --ddtrace-patch-all command line flag enables all ddtrace integrations."""
+        mock_manager = session_manager_mock().build_mock()
+        plugin = TestOptPlugin(session_manager=mock_manager)
+
+        mock_session = Mock()
+        mock_config = Mock()
+        mock_config.workerinput = {}
+        mock_config.invocation_params = Mock(args=[])
+        mock_config.getoption.return_value = True
+        mock_config.getini.return_value = False
+        mock_session.config = mock_config
+
+        with patch("ddtrace.testing.internal.pytest.plugin.SessionManager", return_value=Mock()):
+            plugin.pytest_sessionstart(mock_session)
+
+        assert plugin.enable_all_ddtrace_integrations is True
+
+    def test_patch_all_enabled_via_ini(self) -> None:
+        """The ddtrace-patch-all ini key enables all ddtrace integrations without the CLI flag."""
+        mock_manager = session_manager_mock().build_mock()
+        plugin = TestOptPlugin(session_manager=mock_manager)
+
+        mock_session = Mock()
+        mock_config = Mock()
+        mock_config.workerinput = {}
+        mock_config.invocation_params = Mock(args=[])
+        mock_config.getoption.return_value = False
+        mock_config.getini.return_value = True
+        mock_session.config = mock_config
+
+        with patch("ddtrace.testing.internal.pytest.plugin.SessionManager", return_value=Mock()):
+            plugin.pytest_sessionstart(mock_session)
+
+        assert plugin.enable_all_ddtrace_integrations is True
+
+    def test_patch_all_disabled_by_default(self) -> None:
+        """Without the flag or ini key, all ddtrace integrations stay disabled."""
+        mock_manager = session_manager_mock().build_mock()
+        plugin = TestOptPlugin(session_manager=mock_manager)
+
+        mock_session = Mock()
+        mock_config = Mock()
+        mock_config.workerinput = {}
+        mock_config.invocation_params = Mock(args=[])
+        mock_config.getoption.return_value = False
+        mock_config.getini.return_value = False
+        mock_session.config = mock_config
+
+        with patch("ddtrace.testing.internal.pytest.plugin.SessionManager", return_value=Mock()):
+            plugin.pytest_sessionstart(mock_session)
+
+        assert plugin.enable_all_ddtrace_integrations is False
+
     def test_get_test_command_extraction(self) -> None:
         """Test that the pytest session command is properly extracted."""
         # Mock config with various command parameters
@@ -887,6 +1036,14 @@ class TestNodeIdToTestRef:
         assert suite == "unknown_suite"  # Fallback for invalid nodeids (matches old plugin)
         assert test == "some_weird_format"
 
+    def test_nodeid_with_newline_in_name(self) -> None:
+        assert nodeid_to_names("a/b.py::t\nx") == ("a", "b.py", "t\nx")
+
+    def test_nodeid_parsing_takes_linear_time(self) -> None:
+        start = time.perf_counter()
+        nodeid_to_names("::" + "::." * 20_000 + "x\n\n")
+        assert time.perf_counter() - start < 1
+
 
 class TestItemToTestRef:
     """Unit tests for item_to_test_ref helper."""
@@ -915,7 +1072,7 @@ class TestItemToTestRef:
             self.hook = TestItemToTestRef._Hook(has_impls)
 
     class _Item:
-        def __init__(self, nodeid: str, config: "TestItemToTestRef._Config") -> None:
+        def __init__(self, nodeid: str, config: TestItemToTestRef._Config) -> None:
             self.nodeid = nodeid
             self.config = config
 
@@ -1301,6 +1458,139 @@ class TestHelperFunctions:
         assert end_line == 0
 
 
+class _Thing:
+    pass
+
+
+class _LoudSet(set):
+    def __repr__(self) -> str:
+        return "LoudSet"
+
+
+class _Grower:
+    def __init__(self, target: set) -> None:
+        self.target = target
+
+    def __repr__(self) -> str:
+        self.target.add(len(self.target))
+        return "Grower"
+
+
+# The values are built in the child process, so the iteration order of their sets follows its hash seed.
+_ENCODE_WITH_HASH_SEED = textwrap.dedent(
+    """
+    import json
+
+    from ddtrace.testing.internal.pytest.utils import _encode_test_parameter
+
+
+    class Thing:
+        pass
+
+
+    letters = [chr(code) for code in range(ord("a"), ord("z") + 1)]
+    values = {
+        "set": set(letters),
+        "frozenset": frozenset(letters),
+        "set_of_tuples": {("a", "b"), ("c",), ("d", "e"), ("f", "g")},
+        "set_of_frozensets": {frozenset({"a", "b", "c"}), frozenset({"d", "e", "f"})},
+        "mixed_types": {1, "a", "b", None, 2.5, b"z", ("t",)},
+        "objects": {Thing(), Thing(), "a"},
+        "list_of_sets": [set(letters[:4]), set(letters[4:8]), {"z"}],
+        "tuple_of_sets": (set(letters), "x", frozenset(letters)),
+    }
+    print(json.dumps({name: _encode_test_parameter(value) for name, value in values.items()}))
+    """
+)
+_HASH_SEEDS = ("1", "2", "3", "12345")
+
+
+def _run_with_hash_seed(script: str, seed: str) -> str:
+    env = dict(os.environ, PYTHONHASHSEED=seed)
+    return subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True).stdout
+
+
+class TestEncodeTestParameter:
+    """Test that _encode_test_parameter gives the same text in every process."""
+
+    def test_set_parameters_do_not_depend_on_hash_seed(self) -> None:
+        encodings = [json.loads(_run_with_hash_seed(_ENCODE_WITH_HASH_SEED, seed)) for seed in _HASH_SEEDS]
+
+        for name in encodings[0]:
+            assert len({encoding[name] for encoding in encodings}) == 1, name
+
+    def test_hash_seed_changes_set_repr(self) -> None:
+        """The hash seeds used above give sets with the same elements a different repr."""
+        script = "print(repr(set(chr(code) for code in range(ord('a'), ord('z') + 1))))"
+
+        assert len({_run_with_hash_seed(script, seed) for seed in _HASH_SEEDS}) > 1
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            ({"d", "b", "a", "c"}, "{'a', 'b', 'c', 'd'}"),
+            (frozenset({"b", "a"}), "frozenset({'a', 'b'})"),
+            ({("b", 2), ("a", 1)}, "{('a', 1), ('b', 2)}"),
+            ({frozenset({"d", "c"}), frozenset({"b", "a"})}, "{frozenset({'a', 'b'}), frozenset({'c', 'd'})}"),
+            ({1, "a", None}, "{'a', 1, None}"),
+            (set(), "set()"),
+            (frozenset(), "frozenset()"),
+            ([{"b", "a"}, {"d", "c"}, {"e"}], "[{'a', 'b'}, {'c', 'd'}, {'e'}]"),
+            (({"b", "a"},), "({'a', 'b'},)"),
+            (({"b", "a"}, 1, frozenset({"d", "c"})), "({'a', 'b'}, 1, frozenset({'c', 'd'}))"),
+            ([set(), "x"], "[set(), 'x']"),
+        ],
+    )
+    def test_set_elements_are_sorted_by_their_text(self, value: t.Any, expected: str) -> None:
+        assert _encode_test_parameter(value) == expected
+
+    def test_addresses_are_removed_before_sorting(self) -> None:
+        thing = "<%s.%s object>" % (__name__, _Thing.__qualname__)
+
+        assert _encode_test_parameter({_Thing(), "a"}) == "{'a', %s}" % thing
+        assert _encode_test_parameter({_Thing(), _Thing()}) == "{%s, %s}" % (thing, thing)
+
+    def test_set_subclass_keeps_its_repr(self) -> None:
+        assert _encode_test_parameter(_LoudSet({"b", "a"})) == "LoudSet"
+
+    def test_set_changed_by_element_repr(self) -> None:
+        value: set = set()
+        value.add(_Grower(value))
+
+        assert _encode_test_parameter(value) == "{Grower}"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "string",
+            "MyObject at 0x7f8b1c0d2e40",
+            42,
+            2.5,
+            None,
+            b"bytes",
+            _Thing(),
+            [],
+            (),
+            {},
+            (1,),
+            [1, "a", (2, 3), {"k": [None, b"v"]}],
+            {"a": (1,), "b": {"c": [_Thing(), _Thing()]}},
+            OrderedDict([("b", 1), ("a", {"x": 2})]),
+            defaultdict(list, {"a": [1]}),
+        ],
+    )
+    def test_values_without_sets_keep_their_repr(self, value: t.Any) -> None:
+        assert _encode_test_parameter(value) == re.sub(r" at 0[xX][0-9a-fA-F]+", "", repr(value))
+
+    def test_get_test_parameters_json_with_set(self) -> None:
+        mock_item = Mock()
+        mock_item.callspec.params = {"nodes": {3, 1, 2}, "names": frozenset({"b", "a"})}
+
+        parsed = json.loads(_get_test_parameters_json(mock_item) or "{}")
+
+        assert parsed["arguments"] == {"names": "frozenset({'a', 'b'})", "nodes": "{1, 2, 3}"}
+
+
 class TestPrivateMethods:
     """Unit tests for private methods that need more coverage."""
 
@@ -1374,12 +1664,22 @@ class TestPrivateMethods:
         mock_manager.retry_handlers = [handler1, handler2]
         plugin = TestOptPlugin(session_manager=mock_manager)
 
-        mock_test = Mock()
+        mock_test = Mock(no_auto_retry=False)
         result = plugin._check_applicable_retry_handlers(mock_test)
 
         assert result == handler2
         handler1.should_apply.assert_called_once_with(mock_test)
         handler2.should_apply.assert_called_once_with(mock_test)
+
+    def test_automation_exclusions_skip_all_retry_handlers(self) -> None:
+        manager = session_manager_mock().build_mock()
+        handler = Mock()
+        handler.should_apply.return_value = True
+        manager.retry_handlers = [handler]
+        plugin = TestOptPlugin(session_manager=manager)
+
+        assert plugin._check_applicable_retry_handlers(Mock(no_auto_retry=True)) is None
+        handler.should_apply.assert_not_called()
 
     def test_check_applicable_retry_handlers_none_found(self) -> None:
         """Test _check_applicable_retry_handlers when no handler applies."""
@@ -1396,7 +1696,7 @@ class TestPrivateMethods:
         mock_manager.retry_handlers = [handler1, handler2]
         plugin = TestOptPlugin(session_manager=mock_manager)
 
-        mock_test = Mock()
+        mock_test = Mock(no_auto_retry=False)
         result = plugin._check_applicable_retry_handlers(mock_test)
 
         assert result is None
@@ -1518,6 +1818,56 @@ class TestResetPytestTimeout:
 class TestSessionLifecycleMethods:
     """Test session lifecycle methods that need coverage."""
 
+    @pytest.mark.parametrize(
+        "source,extra_args,exit_code,test_count,session_status",
+        [
+            pytest.param("", [], 5, 0, "skip", id="empty-file"),
+            pytest.param(
+                "import pytest\npytest.skip('Unavailable on this worker', allow_module_level=True)",
+                [],
+                5,
+                0,
+                "skip",
+                id="module-skip",
+            ),
+            pytest.param("def test_pass(): pass", ["-k", "not test_pass"], 5, 0, "skip", id="deselected"),
+            pytest.param("def test_pass(): pass", [], 0, 1, "pass", id="passing-test"),
+            pytest.param(
+                "import pytest\n@pytest.mark.skip(reason='Unavailable')\ndef test_skip(): pass",
+                [],
+                0,
+                1,
+                "pass",
+                id="skipped-test-event",
+            ),
+            pytest.param("raise RuntimeError('Collection failed')", [], 2, 0, "fail", id="collection-error"),
+        ],
+    )
+    def test_pytest_collection_session_status(
+        self,
+        pytester: Pytester,
+        source: str,
+        extra_args: list[str],
+        exit_code: int,
+        test_count: int,
+        session_status: str,
+    ) -> None:
+        pytester.makepyfile(test_example=source)
+        with (
+            patch("ddtrace.testing.internal.session_manager.APIClient", return_value=mock_api_client_settings()),
+            setup_standard_mocks(),
+            EventCapture.capture() as event_capture,
+        ):
+            result = pytester.inline_run("--ddtrace", "-p", "no:xdist", "test_example.py", *extra_args)
+
+        assert result.ret == exit_code
+        tests = list(event_capture.events_by_type("test"))
+        assert len(tests) == test_count
+        [session] = event_capture.events_by_type("test_session_end")
+        for test_event in tests:
+            assert test_event["content"]["test_session_id"] == session["content"]["test_session_id"]
+        assert session["content"]["meta"]["test.status"] == session_status, session
+
     def test_pytest_sessionfinish_normal_completion(self) -> None:
         """Test pytest_sessionfinish with normal exit status."""
         mock_manager = session_manager_mock().build_mock()
@@ -1628,7 +1978,7 @@ class TestSessionLifecycleMethods:
         """Test pytest_sessionfinish with NO_TESTS_COLLECTED exit code (no ITR skips).
 
         When no tests are collected and ITR did not skip anything, the session
-        should be marked as PASS (nothing failed).
+        should be marked as SKIP because no tests ran.
         """
         mock_manager = session_manager_mock().build_mock()
         plugin = TestOptPlugin(session_manager=mock_manager)
@@ -1643,7 +1993,7 @@ class TestSessionLifecycleMethods:
 
         plugin.pytest_sessionfinish(mock_session)
 
-        plugin.session.set_status.assert_called_once_with(TestStatus.PASS)
+        plugin.session.set_status.assert_called_once_with(TestStatus.SKIP)
 
     def test_pytest_sessionfinish_xdist_worker(self) -> None:
         """Test pytest_sessionfinish as xdist worker."""
@@ -1763,6 +2113,210 @@ class TestXdistPlugin:
 
         # Verify session ID was passed to worker
         assert mock_node.workerinput["dd_session_id"] == "test-session-123"
+
+
+class TestXdistCrashRequeue:
+    """Test the controller policy for retrying worker crashes."""
+
+    @staticmethod
+    def _build_plugin(
+        *, atr: bool = False, efd: bool = False, test_management: bool = False, dynamic: bool = False
+    ) -> XdistTestOptPlugin:
+        from ddtrace.testing.internal.settings_data import AutoTestRetriesSettings
+        from ddtrace.testing.internal.settings_data import EarlyFlakeDetectionSettings
+        from ddtrace.testing.internal.settings_data import Settings
+        from ddtrace.testing.internal.settings_data import TestManagementSettings
+
+        builder = session_manager_mock()
+        builder._settings = Settings(
+            auto_test_retries=AutoTestRetriesSettings(enabled=atr),
+            early_flake_detection=EarlyFlakeDetectionSettings(enabled=efd),
+            test_management=TestManagementSettings(enabled=test_management),
+        )
+        manager = builder.build_mock()
+        with patch("ddtrace.testing.internal.pytest._xdist.is_xdist_worker_process", return_value=False):
+            plugin = XdistTestOptPlugin(TestOptPlugin(session_manager=manager))
+        plugin._dynamic_retries = dynamic
+        node = Mock(workerinput={})
+        plugin.pytest_configure_node(node)
+        if ready_path := node.workerinput.get("dd_atr_crash_collection_ready"):
+            Path(ready_path).touch()
+        return plugin
+
+    @staticmethod
+    def _make_report(plugin: XdistTestOptPlugin, nodeid: str = "test_foo.py::test_a") -> Mock:
+        from _pytest.reports import TestReport
+
+        report = Mock(spec=TestReport)
+        report.nodeid = nodeid
+        report.outcome = "failed"
+        report.user_properties = []
+        report.node = next(iter(plugin._crash_retry_ready_paths), None)
+        return report
+
+    def test_automation_exclusions_prevent_crash_requeue(self) -> None:
+        from ddtrace.testing.internal.pytest._xdist import no_auto_retry_path
+
+        plugin = self._build_plugin(atr=True)
+        report = self._make_report(plugin)
+        sched = Mock()
+        assert plugin._crash_retry_state_path is not None
+        no_auto_retry_path(plugin._crash_retry_state_path, report.nodeid).touch()
+
+        plugin.pytest_runtest_logstart(report.nodeid, None)
+        plugin.pytest_handlecrashitem(report.nodeid, report, sched)
+
+        sched.mark_test_pending.assert_not_called()
+        assert report.outcome == "failed"
+        plugin.pytest_sessionfinish()
+
+    def test_requeues_crash_with_atr(self) -> None:
+        plugin = self._build_plugin(atr=True)
+        report = self._make_report(plugin)
+        sched = Mock()
+
+        plugin.pytest_runtest_logstart(report.nodeid, None)
+        plugin.pytest_handlecrashitem(report.nodeid, report, sched)
+
+        sched.mark_test_pending.assert_called_once_with(report.nodeid)
+        assert report.outcome == "rerun"
+        assert dict(report.user_properties) == {
+            "dd_retry_outcome": "failed",
+            "dd_retry_reason": "xdist_worker_crash",
+            "dd_retry_number": 1,
+        }
+        plugin.main_plugin.manager.writer.put_item.assert_not_called()
+        assert plugin._crash_retry_state_path is not None
+        assert read_atr_crash_retry_state(plugin._crash_retry_state_path) == {
+            report.nodeid: CrashRetryBudget(retries=1, retry_limit=plugin._flat_retry_limit)
+        }
+
+    @pytest.mark.parametrize("crashed_replacement", [False, True])
+    def test_automation_exclusions_only_require_crashed_worker_acknowledgement(self, crashed_replacement: bool) -> None:
+        plugin = self._build_plugin(atr=True)
+        report = self._make_report(plugin)
+        replacement = Mock(workerinput={})
+        plugin.pytest_configure_node(replacement)
+        if crashed_replacement:
+            report.node = replacement
+        sched = Mock()
+        try:
+            plugin.pytest_handlecrashitem(report.nodeid, report, sched)
+            assert sched.mark_test_pending.call_count == int(not crashed_replacement)
+            assert report.outcome == ("failed" if crashed_replacement else "rerun")
+        finally:
+            plugin.pytest_sessionfinish()
+
+    def test_automation_exclusions_unknown_worker_is_not_requeued(self) -> None:
+        plugin = self._build_plugin(atr=True)
+        report = self._make_report(plugin)
+        del report.node
+        sched = Mock()
+        try:
+            plugin.pytest_handlecrashitem(report.nodeid, report, sched)
+            sched.mark_test_pending.assert_not_called()
+            assert report.outcome == "failed"
+        finally:
+            plugin.pytest_sessionfinish()
+
+    def test_does_not_requeue_when_budget_handoff_fails(self) -> None:
+        plugin = self._build_plugin(atr=True)
+        report = self._make_report(plugin)
+        sched = Mock()
+
+        with patch.object(plugin, "_write_crash_retry_state", side_effect=OSError):
+            plugin.pytest_handlecrashitem(report.nodeid, report, sched)
+
+        sched.mark_test_pending.assert_not_called()
+        assert report.outcome == "failed"
+        assert plugin._remaining_session_retries == 1000
+
+    @pytest.mark.parametrize("feature", ["efd", "test_management"])
+    def test_does_not_requeue_when_worker_policy_is_ambiguous(self, feature: str) -> None:
+        plugin = self._build_plugin(atr=True, **{feature: True})
+        report = self._make_report(plugin)
+        sched = Mock()
+
+        plugin.pytest_handlecrashitem(report.nodeid, report, sched)
+
+        sched.mark_test_pending.assert_not_called()
+        assert report.outcome == "failed"
+
+    def test_honors_flat_per_test_limit(self) -> None:
+        plugin = self._build_plugin(atr=True)
+        plugin._flat_retry_limit = 2
+        sched = Mock()
+        nodeid = "test_foo.py::test_a"
+
+        for expected_retry_number in (1, 2):
+            report = self._make_report(plugin, nodeid)
+            plugin.pytest_runtest_logstart(nodeid, None)
+            plugin.pytest_handlecrashitem(nodeid, report, sched)
+            assert dict(report.user_properties)["dd_retry_number"] == expected_retry_number
+
+        final_report = self._make_report(plugin, nodeid)
+        plugin.pytest_runtest_logstart(nodeid, None)
+        plugin.pytest_handlecrashitem(nodeid, final_report, sched)
+
+        assert sched.mark_test_pending.call_count == 2
+        assert final_report.outcome == "failed"
+
+    def test_caches_dynamic_limit_from_first_crash(self) -> None:
+        plugin = self._build_plugin(atr=True, dynamic=True)
+        nodeid = "test_foo.py::test_a"
+
+        with patch("ddtrace.testing.internal.pytest._xdist.time.monotonic", side_effect=[100.0, 106.0]):
+            plugin.pytest_runtest_logstart(nodeid, None)
+            plugin.pytest_handlecrashitem(nodeid, self._make_report(plugin, nodeid), Mock())
+
+        assert plugin._crash_retry_limits[nodeid] == 5
+        assert plugin._crash_retry_state_path is not None
+        assert read_atr_crash_retry_state(plugin._crash_retry_state_path)[nodeid] == CrashRetryBudget(1, 5)
+
+    def test_honors_atr_session_limit(self) -> None:
+        with patch.dict(os.environ, {"DD_CIVISIBILITY_TOTAL_FLAKY_RETRY_COUNT": "1"}):
+            plugin = self._build_plugin(atr=True)
+        sched = Mock()
+
+        plugin.pytest_handlecrashitem("test_a.py::test_a", self._make_report(plugin, "test_a.py::test_a"), sched)
+        second_report = self._make_report(plugin, "test_b.py::test_b")
+        plugin.pytest_handlecrashitem(second_report.nodeid, second_report, sched)
+
+        sched.mark_test_pending.assert_called_once_with("test_a.py::test_a")
+        assert second_report.outcome == "failed"
+
+    def test_does_not_requeue_after_in_worker_atr_attempt(self) -> None:
+        plugin = self._build_plugin(atr=True)
+        nodeid = "test_foo.py::test_mixed"
+        retry_report = self._make_report(plugin, nodeid)
+        retry_report.outcome = "rerun"
+        retry_report.user_properties = [
+            ("dd_retry_outcome", "failed"),
+            ("dd_retry_reason", "Auto Test Retries"),
+        ]
+        plugin.pytest_runtest_logreport(retry_report)
+        crash_report = self._make_report(plugin, nodeid)
+        sched = Mock()
+
+        plugin.pytest_handlecrashitem(nodeid, crash_report, sched)
+
+        sched.mark_test_pending.assert_not_called()
+        assert crash_report.outcome == "failed"
+
+    def test_normal_completion_discards_per_test_state(self) -> None:
+        plugin = self._build_plugin(atr=True)
+        nodeid = "test_foo.py::test_a"
+        plugin._start_times[nodeid] = 1.0
+        plugin._crash_retry_counts[nodeid] = 1
+        plugin._crash_retry_limits[nodeid] = 5
+        plugin._worker_retried_nodeids.add(nodeid)
+
+        plugin.pytest_runtest_logfinish(nodeid, None)
+
+        assert nodeid not in plugin._start_times
+        assert nodeid not in plugin._crash_retry_counts
+        assert nodeid not in plugin._crash_retry_limits
+        assert nodeid not in plugin._worker_retried_nodeids
 
 
 class TestOutcomeProcessing:
@@ -2160,3 +2714,126 @@ class TestRetryReportsTeardownTracking:
         # Degraded report — the bug's symptom.
         assert final_report.outcome == "failed"
         assert final_report.longrepr is None
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+def test_automation_exclusions_legacy_external_lifecycle(monkeypatch: pytest.MonkeyPatch, excluded: bool) -> None:
+    from ddtrace.testing.internal.pytest.plugin import _ExcludedTestProtocolWrapper
+
+    item = pytest_item_mock("test_foo.py::test_excluded").build()
+    item.get_closest_marker.return_value = pytest.mark.dd_no_auto_retry.mark if excluded else None
+    main_plugin = Mock()
+    lifecycle: list[str] = []
+
+    def protocol(plugin, item, nextitem):
+        assert plugin is main_plugin
+        lifecycle.append("start")
+        yield
+        lifecycle.append("finish")
+
+    monkeypatch.setattr(TestOptPlugin, "pytest_runtest_protocol", protocol, raising=False)
+    wrapper = _ExcludedTestProtocolWrapper(main_plugin).pytest_runtest_protocol(item, None)
+    next(wrapper)
+    assert lifecycle == (["start"] if excluded else [])
+    with pytest.raises(StopIteration):
+        next(wrapper)
+    assert lifecycle == (["start", "finish"] if excluded else [])
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_automation_exclusions_unshared_crash_ledger(tmp_path: Path, shared: bool) -> None:
+    manager = session_manager_mock().build_mock()
+    manager.collected_tests = set()
+    plugin = TestOptPlugin(session_manager=manager)
+    ledger_dir = tmp_path if shared else tmp_path / "controller-only"
+    plugin.xdist_atr_crash_state_path = ledger_dir / "crash_retries.json"
+    plugin.xdist_atr_collection_ready_path = tmp_path / "worker-ready"
+    item = pytest_item_mock("test_suite.py::test_excluded").build()
+    item.get_closest_marker.return_value = pytest.mark.dd_no_auto_retry.mark
+    session = Mock(items=[item])
+
+    plugin.pytest_collection_finish(session)
+
+    manager.finish_collection.assert_called_once()
+    assert item_to_test_ref(item) in manager.collected_tests
+    assert plugin.xdist_atr_collection_ready_path.is_file() is shared
+
+
+@pytest.mark.parametrize("popen,via,shared", [(True, None, True), (False, None, False), (True, "ssh-gateway", False)])
+def test_automation_exclusions_remote_crash_fallback(popen: bool, via: t.Optional[str], shared: bool) -> None:
+    from types import SimpleNamespace
+
+    plugin = TestXdistCrashRequeue._build_plugin(atr=True)
+    node = Mock(workerinput={})
+    node.gateway.spec = SimpleNamespace(popen=popen, via=via)
+    plugin.pytest_configure_node(node)
+    if shared and (ready_path := node.workerinput.get("dd_atr_crash_collection_ready")):
+        Path(ready_path).touch()
+    report = TestXdistCrashRequeue._make_report(plugin, "test_remote.py::test_excluded")
+    report.node = node
+    sched = Mock()
+    budget = plugin._remaining_session_retries
+    try:
+        # No shared marker can reach the controller when the worker's filesystem is isolated.
+        plugin.pytest_handlecrashitem(report.nodeid, report, sched)
+
+        assert sched.mark_test_pending.call_count == int(shared)
+        assert report.outcome == ("rerun" if shared else "failed")
+        assert plugin._remaining_session_retries == budget - int(shared)
+    finally:
+        plugin.pytest_sessionfinish()
+
+
+@pytest.mark.parametrize("consumer", ["module", "source"])
+@pytest.mark.parametrize("root_is_alias", [False, True])
+def test_checkout_symlink_paths(tmp_path: Path, consumer: str, root_is_alias: bool) -> None:
+    from ddtrace.testing.internal.pytest.plugin import _get_relative_module_path_from_item
+
+    checkout = tmp_path / "checkout"
+    (checkout / "tests").mkdir(parents=True)
+    (checkout / "tests/test_example.py").write_text("def test_example(): pass\n")
+    alias = tmp_path / "workspace"
+    alias.symlink_to(checkout, target_is_directory=True)
+    workspace = alias if root_is_alias else checkout
+    item = Mock(spec=["path", "reportinfo"])
+    item.path = (checkout if root_is_alias else alias) / "tests/test_example.py"
+    item.reportinfo.return_value = (str(item.path), 7, "test_example")
+
+    if consumer == "module":
+        assert _get_relative_module_path_from_item(item, workspace) == Path("tests")
+    else:
+        with patch("ddtrace.testing.internal.pytest.plugin._get_source_lines", return_value=(7, 8)):
+            assert _get_test_location_info(item, workspace) == ("tests/test_example.py", 7, 8)
+
+
+@pytest.mark.parametrize("consumer", ["module", "source"])
+def test_checkout_paths_keep_lexical_fast_path(tmp_path: Path, consumer: str) -> None:
+    from ddtrace.testing.internal.pytest.plugin import _get_relative_module_path_from_item
+
+    item = Mock(spec=["path", "reportinfo"])
+    item.path = tmp_path / "tests/test_example.py"
+    with patch.object(Path, "resolve", side_effect=AssertionError("unexpected filesystem lookup")):
+        if consumer == "module":
+            assert _get_relative_module_path_from_item(item, tmp_path) == Path("tests")
+        else:
+            with patch("ddtrace.testing.internal.pytest.plugin._get_source_lines", return_value=(7, 8)):
+                assert _get_test_location_info(item, tmp_path) == ("tests/test_example.py", 7, 8)
+
+
+@pytest.mark.parametrize("consumer", ["module", "source"])
+def test_checkout_symlink_outside_root(tmp_path: Path, consumer: str) -> None:
+    from ddtrace.testing.internal.pytest.plugin import _get_relative_module_path_from_item
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    alias = tmp_path / "workspace"
+    alias.symlink_to(outside, target_is_directory=True)
+    item = Mock(spec=["path", "reportinfo"])
+    item.path = alias / "test_example.py"
+    item.reportinfo.return_value = (str(item.path), 7, "test_example")
+    if consumer == "module":
+        assert _get_relative_module_path_from_item(item, checkout) == alias
+    else:
+        assert _get_test_location_info(item, checkout) == (str(item.path), 7, 0)

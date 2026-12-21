@@ -100,8 +100,8 @@ Build failures when installing ddtrace locally
 ==============================================
 
 When installing ddtrace from source locally (e.g. ``pip install -e .``), you may encounter build failures,
-CMake errors, or stale native extension issues. Build requires Rust, cmake, Cython, and setuptools-rust—see
-:doc:`build_system` for installation. Run a full clean to remove cached artifacts before reinstalling:
+CMake errors, or stale native extension issues. See :doc:`build_system` for build dependencies
+and how to install the pinned ``ddtrace-native`` wheel. Run a full clean to remove cached artifacts before reinstalling:
 
 **Preferred: scripts/clean** (creates a venv with build deps via uv, no global install needed):
 
@@ -123,16 +123,16 @@ Note: The ``--all`` option also removes build artifacts (egg-info, dist, .eggs, 
 Omitting it removes Rust targets and native extensions (``.so``, ``.dylib``) only.
 
 
-ModuleNotFoundError when running tests with riot
-================================================
+ModuleNotFoundError when running tests
+=======================================
 If you run a test and encounter this error ``ModuleNotFoundError: No module named '<package name>'``
 
-Your base virtual environment was likely created without a package.
-Remove all the ``.riot/venv*``  directories and run the tests without the -s option.
+Rebuild the affected environment so its dependencies and ddtrace installation are refreshed:
 
-``scripts/ddtest DD_TRACE_AGENT_URL=http://localhost:9126 riot -v run -p3.12 --pass-env <integration_name>``
+``scripts/run-tests -r --venv <environment-hash>``
 
-This will re-create all your virtual environments and hopefully install package in the correct venv.
+If the environment definition changed, regenerate and commit the dependency locks as described in
+:ref:`testing_guidelines`.
 
 
 Still having issues?

@@ -91,6 +91,25 @@ Traces
       version_added:
          v4.13.0:
 
+   DD_OPENAI_REALTIME_ENABLED:
+      type: Boolean
+      default: True
+
+      description: |
+         Enables Realtime instrumentation for OpenAI SDK and OpenAI Agents SDK connections.
+         LLM Observability must also be enabled to capture conversation turns.
+
+   DD_OPENAI_REALTIME_SIDEBAND_AUDIO_RETRIEVAL_ENABLED:
+      type: Boolean
+      default: True
+
+      description: |
+         Allows the OpenAI Agents integration to request stored audio for SIP and WebRTC call
+         attachments when the SDK or application has not already requested it and a known byte
+         bound fits the connection and inline audio limits. Otherwise, transcripts and timing
+         are retained without the additional request. Set to ``False`` to prevent additional
+         requests. Existing retrieval replies remain observable and can retain audio in SDK history.
+
    DD_BOTOCORE_EMPTY_POLL_ENABLED:
       type: Boolean
       default: True
@@ -152,6 +171,20 @@ Traces
      version_added:
        v0.41.0:
 
+   DD_TRACE_ELEVENLABS_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+         Enables automatic instrumentation of ElevenLabs Python Agents WebSocket
+         conversations. Set to False to disable this integration.
+
+   DD_ELEVENLABS_SERVICE:
+     type: String
+     default: None
+     description: |
+         Overrides the service name for ElevenLabs conversation spans. The
+         DD_ELEVENLABS_SERVICE_NAME alias is also supported.
+
    DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED:
      type: Boolean
      default: True
@@ -176,6 +209,16 @@ Traces
        v1.7.0: default changed to ``v0.5``.
        v1.19.1: default reverted to ``v0.4``.
        v2.4.0: default changed to ``v0.5``.
+
+   DD_TRACE_OTEL_SEMANTICS_ENABLED:
+     type: Boolean
+     default: False
+
+     description: |
+         Select OpenTelemetry HTTP semantics mode for tracing. When enabled, traces use
+         OTLP export and span attribute schema ``v0``, and automatic peer-service names are
+         disabled. This setting takes precedence over conflicting trace API, schema, and
+         peer-service settings.
 
    DD_TRACE_CLOUD_PAYLOAD_TAGGING_MAX_DEPTH:
       type: Integer
@@ -225,6 +268,17 @@ Traces
          If a tag name is not supplied the header name will be used. For example if
          ``DD_TRACE_HEADER_TAGS=User-Agent,content-type``. The value of http header will be stored in tags with the names ``http.<response/request>.headers.user-agent`` and ``http.<response/request>.headers.content-type``.
 
+   DD_TRACE_HTTP_CLIENT_ERROR_STATUSES:
+     type: String
+     default: "400-499"
+
+     description: |
+        Comma-separated list of HTTP status codes that should be considered errors when returned by an HTTP
+        client request. Multiple comma separated error ranges can be set (ex:  ``200,400-404,500-599``).
+        This setting is applied when ``DD_TRACE_OTEL_SEMANTICS_ENABLED`` is enabled, where it sets the span
+        error status and the ``error.type`` attribute. With ``DD_TRACE_OTEL_SEMANTICS_ENABLED`` enabled and this
+        setting not set, status codes from 400 to 499 is an error.
+
    DD_TRACE_HTTP_CLIENT_TAG_QUERY_STRING:
      type: Boolean
      default: True
@@ -253,7 +307,7 @@ Traces
 
    DD_TRACE_OBFUSCATION_QUERY_STRING_REGEXP:
      default: |
-         ``'(?ix)(?:(?:"|%22)?)(?:(?:old[-_]?|new[-_]?)?p(?:ass)?w(?:or)?d(?:1|2)?|pass(?:[-_]?phrase)?|secret|(?:api[-_]?|private[-_]?|public[-_]?|access[-_]?|secret[-_]?)key(?:[-_]?id)?|token|consumer[-_]?(?:id|key|secret)|sign(?:ed|ature)?|auth(?:entication|orization)?)(?:(?:\\s|%20)*(?:=|%3D)[^&]+|(?:"|%22)(?:\\s|%20)*(?::|%3A)(?:\\s|%20)*(?:"|%22)(?:%2[^2]|%[^2]|[^"%])+(?:"|%22))|(?: bearer(?:\\s|%20)+[a-z0-9._\\-]+|token(?::|%3A)[a-z0-9]{13}|gh[opsu]_[0-9a-zA-Z]{36}|ey[I-L](?:[\\w=-]|%3D)+\\.ey[I-L](?:[\\w=-]|%3D)+(?:\\.(?:[\\w.+/=-]|%3D|%2F|%2B)+)?|-{5}BEGIN(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY-{5}[^\\-]+-{5}END(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY(?:-{5})?(?:\\n|%0A)?|(?:ssh-(?:rsa|dss)|ecdsa-[a-z0-9]+-[a-z0-9]+)(?:\\s|%20|%09)+(?:[a-z0-9/.+]|%2F|%5C|%2B){100,}(?:=|%3D)*(?:(?:\\s|%20|%09)+[a-z0-9._-]+)?)'``
+         ``'(?i)(?:(?:"|%22)?)(?:(?:old[-_]?|new[-_]?)?p(?:ass)?w(?:or)?d(?:1|2)?|pass(?:[-_]?phrase)?|secret|(?:api[-_]?|private[-_]?|public[-_]?|access[-_]?|secret[-_]?|app(?:lication)?[-_]?)key(?:[-_]?id)?|token|consumer[-_]?(?:id|key|secret)|sign(?:ed|ature)?|auth(?:entication|orization)?)(?:(?:\\s|%20)*(?:=|%3D)[^&]+|(?:"|%22)(?:\\s|%20)*(?::|%3A)(?:\\s|%20)*(?:"|%22)(?:%2[^2]|%[^2]|[^"%])+(?:"|%22))|(?:bearer(?:\\s|%20)+[a-z0-9._\\-]+|token(?::|%3A)[a-z0-9]{13}|gh[opsu]_[0-9a-zA-Z]{36}|(^|[^\\w%-]|%[0-9a-f]{2})ey[I-L][\\w-]+(?:=|%3D)*\\.ey[I-L][\\w-]+(?:=|%3D)*(?:\\.(?:[\\w.+/=-]|%3D|%2F|%2B)+)?|-{5}BEGIN(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY-{5}[^\\-]+-{5}END(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY(?:-{5})?(?:\\n|%0A)?|(?:ssh-(?:rsa|dss)|ecdsa-[a-z0-9]+-[a-z0-9]+)(?:\\s|%20|%09)+(?:[a-z0-9/.+]|%2F|%5C|%2B){100,}(?:=|%3D)*(?:(?:\\s|%20|%09)+[a-z0-9._-]+)?)'``
 
      description: A regexp to redact sensitive query strings. Obfuscation disabled if set to empty string
 
@@ -269,6 +323,7 @@ Traces
      description: |
          Enables publication of OpenTelemetry thread context records for external readers such as the OpenTelemetry eBPF Profiler.
          These records describe the active traces running within the sampled process.
+         Records are published on Linux when the application is run with ``ddtrace-run`` or imports ``ddtrace.auto``.
 
    DD_TRACE_OTEL_ENABLED:
      type: Boolean
@@ -290,6 +345,18 @@ Traces
      type: Integer
      default: 300
      description: Maximum number of spans sent per trace per payload when ``DD_TRACE_PARTIAL_FLUSH_ENABLED=True``.
+
+   DD_TRACE_PROPAGATION_AS_SPAN_LINKS:
+     type: String
+     default: (empty)
+     description: |
+         Comma-separated list of integration names for which upstream context is attached to the
+         child span as span links instead of being used to parent the span.
+
+         Example: ``DD_TRACE_PROPAGATION_AS_SPAN_LINKS="google_cloud_pubsub,kafka"``.
+
+     version_added:
+       v4.15.0:
 
    DD_TRACE_PROPAGATION_EXTRACT_FIRST:
      type: Boolean
@@ -402,6 +469,21 @@ Traces
      version_added:
         v3.11.0:
 
+   DD_TRACE_AWS_SDK_BEDROCK_RUNTIME_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+       Enables automatic instrumentation of the asynchronous AWS SDK for Bedrock Runtime.
+       Nova 2 Sonic conversation spans also require LLM Observability to be enabled.
+
+   DD_AWS_SDK_BEDROCK_RUNTIME_SERVICE:
+     type: String
+     default: None
+     description: |
+       Overrides the service name for AWS SDK Bedrock Runtime spans.
+       ``DD_AWS_SDK_BEDROCK_RUNTIME_SERVICE_NAME`` is an alias.
+       When unset, spans use the application's configured service.
+
    DD_LLMOBS_PAYLOAD_SIZE_BYTES:
      type: Int
      default: 5242880
@@ -426,6 +508,22 @@ Traces
          mode is enabled (``DD_LLMOBS_AGENTLESS_ENABLED=true``). In agent mode, this value should not
          exceed the EVP proxy max event size configured in the Datadog Agent.
 
+   DD_LLMOBS_MODEL_AB_ENABLED:
+     type: Boolean
+     default: True
+
+     description: |
+         Enables model A/B Online Experiments for OpenAI chat completion, completion and responses
+         calls. When an experiment runs on an ML app's model, eligible calls are sent with the
+         assigned model, falling back to the original model if the call with the assigned one fails.
+         Requires ``DD_ENV`` and the ``openfeature-sdk`` package (``pip install "ddtrace[openfeature]"``),
+         and is not available in agentless mode (``DD_LLMOBS_AGENTLESS_ENABLED=true``). Set to
+         ``False`` to turn it off.
+
+         Model flags share the process's Feature Flags ``flag_selection``: model flags outside it
+         are not loaded, and if model evaluation starts first, which it does under ``ddtrace-run``,
+         the application's selection is not sent.
+
    DD_LLMOBS_SAMPLE_RATE:
      type: Float
      default: 1.0
@@ -442,6 +540,35 @@ Traces
 
      version_added:
         v4.11.0:
+
+   DD_LLMOBS_SAMPLING_RULES:
+     type: JSON array
+
+     description: |
+         A JSON array of tag-based sampling rules for LLM Observability traces, mirroring the format of
+         ``DD_TRACE_SAMPLING_RULES``. Each rule requires a ``sample_rate`` and may declare a ``tags``
+         object mapping tag names to glob patterns, matched case-insensitively against the root span of
+         the trace (``*`` matches any number of characters, ``?`` exactly one). Every declared tag must
+         match, so a rule with no ``tags`` matches every trace.
+
+         Rules are evaluated in order and the first match wins, with its rate replacing
+         ``DD_LLMOBS_SAMPLE_RATE``. Traces matching no rule fall back to that global rate. One decision
+         applies to the whole trace and is propagated across distributed boundaries.
+
+         **Note** that the decision is made as late as possible and then frozen, so that every span of a
+         trace carries the same one. Because rules match against the root span's tags as they stand at
+         that moment, a tag set after the freeze does not affect sampling. The freeze happens at
+         whichever of these comes first:
+
+         * the first outbound request from an instrumented integration, which propagates the decision;
+         * handing the trace off to another thread or to an ``asyncio`` task;
+         * a partial flush (see ``DD_TRACE_PARTIAL_FLUSH_MIN_SPANS``, 300 spans by default);
+         * the root span finishing.
+
+         **Example:** ``DD_LLMOBS_SAMPLING_RULES='[{"tags": {"env": "prod"}, "sample_rate": 0.5}, {"tags": {"env": "staging"}, "sample_rate": 0.1}]'`` keeps 50% of production traces and 10% of staging traces.
+
+     version_added:
+        v4.16.0:
 
 Trace Context propagation
 -------------------------
@@ -511,6 +638,9 @@ Trace Context propagation
 Metrics
 -------
 
+When exporting traces over OTLP, the tracing library delegates APM RED metrics
+computation to the OpenTelemetry Collector or Datadog intake by default.
+
 .. ddtrace-configuration-options::
 
    DD_RUNTIME_METRICS_ENABLED:
@@ -520,6 +650,9 @@ Metrics
      description: |
          When used with ``ddtrace-run`` this configuration enables sending runtime metrics to Datadog.
          These metrics track the memory management and concurrency of the python runtime.
+         When ``DD_METRICS_OTEL_ENABLED`` is also true, they are exported over OTLP instead of DogStatsD, under their
+         OpenTelemetry semantic convention names, once the application imports ``opentelemetry``. This requires
+         ``ddtrace-run`` or ``ddtrace.auto``, and ``opentelemetry-exporter-otlp`` 1.16.0 or higher.
          Refer to the following `docs <https://docs.datadoghq.com/tracing/metrics/runtime_metrics/python/>` _ for more information.
 
    DD_RUNTIME_METRICS_RUNTIME_ID_ENABLED:
@@ -543,6 +676,59 @@ Metrics
 
      version_added:
        v3.11.0:
+
+   DD_TRACE_STATS_CARDINALITY_LIMIT:
+     type: Integer
+     default: 7000
+     version_added:
+       v4.16.0:
+
+     description: |
+         Maximum number of distinct trace metrics aggregation keys tracked during a single flush period when
+         client-side stats computation is enabled. Once the limit is reached, further keys are
+         aggregated together under a sentinel key. Lower it to bound memory usage for applications
+         with very high cardinality.
+
+   DD_TRACE_STATS_RESOURCE_CARDINALITY_LIMIT:
+     type: Integer
+     default: 1024
+     version_added:
+       v4.16.0:
+
+     description: |
+         Maximum number of distinct resource names tracked during a single flush period when client-side stats
+         computation is enabled. Resource names beyond the limit are replaced by a sentinel value.
+
+   DD_TRACE_STATS_HTTP_ENDPOINT_CARDINALITY_LIMIT:
+     type: Integer
+     default: 512
+     version_added:
+       v4.16.0:
+
+     description: |
+         Maximum number of distinct HTTP endpoints tracked during a single flush period when client-side stats
+         computation is enabled. Endpoints beyond the limit are replaced by a sentinel value.
+
+   DD_TRACE_STATS_PEER_TAGS_CARDINALITY_LIMIT:
+     type: Integer
+     default: 512
+     version_added:
+       v4.16.0:
+
+     description: |
+         Maximum number of distinct peer tag combinations tracked during a single flush period when client-side
+         stats computation is enabled. Combinations beyond the limit are replaced by a sentinel value.
+
+   DD_TRACE_STATS_ADDITIONAL_TAGS_CARDINALITY_LIMIT:
+     type: Integer
+     default: 100
+     version_added:
+       v4.16.0:
+
+     description: |
+         Maximum number of distinct combinations of the tags configured with
+         ``DD_TRACE_STATS_ADDITIONAL_TAGS`` tracked during a single flush period when client-side stats
+         computation is enabled. Combinations beyond the limit are replaced by a sentinel value.
 
 Application & API Security
 --------------------------
@@ -599,6 +785,16 @@ Application & API Security
      default: None
      description: Whether to enable/disable SCA (Software Composition Analysis).
 
+   _DD_APPSEC_SCA_CVE_FILE:
+     type: String
+     default: None
+     description: |
+       Internal override for the local JSON file containing SCA vulnerability targets.
+       When set, this file replaces the bundled CVE data at startup without merging.
+       It must use the same schema as the bundled data. When unset, the bundled file is used.
+       If the file cannot be read or contains invalid JSON, no targets are loaded and
+       the tracer does not fall back to the bundled file. This option does not enable SCA.
+
    DD_APPSEC_MAX_STACK_TRACES:
      type: Integer
      default: 2
@@ -645,20 +841,78 @@ AI Guard
 
 .. ddtrace-configuration-options::
 
+   DD_AI_GUARD_ENABLED:
+     type: Boolean
+     default: False
+     description: |
+       Master switch for AI Guard. When set to ``True``, the tracer evaluates LLM prompts, tool calls
+       and tool results of the instrumented integrations with the Datadog AI Guard service. When set
+       to ``False`` (default), AI Guard is not loaded and every other ``DD_AI_GUARD_*`` option is
+       ignored. With both ``DD_API_KEY`` and ``DD_APP_KEY`` set, evaluations go directly to
+       AI Guard. Otherwise, evaluations use the local Datadog Agent if it advertises the
+       AI Guard proxy and is configured with an application key. If neither transport is
+       available, client initialization succeeds but evaluations fail until a route becomes available.
+
+   DD_AI_GUARD_ENDPOINT:
+     type: String
+     default: (derived from ``DD_SITE``)
+     description: |
+       Overrides the AI Guard service endpoint. When unset, the endpoint is
+       ``https://app.<DD_SITE>/api/v2/ai-guard``, for example
+       ``https://app.datadoghq.com/api/v2/ai-guard``. Applies only when both ``DD_API_KEY`` and
+       ``DD_APP_KEY`` are set; it does not override the Agent transport.
+
+   DD_AI_GUARD_TIMEOUT:
+     type: Integer
+     default: 10000 (unit:milliseconds)
+     description: |
+       Timeout of each request to the AI Guard service. The value is currently applied with
+       whole-second granularity: it is rounded down to the nearest second, so set it to at least
+       ``1000``. A value below ``1000`` logs a warning at startup and the default is used instead.
+
+   DD_AI_GUARD_MAX_CONTENT_SIZE:
+     type: Integer
+     default: 524288 (unit:characters)
+     description: |
+       Maximum length of each message content reported on the AI Guard span. Longer content is
+       truncated in the span only; the AI Guard service always evaluates the full content.
+
+   DD_AI_GUARD_MAX_MESSAGES_LENGTH:
+     type: Integer
+     default: 16
+     description: |
+       Maximum number of messages reported on the AI Guard span. Only the most recent messages are
+       kept; the AI Guard service always evaluates the full conversation.
+
    DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED:
      type: Boolean
      default: False
      description: |
        When set to ``True`` and AI Guard is enabled, streamed responses from Anthropic and
-       OpenAI (Chat Completions, including the ``with_raw_response`` helper, and Responses)
-       are fully buffered before any chunk is returned to the caller. The complete response is
+       OpenAI (Chat Completions and Responses, including the streams returned by ``.parse()`` of the
+       ``with_raw_response`` and ``with_streaming_response`` helpers) are fully buffered before any chunk
+       is returned to the caller. Reading the raw body of those helpers (``read()``, ``iter_lines()``,
+       ``iter_text()``, ``iter_bytes()``, or ``aread()`` and the ``aiter_*`` methods for async clients)
+       bypasses this buffering. LangChain chat model and LLM
+       streams (``stream()`` and ``astream()``) from any provider are buffered too, and the tokens
+       LangChain reports to callbacks (for example ``astream_events()`` or LangGraph
+       ``stream_mode="messages"``) are held until the response is evaluated. The complete response is
        evaluated; if the evaluation results in a block (DENY or ABORT), no chunks are delivered
-       and ``AIGuardAbortError`` is raised. When set to ``False`` (default), only request inputs
+       and ``AIGuardAbortError`` is raised. The SDK stream helpers never receive a blocked response:
+       after the block, or after a provider error during the stream, ``get_final_message()`` and
+       similar helpers have no message to return. When set to ``False`` (default), only request inputs
        are evaluated and streamed chunks are forwarded live.
 
        **Trade-offs**: enabling this flag increases time-to-first-token (all chunks must be
        received before the first one is delivered) and increases peak memory usage proportional
        to the response size.
+
+       In the LiteLLM proxy's post_call mode, this option applies to streamed chat and text answers
+       and to streamed ``/v1/messages`` answers for requests with an Anthropic MCP connector. When
+       the option is True, the guardrail holds the answer until AI Guard evaluates it and can block it.
+       When the option is False, the guardrail sends chunks as they arrive and evaluates the full
+       answer after the last chunk in monitor mode.
+       When the option is False, the end of the stream waits for the AI Guard evaluation.
 
    DD_AI_GUARD_BLOCK:
      type: Boolean
@@ -711,6 +965,148 @@ AI Guard
        set ``DD_AI_GUARD_ANTHROPIC_ENABLED=false``. To stop AI Guard for a LangChain app regardless of
        provider, set ``DD_AI_GUARD_ENABLED=false``.
 
+   DD_AI_GUARD_LITELLM_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+       Per-integration kill switch for AI Guard auto-instrumentation of the LiteLLM SDK. When set to
+       ``True`` (default) and AI Guard is enabled, the calls of ``litellm.completion``,
+       ``litellm.acompletion``, ``litellm.text_completion`` and ``litellm.atext_completion`` are
+       covered across model providers, including calls made by a LiteLLM ``Router``. Before the provider
+       request, the SDK hook evaluates a chat prompt only if its last converted message has the ``user``
+       or ``tool`` role. For text completions, it evaluates only string prompts. For non-streamed calls,
+       the hook evaluates the answer together with any prompt messages it can convert. The hook skips
+       streamed answers and ``litellm.responses``. With the ``fallbacks`` argument, each attempt is
+       evaluated with its own request, so a prompt can be evaluated once per attempt. With
+       the global ``litellm.model_fallbacks`` instead, the attempts run under the evaluation of the
+       first call, so the messages that a dict fallback replaces are not evaluated. A call with the
+       ``model_list`` argument is still evaluated more than once per direction: LiteLLM makes its inner
+       calls in other threads, and each inner call is evaluated too. Before LiteLLM 1.110.0, a
+       synchronous ``Router.completion`` call made while an event loop runs in the same thread also
+       makes its LiteLLM calls in another thread, so if another AI Guard integration, for example
+       LangChain, makes the call, both that integration and this one can evaluate it. The LiteLLM
+       integration must be enabled, as ``ddtrace-run`` does by default.
+
+       A block raises ``ddtrace.aiguard.AIGuardAbortError``. It derives from ``BaseException``, so an
+       ``except Exception`` clause does not catch it, and LiteLLM does not retry or wrap it. When an
+       asynchronous chat or text completion passes the Datadog AI Guard guardrail in the ``guardrails``
+       argument, the guardrail checks what it covers with its own settings, and this integration checks
+       the rest with the guardrail's ``block`` settings: the prompt of a text completion, a cached chat
+       answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
+       guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
+       proxy are left to the Datadog AI Guard guardrail. The OpenAI integration does not evaluate a call
+       that LiteLLM checks, except a streamed answer when ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED``
+       is true. With only the ``during_call`` mode, the proxy guardrail evaluates the prompt in parallel
+       with the model call, so a blocked prompt has already reached the provider. Use the ``pre_call``
+       mode to block a prompt before the model call.
+
+       Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
+       Guard guardrail of the LiteLLM proxy still evaluates, but when only its ``post_call``,
+       ``pre_call`` or ``during_call`` mode applies, the OpenAI integration can also evaluate the model
+       call of a proxy request. The OpenAI integration can still evaluate
+       prompts for chat requests that LiteLLM sends through the OpenAI SDK's ``create`` method. This
+       includes OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except for
+       o-series models starting with 1.108.1. With ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true``,
+       the OpenAI integration can also buffer streamed chat answers and evaluate them with the prompt,
+       whether LiteLLM sent the request with ``create`` or ``post``. It can block these answers when
+       blocking is enabled. Set ``DD_AI_GUARD_OPENAI_ENABLED=false`` to disable both OpenAI evaluation
+       paths. The Datadog AI Guard guardrail keeps checking the asynchronous calls that pass it in
+       ``guardrails``.
+
+   DD_AI_GUARD_MCP_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+       Enabled by default; set to False to stop sending MCP server details, evaluating MCP approval
+       requests and checking the calls of Anthropic SDK and LangChain MCP tools and of the LiteLLM proxy MCP
+       gateway. When AI Guard is enabled,
+       evaluations of remote MCP tools run by the OpenAI Responses API (tools of type ``mcp``)
+       identify the MCP server each call goes to: its configured name, its URL, and the tools called
+       through it. Server URLs are sent with their scheme, host, port and path, normalized by the WHATWG
+       URL Standard, so a token in the URL path is sent with the path. The tool ``authorization`` value
+       and headers, and the user information, query string and fragment of the URL, are never sent. This
+       setting does not change blocking, which still follows the evaluation verdict and DD_AI_GUARD_BLOCK.
+
+       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` on
+       ``client.beta.messages.create`` or the LiteLLM proxy's ``/v1/messages`` route) identify the
+       referenced MCP servers by name and URL and omit ``authorization_token``. Anthropic runs
+       the tool calls before the response arrives, so a blocking verdict can withhold the response
+       only.
+
+       Tools of MCP servers configured in the OpenAI Agents SDK (MCPServerStdio, MCPServerSse,
+       MCPServerStreamableHttp) are evaluated before each call reaches the server, whether the
+       agent runs the tool or the application calls ``server.call_tool`` directly; a blocking
+       verdict raises ``AIGuardAbortError`` and the call is not sent. When the agent runs on an
+       OpenAI model, the check is the evaluation of the model response that requests the call, with
+       the conversation and the call's MCP server; calls that evaluation does not cover, for example
+       those of a streamed response that AI Guard does not evaluate, are checked on their own. For
+       stdio servers only the command and the package, module or script file name it launches are sent,
+       never other arguments or the environment.
+
+       The Datadog AI Guard guardrail of the LiteLLM proxy evaluates each tool call of the LiteLLM MCP
+       gateway, including the tools the gateway makes from an OpenAPI spec, before it runs, when the
+       guardrail mode includes ``pre_mcp_call``. The evaluation identifies the call's MCP server the same
+       way; a blocking verdict returns a guardrail error and the tool does not run.
+
+       MCP approval requests are evaluated before your application can approve them. Streamed
+       responses of requests whose MCP tools can ask for approval are buffered until that
+       evaluation completes, even when DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED is off. So
+       are streamed responses of requests that use a reusable prompt, unless DD_AI_GUARD_BLOCK
+       is false.
+       Responses read through ``with_raw_response`` or ``with_streaming_response`` are not evaluated when
+       they are not streamed, or when their raw body is read without ``.parse()``.
+
+       MCP tools converted with the Anthropic SDK ``mcp_tool`` and ``async_mcp_tool`` helpers are evaluated
+       before each call is sent to the MCP server, without the conversation that requested the call. The
+       model response is evaluated as for any other tool, except in the non-streaming
+       ``beta.messages.tool_runner`` of Anthropic SDK versions before 2.2.0: it calls
+       ``beta.messages.parse``, which is not instrumented, so only its MCP tool calls are checked. The
+       server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
+       or SSE server, or the command and package, module or script file name of a stdio server. Headers,
+       environment variables and other command arguments are never sent. Calls of sessions on in-memory or
+       unrecognized transports, or on a transport opened before AI Guard wrapped the MCP SDK transports
+       (when the Anthropic or LangChain integration is enabled), are checked as ordinary tool calls,
+       without MCP server details.
+
+       LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
+       evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
+       the command and package, module or script file name, and the tools called through it. Tools loaded
+       from a session take these details from the MCP SDK client transport of that session, as for Anthropic;
+       on an in-memory or unrecognized transport they have the server name alone, or are checked as
+       ordinary tool calls without one. Calls made outside an agent are evaluated before the MCP request
+       is sent. Headers, environment variables and other command arguments are never sent.
+
+       LangChain tools converted by the beta ``langchain.mcp`` namespace (``MCPAdapter`` and
+       ``as_langchain_tool``, langchain 1.4.0 or later with ``fastmcp`` 4.x) are evaluated the same way,
+       including calls made outside an agent. For a call made outside an agent, the MCP server receives a
+       copy of the evaluated arguments, so changes that the application makes to its own argument objects
+       do not reach the server. The server is identified from the ``fastmcp`` client transport: the URL of
+       a streamable HTTP or SSE server, or the command and package, module or script file name of a stdio
+       server. Tools of a ``ClientGroup`` report the group key of their server as its name, and tools of a
+       client built from an MCP configuration with one server report its configuration key. A group member
+       or configured server that runs in the application process reports the ``in_process`` transport. This includes a
+       server entry with ``tools``, ``include_tags`` or ``exclude_tags``: ``fastmcp`` runs it through an
+       in-process proxy, so it reports the proxy's tool names and URL or command policies do not match it.
+       The client name and the name and version that the server reports are never sent. Tools of a single
+       in-process client, of a client built from an MCP configuration with several servers, and tools
+       converted before AI Guard started carry no MCP server details: agents evaluate
+       their calls as ordinary tool calls, and calls made outside an agent are not checked.
+
+       A script run by ``node`` or ``python`` is identified by its file name alone, never its folder, so a
+       policy for ``node server.js`` applies to every ``server.js``. MCP checks are not applied to stdio
+       servers that run neither a package with ``npx`` or ``uvx``, a module with ``python -m``, nor a script
+       as the first argument of ``node`` or ``python``, for example ``docker``, ``uv run`` or
+       ``python -u server.py``. This includes a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock``
+       on, its default, which passes ``--prefer-offline`` before the package.
+
+       MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
+       a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
+       identified by the name of their MCP server. A blocking verdict withholds the response: the provider
+       has already run its calls, but an approval request does not reach the application. For streamed
+       responses, and for what LangChain reports to callbacks (tokens and the end of the run), this
+       requires DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED. Chat models that use the v1 output version of
+       LangChain are not covered.
+
 Code Security
 -------------
 
@@ -759,7 +1155,7 @@ Code Security
      type: String
 
      default: |
-       ``(?i)bearer\s+[a-z0-9\._\-]+|token:[a-z0-9]{13}|gh[opsu]_[0-9a-zA-Z]{36}|ey[I-L][\w=-]+\.ey[I-L][\w=-]+(\.[\w.+\/=-]+)?|[\-]{5}BEGIN[a-z\s]+PRIVATE\sKEY[\-]{5}[^\-]+[\-]{5}END[a-z\s]+PRIVATE\sKEY|ssh-rsa\s*[a-z0-9\/\.+]{100,}``
+       ``(?i)bearer\s+[a-z0-9\._\-]+|token:[a-z0-9]{13}|password|gh[opsu]_[0-9a-zA-Z]{36}|ey[I-L](?:(?!ey[I-L][\w=-])[\w=-])+\.ey[I-L][\w=-]+(\.[\w.+\/=-]+)?|[\-]{5}BEGIN[a-z\s]+PRIVATE\sKEY[\-]{5}[^\-]+[\-]{5}END[a-z\s]+PRIVATE\sKEY|ssh-rsa\s*[a-z0-9\/\.+]{100,}``
 
      description: |
         Regular expression containing value style strings matched against vulnerability origin and evidence texts.
@@ -835,15 +1231,77 @@ Test Visibility
      version_added:
         v1.13.0:
 
+   DD_CIVISIBILITY_DYNAMIC_ATR_ENABLED:
+     type: Boolean
+     default: False
+
+     description: |
+        Enables dynamic, duration-based Auto Test Retries budgets. When enabled, the number of retries
+        allowed for a test is determined by the duration of its initial attempt, using the same duration
+        buckets as Early Flake Detection, instead of the flat per-test retry limit. Requires Auto Test
+        Retries to be enabled by the backend.
+
+     version_added:
+        v4.15.0:
+
+   DD_CIVISIBILITY_DYNAMIC_ATR_BUCKETS:
+     type: String
+     default: ""
+
+     description: |
+        Comma-separated list of five positive integers in ``[1, 20]`` overriding the five duration-based
+        Auto Test Retries budgets (for the 5s, 10s, 30s, 5m, and >5m buckets respectively). When unset or
+        empty, the Early Flake Detection retry settings from the backend are used. Only takes effect when
+        ``DD_CIVISIBILITY_DYNAMIC_ATR_ENABLED`` is enabled.
+
+     version_added:
+        v4.15.0:
+
+   DD_CIVISIBILITY_GIT_UNSHALLOW_ENABLED:
+     type: Boolean
+     default: True
+
+     description: |
+        When enabled, the pytest plugin may deepen shallow clones to fetch missing git history
+        (for example running ``git fetch --deepen=1`` or ``git fetch --shallow-since="1 month ago"``).
+        When disabled, no fetch is ever issued: the git metadata upload and any head-commit
+        metadata use only the locally available history.
+
+     version_added:
+        v4.17.0:
+
+   DD_CIVISIBILITY_GIT_UPLOAD_ENABLED:
+     type: Boolean
+     default: True
+
+     description: |
+        When enabled, the pytest plugin uploads git metadata (commit packfiles) to Datadog.
+        When disabled, the upload is skipped entirely — useful to upload git metadata once per
+        pipeline instead (for example with ``datadog-ci git-metadata upload`` in a single setup
+        job, using the same repository URL and commit). The pull request merge-base is still
+        computed from local history when possible.
+
+     version_added:
+        v4.17.0:
+
+   DD_CIVISIBILITY_CODE_COVERAGE_ENABLED:
+     type: Boolean
+     default: None
+
+     description: |
+        Overrides per-test coverage collection for a pytest run. Set to ``true`` to collect coverage or
+        ``false`` to disable it. When unset, this option does not override Test Impact Analysis settings.
+        It does not change test skipping, Test Visibility, or separate coverage report uploads.
+
    DD_CIVISIBILITY_ITR_ENABLED:
      type: Boolean
      default: True
 
      description: |
-        Configures the ``CIVisibility`` service to query the Datadog API to decide whether to enable the Datadog `Test
-        Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_ (formerly Intelligent Test
-        Runner). Setting the variable to ``false`` will skip querying the API and disable code coverage collection and
-        test skipping.
+        Controls Datadog `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_
+        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables test skipping and,
+        by default, per-test coverage collection without disabling Test Visibility. The plugin still fetches
+        settings for other Test Optimization features.
 
      version_added:
         v1.13.0:
@@ -903,13 +1361,10 @@ Test Visibility
      default: True
 
      description: |
-        Configures the ``CIVisibility`` service to use a new version of the ``pytest`` plugin. This new version uses an
-        independent span writer for Test Optimization (similar to the ``DD_CIVISIBILITY_USE_BETA_WRITER`` option), and
-        also contains performance and memory usage improvements.
-
-        Setting this option to ``false`` selects the legacy ``pytest`` plugin
-        (``ddtrace/contrib/internal/pytest``), which is deprecated and will be removed in ddtrace 5.0.0. Remove this
-        environment variable, or set it to ``true``, to use the supported default plugin.
+        Deprecated: this option no longer has any effect. The legacy ``pytest`` plugin
+        (``ddtrace/contrib/internal/pytest``) has been removed, and the ``pytest`` plugin at
+        ``ddtrace/testing/internal/pytest`` is always used. Setting this option emits a ``DDTraceDeprecationWarning``;
+        remove the environment variable from your configuration.
 
      version_added:
         v4.3.0:
@@ -1005,6 +1460,29 @@ Agent
         v0.17.0:
         v1.7.0:
 
+   DD_AGENTLESS_ENABLED:
+     type: Boolean
+     default: False
+
+     description: |
+         Submit data directly to the Datadog intake instead of through a Datadog Agent. This
+         covers instrumentation telemetry, traces, Remote Configuration, Dynamic Instrumentation,
+         OpenTelemetry metrics and logs, crash reports, Test Optimization and LLM Observability.
+
+         ``DD_API_KEY`` must be set; enabling agentless submission without one raises an error at
+         startup. ``DD_SITE`` selects the intake to submit to.
+
+         The per-product settings ``DD_CIVISIBILITY_AGENTLESS_ENABLED`` and
+         ``DD_LLMOBS_AGENTLESS_ENABLED`` default to this value and can each be set explicitly to
+         override it for that product. An explicit ``OTEL_EXPORTER_OTLP_ENDPOINT``, or its signal-
+         specific variants, likewise keeps OpenTelemetry data going to your own collector.
+
+         Health metrics, profiling and tracer flares require an agent and thus have no effect
+         in agentless mode.
+
+     version_added:
+        v4.15.0:
+
    DD_DOGSTATSD_URL:
      type: URL
 
@@ -1040,9 +1518,12 @@ Agent
 
    DD_TAGS:
      description: |
-         Set global tags to be attached to every span. Value must be either comma and/or space separated. e.g. ``key1:value1,key2:value2,key3``, ``key1:value key2:value2 key3`` or ``key1:value1, key2:value2, key3``.
+         Set global tags to be attached to every span. Value must be either comma and/or
+         space separated. e.g. ``key1:value1,key2:value2,key3``, ``key1:value key2:value2 key3``
+         or ``key1:value1, key2:value2, key3``. If a tag value is not supplied the value will
+         be an empty string.
 
-         If a tag value is not supplied the value will be an empty string.
+         OTLP export sends shared tags as resource attributes to reduce payload size.
 
      version_added:
        v0.38.0: Comma separated support added
@@ -1091,7 +1572,11 @@ Logs
 
      description: |
          When used with ``ddtrace-run`` this configuration enables support for exporting OTLP logs generated
-         by the OpenTelemetry Logging API. The application must also include its own OTLP logs exporter.
+         by the OpenTelemetry Logging API. Setting ``OTEL_LOGS_EXPORTER=otlp`` also enables this support, while
+         ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
+         ``DD_LOGS_OTEL_ENABLED`` takes precedence. Install ``ddtrace[opentelemetry]`` to include the OTLP
+         exporters and logging instrumentation. With OpenTelemetry 1.46 or newer, applications installing the
+         exporters separately must also install ``opentelemetry-instrumentation-logging>=0.61b0``.
 
      version_added:
        v3.12.0: Adds support for submitting logs via an OTLP Exporter.
@@ -1144,8 +1629,15 @@ Logs
 
    DD_TRACE_STARTUP_LOGS:
      type: Boolean
-     default: False
-     description: Enable or disable start up diagnostic logging.
+     default: True
+     description: |
+         Enable or disable start up diagnostic logging. When enabled, the tracer logs its configuration as a
+         ``DATADOG TRACER CONFIGURATION`` JSON object at the ``INFO`` level, even when the `ddtrace` logger level is
+         higher. The object includes the effective OpenTelemetry settings, keyed by the environment variables that
+         set them, with OTLP header values redacted. The diagnostics check that the agent is reachable, which takes
+         up to ``DD_TRACE_AGENT_TIMEOUT_SECONDS`` when the agent host does not answer.
+     version_added:
+       v4.18.0: The default changed from ``False`` to ``True``.
 
 Sampling
 --------
@@ -1203,9 +1695,15 @@ Sampling
      type: JSON array
 
      description: |
-         A JSON array of objects. Each object must have a “sample_rate”, and the “name”, “service”, "resource", and "tags" fields are optional. The “sample_rate” value must be between 0.0 and 1.0 (inclusive).
+         A JSON array of objects. Each object must have a “sample_rate”, and the “name”, “service”, "resource", "tags", and "discard" fields are optional. The “sample_rate” value must be between 0.0 and 1.0 (inclusive).
+
+         Setting "discard" to ``true`` on a rule fully drops a trace chunk the rule rejects, excluding it from client-side stats and the Agent.
+
+         **Note** that with partial flushing enabled (the default), a chunk is matched against the trace's local root span as it stood when that chunk was flushed, so a rule keyed on data only available later in the request (e.g. a resolved HTTP route) may miss chunks flushed earlier in the same trace.
 
          **Example:** ``DD_TRACE_SAMPLING_RULES='[{"sample_rate":0.5,"service":"my-service","resource":"my-url","tags":{"my-tag":"example"}}]'``
+
+         **Example (fully drop a noisy, unsampled endpoint):** ``DD_TRACE_SAMPLING_RULES='[{"sample_rate":0.0,"resource":"/health","discard":true}]'``
 
          **Note** that the JSON object must be included in single quotes (') to avoid problems with escaping of the double quote (") character.'
 
@@ -1213,6 +1711,7 @@ Sampling
        v1.19.0: added support for "resource"
        v1.20.0: added support for "tags"
        v2.8.0: added lazy sampling support, so that spans are evaluated at the end of the trace, guaranteeing more metadata to evaluate against.
+       v4.15.0: added support for "discard"
 
 Feature Flagging
 ----------------
@@ -1235,6 +1734,10 @@ Feature Flagging
          and ``remote_config`` (deliver via the Datadog Agent's Remote
          Configuration). ``offline`` is reserved and currently unsupported; any
          unsupported value disables the provider without contacting either source.
+         ``agentless`` requires ``DD_API_KEY`` unless
+         ``DD_FEATURE_FLAGS_CONFIGURATION_SOURCE_AGENTLESS_BASE_URL`` is set;
+         without either, provider initialization fails at once and evaluations
+         return their default values.
 
    DD_FEATURE_FLAGS_CONFIGURATION_SOURCE_AGENTLESS_BASE_URL:
      type: String
@@ -1264,6 +1767,16 @@ Feature Flagging
      description: |
          The per-request timeout in seconds for agentless Universal Flag
          Configuration polls.
+
+   DD_FEATURE_FLAGS_EXPOSURES_DATADOG_LOGGING_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+         Controls whether feature flag exposure events are sent to Datadog. When
+         ``False``, the provider sends no exposures to Datadog. It does not stop
+         flag evaluation counts, which ``DD_FLAGGING_EVALUATION_COUNTS_ENABLED``
+         controls. ``DD_FFE_INTAKE_ENABLED`` is a deprecated alias that will be
+         removed in 5.0.0; when both are set, this setting takes precedence.
 
 Other
 -----

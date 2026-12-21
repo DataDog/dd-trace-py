@@ -58,7 +58,7 @@ def _patch_env_for_testing():
             return_value=TestVisibilityAPISettings(),
         ),
         mock.patch("ddtrace.config._ci_visibility_agentless_enabled", True),
-        # AIDEV-NOTE: In xdist workers, detect_service() picks up _DD_PYTEST_XDIST_INFERRED_SERVICE
+        # In xdist workers, detect_service() picks up _DD_PYTEST_XDIST_INFERRED_SERVICE
         # (e.g. "tests.ci_visibility") from the environment. That value leaks into Config() built
         # here, causing Config.service to be "tests.ci_visibility" even after env is cleared, which
         # then propagates to CIVisibility._instance._api_client._service instead of the expected
@@ -234,6 +234,21 @@ class TestTestVisibilityAPIClient(TestTestVisibilityAPIClientBase):
             assert json.loads(call_args[2]) == self._get_expected_do_request_setting_payload(
                 itr_skipping_level, git_data=git_data, dd_service=dd_service, dd_env=dd_env
             )
+
+    @pytest.mark.parametrize("requests_mode", [_AGENTLESS, _EVP_PROXY])
+    @pytest.mark.parametrize("branch", [None, "", "selected-branch"])
+    def test_settings_branch_for_detached_checkout(self, requests_mode, branch):
+        git_data = GitData("https://example.com/repo.git", branch, "a" * 40, "selected commit")
+        client = self._get_test_client(requests_mode=requests_mode, git_data=git_data)
+
+        with mock.patch.object(client, "_do_request", return_value=_get_setting_api_response()) as request:
+            client.fetch_settings(read_from_cache=False)
+
+        attributes = json.loads(request.call_args[0][2])["data"]["attributes"]
+        assert attributes["branch"] == (branch or "")
+        assert attributes["sha"] == git_data.commit_sha
+        assert attributes["repository_url"] == git_data.repository_url
+        assert git_data.branch == branch
 
     def test_civisibility_api_client_settings_retry_on_errors(self):
         """Tests that the API call to the settings endpoint is retried in case of server errors."""

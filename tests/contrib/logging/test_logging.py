@@ -81,11 +81,11 @@ def capture_function_log(func, fmt=DEFAULT_FORMAT, logger_override=None, fmt_sty
 class LoggingTestCase(TracerTestCase):
     def setUp(self):
         patch()
-        super(LoggingTestCase, self).setUp()
+        super().setUp()
 
     def tearDown(self):
         unpatch()
-        super(LoggingTestCase, self).tearDown()
+        super().tearDown()
 
     def test_patch(self):
         """
@@ -127,13 +127,12 @@ class LoggingTestCase(TracerTestCase):
             trace_id = 0
             span_id = 0
             if span:
-                trace_id = span.trace_id if span.trace_id < MAX_UINT_64BITS else "{:032x}".format(span.trace_id)
+                trace_id = span.trace_id if span.trace_id < MAX_UINT_64BITS else f"{span.trace_id:032x}"
                 span_id = span.span_id
 
             assert output.startswith(
-                "Hello! - dd.service={} dd.version={} dd.env={} dd.trace_id={} dd.span_id={}".format(
-                    service, version, env, trace_id, span_id
-                )
+                f"Hello! - dd.service={service} dd.version={version} dd.env={env}"
+                f" dd.trace_id={trace_id} dd.span_id={span_id}"
             )
 
             # without format string
@@ -233,6 +232,30 @@ class LoggingTestCase(TracerTestCase):
         with self.override_global_config(dict(version="global.version", env="global.env")):
             self._test_logging(create_span=create_span, version="global.version", env="global.env")
 
+    def test_log_extra_correlation_not_overwritten(self):
+        """Correlation values the caller passes through ``extra`` are kept; missing ones are injected."""
+        caller_values = {LOG_ATTR_TRACE_ID: "1234", "dd.service": "sender-svc"}
+
+        def func():
+            with self.tracer.trace("test.logging") as span:
+                logger.info("Hello!", extra=caller_values)
+                logger.info("Hello!", extra={"unrelated": "x"})
+            return span
+
+        with (
+            self.override_config("logging", dict(tracer=self.tracer)),
+            self.override_global_config(dict(_logs_injection=True)),
+        ):
+            output, span = capture_function_log(func)
+
+        trace_id = span.trace_id if span.trace_id < MAX_UINT_64BITS else f"{span.trace_id:032x}"
+        with_extra, without_extra = output.splitlines()
+        assert "dd.service=sender-svc " in with_extra
+        assert "dd.trace_id=1234 " in with_extra
+        assert with_extra.endswith(f"dd.span_id={span.span_id}")
+        assert f"dd.trace_id={trace_id} dd.span_id={span.span_id}" in without_extra
+        assert "dd.service=tests.contrib.logging " in without_extra
+
     def test_log_strformat_style(self):
         def func():
             with self.tracer.trace("test.logging") as span:
@@ -249,7 +272,7 @@ class LoggingTestCase(TracerTestCase):
                 lines = output.splitlines()
                 assert (
                     "Hello! - dd.service=tests.contrib.logging dd.version= dd.env= "
-                    + "dd.trace_id={:032x} dd.span_id={}".format(span.trace_id, span.span_id)
+                    + f"dd.trace_id={span.trace_id:032x} dd.span_id={span.span_id}"
                     == lines[0]
                 )
 
@@ -301,7 +324,7 @@ class LoggingTestCase(TracerTestCase):
                 assert log == expected
 
                 assert not hasattr(record, "dd")
-                assert getattr(record, LOG_ATTR_TRACE_ID) == "{:032x}".format(span.trace_id)
+                assert getattr(record, LOG_ATTR_TRACE_ID) == f"{span.trace_id:032x}"
                 assert getattr(record, LOG_ATTR_SPAN_ID) == str(span.span_id)
 
 

@@ -1,14 +1,19 @@
-from typing import TYPE_CHECKING  # noqa:F401
-from typing import Literal  # noqa:F401
-from typing import Union  # noqa:F401
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from typing import Literal
+from typing import Optional
+from typing import Union
 
 import ddtrace
 from ddtrace import config as dd_config
 from ddtrace.internal import core
 from ddtrace.internal import process_tags
 from ddtrace.internal.constants import PROPAGATED_HASH
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.peer_service import _ps_config
+from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.vendor.sqlcommenter import generate_sql_comment as _generate_sql_comment
 
 from ..internal import compat
@@ -18,9 +23,7 @@ from ..internal.utils import set_argument_value
 
 
 if TYPE_CHECKING:
-    from typing import Optional  # noqa:F401
-
-    from ddtrace.trace import Span  # noqa:F401
+    from ddtrace.trace import Span
 
 
 DBM_PARENT_SERVICE_NAME_KEY: Literal["ddps"] = "ddps"
@@ -39,15 +42,13 @@ _DBM_INJECTION_MODES = ("full", "service", DBM_PROPAGATION_MODE_DYNAMIC_SERVICE)
 log = get_logger(__name__)
 
 
-def _should_inject_sql_basehash():
-    # type: () -> bool
+def _should_inject_sql_basehash() -> bool:
     return dbm_config.propagation_mode == DBM_PROPAGATION_MODE_DYNAMIC_SERVICE or (
         dbm_config.propagation_mode == "service" and dbm_config.inject_sql_basehash
     )
 
 
-def default_sql_injector(dbm_comment, sql_statement):
-    # type: (str, Union[str, bytes]) -> Union[str, bytes]
+def default_sql_injector(dbm_comment: str, sql_statement: Union[str, bytes]) -> Union[str, bytes]:
     try:
         if isinstance(sql_statement, bytes):
             return dbm_comment.encode("utf-8", errors="strict") + sql_statement
@@ -62,7 +63,7 @@ def default_sql_injector(dbm_comment, sql_statement):
     return sql_statement
 
 
-class _DBM_Propagator(object):
+class _DBM_Propagator:
     def __init__(
         self,
         sql_pos,
@@ -102,8 +103,7 @@ class _DBM_Propagator(object):
         args, kwargs = set_argument_value(args, kwargs, self.sql_pos, self.sql_kw, sql_with_dbm_tags)
         return args, kwargs
 
-    def _get_dbm_comment(self, db_span):
-        # type: (Span) -> Optional[str]
+    def _get_dbm_comment(self, db_span: Span) -> Optional[str]:
         """Generate DBM trace injection comment and updates span tags
         This method will set the ``_dd.dbm_trace_injected: "true"`` tag
         on ``db_span`` if the configured injection mode is ``"full"``.
@@ -164,36 +164,25 @@ def handle_dbm_injection(int_config, span, args, kwargs):
     return span, args, kwargs
 
 
-def handle_dbm_injection_asyncpg(int_config, method, span, args, kwargs):
-    # bind_execute_many uses prepared statements which we want to avoid injection for
-    if method.__name__ != "bind_execute_many":
-        return handle_dbm_injection(int_config, span, args, kwargs)
-    return span, args, kwargs
-
-
-_DBM_STANDARD_EVENTS = {
-    "aiomysql.execute",
-    "dbapi.execute",
-    "django-database.execute",
-    "mysql.execute",
-    "mysqldb.execute",
-    "psycopg.execute",
-    "pymysql.execute",
-    "pymongo.execute",
-}
+def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
+    if not event.supports_query_rewriting:
+        return
+    span = find_span_on_context(event.context)
+    if span is None:
+        return
+    _, args, kwargs = handle_dbm_injection(event.integration_config, span, event.args, event.kwargs)
+    event.args, event.kwargs = args, kwargs
 
 
 def listen():
     if dbm_config.propagation_mode in _DBM_INJECTION_MODES:
-        for event in _DBM_STANDARD_EVENTS:
-            core.on(event, handle_dbm_injection, "result")
-        core.on("asyncpg.execute", handle_dbm_injection_asyncpg, "result")
+        core.on(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
+        core.on("pymongo.execute", handle_dbm_injection, "result")
 
 
 def unlisten():
-    for event in _DBM_STANDARD_EVENTS:
-        core.reset_listeners(event, handle_dbm_injection)
-    core.reset_listeners("asyncpg.execute", handle_dbm_injection_asyncpg)
+    core.reset_listeners(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
+    core.reset_listeners("pymongo.execute", handle_dbm_injection)
 
 
 listen()

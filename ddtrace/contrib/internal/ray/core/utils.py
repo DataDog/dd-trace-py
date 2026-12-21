@@ -14,7 +14,6 @@ from typing import Optional
 import ray
 from ray.runtime_context import get_runtime_context
 
-from ddtrace._trace._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace._trace.context import Context
 from ddtrace._trace.span import Span
 from ddtrace.constants import _AI_OBS_ENABLED_KEY
@@ -22,6 +21,7 @@ from ddtrace.constants import _DJM_ENABLED_KEY
 from ddtrace.constants import _FILTER_KEPT_KEY
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.constants import _SPAN_MEASURED_KEY
+from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace.internal.settings import env
 from ddtrace.propagation.http import _TraceContext
 
@@ -51,7 +51,8 @@ JOB_NAME_REGEX = re.compile(r"^job\:([A-Za-z0-9_\.\-]+),run:([A-Za-z0-9_\.\-]+)$
 # The entry point regex is intended to extract the name of the Python script from a Ray entrypoint,
 # for example, if the entrypoint is python3 woof.py --breed mutt
 # then the job name will be woof
-ENTRY_POINT_REGEX = re.compile(r"([^\s\/\\]+)\.py")
+# The lookbehind starts a match only at the beginning of a token, so search() stays linear without a .py.
+ENTRY_POINT_REGEX = re.compile(r"(?<![^\s\/\\])([^\s\/\\]+)\.py")
 
 # Per-thread cache.
 # TODO(dubloom): Register _reset_thread_local_state with forksafe and validate cached runtime
@@ -313,84 +314,3 @@ def flatten_metadata_dict(data: dict) -> dict[str, Any]:
     _recurse(data, RAY_METADATA_PREFIX)
 
     return result
-
-
-# -------------------------------------------------------------------------------------------
-# This is extracted from ray code
-# it allows to ensure compatibility with older versions of ray still maintained (2.46.0)
-# -------------------------------------------------------------------------------------------
-def get_signature(func: Any) -> inspect.Signature:
-    """Get signature parameters.
-
-    Support Cython functions by grabbing relevant attributes from the Cython
-    function and attaching to a no-op function. This is somewhat brittle, since
-    inspect may change, but given that inspect is written to a PEP, we hope
-    it is relatively stable. Future versions of Python may allow overloading
-    the inspect 'isfunction' and 'ismethod' functions / create ABC for Python
-    functions. Until then, it appears that Cython won't do anything about
-    compatibility with the inspect module.
-
-    Args:
-        func: The function whose signature should be checked.
-
-    Returns:
-        A function signature object, which includes the names of the keyword
-            arguments as well as their default values.
-
-    Raises:
-        TypeError: A type error if the signature is not supported
-    """
-    # The first condition for Cython functions, the latter for Cython instance
-    # methods
-    if is_cython(func):
-        attrs = ["__code__", "__annotations__", "__defaults__", "__kwdefaults__"]
-
-        if all(hasattr(func, attr) for attr in attrs):
-            original_func = func
-
-            def func():
-                return
-
-            for attr in attrs:
-                setattr(func, attr, getattr(original_func, attr))
-        else:
-            raise TypeError(f"{func!r} is not a Python function we can process")
-
-    return inspect.signature(func)
-
-
-def extract_signature(func: Any, ignore_first: bool = False) -> list[Parameter]:
-    """Extract the function signature from the function.
-
-    Args:
-        func: The function whose signature should be extracted.
-        ignore_first: True if the first argument should be ignored. This should
-            be used when func is a method of a class.
-
-    Returns:
-        list of Parameter objects representing the function signature.
-    """
-    signature_parameters = list(get_signature(func).parameters.values())
-
-    if ignore_first:
-        if len(signature_parameters) == 0:
-            raise ValueError(
-                f"Methods must take a 'self' argument, but the method '{func.__name__}' does not have one."
-            )
-        signature_parameters = signature_parameters[1:]
-
-    return signature_parameters
-
-
-def is_cython(obj):
-    """Check if an object is a Cython function or method"""
-
-    # TODO(suo): We could split these into two functions, one for Cython
-    # functions and another for Cython methods.
-    # TODO(suo): There doesn't appear to be a Cython function 'type' we can
-    # check against via isinstance. Please correct me if I'm wrong.
-    def check_cython(x):
-        return type(x).__name__ == "cython_function_or_method"
-
-    # Check if function or method, respectively
-    return check_cython(obj) or (hasattr(obj, "__func__") and check_cython(obj.__func__))

@@ -1,9 +1,4 @@
 #!/usr/bin/env python
-# coding: utf-8
-from __future__ import absolute_import
-from __future__ import division
-from __future__ import print_function
-from __future__ import unicode_literals
 
 from msgpack import Packer
 from msgpack import PackValueError
@@ -12,7 +7,7 @@ from msgpack import UnpackValueError
 from msgpack import unpackb
 import pytest
 
-from ddtrace.internal._encoding import packb
+from ddtrace.internal.native._msgpack import packb
 
 
 def test_integer():

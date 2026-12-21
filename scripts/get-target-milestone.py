@@ -10,7 +10,7 @@ import json
 import os
 import re
 import subprocess
-from typing import Optional  # noqa
+from typing import Optional
 
 import packaging.version
 
@@ -19,8 +19,7 @@ DEV_BRANCH_PATTERN = re.compile(r"^(.*/)?([0-9]+)\.x$")
 RELEASE_BRANCH_PATTERN = re.compile(r"^(.*/)?([0-9]+\.[0-9]+)$")
 
 
-def _mock_git_remote_tags(versions):
-    # type: (list[str]) -> None
+def _mock_git_remote_tags(versions: list[str]) -> None:
     """Helper used in tests to mock the output from ``git ls-remote --tags origin``"""
     import binascii
     import random
@@ -36,13 +35,12 @@ def _mock_git_remote_tags(versions):
     mock.patch("subprocess.check_output", return_value=output).start()
 
 
-def get_base_branch():
-    # type: () -> str
+def get_base_branch() -> str:
     if "GITHUB_EVENT_PATH" not in os.environ:
         return os.environ.get("BASE_BRANCH", "origin/1.x")
 
     event = {}
-    with open(os.environ["GITHUB_EVENT_PATH"], "r") as fp:
+    with open(os.environ["GITHUB_EVENT_PATH"]) as fp:
         event = json.load(fp)
 
     assert event, "Could not parse GitHub event from {}".format(os.environ["GITHUB_EVENT_PATH"])
@@ -51,8 +49,7 @@ def get_base_branch():
     return base_ref
 
 
-def is_dev_branch(branch):
-    # type: (str) -> bool
+def is_dev_branch(branch: str) -> bool:
     """Determine if the provided branch name matches our dev branch pattern.
 
     # Normal expected dev branch names
@@ -88,8 +85,7 @@ def is_dev_branch(branch):
     return DEV_BRANCH_PATTERN.match(branch) is not None
 
 
-def is_release_branch(branch):
-    # type: (str) -> bool
+def is_release_branch(branch: str) -> bool:
     """Determine if the provided branch name matches our release branch pattern.
 
     # Release branches do not match
@@ -123,8 +119,7 @@ def is_release_branch(branch):
     return RELEASE_BRANCH_PATTERN.match(branch) is not None
 
 
-def get_next_minor_version(branch):
-    # type: (str) -> str
+def get_next_minor_version(branch: str) -> str:
     """For a given dev branch get the next minor version
 
     # Random order to validate sorting is used
@@ -145,18 +140,17 @@ def get_next_minor_version(branch):
     """
     match = DEV_BRANCH_PATTERN.match(branch)
     if not match:
-        raise Exception("Cannot get next minor from branch {!r}".format(branch))
+        raise Exception(f"Cannot get next minor from branch {branch!r}")
 
     release_line = int(match.group(2))
     release_versions = get_versions(major=release_line)
     if release_versions:
         most_recent = release_versions[0]
-        return "v{}.{}.0".format(most_recent.major, most_recent.minor + 1)
-    return "v{}.0.0".format(release_line)
+        return f"v{most_recent.major}.{most_recent.minor + 1}.0"
+    return f"v{release_line}.0.0"
 
 
-def get_next_patch_version(branch):
-    # type: (str) -> str
+def get_next_patch_version(branch: str) -> str:
     """For a given release branch get the next patch version
 
     # Random order to validate sorting is used
@@ -177,23 +171,22 @@ def get_next_patch_version(branch):
     """
     match = RELEASE_BRANCH_PATTERN.match(branch)
     if not match:
-        raise Exception("Cannot get next patch from branch {!r}".format(branch))
+        raise Exception(f"Cannot get next patch from branch {branch!r}")
 
     release = packaging.version.Version(match.group(2))
     release_versions = get_versions(major=release.major, minor=release.minor)
     if not release_versions:
-        return "v{}.{}.0".format(release.major, release.minor)
+        return f"v{release.major}.{release.minor}.0"
 
     most_recent = release_versions[0]
 
     # If the most recent is a dev/prerelease then use that micro version, otherwise latest + 1
     if most_recent.is_devrelease or most_recent.is_prerelease:
-        return "v{}.{}.{}".format(most_recent.major, most_recent.minor, most_recent.micro)
-    return "v{}.{}.{}".format(most_recent.major, most_recent.minor, most_recent.micro + 1)
+        return f"v{most_recent.major}.{most_recent.minor}.{most_recent.micro}"
+    return f"v{most_recent.major}.{most_recent.minor}.{most_recent.micro + 1}"
 
 
-def get_versions(major, minor=None):
-    # type: (int, Optional[int]) -> list[packaging.version.Version]
+def get_versions(major: int, minor: Optional[int] = None) -> list[packaging.version.Version]:
     """Get the currently released versions of this package from git remote tags
 
     >>> from packaging.version import Version
@@ -262,14 +255,13 @@ def get_versions(major, minor=None):
     return sorted(versions, reverse=True)
 
 
-def main():
-    # type: () -> None
+def main() -> None:
     base_branch = get_base_branch()
 
     if is_dev_branch(base_branch):
-        print("::set-output name=milestone::{}".format(get_next_minor_version(base_branch)))
+        print(f"::set-output name=milestone::{get_next_minor_version(base_branch)}")
     elif is_release_branch(base_branch):
-        print("::set-output name=milestone::{}".format(get_next_patch_version(base_branch)))
+        print(f"::set-output name=milestone::{get_next_patch_version(base_branch)}")
 
 
 if __name__ == "__main__":

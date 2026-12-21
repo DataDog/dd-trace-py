@@ -1,9 +1,11 @@
+from collections.abc import Iterable
 from typing import Any
-from typing import Iterable
 from typing import Optional
 from typing import Union
 
+from ddtrace.contrib.internal.anthropic._constants import TAG_MODEL
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.utils.formats import _get_attr
 from ddtrace.llmobs._constants import CACHE_READ_INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import CACHE_WRITE_1H_INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY
@@ -16,24 +18,22 @@ from ddtrace.llmobs._constants import PROXY_REQUEST
 from ddtrace.llmobs._constants import REQUEST_BASE_URL
 from ddtrace.llmobs._constants import TOTAL_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
+from ddtrace.llmobs._constants import WEB_SEARCH_COUNT_METRIC_KEY
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
+from ddtrace.llmobs._integrations.utils import anthropic_cache_write_split
+from ddtrace.llmobs._integrations.utils import anthropic_tool_call_from_block
+from ddtrace.llmobs._integrations.utils import anthropic_tool_result_from_block
 from ddtrace.llmobs._integrations.utils import format_image_part_with_guard
+from ddtrace.llmobs._integrations.utils import get_messages_from_anthropic_content
+from ddtrace.llmobs._integrations.utils import get_tool_definitions_from_anthropic_tools
 from ddtrace.llmobs._integrations.utils import is_renderable_image_mime
+from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
-from ddtrace.llmobs._utils import _get_attr
-from ddtrace.llmobs._utils import safe_json
-from ddtrace.llmobs._utils import safe_load_json
 from ddtrace.llmobs.types import Message
-from ddtrace.llmobs.types import ToolCall
 from ddtrace.llmobs.types import ToolDefinition
-from ddtrace.llmobs.types import ToolResult
-from ddtrace.trace import Span
 
 
 log = get_logger(__name__)
-
-
-MODEL = "anthropic.request.model"
 
 _ANTHROPIC_MODEL_PROVIDER = "anthropic"
 _BEDROCK_MODEL_PROVIDER = "amazon"
@@ -65,25 +65,17 @@ def _extract_anthropic_image_source(block: Any) -> Optional[tuple[Union[bytes, s
 class AnthropicIntegration(BaseLLMIntegration):
     _integration_name = "anthropic"
 
-    def _set_base_span_tags(
-        self,
-        span: Span,
-        model: Optional[str] = None,
-        api_key: Optional[str] = None,
-        **kwargs: dict[str, Any],
-    ) -> None:
-        """Set base level tags that should be present on all Anthropic spans (if they are not None)."""
+    def _set_base_span_tags(self, span: _LLMObsSpan, **kwargs: Any) -> None:
+        """Record the request base_url on the span; the contrib sets the APM model tag itself."""
         # Store base_url per-span rather than on the singleton integration so a streaming
         # span that finalizes after concurrent requests still resolves the right provider.
         base_url = self._get_base_url(**kwargs)
         if base_url is not None:
             span._set_ctx_item(REQUEST_BASE_URL, base_url)
-        if model is not None:
-            span._set_attribute(MODEL, model)
 
     def _llmobs_set_tags(
         self,
-        span: Span,
+        span: _LLMObsSpan,
         args: list[Any],
         kwargs: dict[str, Any],
         response: Optional[Any] = None,
@@ -91,8 +83,13 @@ class AnthropicIntegration(BaseLLMIntegration):
     ) -> None:
         """Extract prompt/response tags from a completion and set them as temporary "_ml_obs.*" tags."""
         parameters = {}
-        if kwargs.get("temperature"):
-            parameters["temperature"] = kwargs.get("temperature")
+        # anthropic>=1.0 passes sampling params through extra_body; explicit kwargs take precedence.
+        extra_body = kwargs.get("extra_body")
+        temperature = kwargs.get("temperature")
+        if temperature is None and isinstance(extra_body, dict):
+            temperature = extra_body.get("temperature")
+        if temperature is not None:
+            parameters["temperature"] = temperature
         if kwargs.get("max_tokens"):
             parameters["max_tokens"] = kwargs.get("max_tokens")
         tool_definitions = None
@@ -108,6 +105,10 @@ class AnthropicIntegration(BaseLLMIntegration):
         # the model call errors the span but keeps a valid response (APPSEC-68147).
         if response is not None:
             output_messages = self._extract_output_message(response)
+            # Recorded under "finish_reason" to match openai/litellm
+            finish_reason = _get_attr(response, "stop_reason", None) or _get_attr(response, "finish_reason", None)
+            if finish_reason:
+                parameters["finish_reason"] = str(finish_reason)
         span_kind = "workflow" if span._get_ctx_item(PROXY_REQUEST) else "llm"
 
         usage = _get_attr(response, "usage", {})
@@ -116,7 +117,7 @@ class AnthropicIntegration(BaseLLMIntegration):
         _annotate_llmobs_span_data(
             span,
             kind=span_kind,
-            model_name=span.get_tag("anthropic.request.model") or "",
+            model_name=span.get_tag(TAG_MODEL) or "",
             model_provider=self._get_model_provider(span),
             input_messages=input_messages,
             metadata=parameters,
@@ -125,11 +126,18 @@ class AnthropicIntegration(BaseLLMIntegration):
             tool_definitions=tool_definitions,
         )
 
-    def _set_apm_shadow_tags(self, span, args, kwargs, response=None, operation=""):
+    def _set_apm_shadow_tags(
+        self,
+        span: _LLMObsSpan,
+        args: list[Any],
+        kwargs: dict[str, Any],
+        response: Optional[Any] = None,
+        operation: str = "",
+    ) -> None:
         span_kind = "workflow" if span._get_ctx_item(PROXY_REQUEST) else "llm"
         usage = _get_attr(response, "usage", {})
         metrics = self._extract_usage(span, usage) if span_kind != "workflow" else {}
-        model_name = span.get_tag("anthropic.request.model")
+        model_name = span.get_tag(TAG_MODEL)
         self._apply_shadow_metrics(
             span,
             metrics,
@@ -139,11 +147,14 @@ class AnthropicIntegration(BaseLLMIntegration):
         )
 
     def _extract_input_message(
-        self, messages: list[dict[str, Any]], system_prompt: Optional[Union[str, list[dict[str, Any]]]] = None
+        self,
+        messages: Any,
+        system_prompt: Optional[Union[str, list[dict[str, Any]]]] = None,
     ) -> list[Message]:
         """Extract input messages from the stored prompt.
         Anthropic allows for messages and multiple texts in a message, which requires some special casing.
         """
+        # messages is user-supplied request data (hence Any), so its shape is validated at runtime.
         if not isinstance(messages, Iterable):
             log.warning("Anthropic input must be a list of messages.")
 
@@ -191,101 +202,42 @@ class AnthropicIntegration(BaseLLMIntegration):
 
                     elif "tool_use" in (content_type or ""):
                         text = _get_attr(block, "text", None)
-                        input_data = _get_attr(block, "input", {})
-                        if isinstance(input_data, str):
-                            input_data = safe_load_json(input_data)
-                        tool_call_info = ToolCall(
-                            name=str(_get_attr(block, "name", "")),
-                            arguments=input_data,
-                            tool_id=str(_get_attr(block, "id", "")),
-                            type=str(_get_attr(block, "type", "")),
-                        )
                         if text is None:
                             text = ""
-                        input_messages.append(Message(content=str(text), role=str(role), tool_calls=[tool_call_info]))
+                        input_messages.append(
+                            Message(
+                                content=str(text),
+                                role=str(role),
+                                tool_calls=[anthropic_tool_call_from_block(block)],
+                            )
+                        )
 
                     elif "tool_result" in (content_type or ""):
-                        content = _get_attr(block, "content", None)
-                        formatted_content = self._format_tool_result_content(content)
-                        tool_result_info = ToolResult(
-                            result=formatted_content,
-                            tool_id=str(_get_attr(block, "tool_use_id", "")),
-                            type="tool_result",
+                        input_messages.append(
+                            Message(
+                                content="",
+                                role=str(role),
+                                tool_results=[anthropic_tool_result_from_block(block)],
+                            )
                         )
-                        input_messages.append(Message(content="", role=str(role), tool_results=[tool_result_info]))
                     else:
                         input_messages.append(Message(content=str(block), role=str(role)))
 
         return input_messages
 
-    def _format_tool_result_content(self, content) -> str:
-        if isinstance(content, str):
-            return content
-        elif isinstance(content, dict):
-            return safe_json(content)
-        elif isinstance(content, Iterable):
-            formatted_content = []
-            for tool_result_block in content:
-                if _get_attr(tool_result_block, "text", "") != "":
-                    formatted_content.append(_get_attr(tool_result_block, "text", ""))
-                elif _get_attr(tool_result_block, "type", None) == "image":
-                    # Store a placeholder for potentially enormous binary image data.
-                    formatted_content.append(IMAGE_DETECTED_MARKER)
-            return ",".join(formatted_content)
-        return str(content)
-
-    def _extract_output_message(self, response) -> list[Message]:
+    def _extract_output_message(self, response: Any) -> list[Message]:
         """Extract output messages from the stored response."""
-        output_messages: list[Message] = []
-        content = _get_attr(response, "content", "")
-        role = _get_attr(response, "role", "")
+        return get_messages_from_anthropic_content(_get_attr(response, "role", ""), _get_attr(response, "content", ""))
 
-        if isinstance(content, str):
-            return [Message(content=content, role=str(role))]
-
-        elif isinstance(content, list):
-            for completion in content:
-                completion_type = _get_attr(completion, "type", "") or ""
-                if completion_type == "thinking":
-                    thinking_text = _get_attr(completion, "thinking", "")
-                    output_messages.append(Message(content=str(thinking_text), role="reasoning"))
-                    continue
-                text = _get_attr(completion, "text", None)
-                output_message = Message(content=str(text) if text else "", role=str(role))
-                if "tool_use" in completion_type:
-                    input_data = _get_attr(completion, "input", {})
-                    if isinstance(input_data, str):
-                        input_data = safe_load_json(input_data)
-                    tool_call_info = ToolCall(
-                        name=str(_get_attr(completion, "name", "")),
-                        arguments=input_data,
-                        tool_id=str(_get_attr(completion, "id", "")),
-                        type=str(completion_type),
-                    )
-                    output_message["tool_calls"] = [tool_call_info]
-                if "tool_result" in completion_type:
-                    result = _get_attr(completion, "content", {})
-                    if hasattr(result, "model_dump") and callable(result.model_dump):
-                        result = result.model_dump()
-                    formatted_result = self._format_tool_result_content(result)
-                    tool_result_info = ToolResult(
-                        result=formatted_result,
-                        tool_id=str(_get_attr(completion, "tool_use_id", "")),
-                        type="tool_result",
-                    )
-                    output_message["tool_results"] = [tool_result_info]
-                output_messages.append(output_message)
-        return output_messages
-
-    def _extract_usage(self, span: Span, usage: dict[str, Any]):
+    def _extract_usage(self, span: _LLMObsSpan, usage: dict[str, Any]) -> Optional[dict[str, Any]]:
         if not usage:
-            return
+            return None
         input_tokens = _get_attr(usage, "input_tokens", None)
         output_tokens = _get_attr(usage, "output_tokens", None)
         cache_write_tokens = _get_attr(usage, "cache_creation_input_tokens", None)
         cache_read_tokens = _get_attr(usage, "cache_read_input_tokens", None)
 
-        metrics = {}
+        metrics: dict[str, Any] = {}
 
         # `input_tokens` in the returned usage is the number of non-cached tokens. We normalize it to mean
         # the total tokens sent to the model to be consistent with other model providers.
@@ -298,20 +250,20 @@ class AnthropicIntegration(BaseLLMIntegration):
 
         if cache_write_tokens is not None:
             metrics[CACHE_WRITE_INPUT_TOKENS_METRIC_KEY] = cache_write_tokens
-            cache_creation_breakdown = _get_attr(usage, "cache_creation", {})
-            cache_creation_1h_tokens = _get_attr(cache_creation_breakdown, "ephemeral_1h_input_tokens", None)
-            cache_creation_5m_tokens = _get_attr(cache_creation_breakdown, "ephemeral_5m_input_tokens", None)
-            if cache_creation_1h_tokens is None and cache_creation_5m_tokens is None:
-                # Legacy API response without cache_creation breakdown; assume all writes are 5m TTL.
-                cache_creation_5m_tokens = cache_write_tokens
-            metrics[CACHE_WRITE_1H_INPUT_TOKENS_METRIC_KEY] = cache_creation_1h_tokens or 0
-            metrics[CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY] = cache_creation_5m_tokens or 0
+            cache_creation_1h_tokens, cache_creation_5m_tokens = anthropic_cache_write_split(usage, cache_write_tokens)
+            metrics[CACHE_WRITE_1H_INPUT_TOKENS_METRIC_KEY] = cache_creation_1h_tokens
+            metrics[CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY] = cache_creation_5m_tokens
 
         if cache_read_tokens is not None:
             metrics[CACHE_READ_INPUT_TOKENS_METRIC_KEY] = cache_read_tokens
+
+        server_tool_use = _get_attr(usage, "server_tool_use", None)
+        web_search_requests = _get_attr(server_tool_use, "web_search_requests", None) if server_tool_use else None
+        if web_search_requests is not None and web_search_requests > 0:
+            metrics[WEB_SEARCH_COUNT_METRIC_KEY] = web_search_requests
         return metrics
 
-    def _get_model_provider(self, span: Span) -> str:
+    def _get_model_provider(self, span: _LLMObsSpan) -> str:
         """Resolve the model provider from the request base_url captured on the span.
 
         Returns "amazon" if the base_url contains "bedrock".
@@ -330,23 +282,11 @@ class AnthropicIntegration(BaseLLMIntegration):
             return _ANTHROPIC_MODEL_PROVIDER
         return UNKNOWN_MODEL_PROVIDER
 
-    def _get_base_url(self, **kwargs: dict[str, Any]) -> Optional[str]:
+    def _get_base_url(self, **kwargs: Any) -> Optional[str]:
         instance = kwargs.get("instance")
         client = getattr(instance, "_client", None)
         base_url = getattr(client, "_base_url", None) if client else None
         return str(base_url) if base_url else None
 
     def _extract_tools(self, tools: Optional[Any]) -> list[ToolDefinition]:
-        if not tools:
-            return []
-
-        tool_definitions = []
-        for tool in tools:
-            is_deferred = bool(_get_attr(tool, "defer_loading", False))
-            tool_def = ToolDefinition(
-                name=tool.get("name", ""),
-                description="" if is_deferred else tool.get("description", ""),
-                schema={} if is_deferred else tool.get("input_schema", {}),
-            )
-            tool_definitions.append(tool_def)
-        return tool_definitions
+        return get_tool_definitions_from_anthropic_tools(tools)

@@ -37,13 +37,13 @@ Designed to add as little per-request overhead as possible:
   reference implementation.
 """
 
+from collections.abc import Mapping
+from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from functools import lru_cache
 import re
 from typing import Any
-from typing import Mapping
 from typing import Optional
-from typing import Sequence
 from typing import Union
 
 
@@ -79,7 +79,7 @@ _PARAM_NAME_RESERVED = frozenset("/?#+{}")
 
 
 def _percent_encode(ch: str) -> str:
-    return "".join("%{:02X}".format(b) for b in ch.encode("utf-8"))
+    return "".join(f"%{b:02X}" for b in ch.encode("utf-8"))
 
 
 def _encode_static(segment: str) -> str:
@@ -275,7 +275,7 @@ def _parse_django_segment(
     used_paramN: AbstractSet[int],
     next_paramN_start: int,
 ) -> Optional[tuple[list[tuple[Any, ...]], int, int]]:
-    """Tokenize one URL segment (no slashes) into atoms.
+    r"""Tokenize one URL segment (no slashes) into atoms.
 
     Returns ``(atoms, new_capture_idx, new_next_paramN)`` on success, or ``None`` when the segment can't be safely
     interpreted (per RFC-1103: omit the tag rather than emit a guess).
@@ -297,7 +297,9 @@ def _parse_django_segment(
 
     ``is_regex`` is True for ``re_path()``-shaped routes (caller-detected from the original string). On regex routes,
     top-level ``|*+?`` outside any group are rejected — alternation or quantifiers on a preceding literal that we can't
-    safely interpret. On ``path()`` routes the same characters are valid path literals and become URL-encoded statics.
+    safely interpret — and so are ASCII alphanumeric escapes such as ``\d`` or ``\w``, which match a character class
+    or position rather than a literal. On ``path()`` routes the same characters are valid path literals and become
+    URL-encoded statics.
     """
     atoms: list[tuple[Any, ...]] = []
     i = 0
@@ -376,7 +378,7 @@ def _parse_django_segment(
                 return None
             num = _assign_paramN()
             _flush_static()
-            atoms.append((_KIND_PARAM, "param{}".format(num), this_args_idx))
+            atoms.append((_KIND_PARAM, f"param{num}", this_args_idx))
             i = j
             # Optional ``?`` / lazy ``??`` quantifier makes the whole capture optional — filtered via ``args[idx]``.
             if i < n and segment[i] == "?":
@@ -391,6 +393,10 @@ def _parse_django_segment(
             # or a ``{n,m}`` repetition quantifier — none representable in RFC-1103 syntax without guessing.
             return None
         elif c == "\\" and i + 1 < n:
+            if is_regex and segment[i + 1].isascii() and segment[i + 1].isalnum():
+                # \d, \w, \s, backreferences and anchors match a class of characters or a position, not
+                # the escaped letter. Other escapes (\., \-) are literals.
+                return None
             static_buf.append(segment[i + 1])
             i += 2
         else:
@@ -680,9 +686,10 @@ def normalize_route_django(route: Optional[str], path_params: _PathParams = None
 # ``path_params`` accepted for API parity only; Flask has no optional path elements.
 
 # Group 1: converter spec (e.g. ``int``, ``path``, ``any(v1,v2)``), or ``None`` if absent.
-# Group 2: variable name. ``[^>]+`` (not ``[^>:]+``) lets converters with ``:`` in their args
-# (e.g. ``<regex("[a:b]+"):slug>``) be consumed by backtracking.
-_FLASK_PARAM_REGEX = re.compile(r"<(?:([^>]+):)?([a-zA-Z_][a-zA-Z0-9_]*)>")
+# Group 2: variable name. ``[^<>]+`` (not ``[^<>:]+``) lets converters with ``:`` in their args
+# (e.g. ``<regex("[a:b]+"):slug>``) be consumed by backtracking; excluding ``<`` stops a failed
+# attempt at the next ``<``, so a run of unclosed ``<`` is not rescanned (quadratic).
+_FLASK_PARAM_REGEX = re.compile(r"<(?:([^<>]+):)?([a-zA-Z_][a-zA-Z0-9_]*)>")
 
 # Fast-path detector: every URL segment is either entirely RFC-safe static chars, or exactly one
 # ``<[conv:]name>`` param with a simple (non-parenthesised) converter, and no ``path:`` catch-all.
@@ -984,7 +991,7 @@ def _normalize_route_tornado_cached(
     if param_names is not None:
         names_list = list(param_names)
     else:
-        names_list = ["param{}".format(i) for i in range(1, total_pct_s + 1)]
+        names_list = [f"param{i}" for i in range(1, total_pct_s + 1)]
 
     # Anonymous-param numbering for bare dynamic segments (count == 0 but regex syntax present).
     # These do not correspond to any ``%s`` placeholder or ``path_params`` entry; they are
@@ -1000,7 +1007,7 @@ def _normalize_route_tornado_cached(
         n = anon_next
         anon_used.add(n)
         anon_next += 1
-        return "param{}".format(n)
+        return f"param{n}"
 
     name_idx = 0
     out_segments: list[str] = []

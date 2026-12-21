@@ -2,6 +2,8 @@
 Datadog trace code for flask_cache
 """
 
+from __future__ import annotations
+
 import logging
 import typing
 
@@ -23,7 +25,7 @@ from .utils import _resource_from_cache_prefix
 
 
 if typing.TYPE_CHECKING:  # pragma: no cover
-    from ddtrace.trace import Span  # noqa:F401
+    from ddtrace.trace import Span
 
 
 log = logging.Logger(__name__)
@@ -49,7 +51,12 @@ def _supported_versions() -> dict[str, str]:
     return {"flask_cache": ">=0.13"}
 
 
-def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=None):
+def get_traced_cache(
+    tracer: object | None = None,
+    service: str | None = DEFAULT_SERVICE,
+    meta: dict[str, str] | None = None,
+    cache_cls: typing.Any = None,
+) -> type[typing.Any]:
     """
     Return a traced Cache object that behaves exactly as ``cache_cls``.
 
@@ -76,7 +83,8 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
 
             cache_cls = Cache
 
-    class TracedCache(cache_cls):
+    # The caller selects the base class dynamically (Flask-Cache or Flask-Caching).
+    class TracedCache(cache_cls):  # type: ignore[misc]
         """
         Traced cache backend that monitors any operations done by flask_cache. Observed actions are:
         * get, set, add, delete, clear
@@ -86,7 +94,7 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
         _datadog_service = service
         _datadog_meta = meta
 
-        def __trace(self: str, cmd: bool) -> "Span":
+        def __trace(self, cmd: str) -> Span:
             """
             Start a tracing with default attributes and tags
             """
@@ -96,7 +104,8 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
                 schematize_cache_operation(cmd, cache_provider="flask_cache"),
                 span_type=SpanTypes.CACHE,
             )
-            set_service_and_source(s, self._datadog_service, config.flask_cache)
+            # The helper also accepts None for service inheritance; its annotation is narrower.
+            set_service_and_source(s, typing.cast(str, self._datadog_service), config.flask_cache)
 
             s._set_attribute(COMPONENT, config.flask_cache.integration_name)
 
@@ -105,7 +114,8 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
             cache_type = self.config.get("CACHE_TYPE")
             if cache_type is not None:
                 s._set_attribute(CACHE_BACKEND, cache_type)
-            s.set_tags(self._datadog_meta)
+            if self._datadog_meta is not None:
+                s.set_tags(self._datadog_meta)
             # add connection meta if there is one
             client = _extract_client(self.cache)
             if client is not None:
@@ -116,7 +126,7 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
 
             return s
 
-        def get(self, *args, **kwargs):
+        def get(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``get`` operation
             """
@@ -124,11 +134,11 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
                 span.resource = _resource_from_cache_prefix("GET", self.config)
                 if len(args) > 0:
                     span._set_attribute(COMMAND_KEY, args[0])
-                result = super(TracedCache, self).get(*args, **kwargs)
+                result = super().get(*args, **kwargs)
                 span._set_attribute(db.ROWCOUNT, 1 if result else 0)
                 return result
 
-        def set(self, *args, **kwargs):
+        def set(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``set`` operation
             """
@@ -136,9 +146,9 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
                 span.resource = _resource_from_cache_prefix("SET", self.config)
                 if len(args) > 0:
                     span._set_attribute(COMMAND_KEY, args[0])
-                return super(TracedCache, self).set(*args, **kwargs)
+                return super().set(*args, **kwargs)
 
-        def add(self, *args, **kwargs):
+        def add(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``add`` operation
             """
@@ -146,9 +156,9 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
                 span.resource = _resource_from_cache_prefix("ADD", self.config)
                 if len(args) > 0:
                     span._set_attribute(COMMAND_KEY, args[0])
-                return super(TracedCache, self).add(*args, **kwargs)
+                return super().add(*args, **kwargs)
 
-        def delete(self, *args, **kwargs):
+        def delete(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``delete`` operation
             """
@@ -156,45 +166,45 @@ def get_traced_cache(tracer=None, service=DEFAULT_SERVICE, meta=None, cache_cls=
                 span.resource = _resource_from_cache_prefix("DELETE", self.config)
                 if len(args) > 0:
                     span._set_attribute(COMMAND_KEY, args[0])
-                return super(TracedCache, self).delete(*args, **kwargs)
+                return super().delete(*args, **kwargs)
 
-        def delete_many(self, *args, **kwargs):
+        def delete_many(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``delete_many`` operation
             """
             with self.__trace("flask_cache.cmd") as span:
                 span.resource = _resource_from_cache_prefix("DELETE_MANY", self.config)
-                span.set_tag(COMMAND_KEY, list(args))
-                return super(TracedCache, self).delete_many(*args, **kwargs)
+                span.set_tag(COMMAND_KEY, list(args))  # type: ignore[arg-type]  # set_tag accepts stringable values.
+                return super().delete_many(*args, **kwargs)
 
-        def clear(self, *args, **kwargs):
+        def clear(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``clear`` operation
             """
             with self.__trace("flask_cache.cmd") as span:
                 span.resource = _resource_from_cache_prefix("CLEAR", self.config)
-                return super(TracedCache, self).clear(*args, **kwargs)
+                return super().clear(*args, **kwargs)
 
-        def get_many(self, *args, **kwargs):
+        def get_many(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``get_many`` operation
             """
             with self.__trace("flask_cache.cmd") as span:
                 span.resource = _resource_from_cache_prefix("GET_MANY", self.config)
-                span.set_tag(COMMAND_KEY, list(args))
-                result = super(TracedCache, self).get_many(*args, **kwargs)
+                span.set_tag(COMMAND_KEY, list(args))  # type: ignore[arg-type]  # set_tag accepts stringable values.
+                result = super().get_many(*args, **kwargs)
                 # get many returns a list, with either the key value or None if it doesn't exist
                 span._set_attribute(db.ROWCOUNT, sum(1 for val in result if val))
                 return result
 
-        def set_many(self, *args, **kwargs):
+        def set_many(self, *args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             """
             Track ``set_many`` operation
             """
             with self.__trace("flask_cache.cmd") as span:
                 span.resource = _resource_from_cache_prefix("SET_MANY", self.config)
                 if len(args) > 0:
-                    span.set_tag(COMMAND_KEY, list(args[0].keys()))
-                return super(TracedCache, self).set_many(*args, **kwargs)
+                    span.set_tag(COMMAND_KEY, list(args[0].keys()))  # type: ignore[arg-type]  # Stringable keys.
+                return super().set_many(*args, **kwargs)
 
     return TracedCache

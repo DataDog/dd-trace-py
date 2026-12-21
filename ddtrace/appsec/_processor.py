@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import dataclasses
 import errno
 import functools
@@ -5,11 +6,8 @@ from json.decoder import JSONDecodeError
 from typing import Any
 from typing import ClassVar
 from typing import Optional
-from typing import Sequence
 from typing import Union
 
-from ddtrace._trace.processor import SpanProcessor
-from ddtrace._trace.span import Span
 from ddtrace.appsec import _asm_request_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
@@ -18,26 +16,34 @@ from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._constants import WAF_ACTIONS
 from ddtrace.appsec._constants import WAF_DATA_NAMES
+from ddtrace.appsec._ddwaf import Binding_error
 from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWaf_result
 from ddtrace.appsec._ddwaf import DDWafContext
-from ddtrace.appsec._exploit_prevention.stack_traces import report_stack
+from ddtrace.appsec._metrics import log_waf_error
+from ddtrace.appsec._metrics import report_error
+from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import set_waf_init_metric
 from ddtrace.appsec._metrics import set_waf_updates_metric
 from ddtrace.appsec._trace_utils import _asm_manual_keep
-from ddtrace.appsec._utils import Binding_error
 from ddtrace.appsec._utils import Block_config
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import is_inferred_span
+from ddtrace.appsec._waf_headers import normalize_waf_headers
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
+from ddtrace.internal import threads
 from ddtrace.internal._unpatched import unpatched_open as open  # noqa: A004
+from ddtrace.internal.inferred_spans import is_inferred_span
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.rate_limiter import RateLimiter
 from ddtrace.internal.remoteconfig import PayloadType
+from ddtrace.internal.security.stack_traces import report_stack
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings.asm import config as asm_config
+from ddtrace.internal.span_processor import SpanProcessor
 
 
 log = get_logger(__name__)
@@ -50,27 +56,13 @@ class _DDWafNotInitialized:
 _DDWAF_NOT_INITIALIZED = _DDWafNotInitialized()
 
 
-def _transform_headers(data: Union[dict[str, str], list[tuple[str, str]]]) -> dict[str, Union[str, list[str]]]:
-    normalized: dict[str, Union[str, list[str]]] = {}
-    headers = data if isinstance(data, list) else data.items()
-    for header, value in headers:
-        header = header.lower()
-        if header in ("cookie", "set-cookie"):
-            continue
-        if header in normalized:  # if a header with the same lowercase name already exists, let's make it an array
-            existing = normalized[header]
-            if isinstance(existing, list):
-                existing.append(value)
-            else:
-                normalized[header] = [existing, value]
-        else:
-            normalized[header] = value
-    return normalized
+def _report_waf_error(action: str, key: str, error: Any, version: str, is_error: bool) -> None:
+    report_error(f"appsec.waf.error::{action}::{key}::{error}", version, action, is_error)
 
 
 def _serialize_address_values(waf_name: str, value: Any) -> Any:
     if waf_name in WAF_DATA_NAMES.HEADER_ADDRESSES:
-        return _transform_headers(value)
+        return normalize_waf_headers(value, strip_cookies=waf_name in WAF_DATA_NAMES.NO_COOKIES_HEADER_ADDRESSES)
     return value
 
 
@@ -83,7 +75,7 @@ def _get_rate_limiter() -> RateLimiter:
 
 
 @dataclasses.dataclass(eq=False)
-class AppSecSpanProcessor(SpanProcessor):
+class AppSecSpanProcessor(SpanProcessor[SpanData]):
     rule_filename: str = dataclasses.field(default_factory=get_rules)
     obfuscation_parameter_key_regexp: bytes = dataclasses.field(init=False)
     obfuscation_parameter_value_regexp: bytes = dataclasses.field(init=False)
@@ -117,7 +109,7 @@ class AppSecSpanProcessor(SpanProcessor):
         try:
             with open(self.rule_filename, "br") as f:
                 self._rules = f.read()
-        except EnvironmentError as err:
+        except OSError as err:
             if err.errno == errno.ENOENT:
                 log.error(
                     "[DDAS-0001-03] ASM could not read the rule file %s. Reason: file does not exist",
@@ -138,29 +130,59 @@ class AppSecSpanProcessor(SpanProcessor):
             raise
 
     def delayed_init(self) -> None:
+        ddwaf: Optional[DDWaf] = None
         try:
             if self._rules is not None and isinstance(self._ddwaf, _DDWafNotInitialized):
-                self._ddwaf = DDWaf(
-                    self._rules, self.obfuscation_parameter_key_regexp, self.obfuscation_parameter_value_regexp
+                ddwaf = DDWaf(
+                    self._rules,
+                    self.obfuscation_parameter_key_regexp,
+                    self.obfuscation_parameter_value_regexp,
+                    lock_factory=threads.Lock,
+                    builder_lock_factory=forksafe.Lock,
+                    on_error=_report_waf_error,
                 )
-                set_waf_init_metric(self._ddwaf.info, self._ddwaf.initialized)
+                self._ddwaf = ddwaf
+                if not ddwaf.initialized or ddwaf.info.failed:
+                    log.debug(
+                        "DDWAF.__init__: invalid rules\nloaded:%s\nfailed:%s\nerrors:%s\n",
+                        ddwaf.info.loaded,
+                        ddwaf.info.failed,
+                        ddwaf.info.errors,
+                    )
         except Exception:
             # Partial of DDAS-0005-00
             log.warning("[DDAS-0005-00] WAF initialization failed", exc_info=True)
             self._ddwaf = None
 
-        self._update_required()
+        if not self._refresh_required_addresses():
+            self._ddwaf = None
+            if ddwaf is not None:
+                set_waf_init_metric(ddwaf.info, False)
+            return
+
+        if ddwaf is not None:
+            set_waf_init_metric(ddwaf.info, ddwaf.initialized)
+
+    def _refresh_required_addresses(self) -> bool:
+        """Refresh the WAF addresses, reporting a failure instead of raising it."""
+        try:
+            self._update_required()
+        except Exception as e:
+            log.error("[DDAS-0005-00] WAF address discovery failed", exc_info=True)
+            version = self._ddwaf.info.version if isinstance(self._ddwaf, DDWaf) else ""
+            log_waf_error(f"appsec.waf.error::address_discovery::{type(e).__name__}::{e}", version or "")
+            return False
+        return True
 
     def _update_required(self) -> None:
         if not isinstance(self._ddwaf, DDWaf):
             return
-        self._addresses_to_keep.clear()
-        for address in self._ddwaf.required_data:
-            self._addresses_to_keep.add(address)
+        addresses = set(self._ddwaf.required_data)
         # we always need the request headers
-        self._addresses_to_keep.add(WAF_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES)
+        addresses.add(WAF_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES)
         # we always need the response headers
-        self._addresses_to_keep.add(WAF_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)
+        addresses.add(WAF_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)
+        self._addresses_to_keep = addresses
 
     def _update_rules(
         self, removals: Sequence[tuple[str, str]], updates: Sequence[tuple[str, str, PayloadType]]
@@ -173,8 +195,8 @@ class AppSecSpanProcessor(SpanProcessor):
         if asm_config._asm_static_rule_file is not None:
             return result
         result = self._ddwaf.update_rules(removals, updates)
+        result = self._refresh_required_addresses() and result
         set_waf_updates_metric(self._ddwaf.info, result)
-        self._update_required()
         return result
 
     @property
@@ -197,7 +219,7 @@ class AppSecSpanProcessor(SpanProcessor):
     def rasp_sqli_enabled(self) -> bool:
         return WAF_DATA_NAMES.SQLI_ADDRESS in self._addresses_to_keep
 
-    def on_span_start(self, span: Span) -> None:
+    def on_span_start(self, span: SpanData) -> None:
         from ddtrace.contrib.internal import trace_utils
 
         if isinstance(self._ddwaf, _DDWafNotInitialized):
@@ -236,6 +258,7 @@ class AppSecSpanProcessor(SpanProcessor):
             waf_callable = functools.partial(self._waf_action, entry_span, ctx)
             rc_products = ctx.rc_products
         else:
+            log.debug("DDWaf._at_request_start: failure to create the context.")
             waf_callable = None
             rc_products = ""
         _asm_request_context.start_context(waf_callable, span, rc_products)
@@ -260,7 +283,7 @@ class AppSecSpanProcessor(SpanProcessor):
 
     def _waf_action(
         self,
-        entry_span: Span,
+        entry_span: SpanData,
         ctx: DDWafContext,
         custom_data: Optional[dict[str, Any]] = None,
         crop_trace: Optional[str] = None,
@@ -285,6 +308,12 @@ class AppSecSpanProcessor(SpanProcessor):
             # We still must run the waf if we need to extract schemas for API SECURITY
             if not custom_data or not custom_data.get("PROCESSOR_SETTINGS", {}).get("extract-schema", False):
                 return None
+
+        rasp_budget = _asm_request_context.get_rasp_budget() if rule_type is not None else None
+        if rule_type is not None and rasp_budget is not None and custom_data and rasp_budget.exhausted:
+            # Skip address collection and serialization once the request's RASP budget is spent.
+            report_rasp_skipped(rule_type, reason="budget-exhausted")
+            return None
 
         # Single data object per eval (persistence is decided by the target). Persistent addresses
         # are tracked in data_already_sent so they are not re-sent on later calls in this request.
@@ -328,23 +357,23 @@ class AppSecSpanProcessor(SpanProcessor):
             try:
                 if rule_type is None:
                     # Request-related data -> main per-request context.
+                    _asm_request_context.suspend_sqli_no_match()
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
-                    # RASP data is non-persisting -> subcontext (per guarded operation; shared across
-                    # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
-                    # check rather than running the data on the main context (which would persist it).
-                    subctx = _asm_request_context.get_or_create_rasp_subcontext(self._ddwaf, ctx, rule_type)
-                    if subctx is None:
-                        log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
+                    rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type, rasp_budget)
+                    if rasp_results is None:
                         return None
-                    waf_results = self._ddwaf.run(subctx, data, timeout_ms=asm_config._waf_timeout)
+                    waf_results = rasp_results
             except Exception:
                 log.debug("appsec::processor::waf::run", exc_info=True)
                 waf_results = Binding_error
+            if rule_type is None:
+                _asm_request_context.reset_sqli_no_match()
         _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
         if waf_results.return_code < 0:
+            log.debug("run DDWAF error: %d\ninput %s\nerror %s", waf_results.return_code, data, self._ddwaf.info.errors)
             error_tag = APPSEC.RASP_ERROR if rule_type else APPSEC.WAF_ERROR
-            previous = entry_span.get_tag(error_tag)
+            previous = entry_span._get_str_attribute(error_tag)
             if previous is None:
                 entry_span._set_attribute(error_tag, str(waf_results.return_code))
             else:
@@ -396,7 +425,7 @@ class AppSecSpanProcessor(SpanProcessor):
         if waf_results.data:
             _asm_request_context.store_waf_results_data(waf_results.data)
             if blocked:
-                entry_span.set_tag(APPSEC.BLOCKED, "true")
+                entry_span._set_attribute(APPSEC.BLOCKED, "true")
 
             # Partial DDAS-011-00
             entry_span._set_attribute(APPSEC.EVENT, "true")
@@ -409,7 +438,7 @@ class AppSecSpanProcessor(SpanProcessor):
 
             # Right now, we overwrite any value that could be already there. We need to reconsider when ASM/AppSec's
             # specs are updated.
-            if entry_span.get_tag(_ORIGIN_KEY) is None:
+            if entry_span._get_str_attribute(_ORIGIN_KEY) is None:
                 entry_span._set_attribute(_ORIGIN_KEY, APPSEC.ORIGIN_VALUE)
 
         if waf_results.keep and allowed:
@@ -417,10 +446,40 @@ class AppSecSpanProcessor(SpanProcessor):
 
         return waf_results
 
+    @staticmethod
+    def _eval_rasp(
+        ddwaf: DDWaf, ctx: DDWafContext, data: dict[str, Any], rule_type: str, timeout_ms: float
+    ) -> Optional[DDWaf_result]:
+        # RASP data is non-persisting -> subcontext (per guarded operation; shared across
+        # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
+        # check rather than running the data on the main context (which would persist it).
+        subctx = _asm_request_context.get_or_create_rasp_subcontext(ddwaf, ctx, rule_type)
+        if subctx is None:
+            log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
+            return None
+        return ddwaf.run(subctx, data, timeout_ms=timeout_ms)
+
+    def _run_rasp(
+        self,
+        ddwaf: DDWaf,
+        ctx: DDWafContext,
+        data: dict[str, Any],
+        rule_type: str,
+        budget: Optional[_asm_request_context._TimeBudget],
+    ) -> Optional[DDWaf_result]:
+        # Budget covers full RASP step (subcontext init + eval).
+        if budget is None:
+            return self._eval_rasp(ddwaf, ctx, data, rule_type, asm_config._waf_timeout)
+        with budget.acquire(asm_config._waf_timeout) as timeout_ms:
+            if timeout_ms is None:
+                report_rasp_skipped(rule_type, reason="budget-exhausted")
+                return None
+            return self._eval_rasp(ddwaf, ctx, data, rule_type, timeout_ms)
+
     def _is_needed(self, address: str) -> bool:
         return address in self._addresses_to_keep
 
-    def on_span_finish(self, span: Span) -> None:
+    def on_span_finish(self, span: SpanData) -> None:
         if not isinstance(self._ddwaf, DDWaf):
             return
         if span.span_type not in asm_config._asm_processed_span_types:
@@ -448,6 +507,10 @@ def waf_update(
     """Update the WAF rules with the provided removals and updates."""
     if AppSecSpanProcessor._instance is not None:
         AppSecSpanProcessor._instance._update_rules(removals, updates)
+    else:
+        # Remote config acknowledges these updates even though they are not applied, and
+        # does not send them again until the targets change.
+        log.debug("appsec::processor::waf_update::no_processor removals=%d updates=%d", len(removals), len(updates))
 
 
 core.on("test.config.override", AppSecSpanProcessor._reset)

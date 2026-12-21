@@ -3,10 +3,10 @@ from dataclasses import dataclass
 from dataclasses import field
 import hashlib
 import json
-import threading
 from typing import Any
 from typing import Literal
 from typing import Optional
+from typing import Sequence
 from typing import Union
 from urllib.parse import quote
 from urllib.parse import urlencode
@@ -14,7 +14,10 @@ from urllib.parse import urlparse
 import warnings
 
 from ddtrace import config
+from ddtrace.internal import feature_flags
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.threads import Lock
+from ddtrace.internal.threads import Thread
 from ddtrace.llmobs import _telemetry as telemetry
 from ddtrace.llmobs._constants import DEFAULT_PROMPTS_CACHE_TTL
 from ddtrace.llmobs._constants import DEFAULT_PROMPTS_TIMEOUT
@@ -26,7 +29,7 @@ from ddtrace.llmobs._prompts.cache import WarmCache
 from ddtrace.llmobs._prompts.prompt import ManagedPrompt
 from ddtrace.llmobs._prompts.utils import extract_error_detail
 from ddtrace.llmobs._prompts.utils import extract_template
-from ddtrace.llmobs.types import ChatMessage
+from ddtrace.llmobs.types import ChatTemplateItem
 from ddtrace.llmobs.types import DeletedPromptResponse
 from ddtrace.llmobs.types import PromptAPIError
 from ddtrace.llmobs.types import PromptAuthError
@@ -40,6 +43,8 @@ from ddtrace.llmobs.types import PromptVersionResponse
 
 
 log = get_logger(__name__)
+
+_UNSET: Any = object()
 
 _STATUS_EXCEPTIONS: dict[int, type[PromptAPIError]] = {
     400: PromptValidationError,
@@ -136,9 +141,9 @@ class PromptManager:
         self._hot_cache = HotCache(ttl_seconds=cache_ttl)
         self._warm_cache = WarmCache(enabled=file_cache_enabled, cache_dir=cache_dir, ttl_seconds=cache_ttl)
 
-        self._refresh_threads: dict[str, threading.Thread] = {}
-        self._refresh_lock = threading.Lock()
-        self._ffe_lock = threading.Lock()
+        self._refresh_threads: dict[str, Thread] = {}
+        self._refresh_lock = Lock()
+        self._ffe_lock = Lock()
         self._ffe_rc_enabled = False
         self._ffe_provider_set = False
         if file_cache_enabled:
@@ -155,8 +160,6 @@ class PromptManager:
         **attributes: Any,
     ) -> ManagedPrompt:
         """Retrieve a prompt template from the registry or by environment resolution."""
-        if not self._headers.get("DD-API-KEY"):
-            raise PromptAuthError(0, "DD_API_KEY is required for prompt operations")
         if version is not None and (label is not None or targeting_key is not None or attributes):
             warnings.warn(
                 "get_prompt() received 'version' alongside 'label', 'targeting_key', or other attributes. "
@@ -296,7 +299,7 @@ class PromptManager:
         """Trigger a background refresh if not already in progress."""
         key = req.key
 
-        def run_refresh():
+        def run_refresh() -> None:
             try:
                 self._background_refresh(req)
             finally:
@@ -306,12 +309,12 @@ class PromptManager:
         with self._refresh_lock:
             if key in self._refresh_threads:
                 return
-            thread = threading.Thread(target=run_refresh, daemon=True)
+            thread = Thread(run_refresh, name=f"{__name__}:{self.__class__.__name__}:refresh:{key}")
             self._refresh_threads[key] = thread
 
         try:
             thread.start()
-        except RuntimeError:
+        except (RuntimeError, OSError):
             with self._refresh_lock:
                 self._refresh_threads.pop(key, None)
             log.debug("Failed to start background refresh thread for prompt %s", req.prompt_id)
@@ -356,9 +359,7 @@ class PromptManager:
             if self._ffe_rc_enabled:
                 return
             try:
-                from ddtrace.internal.openfeature._remoteconfiguration import enable_featureflags_rc
-
-                enable_featureflags_rc()
+                feature_flags.enable_remote_config()
                 self._ffe_rc_enabled = True
             except Exception:
                 log.debug("Failed to enable FFE Remote Config for prompt evaluation", exc_info=True)
@@ -369,13 +370,8 @@ class PromptManager:
             if self._ffe_provider_set:
                 return
             try:
-                from openfeature import api
-
-                from ddtrace.internal.openfeature._provider import DataDogProvider
-
-                # Non-blocking: registers for RC callbacks without waiting for config delivery.
                 # Scoped to our own domain so we don't replace the app's default provider.
-                api.set_provider(DataDogProvider(initialization_timeout=0), self._FFE_DOMAIN)
+                feature_flags.set_domain_provider(self._FFE_DOMAIN)
                 self._ffe_provider_set = True
             except Exception:
                 log.debug("Failed to register OpenFeature provider", exc_info=True)
@@ -524,6 +520,7 @@ class PromptManager:
                 template=extract_template(data, default=[]),
                 _uuid=data.get("prompt_uuid"),
                 _version_uuid=data.get("prompt_version_uuid") or data.get("id") or data.get("ID"),
+                _config=data.get("config", {}),
             )
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             log.warning("Failed to parse prompt response: %s", e)
@@ -537,9 +534,9 @@ class PromptManager:
     ) -> ManagedPrompt:
         """Create a fallback prompt when fetch fails."""
         if fallback is None:
-            message = "Prompt '{}' could not be fetched and no fallback was provided".format(prompt_id)
+            message = f"Prompt '{prompt_id}' could not be fetched and no fallback was provided"
             if reason:
-                message = "{}: {}".format(message, reason)
+                message = f"{message}: {reason}"
             raise ValueError(message)
         log.debug("Using user-provided fallback for prompt %s", prompt_id)
         return ManagedPrompt.from_fallback(prompt_id, fallback)
@@ -599,15 +596,16 @@ class PromptManager:
     def create_prompt(
         self,
         prompt_id: str,
-        template: list[ChatMessage],
+        template: Sequence[ChatTemplateItem],
         *,
         title: str = "",
         description: str = "",
         user_version: str = "",
         labels: Optional[list[str]] = None,
         env_ids: Optional[list[str]] = None,
+        config: object = _UNSET,
     ) -> PromptResponse:
-        body: dict[str, Any] = {"prompt_id": prompt_id, "template": template}
+        body: dict[str, Any] = {"prompt_id": prompt_id, "template": list(template)}
         if title:
             body["title"] = title
         if description:
@@ -618,6 +616,10 @@ class PromptManager:
             body["labels"] = labels
         if env_ids is not None:
             body["env_ids"] = env_ids
+        if isinstance(config, dict):
+            body["config"] = config
+        elif config is not _UNSET:
+            raise PromptValidationError(0, "config must be a dictionary")
         result: PromptResponse = self._request("POST", PROMPTS_ENDPOINT, body=body)
         self._evict_prompt_caches(prompt_id)
         return result
@@ -625,15 +627,16 @@ class PromptManager:
     def create_prompt_version(
         self,
         prompt_id: str,
-        template: list[ChatMessage],
+        template: Sequence[ChatTemplateItem],
         *,
         description: str = "",
         user_version: str = "",
         labels: Optional[list[str]] = None,
         env_ids: Optional[list[str]] = None,
+        config: object = _UNSET,
     ) -> PromptVersionResponse:
         escaped_id = quote(prompt_id, safe="")
-        body: dict[str, Any] = {"template": template}
+        body: dict[str, Any] = {"template": list(template)}
         if description:
             body["description"] = description
         if user_version:
@@ -642,6 +645,10 @@ class PromptManager:
             body["labels"] = labels
         if env_ids is not None:
             body["env_ids"] = env_ids
+        if isinstance(config, dict):
+            body["config"] = config
+        elif config is not _UNSET:
+            raise PromptValidationError(0, "config must be a dictionary")
         result: PromptVersionResponse = self._request("POST", f"{PROMPTS_ENDPOINT}/{escaped_id}/versions", body=body)
         self._evict_prompt_caches(prompt_id)
         return result

@@ -7,13 +7,13 @@ tracing and AppSec integrations.
 """
 
 import asyncio
+from collections.abc import AsyncGenerator
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from typing import AsyncGenerator
 from typing import Optional
 
 from fastapi import Depends
@@ -21,11 +21,13 @@ from fastapi import FastAPI
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 from fastapi.responses import StreamingResponse
 
 from ddtrace import config
 import ddtrace.constants
 from ddtrace.trace import tracer
+from tests.appsec.contrib_appsec.encoded_response import encode_json_body
 
 
 DOWNSTREAM_HTTP_TIMEOUT = 2.0
@@ -142,6 +144,15 @@ def get_app_with_subapps():
             vk = header.split("=")
             if len(vk) == 2:
                 response_headers[vk[0]] = vk[1]
+        coding = query_params.get("compress")
+        if coding:
+            response_headers["Content-Encoding"] = coding
+            return Response(
+                encode_json_body(body, coding),
+                status_code=status,
+                headers=response_headers,
+                media_type="application/json",
+            )
         return JSONResponse(body, status_code=status, headers=response_headers)
 
     app.mount("/asm", asm_app)
@@ -246,6 +257,17 @@ def get_app_with_subapps():
                         import requests
 
                         r = requests.get(urlname, timeout=0.5)
+                        res.append(f"Url: {r.text}")
+                    elif param.startswith("url_httpx2_async"):
+                        import httpx2
+
+                        async with httpx2.AsyncClient() as client:
+                            r = await client.get(urlname, timeout=0.5)
+                            res.append(f"Url: {r.text}")
+                    elif param.startswith("url_httpx2"):
+                        import httpx2
+
+                        r = httpx2.get(urlname, timeout=0.5)
                         res.append(f"Url: {r.text}")
                     elif param.startswith("url_httpx_async"):
                         import httpx
@@ -391,11 +413,14 @@ def get_app_with_subapps():
 
     @redirect_httpx_app.get("/{route:str}/{port:int}", response_class=JSONResponse)
     async def redirect_httpx_get(route: str, port: int, request: Request):
-        import httpx
+        if request.url.path.startswith("/redirect_httpx2/"):
+            import httpx2 as httpx_client
+        else:
+            import httpx as httpx_client
 
         full_url = f"http://127.0.0.1:{port}/{route}"
         try:
-            with httpx.Client() as client:
+            with httpx_client.Client() as client:
                 response = client.get(
                     full_url, timeout=DOWNSTREAM_HTTP_TIMEOUT, headers={"TagRoute": route}, follow_redirects=True
                 )
@@ -406,11 +431,14 @@ def get_app_with_subapps():
 
     @redirect_httpx_app.post("/{route:str}/{port:int}", response_class=JSONResponse)
     async def redirect_httpx_post(route: str, port: int, request: Request):
-        import httpx
+        if request.url.path.startswith("/redirect_httpx2/"):
+            import httpx2 as httpx_client
+        else:
+            import httpx as httpx_client
 
         full_url = f"http://127.0.0.1:{port}/{route}"
         try:
-            with httpx.Client() as client:
+            with httpx_client.Client() as client:
                 response = client.post(
                     full_url,
                     content=(await request.body()),
@@ -424,6 +452,7 @@ def get_app_with_subapps():
         return payload
 
     app.mount("/redirect_httpx", redirect_httpx_app)
+    app.mount("/redirect_httpx2", redirect_httpx_app)
 
     # --- /redirect_httpx_async sub-application ---
 
@@ -431,11 +460,14 @@ def get_app_with_subapps():
 
     @redirect_httpx_async_app.get("/{route:str}/{port:int}", response_class=JSONResponse)
     async def redirect_httpx_async_get(route: str, port: int, request: Request):
-        import httpx
+        if request.url.path.startswith("/redirect_httpx2_async/"):
+            import httpx2 as httpx_client
+        else:
+            import httpx as httpx_client
 
         full_url = f"http://127.0.0.1:{port}/{route}"
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx_client.AsyncClient() as client:
                 response = await client.get(
                     full_url, timeout=DOWNSTREAM_HTTP_TIMEOUT, headers={"TagRoute": route}, follow_redirects=True
                 )
@@ -446,11 +478,14 @@ def get_app_with_subapps():
 
     @redirect_httpx_async_app.post("/{route:str}/{port:int}", response_class=JSONResponse)
     async def redirect_httpx_async_post(route: str, port: int, request: Request):
-        import httpx
+        if request.url.path.startswith("/redirect_httpx2_async/"):
+            import httpx2 as httpx_client
+        else:
+            import httpx as httpx_client
 
         full_url = f"http://127.0.0.1:{port}/{route}"
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx_client.AsyncClient() as client:
                 response = await client.post(
                     full_url,
                     content=(await request.body()),
@@ -464,6 +499,7 @@ def get_app_with_subapps():
         return payload
 
     app.mount("/redirect_httpx_async", redirect_httpx_async_app)
+    app.mount("/redirect_httpx2_async", redirect_httpx_async_app)
 
     # --- /login sub-application ---
 

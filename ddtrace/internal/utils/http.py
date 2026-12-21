@@ -1,26 +1,34 @@
+import codecs
+from collections.abc import Generator
+from collections.abc import Mapping
 from contextlib import contextmanager
+from contextlib import suppress
 from dataclasses import dataclass
 from email.encoders import encode_noop
+import encodings
+import encodings.aliases
 from enum import Enum
 from json import loads
 import logging
 import re
-from typing import Any  # noqa:F401
-from typing import Callable  # noqa:F401
-from typing import ContextManager  # noqa:F401
-from typing import Generator  # noqa:F401
-from typing import Mapping
-from typing import Optional  # noqa:F401
-from typing import Pattern  # noqa:F401
-from typing import Union  # noqa:F401
+from re import Pattern
+from typing import Any
+from typing import Callable
+from typing import ContextManager
+from typing import Optional
+from typing import Union
 from urllib import parse
 
 from ddtrace.constants import _USER_ID_KEY
 from ddtrace.internal._unpatched import unpatched_open as open  # noqa: A004
 from ddtrace.internal.constants import BLOCKED_RESPONSE_HTML
 from ddtrace.internal.constants import BLOCKED_RESPONSE_JSON
+from ddtrace.internal.constants import DD_TRACE_TRACESTATE_ITEM_MAX_CHARS
+from ddtrace.internal.constants import DD_TRACE_TRACESTATE_MAX_BYTES
+from ddtrace.internal.constants import DD_TRACE_TRACESTATE_MAX_ITEMS
 from ddtrace.internal.constants import DEFAULT_TIMEOUT
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
+from ddtrace.internal.constants import W3C_DD_LIST_MEMBER_MAX_CHARS
 from ddtrace.internal.constants import W3C_TRACESTATE_ORIGIN_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_PARENT_ID_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_SAMPLING_PRIORITY_KEY
@@ -43,6 +51,78 @@ class MediaType(Enum):
     MULTIPART = "multipart"
     PLAIN = "plain"
     UNKNOWN = "unknown"
+
+
+def is_utf8_charset(charset: str) -> bool:
+    """Whether a charset name designates UTF-8."""
+    return charset.lower().replace("-", "").replace("_", "") == "utf8"
+
+
+_SLOW_CHARSETS = frozenset(("punycode", "idna"))
+_SLOW_CHARSET_MAX_SIZE = 4096
+
+
+@cached()
+def _known_charsets() -> frozenset[str]:
+    import pkgutil
+
+    modules = frozenset(module.name for module in pkgutil.iter_modules(encodings.__path__))
+    return frozenset(encodings.aliases.aliases) | frozenset(encodings.aliases.aliases.values()) | modules
+
+
+_CHARSET_SEPARATORS = re.compile(r"[^A-Za-z0-9.]+")
+
+
+def _normalized_charset(charset: str) -> str:
+    return _CHARSET_SEPARATORS.sub("_", charset).strip("_").lower()
+
+
+def inspectable_charset(charset: Any, size: int = 0) -> str:
+    """Return the text codec to decode a body of size bytes with, or utf-8 when it is unusable or too slow."""
+    if not isinstance(charset, str) or not charset:
+        return "utf-8"
+    # Only look up known names: codecs.lookup caches every name it is given forever.
+    normalized = _normalized_charset(charset)
+    known = _known_charsets()
+    name = normalized if normalized in known else normalized.replace(".", "_")
+    if name not in known:
+        return "utf-8"
+    try:
+        info = codecs.lookup(name)
+    except Exception:
+        return "utf-8"
+    if not getattr(info, "_is_text_encoding", True):
+        return "utf-8"
+    if info.name in _SLOW_CHARSETS and size > _SLOW_CHARSET_MAX_SIZE:
+        return "utf-8"
+    return info.name
+
+
+def is_slow_charset(charset: str) -> bool:
+    """Whether a codec name returned by inspectable_charset has a slow decoder."""
+    return charset in _SLOW_CHARSETS
+
+
+def is_punycode_charset(charset: Any) -> bool:
+    """Whether a declared charset value designates punycode."""
+    return isinstance(charset, str) and _normalized_charset(charset) == "punycode"
+
+
+def parse_json_bytes(data: Union[bytes, bytearray], charset: str, punycode: bool = False) -> Any:
+    """Parse a JSON body with its charset, then from its bytes, or raise ValueError.
+
+    With punycode, also try the literal part that punycode keeps before its last hyphen.
+    """
+    utf8 = is_utf8_charset(charset)
+    attempts: list[Callable[[], Any]] = [lambda: loads(data if utf8 else data.decode(charset))]
+    if not utf8:
+        attempts.append(lambda: loads(data))
+    if punycode and b"-" in data:
+        attempts.append(lambda: loads(bytes(data).rpartition(b"-")[0]))
+    for attempt in attempts:
+        with suppress(Exception):
+            return attempt()
+    raise ValueError("not a JSON body")
 
 
 def classify_media_type(content_type: Optional[str]) -> MediaType:
@@ -101,21 +181,60 @@ def strip_query_string(url: str) -> str:
     return h + fs + f
 
 
-def redact_query_string(query_string: str, query_string_obfuscation_pattern: re.Pattern) -> Union[bytes, str]:
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def url_origin(url: str) -> Optional[str]:
+    """Reduce url to scheme://host[:port], dropping userinfo, path, query and fragment, which can hold credentials.
+
+    Scheme and host are lowercased and a default port dropped. Returns None without scheme or host.
+    """
+    try:
+        parts = parse.urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except (TypeError, ValueError):
+        return None
+    if not parts.scheme or not host:
+        return None
+    scheme = parts.scheme.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host if port is None or _DEFAULT_PORTS.get(scheme) == port else f"{host}:{port}"
+    return f"{scheme}://{netloc}"
+
+
+def _redact_query_string_match(match: re.Match[bytes]) -> bytes:
+    return (match.group(1) or b"") + b"<redacted>"
+
+
+def redact_query_string(
+    query_string: str, query_string_obfuscation_pattern: re.Pattern, *, preserve_delimiter: bool = False
+) -> Union[bytes, str]:
     bytes_query = query_string if isinstance(query_string, bytes) else query_string.encode("utf-8")
-    return query_string_obfuscation_pattern.sub(b"<redacted>", bytes_query)
+    return query_string_obfuscation_pattern.sub(
+        _redact_query_string_match if preserve_delimiter else b"<redacted>", bytes_query
+    )
 
 
 def redact_url(
-    url: str, query_string_obfuscation_pattern: re.Pattern, query_string: Optional[str] = None
+    url: str,
+    query_string_obfuscation_pattern: re.Pattern,
+    query_string: Optional[str] = None,
+    *,
+    preserve_delimiter: bool = False,
 ) -> Union[str, bytes]:
     parts = parse.urlparse(url)
     redacted_query = None
 
     if query_string:
-        redacted_query = redact_query_string(query_string, query_string_obfuscation_pattern)
+        redacted_query = redact_query_string(
+            query_string, query_string_obfuscation_pattern, preserve_delimiter=preserve_delimiter
+        )
     elif parts.query:
-        redacted_query = redact_query_string(parts.query, query_string_obfuscation_pattern)
+        redacted_query = redact_query_string(
+            parts.query, query_string_obfuscation_pattern, preserve_delimiter=preserve_delimiter
+        )
 
     if redacted_query is not None and len(parts) >= 5:
         redacted_parts: tuple[Union[str, bytes], ...] = parts[:4] + (redacted_query,) + parts[5:]
@@ -169,11 +288,14 @@ def connector(url: str, **kwargs: Any) -> Connector:
     return _connector_context
 
 
+_W3C_DD_LIST_MEMBER_RESERVED_LEN = len("dd=") + len(f"{W3C_TRACESTATE_PARENT_ID_KEY}:{0:016x};")
+
+
 def w3c_get_dd_list_member(context):
     # Context -> str
     tags = []
     if context.sampling_priority is not None:
-        tags.append("{}:{}".format(W3C_TRACESTATE_SAMPLING_PRIORITY_KEY, context.sampling_priority))
+        tags.append(f"{W3C_TRACESTATE_SAMPLING_PRIORITY_KEY}:{context.sampling_priority}")
     if context.dd_origin:
         tags.append(
             "{}:{}".format(
@@ -185,14 +307,14 @@ def w3c_get_dd_list_member(context):
     sampling_decision = context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY)
     if sampling_decision:
         tags.append(
-            "t.dm:{}".format((w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", sampling_decision))))
+            "t.dm:{}".format(w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", sampling_decision)))
         )
     # since this can change, we need to grab the value off the current span
     usr_id = context._meta.get(_USER_ID_KEY)
     if usr_id:
         tags.append("t.usr.id:{}".format(w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", usr_id))))
 
-    current_tags_len = sum(len(i) for i in tags)
+    current_tags_len = _W3C_DD_LIST_MEMBER_RESERVED_LEN + len(";".join(tags))
     for k, v in _get_metas_to_propagate(context):
         if k not in [SAMPLING_DECISION_TRACE_TAG_KEY, _USER_ID_KEY]:
             # for key replace ",", "=", and characters outside the ASCII range 0x20 to 0x7E
@@ -202,15 +324,120 @@ def w3c_get_dd_list_member(context):
                 w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY, "_", k)),
                 w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", v)),
             )
-            # we need to keep the total length under 256 char
-            potential_current_tags_len = current_tags_len + len(next_tag)
-            if not potential_current_tags_len > 256:
+            # account for ; before next tag entry
+            next_tag_len = len(next_tag) + (1 if tags else 0)
+            if current_tags_len + next_tag_len <= W3C_DD_LIST_MEMBER_MAX_CHARS:
                 tags.append(next_tag)
-                current_tags_len += len(next_tag)
+                current_tags_len += next_tag_len
             else:
                 log.debug("tracestate would exceed 256 char limit with tag: %s. Tag will not be added.", next_tag)
 
     return ";".join(tags)
+
+
+def w3c_get_tracestate_list_member(tracestate: str, key: str) -> Optional[str]:
+    """Return the last value for key in a tracestate string."""
+    prefix = key + "="
+    value = None
+    for raw_member in tracestate.split(","):
+        member = raw_member.strip()
+        if member.startswith(prefix):
+            value = member[len(prefix) :]
+    return value
+
+
+def _w3c_tracestate_member_exceeds_item_char_cap(member: str) -> bool:
+    return len(member) > DD_TRACE_TRACESTATE_ITEM_MAX_CHARS
+
+
+def _w3c_tracestate_drop_items_until_count_prefer_oversized(items: list[str], max_count: int) -> None:
+    """Shrink items in place, preferring to remove oversized members first."""
+    if len(items) <= max_count:
+        return
+    excess = len(items) - max_count
+    removed = 0
+    kept: list[str] = []
+    for member in items:
+        if removed < excess and _w3c_tracestate_member_exceeds_item_char_cap(member):
+            removed += 1
+            continue
+        kept.append(member)
+    items[:] = kept
+    if len(items) > max_count:
+        del items[max_count:]
+
+
+def _w3c_tracestate_pack_members_to_byte_limit(members: list[str], protected_count: int) -> list[str]:
+    """Pack whole list-members into the W3C byte budget.
+
+    The first protected member is always retained. Additional protected members are
+    retained when they fit; if one does not fit, all members to its right are dropped.
+    """
+    packed: list[str] = []
+    total_bytes = 0
+    for index, member in enumerate(members):
+        segment_bytes = len(member.encode("utf-8")) + (1 if packed else 0)
+        if protected_count and index == 0:
+            packed.append(member)
+            total_bytes += segment_bytes
+            continue
+        if total_bytes + segment_bytes <= DD_TRACE_TRACESTATE_MAX_BYTES:
+            packed.append(member)
+            total_bytes += segment_bytes
+            continue
+        if index < protected_count:
+            break
+        if _w3c_tracestate_member_exceeds_item_char_cap(member):
+            log.debug("tracestate skipping list-member over item char limit while fitting byte budget")
+            continue
+        log.debug(
+            "tracestate byte length exceeds maximum (%d), truncating whole entries",
+            DD_TRACE_TRACESTATE_MAX_BYTES,
+        )
+        break
+    return packed
+
+
+def w3c_tracestate_members_after_limits(members: list[str]) -> list[str]:
+    """Apply W3C limits while protecting the last dd= and ot= members."""
+    members = [member.strip() for member in members if member.strip()]
+    protected: list[str] = []
+    protected_prefixes = ("dd=", "ot=")
+    for prefix in protected_prefixes:
+        for member in reversed(members):
+            if member.startswith(prefix):
+                protected.append(member)
+                break
+
+    others = [member for member in members if not member.startswith(protected_prefixes)]
+    max_others = DD_TRACE_TRACESTATE_MAX_ITEMS - len(protected)
+    if len(others) > max_others:
+        log.debug(
+            "tracestate list-member count exceeds maximum (%d), truncating",
+            DD_TRACE_TRACESTATE_MAX_ITEMS,
+        )
+        _w3c_tracestate_drop_items_until_count_prefer_oversized(others, max_others)
+
+    prioritized = protected + others
+    return _w3c_tracestate_pack_members_to_byte_limit(prioritized, len(protected))
+
+
+def w3c_build_tracestate_members(tracestate: str, dd_list_member: str = "") -> list[str]:
+    """Merge a rebuilt dd= member into canonical tracestate and enforce limits."""
+    members = tracestate.split(",") if tracestate else []
+    if dd_list_member:
+        members.append("dd=" + dd_list_member)
+    return w3c_tracestate_members_after_limits(members)
+
+
+def w3c_update_tracestate_list_member(tracestate: str, key: str, value: Optional[str]) -> str:
+    """Replace or remove a tracestate list-member and return canonical tracestate."""
+    prefix = key + "="
+    members = [member.strip() for member in tracestate.split(",") if member.strip()]
+    members = [member for member in members if not member.startswith(prefix)]
+    if value:
+        members.append(prefix + value)
+    return ",".join(w3c_tracestate_members_after_limits(members))
 
 
 @cached()
@@ -223,7 +450,7 @@ def w3c_encode_tag(args: tuple[Pattern, str, str]) -> str:
 
 def w3c_tracestate_add_p(tracestate, span_id):
     # Adds last datadog parent_id to tracestate. This tag is used to reconnect a trace with non-datadog spans
-    p_member = "{}:{:016x}".format(W3C_TRACESTATE_PARENT_ID_KEY, span_id)
+    p_member = f"{W3C_TRACESTATE_PARENT_ID_KEY}:{span_id:016x}"
     if "dd=" in tracestate:
         return tracestate.replace("dd=", f"dd={p_member};")
     elif tracestate:
@@ -231,7 +458,7 @@ def w3c_tracestate_add_p(tracestate, span_id):
     return f"dd={p_member}"
 
 
-class Response(object):
+class Response:
     """
     Custom API Response object to represent a response from calling the API.
 
@@ -249,7 +476,7 @@ class Response(object):
         self.msg = msg
 
     @classmethod
-    def from_http_response(cls, resp):
+    def from_http_response(cls, resp: Any) -> "Response":
         """
         Build a ``Response`` from the provided ``HTTPResponse`` object.
 
@@ -267,7 +494,7 @@ class Response(object):
             msg=getattr(resp, "msg", None),
         )
 
-    def get_json(self):
+    def get_json(self) -> Any:
         """Helper to parse the body of this request as JSON"""
         try:
             body = self.body
@@ -290,12 +517,9 @@ class Response(object):
             log.debug("Unable to parse Datadog Agent JSON response: %r", body, exc_info=True)
 
     def __repr__(self):
-        return "{0}(status={1!r}, body={2!r}, reason={3!r}, msg={4!r})".format(
-            self.__class__.__name__,
-            self.status,
-            self.body,
-            self.reason,
-            self.msg,
+        return (
+            f"{self.__class__.__name__}(status={self.status!r}, body={self.body!r},"
+            f" reason={self.reason!r}, msg={self.msg!r})"
         )
 
 
@@ -375,7 +599,7 @@ def _get_blocked_template(accept_header_value: str, security_response_id: str) -
             else:
                 _JSON_BLOCKED_TEMPLATE_CACHE = content
             return _format_template(content, security_response_id)
-        except (OSError, IOError) as e:  # noqa: B014
+        except OSError as e:  # noqa: B014
             log.warning("Could not load custom template at %s: %s", template_path, str(e))
 
     # No user-defined template at this point

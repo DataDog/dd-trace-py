@@ -43,7 +43,7 @@ SCRIPT_DIR = os.path.dirname(__file__)
 RUNTIMES_ALLOW_LIST = {
     "cpython": {
         "min": Version(version=(3, 9), constraint=""),
-        "max": Version(version=(3, 15), constraint=""),
+        "max": Version(version=(3, 16), constraint=""),
     }
 }
 
@@ -77,7 +77,7 @@ BOOTSTRAP_MARKER = "bootstrap"
 def get_oci_ddtrace_version():
     version_path = os.path.join(SCRIPT_DIR, "version")
     try:
-        with open(version_path, "r") as version_file:
+        with open(version_path) as version_file:
             return version_file.read().strip()
     except Exception:
         _log("Failed to read version file %s" % (version_path,), level="debug")
@@ -122,7 +122,7 @@ def build_requirements(current_python_version_str):
     try:
         for location in REQUIREMENTS_FILE_LOCATIONS:
             if os.path.exists(location):
-                with open(location, "r") as csvfile:
+                with open(location) as csvfile:
                     csv_reader = csv.reader(csvfile, delimiter=",")
                     next(csv_reader)  # Skip header
                     for row in csv_reader:
@@ -140,7 +140,7 @@ def build_denied_executables():
     _log("Checking denied-executables list", level="debug")
     try:
         if os.path.exists(EXECUTABLE_DENY_LOCATION):
-            with open(EXECUTABLE_DENY_LOCATION, "r") as denyfile:
+            with open(EXECUTABLE_DENY_LOCATION) as denyfile:
                 _log("Found deny-list file", level="debug")
                 for line in denyfile.readlines():
                     cleaned = line.strip("\n")
@@ -157,7 +157,7 @@ def build_denied_executable_modules():
     _log("Checking denied-executable-modules list", level="debug")
     try:
         if os.path.exists(EXECUTABLE_MODULES_DENY_LOCATION):
-            with open(EXECUTABLE_MODULES_DENY_LOCATION, "r") as denyfile:
+            with open(EXECUTABLE_MODULES_DENY_LOCATION) as denyfile:
                 _log("Found modules deny-list file", level="debug")
                 for line in denyfile.readlines():
                     cleaned = line.strip("\n").strip()
@@ -346,6 +346,10 @@ def _inject():
         # None is a valid return value for find_spec (module was not found), so we need to check for it explicitly
 
         spec = importlib.util.find_spec("ddtrace")
+        if not spec:
+            # ddtrace-native is only installed alongside ddtrace. A copy without ddtrace would
+            # shadow the bundled native package, so treat it like a user-installed ddtrace.
+            spec = importlib.util.find_spec("_ddtrace_native")
         if not spec:
             raise ModuleNotFoundError("ddtrace")
     except Exception:
@@ -606,19 +610,22 @@ def _inject():
                 return
     else:
         module_origin = spec.origin if spec else None
-        _log("user-installed ddtrace found: %s, aborting site-packages injection" % module_origin, level="warning")
+        package = "ddtrace-native" if spec and spec.name == "_ddtrace_native" else "ddtrace"
+        _log(
+            "user-installed %s found: %s, aborting site-packages injection" % (package, module_origin), level="warning"
+        )
         TELEMETRY_DATA.append(
             create_count_metric(
                 "library_entrypoint.abort",
                 [
-                    "reason:ddtrace_already_present",
+                    "reason:%s_already_present" % package.replace("-", "_"),
                     "runtime_name:" + PYTHON_RUNTIME,
                     "runtime_version:" + PYTHON_VERSION,
                 ],
             )
         )
         RESULT = "abort"
-        RESULT_REASON = "User-installed ddtrace found: %s, aborting site-packages injection" % module_origin
+        RESULT_REASON = "User-installed %s found: %s, aborting site-packages injection" % (package, module_origin)
         RESULT_CLASS = "already_instrumented"
 
 

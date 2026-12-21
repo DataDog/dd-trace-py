@@ -16,9 +16,34 @@ If you're trying to set up a local development environment, read `this <https://
 
 `Library design documentation for contributors <https://github.com/DataDog/dd-trace-py/tree/main/docs/contributing-design.rst>`_.
 
+`Architectural constraints for fork safety, background threads and layering <https://github.com/DataDog/dd-trace-py/tree/main/docs/contributing-architecture.rst>`_.
+
 `Fuzzing native code documentation for contributors <https://github.com/DataDog/dd-trace-py/tree/main/docs/contributing-fuzzing.rst>`_.
 
+`Python profiler documentation for contributors <https://github.com/DataDog/dd-trace-py/tree/main/ddtrace/internal/datadog/profiling/docs/README.md>`_.
+
+`AI Guard documentation for contributors <https://github.com/DataDog/dd-trace-py/tree/main/.cursor/rules/ai-guard.mdc>`_.
+Its MCP sections hold the contracts of the LangChain integration: where the MCP tool converter is wrapped, the
+server that the MCP SDK transport sets on its read stream, the order of provider-managed MCP blocks and the
+server numbering of the ToolNode check.
+
 Thanks for working with us!
+
+Coding assistant skills
+=======================
+
+Shared repository skills live in ``.agents/skills/<name>/SKILL.md``. Codex, Cursor,
+OpenCode, and Pi discover this directory directly. Claude Code uses the relative
+symlink ``.claude/skills`` pointing to ``../.agents/skills``.
+
+Add and edit skills and their supporting files under ``.agents/skills``. Keep the
+compatibility symlink intact so all assistants use the same skills.
+
+Repository-wide instructions live in ``AGENTS.md``, which every assistant and sub-agent loads at the start of
+a session. Keep it to the engineering standards and the rules that apply to every change, plus a short index
+of where task-specific guidance lives. Put procedures and domain detail in a skill or in these contributor
+documents, where an assistant reads them when the task needs them. Coding-agent guidance is evaluated in CI;
+see ``.llm-validation/README.md``.
 
 .. _change_process:
 
@@ -51,6 +76,9 @@ When submitting a pull request, ensure the following requirements are met:
 * **The change includes or references documentation updates if necessary** - Update user-facing documentation when adding new features or changing behavior.
 * **Backport labels are set if applicable** - Apply appropriate backport labels for critical fixes as described in the `Backporting`_ section.
 * **Avoids breaking API changes** - Follow the :doc:`versioning policy <versioning>` to maintain backward compatibility.
+* **PR text, commit messages and release notes describe the change itself** - This repository is public. Keep internal
+  discussions, tickets of other teams, backend or data-pipeline names, internal URLs and open internal questions out of
+  them. Linking the PR's own Jira ticket is fine.
 * **The PR description includes an overview of the change** - Clearly describe what the change does and why it's needed.
 * **The PR description articulates the motivation for the change** - Explain the problem being solved or the improvement being made.
 * **The PR description notes risks associated with the change, if any** - Document any potential impacts or considerations.
@@ -71,8 +99,9 @@ Pull requests are named according to the `conventional commit <https://www.conve
 standard, which is enforced by a continuous integration job. The standardized "scopes" we use
 in pull request names are enumerated :ref:`in the release notes documentation<release_notes_scope>`.
 
-Pull requests that change the library's public API require a :ref:`release note<release_notes>`.
-If your pull request doesn't change the public API, apply the ``no-changelog`` label.
+Pull requests with customer-facing changes require a :ref:`release note<release_notes>`; see that page for which
+changes qualify. If your pull request has no customer-facing impact, apply the ``changelog/no-changelog`` label
+(not required for ``ci``, ``test`` and ``docs`` PRs).
 Release notes should be written from the user's perspective and clearly explain the impact or benefit of the change.
 
 Once approved, pull requests should be merged with the "Squash and Merge" option.
@@ -81,37 +110,54 @@ At this time, do not use the merge queue option.
 Merging Pull Requests from Forks
 ---------------------------------
 
+Strongly prefer branches in ``DataDog/dd-trace-py`` whenever you have push access. Open a fork PR
+only when the contributor lacks permission to push a branch here; fork PRs require the extra CI
+workflow below.
+
 Pull requests opened from a fork (i.e. by an external contributor) cannot run all required CI
 directly. GitLab does not mirror branches from external forks. Pushing the fork's commit to a
 branch in this repository can start GitLab, but it does not trigger the required System Tests
 workflow; that requires a pull request owned by this repository.
 
-If you're a maintainer merging a fork PR, the mirror moves its code into a trusted CI context with
+If you're a maintainer merging a fork PR, cloning moves its code into a trusted CI context with
 access to credentials. The reviewer owns that trust decision. Follow this process:
 
-#. Complete the normal code review on the original fork PR. Before mirroring, you should be willing
+#. Complete the normal code review on the original fork PR. Before cloning, you should be willing
    to merge its exact current head commit as long as the final CI checks pass.
 #. Review everything the internal CI pipeline might execute with extra scrutiny. This includes
    workflow definitions, scripts, tests, build and install configuration, dependency changes,
    network calls, artifact uploads, and code that accesses credentials or changes permissions.
    Involve the relevant code owners or security reviewers when appropriate.
-#. Immediately before mirroring, verify that the original PR's head SHA is still the SHA you
-   reviewed. If it changed, review the updates and repeat this check.
-#. Push that exact reviewed head commit to a new branch in this repository, e.g.
-   ``git push origin <fork-pr-head-sha>:refs/heads/<you>/mirror-<PR#>``. The branch name does not
-   need to match the contributor's branch.
-#. Open a draft shadow PR from that branch into ``main``. Its title must follow `Conventional
-   Commits <https://www.conventionalcommits.org/en/v1.0.0/>`_ and end with ``[DO NOT MERGE]``, for
-   example ``docs: run fork PR #1234 through CI [DO NOT MERGE]``. State in its description that
-   the shadow PR exists only to run CI and must not be merged.
-#. Wait for the shadow PR's checks to pass. The identical SHA establishes source-commit parity;
-   it does not mean both PRs run in the same context or establish that the code is safe. That
-   assurance comes from the review before mirroring.
-#. Once the checks are green, verify that the original PR's head SHA still matches the tested
-   shadow PR, then comment ``/merge`` on the *original* fork PR.
-#. After the original fork PR lands, close the shadow PR without merging it, and delete its branch.
+#. Clone the PR with the head SHA you reviewed, previewing first with ``--dry-run``::
 
-Never mirror speculative or partially reviewed code merely to obtain CI results.
+       scripts/mirror-fork-pr <PR#> --sha <reviewed-head-sha> --dry-run
+       scripts/mirror-fork-pr <PR#> --sha <reviewed-head-sha>
+
+   The script stops if the PR's head is no longer the reviewed SHA. Otherwise it adds the fork as a
+   remote, pushes that exact commit to ``<you>/mirror-<PR#>`` in this repository, opens a
+   replacement PR with the original title, description, labels, and a link back to the original,
+   then closes the original PR with a comment pointing the contributor to the replacement. Commit
+   authorship is preserved, so the contributor keeps credit for their commits. Pass
+   ``--keep-open`` to leave the original PR open.
+#. Make sure the replacement PR's title follows `Conventional Commits
+   <https://www.conventionalcommits.org/en/v1.0.0/>`_ and its description meets the requirements
+   above; edit it if the original's did not.
+#. Treat the replacement PR as the PR of record: wait for its test and build checks, including
+   System Tests, to pass, and obtain the required approvals on it. Because you opened it, another
+   maintainer must approve it.
+#. Merge the replacement PR as usual, then delete its branch and the fork remote
+   (``git remote remove fork-<owner>``).
+
+If the contributor pushes more commits to their fork after the clone, review them the same way,
+then push the reviewed commit to the replacement PR's branch yourself::
+
+    git fetch fork-<owner> <contributor-branch>
+    git push origin <reviewed-head-sha>:refs/heads/<you>/mirror-<PR#>
+
+Never clone speculative or partially reviewed code merely to obtain CI results.
+
+On the replacement PR, comment ``/code blockers`` to identify remaining blockers, and
+``/mergegate trigger`` to refresh MergeGate without updating the branch.
 
 Backporting
 -----------
@@ -160,6 +206,33 @@ this document, in the ``docs`` directory. The documentation for each Integration
 in that integration's ``__init__.py`` file. See :ref:`this page<integration_guidelines>` for more information
 on writing documentation for Integrations.
 
+Documentation builds in CI and Read the Docs use ``scripts/docs/build.sh``. The script downloads
+Python's documentation inventory to ``docs/_build/python3.inv`` before starting Sphinx, retrying up to
+five times with a two-second delay. If all attempts fail, the build stops. Use the same script for
+local builds to get this retry behavior.
+
+Docstrings and Comments
+-----------------------
+
+Choose the docstring style by whether Sphinx renders the docstring, not by whether the symbol or module is
+private. Check the directives and member options under ``docs/`` when unsure; a leading underscore alone does
+not establish that a docstring is unrendered. Integration ``__init__.py`` docstrings under
+``ddtrace/contrib/internal/`` are rendered through ``docs/integrations.rst`` despite their private path.
+
+Rendered docstrings use reStructuredText, including parameter and exception fields when useful::
+
+    def enable(self, flush_interval: float = 1.0) -> None:
+        """Start the writer, flushing every ``flush_interval`` seconds.
+
+        :param flush_interval: Seconds between flushes.
+        :raises RuntimeError: If the writer is already running.
+        """
+
+Unrendered docstrings (for example a ``_flush()`` helper that the docs do not include) and inline comments
+use plain prose: write parameter names as they are, without emphasis or double backticks. A short summary is
+usually enough, and field lists are optional. Explain non-obvious invariants rather than restating the next
+line of code. Do not add ``AIDEV-*`` anchors; ``scripts/check_no_new_aidev_anchors.py`` enforces this.
+
 Logging
 -------
 
@@ -191,6 +264,24 @@ call is ``add_integration``, which generates telemetry data about the integratio
 
 Read the docstrings in ``ddtrace/internal/telemetry/writer.py`` for more comprehensive usage information
 about Instrumentation Telemetry.
+
+CI Scripts
+----------
+
+Automatic retries on ``main`` are for infrastructure failures only. Jobs that need retries on other branches
+extend ``.gitlab/retry-policies.yml``; do not add a job-level ``retry:`` or duplicate jobs per branch. Manual
+retries are unaffected.
+
+``curl`` calls in CI use ``--fail`` and retry transient errors (``--retry 5 --retry-delay 2
+--retry-connrefused``, or an explicit loop). Download to a file before extracting or executing it; never pipe
+a retried download into ``tar`` or ``sh``, and never merge stderr into a captured response. Status-aware
+polling and best-effort lookups may use other approaches, as long as failures stay visible and the choice is
+justified.
+
+``gh`` calls in GitLab CI go through ``gh_retry`` from ``.gitlab/scripts/gh-retry.sh``, unless a polling loop
+already retries the call. When the caller reads the output of ``gh api``, use ``gh_retry_capture`` instead: a
+failed ``gh api`` attempt prints the error response body to stdout. Export ``GH_TOKEN`` rather than running
+``gh auth login``, which calls the API.
 
 Configuration Registry
 ----------------------
@@ -224,6 +315,7 @@ in its output. A Datadog maintainer must add the key to the registry before the 
     :hidden:
 
     contributing-design
+    contributing-architecture
     contributing-integrations
     contributing-testing
     contributing-fuzzing

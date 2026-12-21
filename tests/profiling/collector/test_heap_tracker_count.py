@@ -9,7 +9,7 @@ import pytest
     ),
     err=None,
 )
-def test_heap_tracker_count_present():
+def test_heap_tracker_count_present() -> None:
     """heap_tracker_count is present and non-zero when memory profiling is enabled."""
     import json
     import os
@@ -45,6 +45,9 @@ def test_heap_tracker_count_present():
         assert "heap_tracker_cap_drops" in metadata, f"Missing heap_tracker_cap_drops in {f}: {metadata}"
         assert isinstance(metadata["heap_tracker_cap_drops"], int), (
             f"heap_tracker_cap_drops must be an integer: {metadata}"
+        )
+        assert isinstance(metadata.get("heap_tracker_failed_drops"), int), (
+            f"heap_tracker_failed_drops must be an integer: {metadata}"
         )
 
     # The last file may be a partial flush, so check the penultimate one has tracked allocations

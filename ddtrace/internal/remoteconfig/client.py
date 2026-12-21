@@ -1,23 +1,29 @@
+from collections.abc import Collection
+from collections.abc import Sequence
+import dataclasses
 import json
 import os
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
-from typing import Sequence
-import uuid
 
 import ddtrace
 from ddtrace.internal import gitmetadata
 from ddtrace.internal import process_tags
-from ddtrace.internal import runtime
+from ddtrace.internal._runtime_id import get_runtime_id
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native import REMOTE_CONFIG_AGENTLESS_SUPPORTED
+from ddtrace.internal.native import uuid4
+from ddtrace.internal.native_exceptions import is_panic_exception
+from ddtrace.internal.native_exceptions import is_recoverable_error
 from ddtrace.internal.packages import is_distribution_available
 from ddtrace.internal.remoteconfig import ConfigMetadata
 from ddtrace.internal.remoteconfig import Payload
 from ddtrace.internal.remoteconfig import PayloadType
 from ddtrace.internal.remoteconfig import RCCallback
 from ddtrace.internal.settings._agent import config as agent_config
+from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._core import DDConfig
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_LOG_LEVEL
@@ -59,6 +65,18 @@ class RemoteConfigClientConfig(DDConfig):
 config = RemoteConfigClientConfig()
 
 
+class RemoteConfigTufConfig(DDConfig):
+    """TUF trust roots for testing agentless Remote Configuration."""
+
+    __prefix__ = "dd.remote_configuration"
+
+    config_root = DDConfig.v(Optional[str], "config_root", default=None)
+    director_root = DDConfig.v(Optional[str], "director_root", default=None)
+
+
+tuf_config = RemoteConfigTufConfig()
+
+
 def _build_tags(tracer_version: str) -> list[tuple[str, str]]:
     """Assemble the tracer tags reported to the agent (git metadata, env, version, host)."""
     tags = ddtrace.config.tags.copy()
@@ -84,13 +102,15 @@ class RemoteConfigClient:
     """Adapter over the native (libdatadog) Remote Configuration client."""
 
     def __init__(self) -> None:
-        self.id = str(uuid.uuid4())
+        self.id = uuid4()
+        # Serverless builds leave agentless Remote Config out and always use the agent.
+        self.agentless = agentless_config.any_enabled and REMOTE_CONFIG_AGENTLESS_SUPPORTED
         self.agent_url = agent_config.trace_agent_url
 
         # Product callbacks for single subscriber architecture
-        self._product_callbacks: "dict[RemoteConfigProduct, RCCallback]" = {}
+        self._product_callbacks: dict[RemoteConfigProduct, RCCallback] = {}
         # Track which products are enabled (reported to the agent each poll)
-        self._enabled_products: "set[RemoteConfigProduct]" = set()
+        self._enabled_products: set[RemoteConfigProduct] = set()
         self._capability_values: list = []
 
         # Native client (created lazily on the master process) and the
@@ -98,18 +118,41 @@ class RemoteConfigClient:
         self._native: Optional[Any] = None
         self._reader: Optional[Any] = None
 
+        # Configs dispatched to the product callbacks and not removed since, by
+        # path. Forked children inherit this together with the callback state.
+        self._applied: dict[str, tuple[RemoteConfigProduct, ConfigMetadata]] = {}
+        # Applied configs that the first delivery from a new source of changes
+        # must confirm. A new native client or reader delivers a full snapshot
+        # without removals, so whatever it does not carry was removed meanwhile.
+        # Configs of products not enabled at that point wait for the first
+        # delivery after their product is enabled.
+        self._unconfirmed: set[str] = set()
+
     def ensure_native(self) -> Any:
         if self._native is None:
             from ddtrace.internal.native import RemoteConfigClient as _NativeClient
             from ddtrace.internal.native_runtime import get_native_runtime
 
             tracer_version = _pep440_to_semver()
+            # In agentless mode the API key selects the direct-to-backend fetcher;
+            # site and hostname identify the intake and this client to it.
+            agentless_kwargs = (
+                {
+                    "site": ddtrace.config._dd_site,
+                    "api_key": ddtrace.config._dd_api_key,
+                    "hostname": get_hostname(),
+                    "config_root": tuf_config.config_root,
+                    "director_root": tuf_config.director_root,
+                }
+                if self.agentless
+                else {}
+            )
             self._native = _NativeClient(
                 get_native_runtime(),
                 agent_url=str(self.agent_url),
                 tracer_version=tracer_version,
                 client_id=self.id,
-                runtime_id=runtime.get_runtime_id(),
+                runtime_id=get_runtime_id(),
                 service=ddtrace.config.service or "",
                 env=ddtrace.config.env or "",
                 app_version=ddtrace.config.version or "",
@@ -117,13 +160,35 @@ class RemoteConfigClient:
                 process_tags=_build_process_tags(),
                 timeout_ms=int(agent_config.trace_agent_timeout_seconds * 1000),
                 test_session_token=get_test_session_token(),
+                **agentless_kwargs,
             )
             if self._capability_values:
                 self._native.add_capabilities(self._capability_values)
+            self._unconfirmed = set(self._applied)
         return self._native
 
+    def switch_to_agentless(self) -> bool:
+        """Point the client at the intake. Returns False when this build lacks agentless support."""
+        if not REMOTE_CONFIG_AGENTLESS_SUPPORTED:
+            log.debug("Cannot switch remote configuration to agentless mode: not supported by this build")
+            return False
+        self.agentless = True
+        self._native = None
+        self._reader = None
+        return True
+
     def renew_id(self) -> None:
-        self.id = str(uuid.uuid4())
+        self.id = uuid4()
+
+    def refresh_interval(self) -> Optional[float]:
+        """Seconds the backend wants us to wait before polling again.
+
+        Only agentless fetches carry a server-recommended interval; None means
+        "keep whatever interval the poller was configured with".
+        """
+        if self._native is None or not self.agentless:
+            return None
+        return self._native.get_refresh_interval()
 
     def register_callback(self, product_name: "RemoteConfigProduct", callback: RCCallback) -> None:
         self._product_callbacks[product_name] = callback
@@ -190,7 +255,9 @@ class RemoteConfigClient:
                     if self._native is not None:
                         try:
                             self._native.set_config_state(change.path, "invalid JSON content")
-                        except Exception:
+                        except BaseException as e:
+                            if not is_recoverable_error(e):
+                                raise
                             log.debug("failed to report config error for %s", change.path, exc_info=True)
                     continue
             metadata = ConfigMetadata(
@@ -201,6 +268,45 @@ class RemoteConfigClient:
                 tuf_version=change.version,
             )
             grouped.setdefault(change.product, []).append(Payload(metadata, change.path, content))
+        return grouped
+
+    def _reconcile(self, changes: Sequence[Any], enabled: Collection[str]) -> dict[Any, list[Payload]]:
+        """Build the payloads of changes, adding removals for the applied configs a full snapshot did not confirm.
+
+        enabled holds the names of the products the changes were fetched for. It
+        must not be read again here, as a product enabled in between would have
+        its configs missing from the changes and wrongly removed.
+        """
+        grouped = self._build_payloads(changes)
+        # A record with invalid content still confirms its path, as the last
+        # valid config is kept, like it is on any other update.
+        delivered = {change.path for change in changes}
+
+        removals: dict[Any, list[Payload]] = {}
+        pending: set[str] = set()
+        for path in self._unconfirmed - delivered:
+            product, metadata = self._applied[path]
+            # The configs of products that are not enabled are withheld, so their
+            # absence does not mean they were removed. They stay unconfirmed until
+            # the product is enabled, as its configs are then delivered in full.
+            if str(product) not in enabled:
+                pending.add(path)
+                continue
+            del self._applied[path]
+            removals.setdefault(product, []).append(Payload(dataclasses.replace(metadata, length=None), path, None))
+        self._unconfirmed = pending
+
+        for product, payloads in grouped.items():
+            for payload in payloads:
+                if payload.content is None:
+                    self._applied.pop(payload.path, None)
+                else:
+                    self._applied[payload.path] = (product, payload.metadata)
+
+        # Removals go first, as they do in the changes from the native client.
+        for product, payloads in removals.items():
+            grouped[product] = payloads + grouped.get(product, [])
+
         return grouped
 
     def run_periodic(self) -> None:
@@ -226,7 +332,11 @@ class RemoteConfigClient:
                             "elapsed_time": "%.3f" % elapsed_time,
                         },
                     )
-            except Exception:
+            except BaseException as e:
+                # A Rust panic in a product's native code must not stop the others,
+                # nor end the thread that drives them.
+                if not is_recoverable_error(e):
+                    raise
                 log.error(
                     "[%s][P: %s] Error calling periodic method for product %s",
                     os.getpid(),
@@ -263,7 +373,11 @@ class RemoteConfigClient:
                                 "elapsed_time": "%.3f" % elapsed_time,
                             },
                         )
-                except Exception:
+                except BaseException as e:
+                    # The changes are not delivered again, so a panic in one product
+                    # must not cost the other products theirs.
+                    if not is_recoverable_error(e):
+                        raise
                     log.error(
                         "[%s][P: %s] Error dispatching to product %s. Payloads: %r",
                         os.getpid(),
@@ -280,35 +394,54 @@ class RemoteConfigClient:
         self.run_periodic()
         self._dispatch_payloads(grouped)
 
-    def dispatch_native_changes(self, records: Sequence[Any]) -> None:
+    def dispatch_native_changes(
+        self, records: Optional[Sequence[Any]], enabled_products: Optional[Sequence[str]] = None
+    ) -> None:
         """Build payloads from native change records and dispatch them.
 
         Used by the child-process subscriber: a bare poll tick (``records`` is
         empty) still fires every callback's ``periodic()`` via an empty dispatch.
+        records is None when there is nothing to reconcile, e.g. when the reader
+        could not read a consistent snapshot. enabled_products are the product
+        names the records were read for, and default to the currently enabled ones.
         """
-        self._dispatch_to_products(self._build_payloads(records) if records else {})
+        if records is None:
+            self._dispatch_to_products({})
+            return
+        enabled = set(self.enabled_product_names() if enabled_products is None else enabled_products)
+        self._dispatch_to_products(self._reconcile(records, enabled))
 
     def request(self) -> bool:
         try:
             native = self.ensure_native()
-            changes = native.poll(
-                list(self._enabled_products),
-                list(ddtrace.config._get_extra_services()),
-            )
+            products = list(self._enabled_products)
+            changes = native.fetch(products, list(ddtrace.config._get_extra_services()))
+            # Nothing changed: there is nothing to deliver, nor to reconcile.
+            if changes is None:
+                return True
             # Deliver payloads only; product periodic() housekeeping is driven
             # once per cycle by the poller (RemoteConfigPoller.periodic), so it
             # keeps running even when a fetch fails.
-            self._dispatch_payloads(self._build_payloads(changes))
+            self._dispatch_payloads(self._reconcile(changes, {str(p) for p in products}))
             return True
-        except Exception:
-            log.debug("remote configuration client request failed", exc_info=True)
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
+            # A panic is a bug rather than a transient failure, such as an
+            # unreachable agent, so it is reported at a visible level.
+            if is_panic_exception(e):
+                log.error("remote configuration client request failed", exc_info=True)
+            else:
+                log.debug("remote configuration client request failed", exc_info=True)
             return False
 
     def enable_shared_memory(self) -> None:
         """Enable cross-process SHM on the master process (called before forking)."""
         try:
             self.ensure_native().enable_shared_memory()
-        except Exception:
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
             log.debug("failed to enable remote config broadcast", exc_info=True)
 
     def make_reader(self) -> Optional[Any]:
@@ -318,7 +451,10 @@ class RemoteConfigClient:
             # only the memoized data must be cleared so the full snapshot is re-emitted here.
             try:
                 self._reader.reset()
-            except Exception:
+                self._unconfirmed = set(self._applied)
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.debug("failed to reset inherited remote config reader", exc_info=True)
                 self._reader = None
             return self._reader
@@ -327,7 +463,10 @@ class RemoteConfigClient:
             return None
         try:
             self._reader = self._native.make_reader()
-        except Exception:
+            self._unconfirmed = set(self._applied)
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
             log.debug("failed to create remote config reader", exc_info=True)
             self._reader = None
         return self._reader

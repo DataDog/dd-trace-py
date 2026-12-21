@@ -1,7 +1,7 @@
 import abc
 import dataclasses
-from enum import Enum
 from pathlib import Path
+from typing import Any
 from typing import Generic
 from typing import Optional
 from typing import TypeVar
@@ -62,15 +62,13 @@ class TestModuleId(_TestVisibilityRootItemIdBase):
     name: str
 
     def __repr__(self):
-        return "TestModuleId(module={})".format(
-            self.name,
-        )
+        return f"TestModuleId(module={self.name})"
 
 
 @dataclasses.dataclass(frozen=True)
 class TestSuiteId(_TestVisibilityChildItemIdBase[TestModuleId]):
     def __repr__(self):
-        return "TestSuiteId(module={}, suite={})".format(self.parent_id.name, self.name)
+        return f"TestSuiteId(module={self.parent_id.name}, suite={self.name})"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,11 +76,9 @@ class TestId(_TestVisibilityChildItemIdBase[TestSuiteId]):
     parameters: Optional[str] = None  # For hashability, a JSON string of a dictionary of parameters
 
     def __repr__(self):
-        return "TestId(module={}, suite={}, test={}, parameters={})".format(
-            self.parent_id.parent_id.name,
-            self.parent_id.name,
-            self.name,
-            self.parameters,
+        return (
+            f"TestId(module={self.parent_id.parent_id.name}, suite={self.parent_id.name},"
+            f" test={self.name}, parameters={self.parameters})"
         )
 
 
@@ -102,23 +98,30 @@ class _TestVisibilityAPIBase(abc.ABC):
 
     @staticmethod
     @abc.abstractmethod
-    def discover(*args, **kwargs):
+    def discover(*args: Any, **kwargs: Any) -> None:
+        """Discover an item or, for the session, pass the discovery settings.
+
+        Each item level defines its own signature.
+        """
         pass
 
     @staticmethod
     @abc.abstractmethod
-    def start(*args, **kwargs):
+    def start(*args: Any, **kwargs: Any) -> None:
+        """Start an item. Each item level defines its own signature."""
         pass
 
     @staticmethod
     @abc.abstractmethod
-    def finish(
-        item_id: _TestVisibilityRootItemIdBase,
-        override_status: Optional[Enum],
-        force_finish_children: bool = False,
-        *args,
-        **kwargs,
-    ):
+    def finish(*args: Any, **kwargs: Any) -> None:
+        """Finish an item.
+
+        Each item level defines its own signature:
+        - TestSession: (force_finish_children, override_status)
+        - TestModule: (item_id, override_status, force_finish_children)
+        - TestSuite: (item_id, force_finish_children, override_status)
+        - Test: (item_id, status, skip_reason, exc_info, final)
+        """
         pass
 
 

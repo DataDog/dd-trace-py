@@ -1,9 +1,12 @@
 import time
+from typing import Any
+from typing import Optional
 
 from confluent_kafka import TopicPartition
 
-from ddtrace import config
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
+from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -22,28 +25,55 @@ disable_header_injection = False
 log = get_logger(__name__)
 
 
-def dsm_kafka_message_produce(instance, args, kwargs, is_serializing, span):
-    from . import data_streams_processor as processor
+def _headers_byte_size(headers: Any, exclude: Optional[str] = None) -> int:
+    """Size of headers given as a dict or as confluent-kafka's list of (key, value) pairs."""
+    entries = headers.items() if isinstance(headers, dict) else headers
+    try:
+        return sum(_calculate_byte_size(key) + _calculate_byte_size(value) for key, value in entries if key != exclude)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _with_pathway_header(headers: Any, ctx: Any) -> list[tuple[Any, Any]]:
+    """A copy of the header list with any DSM pathway header replaced by one for ctx."""
+    pathway_headers: dict[str, str] = {}
+    DsmPathwayCodec.encode(ctx, pathway_headers)
+    kept = [header for header in headers if header[0] not in pathway_headers]
+    return kept + list(pathway_headers.items())
+
+
+def dsm_kafka_message_produce(
+    instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any], is_serializing: bool, span: Any
+) -> None:
+    p = _datastreams.data_streams_processor()
+    if p is None:
+        return
 
     topic = core.find_item("kafka_topic")
     cluster_id = core.find_item("kafka_cluster_id")
     message = get_argument_value(args, kwargs, MESSAGE_ARG_POSITION, "value", optional=True)
     key = get_argument_value(args, kwargs, KEY_ARG_POSITION, KEY_KWARG_NAME, optional=True)
-    headers = kwargs.get("headers", {})
+    headers = kwargs.get("headers")
+    if headers is None:
+        headers = {}
 
     payload_size = 0
     payload_size += _calculate_byte_size(message)
     payload_size += _calculate_byte_size(key)
-    payload_size += _calculate_byte_size(headers)
+    # set_checkpoint adds the size of the pathway header that replaces any forwarded one
+    payload_size += _headers_byte_size(headers, exclude=PROPAGATION_KEY_BASE_64)
 
     edge_tags = ["direction:out", "topic:" + topic, "type:kafka"]
     if cluster_id:
         edge_tags.append("kafka_cluster_id:" + str(cluster_id))
 
-    ctx = processor().set_checkpoint(edge_tags, payload_size=payload_size, span=span)
+    ctx = p.set_checkpoint(edge_tags, payload_size=payload_size, span=span)
     if not disable_header_injection:
-        DsmPathwayCodec.encode(ctx, headers)
-        kwargs["headers"] = headers
+        if isinstance(headers, dict):
+            DsmPathwayCodec.encode(ctx, headers)
+            kwargs["headers"] = headers
+        elif isinstance(headers, (list, tuple)):
+            kwargs["headers"] = _with_pathway_header(headers, ctx)
 
     on_delivery_kwarg = "on_delivery"
     on_delivery_arg = 5
@@ -60,9 +90,8 @@ def dsm_kafka_message_produce(instance, args, kwargs, is_serializing, span):
         global disable_header_injection
         if err is None:
             reported_offset = msg.offset() if isinstance(msg.offset(), INT_TYPES) else -1
-            processor().track_kafka_produce(
-                msg.topic(), msg.partition(), reported_offset, time.time(), cluster_id=cluster_id
-            )
+            if (p := _datastreams.data_streams_processor()) is not None:
+                p.track_kafka_produce(msg.topic(), msg.partition(), reported_offset, time.time(), cluster_id=cluster_id)
         elif err.code() == -1 and not disable_header_injection:
             disable_header_injection = True
             log.error(
@@ -80,12 +109,15 @@ def dsm_kafka_message_produce(instance, args, kwargs, is_serializing, span):
 
 
 def dsm_kafka_message_consume(instance, message, span):
-    from . import data_streams_processor as processor
+    p = _datastreams.data_streams_processor()
+    if p is None:
+        return
 
     if message.error() is not None:
         return
 
-    headers = {header[0]: header[1] for header in (message.headers() or [])}
+    header_list = message.headers() or []
+    headers = dict(header_list)
     topic = core.find_item("kafka_topic")
     cluster_id = core.find_item("kafka_cluster_id")
     group = instance._group_id
@@ -98,9 +130,9 @@ def dsm_kafka_message_consume(instance, message, span):
         payload_size += _calculate_byte_size(message.value())
 
     payload_size += _calculate_byte_size(message.key())
-    payload_size += _calculate_byte_size(headers)
+    payload_size += _headers_byte_size(header_list)
 
-    ctx = DsmPathwayCodec.decode(headers, processor())
+    ctx = DsmPathwayCodec.decode(headers, p)
 
     edge_tags = ["direction:in", "group:" + group, "topic:" + topic, "type:kafka"]
     if cluster_id:
@@ -116,7 +148,7 @@ def dsm_kafka_message_consume(instance, message, span):
         # it's not exactly true, but if auto commit is enabled, we consider that a message is acknowledged
         # when it's read. We add one because the commit offset is the next message to read.
         reported_offset = (message.offset() + 1) if isinstance(message.offset(), INT_TYPES) else -1
-        processor().track_kafka_commit(
+        p.track_kafka_commit(
             instance._group_id,
             message.topic(),
             message.partition(),
@@ -127,7 +159,9 @@ def dsm_kafka_message_consume(instance, message, span):
 
 
 def dsm_kafka_message_commit(instance, args, kwargs):
-    from . import data_streams_processor as processor
+    p = _datastreams.data_streams_processor()
+    if p is None:
+        return
 
     cluster_id = core.find_item("kafka_cluster_id") or ""
     message = get_argument_value(args, kwargs, 0, "message", optional=True)
@@ -142,7 +176,7 @@ def dsm_kafka_message_commit(instance, args, kwargs):
 
     for offset in offsets:
         reported_offset = offset.offset if isinstance(offset.offset, INT_TYPES) else -1
-        processor().track_kafka_commit(
+        p.track_kafka_commit(
             instance._group_id,
             offset.topic,
             offset.partition,
@@ -152,7 +186,8 @@ def dsm_kafka_message_commit(instance, args, kwargs):
         )
 
 
-if config._data_streams_enabled:
-    core.on("kafka.produce.start", dsm_kafka_message_produce)
-    core.on("kafka.consume.start", dsm_kafka_message_consume)
-    core.on("kafka.commit.start", dsm_kafka_message_commit)
+# Subscribed unconditionally so remote config can enable DSM at runtime; each
+# handler is a no-op while data_streams_processor() is None.
+core.on("kafka.produce.start", dsm_kafka_message_produce)
+core.on("kafka.consume.start", dsm_kafka_message_consume)
+core.on("kafka.commit.start", dsm_kafka_message_commit)

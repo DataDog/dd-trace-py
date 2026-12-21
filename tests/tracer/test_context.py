@@ -1,6 +1,6 @@
-# -*- coding: utf-8 -*-
+import gc
 import pickle
-from typing import Optional  # noqa:F401
+from typing import Optional
 
 import pytest
 
@@ -58,10 +58,10 @@ def test_traceparent_basic():
         assert version_hex == "00"
 
         assert len(traceid_hex) == 32
-        assert traceid_hex == "{:032x}".format(context.trace_id)
+        assert traceid_hex == f"{context.trace_id:032x}"
 
         assert len(spanid_hex) == 16
-        assert spanid_hex == "{:016x}".format(context.span_id)
+        assert spanid_hex == f"{context.span_id:016x}"
 
         assert len(sampled_hex) == 2
         assert sampled_hex == sampled_expected
@@ -114,8 +114,7 @@ def test_traceparent_basic():
         ),
     ],
 )
-def test_context_serializable(context):
-    # type: (Context) -> None
+def test_context_serializable(context: Context) -> None:
     state = pickle.dumps(context)
     restored = pickle.loads(state)
     assert context == restored
@@ -129,15 +128,34 @@ def test_context_serializable_reactivate():
     assert context._reactivate == serialized_context._reactivate
 
 
-def test_copy_populates_every_getstate_slot(tracer):
-    """Guard against a future slot-drop in ``Context.copy()``.
+def test_context_accepts_legacy_pickle_state():
+    context = Context(trace_id=123, span_id=321, sampling_priority=1, meta={"meta": "value"})
+    legacy_state = context.__getstate__()[:-1]
+    restored = Context.__new__(Context)
 
-    A child span builds its context lazily via ``Context.copy()`` (ddtrace/_trace/context.py),
-    which assigns each slot by hand — ``trace_id``, ``span_id``, ``_meta``, ``_metrics``,
-    ``_baggage``, ``_is_remote``, ``_reactivate``, ``_span_links`` — instead of
-    going through ``__init__``. A dropped assignment there would only surface later as an
-    AttributeError when the context is serialized. Pin both halves: the copied context must
-    pickle/round-trip equal, and every slot ``__getstate__`` reads must be set.
+    restored.__setstate__(legacy_state)
+
+    assert restored == context
+    assert restored._otel_sampling_state_data is None
+    assert restored._otel_sampling_state_owner is None
+
+
+def test_context_pickle_preserves_pending_otel_sampling_state():
+    context = Context(trace_id=123, span_id=321, sampling_priority=1)
+    context._otel_sampling_state_data = 0.1
+
+    restored = pickle.loads(pickle.dumps(context))
+
+    assert restored._otel_sampling_state_data == 0.1
+    assert restored._otel_sampling_state_owner is None
+
+
+def test_copy_populates_every_getstate_slot(tracer):
+    """Guard against a future state-field drop in Context.copy().
+
+    The native implementation constructs child contexts directly while sharing trace-level
+    dictionaries and deferred OTel sampling state. A dropped field would only surface later
+    during serialization or propagation, so pin both the pickle round trip and every state field.
     """
     with tracer.trace("parent"):
         with tracer.trace("child") as child:
@@ -147,12 +165,34 @@ def test_copy_populates_every_getstate_slot(tracer):
     # pickle.dumps calls __getstate__, which reads every slot copy() is responsible for.
     assert pickle.loads(pickle.dumps(child_ctx)) == child_ctx
 
-    # Explicit tripwire: every slot __getstate__ reads is present (mirrors copy()'s slot list).
-    # A missing slot would raise AttributeError on access.
-    for slot in ("trace_id", "span_id", "_meta", "_metrics", "_span_links", "_baggage", "_is_remote", "_reactivate"):
+    # Explicit tripwire: every field __getstate__ reads is exposed by the native Context.
+    for slot in (
+        "trace_id",
+        "span_id",
+        "_meta",
+        "_metrics",
+        "_span_links",
+        "_baggage",
+        "_is_remote",
+        "_reactivate",
+        "_otel_sampling_state_data",
+        "_otel_sampling_state_owner",
+    ):
         assert hasattr(child_ctx, slot), f"copy() must set slot {slot!r}"
     # __getstate__ itself must not raise (reads all of the above at once).
     assert child_ctx.__getstate__() == pickle.loads(pickle.dumps(child_ctx)).__getstate__()
+
+
+@pytest.mark.parametrize(("sampling_priority", "expected_flags"), [(0, "02"), (1, "03")])
+def test_traceparent_preserves_inherited_random_trace_id_flag(sampling_priority, expected_flags):
+    context = Context(
+        trace_id=11803532876627986230,
+        span_id=67667974448284343,
+        sampling_priority=sampling_priority,
+        meta={"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03"},
+    )
+
+    assert context._traceparent == (f"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-{expected_flags}")
 
 
 @pytest.mark.parametrize(
@@ -248,8 +288,7 @@ def test_copy_populates_every_getstate_slot(tracer):
         "no_span_id_or_tp",
     ],
 )
-def test_traceparent(context, expected_traceparent):
-    # type: (Context,str) -> None
+def test_traceparent(context: Context, expected_traceparent: str) -> None:
     assert context._traceparent == expected_traceparent
 
 
@@ -382,8 +421,7 @@ def test_traceparent(context, expected_traceparent):
         "test_origin_specific_replacement",
     ],
 )
-def test_tracestate(context, expected_tracestate):
-    # type: (Context,str) -> None
+def test_tracestate(context: Context, expected_tracestate: str) -> None:
     assert context._tracestate == expected_tracestate
 
 
@@ -399,13 +437,11 @@ def test_tracestate(context, expected_tracestate):
         (Context(dd_origin="§¢À"), None),
     ],
 )
-def test_dd_origin_character_set(ctx, expected_dd_origin):
-    # type: (Context,Optional[str]) -> None
+def test_dd_origin_character_set(ctx: Context, expected_dd_origin: Optional[str]) -> None:
     assert ctx.dd_origin == expected_dd_origin
 
 
-def test_is_remote():
-    # type: () -> None
+def test_is_remote() -> None:
     """Ensure that the is_remote flag is set to False on all local spans"""
     # Context._is_remote should be True by default
     ctx = Context(trace_id=123, span_id=321)
@@ -471,3 +507,35 @@ def test_context_baggage_cycle_is_collectable():
     finally:
         if gc_was_enabled:
             gc.enable()
+
+
+def test_contextvar_set_under_gc_pressure() -> None:
+    """This test exercises the activate path under heavy GC pressure by creating
+    reference cycles and triggering collections around each contextvar set.
+    """
+    from ddtrace._trace.provider import DefaultContextProvider
+
+    provider = DefaultContextProvider()
+
+    # Lower the GC threshold
+    old_thresholds = gc.get_threshold()
+    gc.set_threshold(1, 1, 1)
+    try:
+        for i in range(500):
+            # Create a reference cycle that becomes garbage each iteration,
+            # so GC has work to do during the HAMT rebuild.
+            cycle = {"self": None}
+            cycle["self"] = cycle
+
+            ctx = Context(trace_id=i + 1, span_id=i + 1)
+            provider.activate(ctx)
+            active = provider.active()
+            assert active is not None, f"iteration {i}: activate did not set the context"
+
+            provider.activate(None)
+            del cycle
+
+            # Explicitly collect to increase pressure on the HAMT nodes.
+            gc.collect()
+    finally:
+        gc.set_threshold(*old_thresholds)

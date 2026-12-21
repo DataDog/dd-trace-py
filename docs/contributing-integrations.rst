@@ -15,7 +15,10 @@ integrating with::
 
 Integrations must avoid changing the contract between the application and the integrated library. That is, they
 should be completely invisible to the application code. This means integration code should, for example,
-re-raise exceptions after catching them.
+re-raise exceptions after catching them. A wrapper that ends its context itself (``dispatch_end_event=False``,
+for example around a stream) should catch ``BaseException``: a product can stop the call with a
+``DDBlockException`` and an ``asyncio`` task can be canceled, both ``BaseException`` subclasses, and the
+context must still end.
 
 Integrations shouldn't include any code that references concepts that are specific to Datadog Products. Examples
 include Tracing Spans and the AppSec WAF.
@@ -30,23 +33,29 @@ and it's supported configurations. This module should be referenced in the ``doc
 What tools does an integration rely on?
 ---------------------------------------
 
-Integrations rely primarily on Wrapt, the Pin API, and the Core API.
+Integrations rely primarily on Wrapt, integration configuration, and the Core API.
 
 The `Wrapt <https://pypi.org/project/wrapt/>`_ library is the main piece of code that ``ddtrace`` uses to hook
 into the runtime execution of third-party libraries. The essential task of writing an integration is determining
 the functions in the third-party library that would serve as useful entrypoints and wrapping them with ``wrap_function_wrapper``.
 There are exceptions, but this is generally a useful starting point.
 
-The Pin API in ``ddtrace._trace.pin.Pin`` is used to configure the instrumentation at runtime. It provides a ``Pin`` class
-that can store configuration data in memory in a manner that is accessible from within functions wrapped by Wrapt.
-``Pin`` objects are most often used for storing configuration data scoped to a given integration, such as
-enable/disable flags and service name overrides.
+Integration configuration is registered with ``config._add()`` and read from ``config.<integration>``.
+Store connection-specific metadata directly on the connection or its tracing wrapper. Existing integrations
+that manage spans directly use ``is_tracing_enabled()`` from ``ddtrace.contrib.internal.trace_utils``
+to honor the global tracing setting and standalone security mode.
 
 The Core API in ``ddtrace.internal.core`` is the abstraction layer between the integration code and code for
 Products. The integration builds and maintains a tree of ``ExecutionContext`` objects representing the state
 of the library's execution by calling ``core.context_with_data``. The integration also emits events indicating
 interesting occurrences in the library at runtime via ``core.dispatch``. This approach means that integrations
 do not need to include any code that references Products, like knowing about Spans or the WAF.
+
+Products that consume both data-based and events-based contexts can use
+``core.find_item_with_event(key)``. At each context level, it checks local data,
+then the event attribute, before searching the parent. It skips ``None`` values
+and returns the supplied default when no value is found. ``core.find_item(key)``
+continues to search data only and stops at an explicitly stored ``None``.
 
 The combination of these three tools lets integration code provide richly configured execution data to Product
 code while maintaining useful encapsulation.
@@ -102,6 +111,18 @@ Check out existing database integrations for examples of using the `dbapi`:
     - `psycopg <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/psycopg>`_
     - `mysql <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/mysql>`_
 
+Database integrations emit ``DatabaseOperationEvent`` through
+``core.context_with_event()``. ``DatabaseTracingSubscriber`` extends the shared
+``TracingSubscriber`` lifecycle and applies connection and result metadata.
+DB-API cursor subclasses override ``_get_post_execute_result(context)`` to add
+result metadata such as driver query IDs.
+
+Emit ``DbQueryEvent`` for security subscribers before checking whether tracing
+is enabled. ``DatabaseQueryPrepareEvent`` exposes mutable query arguments after
+span metadata is ready; DBM owns its listener and propagation-mode gating.
+Keep the original query as the span resource and preserve each driver's
+injection exclusions for fetches, stored procedures, and prepared statements.
+
 How should an integration be tested?
 ------------------------------------
 
@@ -121,10 +142,32 @@ Many of the tests are based on "snapshots": saved copies of actual traces sent t
 
 1. Update the library and test code to generate new traces.
 2. Delete the snapshot file corresponding to your test at ``tests/snapshots/<snapshot_file>`` (if applicable).
-3. Use `docker compose up -d testagent` to start the APM test agent, and then re-run the test. Use `--pass-env` as described
-   `here <https://github.com/datadog/dd-apm-test-agent?tab=readme-ov-file#running-the-tests>`_ to ensure that your test run can talk to the test agent.
+3. Re-run the test with ``scripts/run-tests`` so the APM test agent and its URL are configured automatically.
 
 Once the run finishes, the snapshot file will have been regenerated.
+
+Snapshots of OTLP traces
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The test agent also snapshots the OTLP traces it receives during a test session to
+``tests/snapshots/<token>_otlp_traces.json``, next to the native ``<token>.json`` snapshot. The file is an OTLP/JSON
+document, which is what a collector receives over ``http/json``: ids are renumbered and the snapshot ignores reuse the
+native syntax, for example ``meta.<key>`` matches the span and resource attribute ``<key>``.
+
+To compare Datadog and OpenTelemetry semantics, export OTLP from a subprocess test and parametrize
+``DD_TRACE_OTEL_SEMANTICS_ENABLED`` so each variant writes its own file. The W3C ``tracestate`` carries the random parent id, so ignore it::
+
+    @pytest.mark.snapshot(ignores=["meta.tracestate"])
+    @pytest.mark.subprocess(
+        env={"OTEL_TRACES_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf"},
+        parametrize={"DD_TRACE_OTEL_SEMANTICS_ENABLED": ["false", "true"]},
+    )
+    def test_my_integration():
+        ...
+
+The tracer sends the test session token with its OTLP requests, and ``snapshot_context`` points the OTLP exporter at
+the test agent when ``scripts/run-tests`` remaps its OTLP port. See ``tests/integration/test_otlp_trace_snapshot.py``
+for an example of a test that exports OTLP.
 
 How should I write integration tests for my integration?
 --------------------------------------------------------
@@ -135,8 +178,8 @@ They use the Flask integration tests as a teaching example. Referencing these in
 
 1. Make sure a directory for your integration exists under ``tests/contrib``
 2. Create a new file ``tests/contrib/<integration>/test_<integration>_snapshot.py``
-3. Make sure a ``Venv`` instance exists in ``riotfile.py`` that references your ``contrib`` subdirectory.
-   Create one if it doesn't exist. Note the name of this ``Venv`` - this is the "test suite name".
+3. Make sure a test environment exists for your ``contrib`` subdirectory. Follow a nearby integration and note its
+   test suite name.
 4. In this directory, write a simple "Hello World" application that uses the library you're
    integrating with similarly to how customers will use it. Depending on the library, this
    might be as simple as a function in the snapshot test file that imports the library.
@@ -176,13 +219,11 @@ This decorator causes Pytest to collect the spans generated by your instrumented
 against a stored set of expected spans. Since the integration test we're writing is new, there
 are not yet any expected spans stored for it, so we need to create some.
 
-9. Start the "test agent", as well as any necessary datastore containers, and run your new test:
+9. Run your new test. The test runner starts the test agent and any declared services:
 
 .. code-block:: bash
 
-   $ docker compose up -d testagent <container>
-   $ scripts/ddtest
-   > DD_AGENT_PORT=9126 riot -v run --pass-env <test_suite_name>
+   $ scripts/run-tests tests/contrib/<test_suite_name>
 
 10. Check ``git status`` and observe that some new files have been created under ``tests/snapshots/``.
     These files contain JSON representations of the spans created by the instrumentation that ran
@@ -208,30 +249,132 @@ are not yet any expected spans stored for it, so we need to create some.
 
 15. Add a `suite` for your integration in `tests/contrib/suitespec.yml`. This defines test configuration
     including which docker services to run and file paths to monitor. Set `snapshot: true` for snapshot tests
-    to enable the test agent.
+    to enable the test agent. The components that your integration's sources import directly are discovered
+    automatically, so there is no need to list them (see ``tests/README.md``).
 
     Example:
 
 .. code-block:: yaml
 
     asyncpg:
-    parallelism: 2
-    paths:
-      - '@bootstrap'
-      - '@core'
-      - '@contrib'
-      - '@tracing'
-      - '@pg'
-      - tests/contrib/asyncpg/*
-      - tests/snapshots/tests.{suite}.*
-      - tests/contrib/shared_tests_async.py
-    snapshot: true
-    services:
-      - postgres
+      venvs_per_job: 5
+      paths:
+        - '@bootstrap'
+        - '@contrib'
+        - '@pg'
+        - tests/contrib/asyncpg/*
+        - tests/snapshots/tests.{suite}.*
+        - tests/contrib/shared_tests_async.py
+      snapshot: true
+      services:
+        - postgres
+
+``venvs_per_job`` is the target number of dependency environments assigned to each generated CI job.
+Lower values create more jobs. By default, it is the suite's total environment count, so omitting it runs
+the suite as one job. The generator limits each suite to 25 jobs. Do not set ``parallelism`` directly.
+Suites using ``ddtest: true`` use ``ddtest_nodes`` instead and must not set ``venvs_per_job``.
 
 If in the process of writing tests for your integration you create a sample application,
 consider adding it to the `trace examples repository <https://github.com/Datadog/trace-examples>`_ along
 with screenshots of some example traces in the PR description.
+
+What is an integration manifest?
+--------------------------------
+
+Every integration ships a manifest at ``ddtrace/contrib/internal/<integration>/<integration>.manifest.yaml``.
+It is declarative, machine-readable metadata describing what the integration instruments, so that tools
+listing Datadog integrations do not have to parse tracer code. It has no effect at runtime and is not
+included in the published package.
+
+Here is the ``aiokafka`` manifest:
+
+.. code-block:: yaml
+
+    _v: 1
+    name: aiokafka
+    display_name: aiokafka
+    description: Instruments aiokafka message publishing and consumption with distributed tracing and Data Streams Monitoring,
+      including consumer offset tracking.
+    packages:
+    - name: aiokafka
+    category:
+    - messaging.consumer
+    - messaging.producer
+    systems:
+    - kafka
+    creation_date: '2025-11-18'
+
+Keep the fields in this order:
+
+``_v``
+    The manifest schema version. Always ``1``.
+
+``name``
+    The integration name. It must match the directory name and the ``integration_name`` in
+    ``scripts/integration_registry/registry.yaml``. A new integration that registers settings with
+    ``config._add()`` should use the same name there. Some existing integrations use a different configuration
+    key, for example ``sqlite3`` registers ``sqlite``; the manifest still uses the directory name.
+
+``display_name``
+    The library's established spelling and capitalization, for example ``Flask``, ``HTTPX``, or ``LangGraph``.
+    When the integration is named after a protocol or technology rather than a package, use that technology's
+    spelling, for example ``GraphQL``, ``gRPC``, or ``Kafka``.
+
+``description``
+    One sentence, normally starting with "Instruments" and usually 15 to 25 words, describing the behavior the
+    integration instruments. Describe each distinct operation family once, for example "message publishing and
+    consumption", instead of listing individual wrapped methods. Describe only what the patch code covers, not
+    everything the library can do.
+
+``packages``
+    The PyPI distributions that activate the integration, as a sorted list of ``- name: <distribution>`` entries.
+    These must match ``dependency_names`` in ``scripts/integration_registry/registry.yaml``. Use ``[]`` for
+    standard library integrations such as ``httplib`` or ``logging``.
+
+``category``
+    A sorted, non-empty list of every kind of operation the integration instruments, such as ``db.client``,
+    ``http.client``, ``http.server``, ``messaging.consumer``, ``messaging.producer``, ``gen_ai``, or
+    ``template.render``. Each category must correspond to behavior the patch code instruments. Client and server,
+    or producer and consumer, must each be proven separately. Prefer the specific category over the underlying
+    protocol: an LLM API call made over HTTP is ``gen_ai``, not ``http.client``. Use ``other``, on its own, only
+    when nothing else fits.
+
+``systems``
+    A sorted list of the concrete backends or providers the integration is bound to, such as ``postgresql``,
+    ``kafka``, ``redis``, ``aws.s3``, or ``openai``. A backend counts only when the integration's code is tied to
+    it, for example through a dedicated client. Use ``[]`` when the backend is chosen at runtime, as with generic
+    HTTP clients and web frameworks.
+
+``creation_date``
+    The quoted ``'YYYY-MM-DD'`` author date of the first commit that added working instrumentation. Commits that
+    only add autopatching or registry entries, or that move files, do not count. For a new integration, this is
+    the author date of the commit that adds the patch code. For an existing integration, start from:
+
+    .. code-block:: bash
+
+        git --no-pager log --follow --diff-filter=A --date=short --format='%H %ad %s' -- ddtrace/contrib/internal/<integration>/patch.py
+
+    If the oldest result only moves or renames the file, repeat the command with the older path, for example
+    ``ddtrace/contrib/<integration>/patch.py``, until you reach the commit that added working instrumentation.
+
+``category`` and ``systems`` values come from a shared taxonomy that is not part of this repository. Only use values
+that already appear in other manifests under ``ddtrace/contrib/internal/``, and never introduce a new one. If no
+category fits, use ``other``; if no system fits, use ``[]``. If you think a new value is needed, or you are unsure
+which value applies, say so in the pull request description so a reviewer can confirm it.
+
+Most changes to an existing integration do not touch its manifest. Bug fixes, refactors, new tags,
+configuration options, and supported-version changes leave it as is. Update the manifest only when:
+
+- The packages that activate the integration change. Update ``packages`` together with ``registry.yaml``.
+- The integration starts or stops instrumenting a kind of operation, for example a client-only integration that
+  adds server spans. Add or remove the ``category``.
+- The integration adds or drops dedicated support for a backend or provider. Add or remove the ``systems`` entry.
+- ``description`` no longer matches what the integration instruments, for example because a behavior it names was
+  removed. Update ``description``.
+- The integration is renamed. Update ``name`` and ``display_name``.
+
+Never change ``creation_date`` on an existing manifest. When an integration is removed, delete its manifest
+along with the rest of its directory.
 
 What does a complete PR look like when adding a new integration?
 ----------------------------------------------------------------
@@ -240,9 +383,34 @@ The following is the check list for ensuring you have all of the components to h
 
 - Define `patch` and `unpatch` functions for your new integration under ``ddtrace/contrib/internal/your_integration_name``.
 - Document your integration in a ``ddtrace/contrib/internal/<integration_name>/__init__.py`` module and reference the doc string in ``docs/integrations.rst``.
+- An integration manifest at ``ddtrace/contrib/internal/<integration_name>/<integration_name>.manifest.yaml`` (see "What is an integration manifest?" above).
 - Test code for the above in ``tests/contrib/your_integration_name``.
-- The virtual environment configurations for your tests in ``riotfile.py``.
-- The Gitlab CI configurations for your tests in ``tests/contrib/suitespec.yml``.
+- The test environment and GitLab CI configuration in ``tests/contrib/suitespec.yml``.
 - Your integration added to ``PATCH_MODULES`` in ``ddtrace/_monkey.py`` to enable auto instrumentation for it.
 - The relevant file paths for your integration added to a suitespec file (see ``tests/README.md`` for details).
-- A release note for your addition generated with ``riot run reno new YOUR_TITLE_SLUG``, which will add ``releasenotes/notes/YOUR_TITLE_SLUG.yml``.
+- A release note for your addition generated with ``uvx --from 'reno==4.1.0' reno new YOUR_TITLE_SLUG``, which will add ``releasenotes/notes/YOUR_TITLE_SLUG.yml``.
+
+
+Demonstrating synchronous request inspection
+--------------------------------------------
+
+Bottle dispatches its existing ``WebFrameworkRequestEvent`` a second time, under
+``WebFrameworkEvents.WEB_REQUEST_INSPECT`` (``web.request.inspect``), before the
+matched callback and inside its existing request context. A subscriber reads
+request metadata from the event and leaves ``response_override`` unset to run the
+callback, or supplies a tuple of status code, header mapping, and byte body.
+Bottle converts the tuple to an ``HTTPResponse`` and skips the callback; the
+shared ``WebFrameworkRequestSubscriber`` still owns propagation, spans, HTTP
+tags, and completion.
+
+``ExampleRequestBlockingSubscriber`` in
+``tests/contrib/bottle/test_request_hooks.py`` supplies a test-only blocking
+policy. Products own subscriber registration and cleanup. Subscribers should
+finish evaluation before assigning a response: a later listener exception does
+not clear it.
+
+This demonstration does not enable production AppSec support. Tracing-disabled
+requests bypass inspection. Bodies, unmatched routes, later Bottle hooks,
+response inspection, SDK blocking, and streaming remain outside its scope.
+Production support needs product activation, policy evaluation, protection when
+tracing is disabled, and end-to-end validation.

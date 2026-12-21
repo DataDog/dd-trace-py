@@ -1,19 +1,22 @@
 # pyright: reportPossiblyUnboundVariable=false
 import importlib.util
+import os
 import platform
 import sys
 import traceback
 from types import TracebackType
 from typing import Optional
 
+import ddtrace
 from ddtrace import config
 from ddtrace import version
 from ddtrace.internal import excepthook
 from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
+from ddtrace.internal._runtime_id import get_runtime_id
 from ddtrace.internal.compat import ensure_text
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.runtime import get_runtime_id
+from ddtrace.internal.native_exceptions import is_panic_exception
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.crashtracker import config as crashtracker_config
@@ -100,7 +103,7 @@ def _get_args(additional_tags: Optional[dict[str, str]]):
     python_executable = sys.executable
 
     # Get the path to the receiver script module
-    spec = importlib.util.find_spec("ddtrace.commands._dd_crashtracker_receiver")
+    spec = importlib.util.find_spec("ddtrace_commands._dd_crashtracker_receiver")
     if spec is None:
         log.error("Failed to locate _dd_crashtracker_receiver module")
         return (None, None, None)
@@ -124,8 +127,15 @@ def _get_args(additional_tags: Optional[dict[str, str]]):
         log.error("Invalid stacktrace_resolver value: %s", crashtracker_config.stacktrace_resolver)
         stacktrace_resolver = StacktraceCollection.EnabledWithInprocessSymbols
 
+    # Do not manually compute an url. The crashtracker receiver has this handling,
+    # given DD_API_KEY and DD_SITE. Nothing to do for us here.
+    # We even cannot do so, otherwise we'll pin crashtracking to a single host,
+    # instead of dedicated error-reporting and crashtracking hosts.
+    crash_agentless = config._agentless_enabled and config._dd_api_key
+    upload_url = None if crash_agentless else agent_config.trace_agent_url
+
     # Create crashtracker configuration
-    config = CrashtrackerConfiguration(
+    crashtracker_configuration = CrashtrackerConfiguration(
         [],  # additional_files
         crashtracker_config.create_alt_stack,
         crashtracker_config.use_alt_stack,
@@ -133,12 +143,19 @@ def _get_args(additional_tags: Optional[dict[str, str]]):
         stacktrace_resolver,
         crashtracker_config.collect_all_threads,
         crashtracker_config.max_threads,
-        crashtracker_config.debug_url or agent_config.trace_agent_url,
+        crashtracker_config.debug_url or upload_url,
         None,  # unix_socket_path
         crashtracker_config._test_token,
+        None,  # api_key
+        config._otel_thread_context_enabled,
     )
 
     receiver_env = {}
+
+    if crash_agentless:
+        receiver_env["_DD_DIRECT_SUBMISSION_ENABLED"] = "true"
+        receiver_env["DD_API_KEY"] = config._dd_api_key
+        receiver_env["DD_SITE"] = config._dd_site
 
     # Don't pass all env vars to the receiver process, because there are
     # conflicts with export location derivation
@@ -153,10 +170,31 @@ def _get_args(additional_tags: Optional[dict[str, str]]):
         "LD_LIBRARY_PATH",  # for loading native ext (Linux)
         "DYLD_LIBRARY_PATH",  # for loading native ext (macOS)
         "PYTHONPATH",  # for loading Python, for the receiver script
+        # Make sure the crashtracker respects proxying envs
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "https_proxy",
+        "http_proxy",
+        "no_proxy",
     ]
     for env_var in inherited_env_vars:
         env_value = env.get(env_var)
         if env_value is not None:
+            if env_var == "PYTHONPATH":
+                # Strip the ddtrace-run/SSI bootstrap path so the receiver is not instrumented.
+                bootstrap_dir = os.path.join(os.path.dirname(ddtrace.__file__), "bootstrap")
+                path_entries = [p for p in env_value.split(os.pathsep) if p != bootstrap_dir]
+                if not path_entries:
+                    continue
+                env_value = os.pathsep.join(path_entries)
+                # PYTHONPATH="" is ignored by Python (treated as unset), but "" entries
+                # inside PYTHONPATH mean "current working directory". This happens when
+                # bootstrap stripping leaves only cwd entries. PYTHONPATH=<bootstrap>:
+                # becomes [""] which joins to "". So, we substitute "." so the receiver's
+                # interpreter still finds modules in cwd.
+                if not env_value:
+                    env_value = "."
             receiver_env[env_var] = env_value
 
     # This is equivalent to: python /path/to/_dd_crashtracker_receiver.py
@@ -172,7 +210,7 @@ def _get_args(additional_tags: Optional[dict[str, str]]):
 
     metadata = CrashtrackerMetadata("dd-trace-py", version.__version__, "python", tags)
 
-    return config, receiver_config, metadata
+    return crashtracker_configuration, receiver_config, metadata
 
 
 def _unhandled_exception_reporter(
@@ -237,14 +275,17 @@ def start(additional_tags: Optional[dict[str, str]] = None) -> bool:
                 stack_mod.uninstall_segv_handler()
             except Exception:  # nosec: B110
                 pass
-        crashtracker_init(config, receiver_config, metadata)
+        try:
+            crashtracker_init(config, receiver_config, metadata)
+        finally:
+            # Reinstall even if crashtracker_init failed, so that a failed start
+            # does not leave the profiler without its recovery handler.
+            if stack_mod is not None:
+                try:
+                    stack_mod.reinstall_segv_handler()
+                except Exception:  # nosec: B110
+                    pass
         excepthook.register(_unhandled_exception_reporter)
-
-        if stack_mod is not None:
-            try:
-                stack_mod.reinstall_segv_handler()
-            except Exception:  # nosec: B110
-                pass
 
         def crashtracker_fork_handler():
             # We recreate the args here mainly to pass updated runtime_id after
@@ -256,7 +297,12 @@ def start(additional_tags: Optional[dict[str, str]] = None) -> bool:
             crashtracker_on_fork(config, receiver_config, metadata)
 
         forksafe.register(crashtracker_fork_handler)
-    except Exception:
+    except BaseException as e:
+        # A Rust panic in the native bindings raises PanicException, which is not an Exception.
+        if not (isinstance(e, Exception) or is_panic_exception(e)):
+            raise
+
         log.exception("Failed to start crashtracker")
         return False
+
     return True

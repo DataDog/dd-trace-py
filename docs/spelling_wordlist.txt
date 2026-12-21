@@ -48,6 +48,8 @@ backoff
 backport
 backported
 backporting
+backports
+backticks
 Bazel
 bdd
 bikeshedding
@@ -59,6 +61,7 @@ cassandra
 cattrs
 cetera
 CGroup
+cgroup
 cgroups
 cmake
 cherrypy
@@ -80,6 +83,7 @@ coroutine
 coroutines
 CPU
 CPython
+CTest
 CUPTI
 Cython
 datadog
@@ -129,6 +133,7 @@ eventbridge
 exec
 Fargate
 fastapi
+frontend
 frozenset
 Firehose
 flamegraph
@@ -172,12 +177,14 @@ InitContainer
 initializer
 integration
 integrations
+invariants
 ip
 IPv
 iPython
 iterable
 jinja
 JIRA
+Jira
 js
 JSON
 kafka
@@ -193,6 +200,7 @@ libclang
 libdatadog
 libddwaf
 libFuzzer
+lication
 lifecycle
 linters
 litellm
@@ -293,7 +301,7 @@ renderers
 repo
 resolvers
 respawn
-riotfile
+reStructuredText
 rlocation
 RLock
 rollout
@@ -324,7 +332,9 @@ stacktrace
 starlette
 statsd
 stderr
+stdlib
 stdout
+streamable
 setuptools
 Str
 stringable
@@ -333,12 +343,15 @@ structlog
 subclass
 subdirectory
 subdomains
+subinterpreter
+subinterpreters
 submodule
 submodules
 subpackages
 Subprocess
 substring
 suitespec
+symlink
 Temporality
 TensorBoard
 testagent
@@ -348,6 +361,7 @@ timeseries
 Timeseries
 timestamp
 tokenizer
+toolchain
 tracecontext
 tracestate
 tweens
@@ -363,8 +377,11 @@ unobfuscated
 unpatch
 unpatched
 unregister
+unrendered
+unschedulable
 unshallow
 unvendored
+unversioned
 uri
 url
 urls
@@ -372,8 +389,10 @@ username
 uvicorn
 uvloop
 uWSGI
+Valgrind
 valkey
 vendored
+vendoring
 versioned
 vertexai
 vertica

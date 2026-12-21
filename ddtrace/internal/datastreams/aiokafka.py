@@ -1,11 +1,13 @@
+from __future__ import annotations
+
 import time
 from types import TracebackType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
 
-from ddtrace import config
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -14,7 +16,7 @@ from ddtrace.internal.utils import get_argument_value
 
 
 if TYPE_CHECKING:
-    from aiokafka import AIOKafkaConsumer
+    from aiokafka.consumer.consumer import AIOKafkaConsumer
     from aiokafka.consumer.group_coordinator import GroupCoordinator
     from aiokafka.structs import ConsumerRecord
     from aiokafka.structs import TopicPartition
@@ -31,9 +33,7 @@ def dsm_aiokafka_send_start(
     span_ctx: core.ExecutionContext,
     _partition: Any,
 ) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return
 
@@ -66,9 +66,7 @@ def dsm_aiokafka_send_completed(
     _error: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     record_metadata: Any,
 ) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return
 
@@ -85,15 +83,13 @@ def dsm_aiokafka_send_completed(
 
 
 def dsm_aiokafka_message_consume(
-    instance: "AIOKafkaConsumer",
+    instance: AIOKafkaConsumer,
     span_ctx: core.ExecutionContext,
     _start_ns: Optional[int],
-    message: Optional["ConsumerRecord"],
+    message: Optional[ConsumerRecord],
     _error: Optional[BaseException],
 ) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor or not message:
         return
 
@@ -133,20 +129,21 @@ def dsm_aiokafka_message_consume(
 
 
 def dsm_aiokafka_many_messages_consume(
-    instance: "AIOKafkaConsumer",
+    instance: AIOKafkaConsumer,
     ctx: core.ExecutionContext,
-    messages: Optional[dict["TopicPartition", list["ConsumerRecord"]]],
+    messages: Optional[dict[TopicPartition, list[ConsumerRecord]]],
 ) -> None:
+    # Check once per batch so a disabled DSM does not iterate the records.
+    if not _datastreams.data_streams_processor():
+        return
     if messages is not None:
         for _, records in messages.items():
             for record in records:
                 dsm_aiokafka_message_consume(instance, ctx, None, record, None)
 
 
-def dsm_aiokafka_message_commit(instance: "GroupCoordinator", args: Any, kwargs: Any) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+def dsm_aiokafka_message_commit(instance: GroupCoordinator, args: Any, kwargs: Any) -> None:
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return
 
@@ -171,9 +168,10 @@ def dsm_aiokafka_message_commit(instance: "GroupCoordinator", args: Any, kwargs:
             )
 
 
-if config._data_streams_enabled:
-    core.on("aiokafka.send.start", dsm_aiokafka_send_start)
-    core.on("aiokafka.send.completed", dsm_aiokafka_send_completed)
-    core.on("aiokafka.getone.message", dsm_aiokafka_message_consume)
-    core.on("aiokafka.getmany.message", dsm_aiokafka_many_messages_consume)
-    core.on("aiokafka.commit.end", dsm_aiokafka_message_commit)
+# Subscribed unconditionally so remote config can enable DSM at runtime; each
+# handler is a no-op while data_streams_processor() is None.
+core.on("aiokafka.send.start", dsm_aiokafka_send_start)
+core.on("aiokafka.send.completed", dsm_aiokafka_send_completed)
+core.on("aiokafka.getone.message", dsm_aiokafka_message_consume)
+core.on("aiokafka.getmany.message", dsm_aiokafka_many_messages_consume)
+core.on("aiokafka.commit.end", dsm_aiokafka_message_commit)
