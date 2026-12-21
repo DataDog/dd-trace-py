@@ -307,6 +307,24 @@ def _get_nearest_llmobs_ancestor(span: _LLMObsSpan) -> Optional[_LLMObsSpan]:
     return None
 
 
+def _guardrail_covers_llm_span(guardrail_span: _LLMObsSpan, llm_span: _LLMObsSpan) -> bool:
+    """Whether a guardrail checks the input or output of an LLM span.
+
+    The guardrail's parent must be the LLM span's parent or one of its ancestors, so a guardrail run at the agent
+    level still covers model calls nested in that agent's turns. LLM spans inside the guardrail itself (a guardrail
+    that calls a model) are excluded.
+    """
+    guardrail_scope = _get_nearest_llmobs_ancestor(guardrail_span)
+    ancestor = _get_nearest_llmobs_ancestor(llm_span)
+    while ancestor is not None:
+        if ancestor is guardrail_span:
+            return False
+        if ancestor is guardrail_scope:
+            return True
+        ancestor = _get_nearest_llmobs_ancestor(ancestor)
+    return guardrail_scope is None
+
+
 _MAX_NESTED_META_DEPTH = 12
 
 
@@ -1101,7 +1119,7 @@ class LinkTracker:
         spans_to_remove = set()
         for guardrail_span in self._active_guardrail_spans:
             # some guardrail spans may have LLM spans as children which we don't want to link to
-            if _get_nearest_llmobs_ancestor(guardrail_span) == _get_nearest_llmobs_ancestor(span):
+            if _guardrail_covers_llm_span(guardrail_span, span):
                 add_span_link(
                     span,
                     str(guardrail_span.span_id),
@@ -1118,9 +1136,7 @@ class LinkTracker:
         spans and link the output of the last LLM span to the input of the guardrail span.
         """
         self._active_guardrail_spans.add(span)
-        if self._last_llm_span is not None and _get_nearest_llmobs_ancestor(span) == _get_nearest_llmobs_ancestor(
-            self._last_llm_span
-        ):
+        if self._last_llm_span is not None and _guardrail_covers_llm_span(span, self._last_llm_span):
             add_span_link(
                 span,
                 str(self._last_llm_span.span_id),
