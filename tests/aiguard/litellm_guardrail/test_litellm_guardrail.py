@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import sys
+from types import MappingProxyType
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from unittest.mock import Mock
@@ -16,6 +17,7 @@ from litellm.types.utils import Message as LiteLLMMessage
 from litellm.types.utils import ModelResponseStream
 from litellm.types.utils import StreamingChoices
 from litellm.types.utils import TextCompletionResponse
+from openai.types.chat import ChatCompletionMessage
 import pytest
 
 from ddtrace.aiguard._api_client import ContentPart
@@ -201,6 +203,31 @@ class TestConvertRequestMessages:
         msg = assistant_msg(tool_calls=[{"id": "1", "function": None}])
         result = DatadogAIGuardGuardrail._convert_request_messages([msg])
         assert result[0]["tool_calls"] == [ToolCall(id="1", function=Function(name="", arguments="{}"))]
+
+    def test_openai_message_objects(self):
+        """An SDK caller can also send back the OpenAI message object of an earlier answer."""
+        msg = ChatCompletionMessage.model_validate(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "fn", "arguments": "{}"}}],
+            }
+        )
+        result = DatadogAIGuardGuardrail._convert_request_messages([msg])
+        assert result == [
+            Message(role="assistant", tool_calls=[ToolCall(id="tc1", function=Function(name="fn", arguments="{}"))])
+        ]
+
+    def test_mapping_tool_calls(self):
+        msg = assistant_msg(
+            tool_calls=[MappingProxyType({"id": "tc1", "function": {"name": "fn_a", "arguments": "{}"}})],
+            function_call=MappingProxyType({"name": "fn_b", "arguments": "{}"}),  # type: ignore[arg-type]
+        )
+        result = DatadogAIGuardGuardrail._convert_request_messages([msg])
+        assert result[0]["tool_calls"] == [
+            ToolCall(id="tc1", function=Function(name="fn_a", arguments="{}")),
+            ToolCall(id="fc_0", function=Function(name="fn_b", arguments="{}")),
+        ]
 
     def test_values_that_are_not_tool_calls_are_skipped(self):
         msgs = [
@@ -2189,13 +2216,19 @@ class TestConversionErrors:
             await _post_call_success(guardrail, data)
             return result, claimed, is_aiguard_context_active()
 
-        with patch("ddtrace.aiguard.integrations.litellm.verbose_proxy_logger") as log:
+        with (
+            patch("ddtrace.aiguard.integrations.litellm.verbose_proxy_logger") as log,
+            patch("ddtrace.aiguard.integrations.litellm._report_converter_error") as report,
+        ):
             result, claimed, still_claimed = asyncio.run(request())
 
         assert result is data
         assert claimed and not still_claimed
         mock_req.assert_not_called()
         assert _debug_messages(log).count("Datadog AI Guard: cannot convert the chat request") == 3
+        # Telemetry shows the skips even if LiteLLM stops rejecting these bodies.
+        assert report.call_count == 3
+        assert all(isinstance(call.args[1], TypeError) for call in report.call_args_list)
         log.error.assert_not_called()
 
     def test_hosted_mcp_server_error_only_drops_the_mcp_metadata(self, mock_req, guardrail_monitor):

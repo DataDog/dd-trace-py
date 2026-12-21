@@ -5,5 +5,5 @@ fixes:
     function.
   - |
     AI Guard: Fixes an issue where a LiteLLM SDK call with the AI Guard guardrail does not evaluate the tool calls
-    of an assistant message given as an object, such as the message of an earlier answer. This affects Gemini
-    models, and other models with LiteLLM before 1.80.12, 1.108.28 to 1.108.33, or 1.112.0 and later.
+    of an assistant message that LiteLLM passes as an object (for example with Gemini models), such as the
+    message of an earlier answer.
