@@ -33,6 +33,7 @@ from ddtrace.internal import core
 from ddtrace.internal import span_bus
 from ddtrace.internal import telemetry
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.constants import BLOCKING_SECTION_DEPTH_KEY
 from ddtrace.internal.constants import Constant_Class
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.inferred_spans import is_inferred_span
@@ -179,9 +180,6 @@ class ASM_Environment:
         self.response_body_chunks: Optional[bytearray] = None
         self.response_body_size: int = 0
         self.api_security_turned_away: bool = False
-        # Shared web framework adapters inspecting this request. Only the outermost one submits
-        # response addresses, because its response is the one the transport sends.
-        self.web_framework_adapter_depth: int = 0
         self.rasp_budget: Optional[_TimeBudget] = (
             _TimeBudget(asm_config._rasp_timeout)
             if waf_callable is not None and asm_config._ep_enabled and asm_config._rasp_timeout > 0
@@ -695,9 +693,15 @@ def set_block_request_callable(block_callable: Optional[Callable[[], None]]) -> 
 
 def block_request() -> None:
     """
-    Calls or returns the stored block request callable, if set.
+    Blocks the request: raises BlockingException inside an integration's blocking section,
+    otherwise calls the stored block request callable, if set.
     """
     env = get_active_asm_context()
+    if env is not None and core.find_item(BLOCKING_SECTION_DEPTH_KEY):
+        # The integration catches BlockingException anywhere in a marked section.
+        if not get_blocked():
+            set_blocked(Block_config())
+        raise BlockingException(get_blocked())
     if env is not None and env.block_callable is not None:
         env.block_callable()
     else:

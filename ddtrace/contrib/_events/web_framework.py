@@ -2,9 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from dataclasses import field
 from typing import Any
-from typing import Callable
 from typing import Optional
 from typing import Union
 
@@ -26,8 +24,6 @@ class WebFrameworkRequestInspectEvent(Event):
     # Repeated cookie names map to a list of values.
     cookies: Mapping[str, Union[str, list[str]]]
     path_params: Mapping[str, Any]
-    # Restore product state when the adapter's replacement window closes.
-    cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)
 
 
 @dataclass

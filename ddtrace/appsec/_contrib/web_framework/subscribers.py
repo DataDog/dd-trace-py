@@ -6,12 +6,13 @@ from urllib.parse import parse_qs
 
 from ddtrace.appsec import _asm_request_context as asm
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
-from ddtrace.appsec._utils import Block_config
 from ddtrace.contrib._events.web_framework import WebFrameworkBlockResponseEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestInspectEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseInspectEvent
 from ddtrace.contrib.internal.trace_utils import _get_request_header_client_ip
+from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.constants import BLOCKING_SECTION_DEPTH_KEY
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils.http import _get_blocked_template
@@ -25,13 +26,6 @@ InspectionEvent = Union[
 def _check_blocked() -> None:
     if block := asm.get_blocked():
         raise BlockingException(block)
-
-
-def _block_request() -> None:
-    # SDK blocking may be requested without a preceding WAF decision.
-    if not asm.get_blocked():
-        asm.set_blocked(Block_config())
-    _check_blocked()
 
 
 class AppSecWebFrameworkSubscriber(Subscriber):
@@ -73,15 +67,6 @@ class AppSecWebFrameworkSubscriber(Subscriber):
         event = event_instance.request_event
         addresses: tuple[tuple[str, Any], ...]
         if isinstance(event_instance, WebFrameworkRequestInspectEvent):
-            previous_block = environment.block_callable
-            environment.web_framework_adapter_depth += 1
-
-            def restore_adapter_state() -> None:
-                environment.block_callable = previous_block
-                environment.web_framework_adapter_depth -= 1
-
-            event_instance.cleanup_callbacks.append(restore_adapter_state)
-            asm.set_block_request_callable(_block_request)
             # An empty result means a configured client IP header was missing or invalid; like
             # AppSecSpanProcessor, keep that rejection instead of falling back to the peer address.
             client_ip = _get_request_header_client_ip(
@@ -101,7 +86,7 @@ class AppSecWebFrameworkSubscriber(Subscriber):
                 (SPAN_DATA_NAMES.REQUEST_PATH_PARAMS, event_instance.path_params),
             )
         else:
-            if environment.web_framework_adapter_depth > 1:
+            if core.find_item(BLOCKING_SECTION_DEPTH_KEY, 0) > 1:
                 # Response addresses are persistent and sent to the WAF only once per request, so an
                 # inner adapter must leave them to the outermost one, which may still replace the response.
                 _check_blocked()

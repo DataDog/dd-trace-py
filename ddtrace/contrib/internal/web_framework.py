@@ -16,6 +16,7 @@ from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal._exceptions import find_exception
 from ddtrace.internal.constants import BLOCKED_RESPONSE_JSON
+from ddtrace.internal.constants import BLOCKING_SECTION_DEPTH_KEY
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import Block_config
 from ddtrace.internal.utils.http import _format_template
@@ -125,7 +126,8 @@ def blocking_execute_adapter(
     either point. A blocking exception raised anywhere in that window, including one
     nested in an exception group, is replaced by a framework response built from the
     block configuration. The outcome the replacement discards is closed without being
-    iterated.
+    iterated. The adapter marks its request context with BLOCKING_SECTION_DEPTH_KEY, so
+    products know they may raise BlockingException there without installing callbacks.
 
     request_details maps the callback keyword arguments to the data carried by
     WebFrameworkRequestInspectEvent. is_response_object identifies the framework's
@@ -145,19 +147,22 @@ def blocking_execute_adapter(
         result = None
         error: Optional[BaseException] = None
         blocking: Optional[BlockingException] = None
-        inspection: Optional[WebFrameworkRequestInspectEvent] = None
+        # Products may raise BlockingException anywhere in this context; the handler below catches it.
+        # The item ends with the request context, so nothing needs restoring when the section closes.
+        core.set_item(BLOCKING_SECTION_DEPTH_KEY, core.find_item(BLOCKING_SECTION_DEPTH_KEY, 0) + 1)
         try:
             try:
                 try:
                     peer_ip, cookies, path_params = request_details(kwargs)
                     # WAF evaluation can block, so it must run inside the handler rather than context entry.
-                    inspection = WebFrameworkRequestInspectEvent(
-                        request_event=event,
-                        peer_ip=peer_ip,
-                        cookies=cookies,
-                        path_params=path_params,
+                    core.dispatch_event(
+                        WebFrameworkRequestInspectEvent(
+                            request_event=event,
+                            peer_ip=peer_ip,
+                            cookies=cookies,
+                            path_params=path_params,
+                        )
                     )
-                    core.dispatch_event(inspection)
                 except BaseException as exc:
                     # The shared invocation was skipped, so it cannot complete this outcome.
                     complete_request_safely(complete, event, None, exc)
@@ -181,13 +186,6 @@ def blocking_execute_adapter(
             # Do not retain the application's traceback through this frame.
             error = None
             blocking = None
-            if inspection is not None:
-                while inspection.cleanup_callbacks:
-                    cleanup = inspection.cleanup_callbacks.pop()
-                    try:
-                        cleanup()
-                    except Exception:
-                        log.debug("Failed to restore web framework inspection state", exc_info=True)
 
     return execute
 

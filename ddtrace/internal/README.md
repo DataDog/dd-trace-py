@@ -209,15 +209,17 @@ AppSec registers its shared web framework subscriber whenever AppSec is enabled,
 independently of exploit prevention. The synchronous execution adapter emits
 request inspection before invoking the application and response inspection after
 metadata completion, while replacement is still possible. AppSec evaluates the
-request headers, client IP, URL, query, cookies, route and path parameters, installs
-the SDK blocking callback, and evaluates response status and headers. It renders
-configured blocking templates and redirects for every consumer of this protocol.
-The adapter closes discarded responses and completes metadata for replacements.
-Inspection cleanup restores the previous SDK blocking callback on every exit path,
-so nested adapters cannot leave a callback installed beyond its catch window.
-Response addresses are sent to the WAF once per request, so when adapters nest within one
-ASM context only the outermost submits response status and headers; inner adapters still
-honor an existing block decision.
+request headers, client IP, URL, query, cookies, route and path parameters, and
+evaluates response status and headers. It renders configured blocking templates and
+redirects for every consumer of this protocol. The adapter closes discarded responses
+and completes metadata for replacements.
+The adapter marks its request context with `BLOCKING_SECTION_DEPTH_KEY`
+(`ddtrace.internal.constants`): products may raise `BlockingException` anywhere in a
+marked section, including SDK blocking, and the adapter catches it. The item belongs to
+the request context, so it disappears with that context and needs no restoring. Its
+value is the nesting depth of marked sections. Response addresses are sent to the WAF
+once per request, so AppSec submits response status and headers only at depth 1, the
+outermost section; inner sections still honor an existing block decision.
 Integrations supply request extraction and response construction callbacks; they do
 not import AppSec or register product listeners. The existing span processor owns
 the ASM context and its finalization; these inspection listeners create no context.
