@@ -3044,7 +3044,7 @@ def print_dogfood_checklist(version: str) -> None:
         f"`{DOGFOOD_DD_SOURCE_TITLE_TMPL.format(ver=ver)}`; "
         "wait for #python approval before /propagate\n"
         f"  2. dogweb: set requirements.in, `rake python:compile_requirements`, "
-        f"open PR titled `{dogweb_title}`; leave /to-staging to a human\n"
+        f'open PR titled "{dogweb_title}"; leave /to-staging to a human\n'
         "  3. Smoke: `rapid td create -s rapid_python_http_smoke_test` and "
         "`rapid td create -s rapid_python_grpc_smoke_test`\n"
         f"  4. Staging 24h bake → prod 3d bake; board: {DOGFOOD_DASHBOARD_URL}\n"
@@ -3507,7 +3507,7 @@ def format_dogfood_waiting_on(
                 parts.append(f"human /to-staging on dogweb ({url})")
     else:
         parts.append(
-            f"open/update dogweb PR titled `{DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)}`, then human /to-staging"
+            f'open/update dogweb PR titled "{DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)}", then human /to-staging'
         )
 
     parts.append("smoke after propagate: " + " && ".join(dogfood_smoke_commands()))
