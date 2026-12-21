@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import gc
 import logging
-from typing import Any
 from typing import Iterator
 from typing import Optional
 
@@ -74,11 +73,9 @@ class GCCollector(collector.Collector):
             # ns*count (same contract as push_walltime), so pass count=1 for
             # the duration, then add the remaining pause counts with zero
             # duration so gc-samples matches n.
-            # push_gc_time via getattr until ddtrace-native stubs ship it.
-            push_gc_time: Any = getattr(pause_handle, "push_gc_time")
-            push_gc_time(window.pause_total_ns[gen], 1)
+            pause_handle.push_gc_time(window.pause_total_ns[gen], 1)
             if n > 1:
-                push_gc_time(0, n - 1)
+                pause_handle.push_gc_time(0, n - 1)
             pause_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
             pause_handle.flush_sample()
 
