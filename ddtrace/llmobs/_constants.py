@@ -296,6 +296,7 @@ class LLMOBS_STRUCT:
     SAMPLE_RATE: Final = "sample_rate"
     SAMPLING_DECISION: Final = "sampling_decision"
     AB_BASE_MODEL: Final = "ab_base_model"
+    AB_EXPERIMENT_ID: Final = "ab_experiment_id"
     AB_ERROR: Final = "ab_error"
     SPAN_LINKS: Final = "span_links"
     META: Final = "meta"
