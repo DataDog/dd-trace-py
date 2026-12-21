@@ -1,0 +1,4 @@
+---
+other:
+  - |
+    openai: Reduces the per-request tracing overhead of OpenAI API calls.
