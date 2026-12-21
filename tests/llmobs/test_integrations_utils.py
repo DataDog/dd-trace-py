@@ -2077,6 +2077,18 @@ class TestBedrockInvokeModelInputMessages:
 
         assert extract(prompt) == [{"content": "Quarterly report", "role": "user"}]
 
+    def test_document_blocks_limit_mixed_content(self, extract):
+        def blocks():
+            yield {"type": "text", "text": "a" * 4095}
+            yield {"type": "image", "source": {"type": "base64", "data": "omitted"}}
+            yield {"type": "text", "text": "bc"}
+            raise AssertionError("Read beyond the document text limit")
+
+        source = {"type": "content", "content": blocks()}
+        prompt = [{"role": "user", "content": [{"type": "document", "source": source}]}]
+
+        assert extract(prompt) == [{"content": "a" * 4095 + "b", "role": "user"}]
+
     def test_document_blocks_omit_binary_payload(self, extract):
         payload = "A" * 5_000_000
         prompt = [
