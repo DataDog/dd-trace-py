@@ -28,12 +28,27 @@ from ddtrace.llmobs.types import ToolResult
 log = get_logger(__name__)
 
 CLAUDE_OPTIONS_KEYS = ("max_turns", "max_thinking_tokens", "max_budget_usd")
+# ClaudeAgentOptions fields that shape how the model generates, reported as the manifest's model_settings.
+_MODEL_SETTINGS_OPTIONS = ("effort", "thinking", "max_thinking_tokens", "fallback_model")
+# ResultMessage fields reported on the agent span: what the run cost, how long it took and how it ended.
+_RESULT_METADATA_FIELDS = ("total_cost_usd", "duration_ms", "duration_api_ms", "num_turns")
+# Per-turn values the API reports in the message usage, reported on the llm span.
+_USAGE_METADATA_KEYS = ("service_tier", "inference_geo", "speed")
+_MCP_TOOL_PREFIX = "mcp__"
 _CONTEXT_EXCLUDED_SECTIONS = {"Free space", "Autocompact buffer"}
 
 
 def _system_message_subtype(msg: Any, data: dict[str, Any]) -> str:
     """Return a SystemMessage's subtype. Old SDK versions only carry it inside data."""
     return _get_attr(msg, "subtype", None) or data.get("subtype") or ""
+
+
+def _mcp_server_of_tool(tool_name: str) -> str:
+    """Return the MCP server of a tool the CLI names mcp__<server>__<tool>, or "" for other tools."""
+    if not tool_name.startswith(_MCP_TOOL_PREFIX):
+        return ""
+    server, separator, _ = tool_name[len(_MCP_TOOL_PREFIX) :].partition("__")
+    return server if separator else ""
 
 
 def _ends_with_assistant_text(messages: list[Message], text: str) -> bool:
@@ -123,6 +138,9 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
         model = (_get_attr(response, "model", "") or "") if response is not None else ""
         output_messages: list[Message] = []
         metrics: dict[str, int] = {}
+        metadata: dict[str, Any] = {}
+        if response is not None and kind == "llm":
+            metadata = self._extract_turn_metadata(response)
         if response is not None:
             content = _get_attr(response, "content", []) or []
             output_messages = self.parse_content_blocks("assistant", content)
@@ -141,16 +159,35 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             model_provider="anthropic" if kind == "llm" else None,
             input_messages=input_messages or None,
             output_messages=output_messages or [Message(content="")],
+            metadata=metadata or None,
             metrics=metrics or None,
         )
+
+    def _extract_turn_metadata(self, response: Any) -> dict[str, Any]:
+        """Return how one model turn ended and where it was served, as the API reported it."""
+        metadata: dict[str, Any] = {}
+        stop_reason = _get_attr(response, "stop_reason", None)
+        if stop_reason:
+            metadata["stop_reason"] = stop_reason
+        usage = _get_attr(response, "usage", None)
+        if isinstance(usage, dict):
+            for key in _USAGE_METADATA_KEYS:
+                value = usage.get(key)
+                if isinstance(value, str) and value:
+                    metadata[key] = value
+        return metadata
 
     def _llmobs_set_tool_tags(self, span: _LLMObsSpan, kwargs: dict[str, Any]) -> None:
         tool_input = kwargs.get("tool_input", {})
         tool_output = kwargs.get("tool_output", "")
         tool_id = kwargs.get("tool_id", "")
+        metadata: dict[str, Any] = {"tool_id": tool_id}
+        mcp_server = _mcp_server_of_tool(kwargs.get("tool_name") or "")
+        if mcp_server:
+            metadata["mcp_server"] = mcp_server
 
         _annotate_llmobs_span_data(
-            span, kind="tool", input_value=tool_input, output_value=tool_output, metadata={"tool_id": tool_id}
+            span, kind="tool", input_value=tool_input, output_value=tool_output, metadata=metadata
         )
 
     def _llmobs_set_agent_tags(
@@ -179,13 +216,14 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             )
             if stop_reason:
                 metadata["stop_reason"] = stop_reason
+            metadata.update(self._extract_result_metadata(response, init_system_message))
             error_type, error_message = assistant_error
             if error_type:
                 span.error = 1
                 span.set_tag(ERROR_TYPE, error_type)
                 span.set_tag(ERROR_MSG, error_message)
 
-        agent_manifest = self._build_agent_manifest(model, metadata, init_system_message)
+        agent_manifest = self._build_agent_manifest(model, metadata, init_system_message, kwargs.get("options"))
 
         _annotate_llmobs_span_data(
             span,
@@ -199,12 +237,24 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
         )
 
     def _build_agent_manifest(
-        self, model: str, metadata: dict[str, Any], init_system_message: dict[str, Any]
+        self, model: str, metadata: dict[str, Any], init_system_message: dict[str, Any], options: Any = None
     ) -> dict[str, Any]:
         manifest: dict[str, Any] = {}
         manifest["framework"] = "Claude Agent SDK"
         if model:
             manifest["model"] = model
+        instructions = self._extract_instructions(_get_attr(options, "system_prompt", None))
+        if instructions:
+            manifest["instructions"] = instructions
+        model_settings = self._extract_model_settings(options)
+        if model_settings:
+            manifest["model_settings"] = model_settings
+        agent_settings = self._extract_agent_settings(options, init_system_message)
+        if agent_settings:
+            manifest["agent_settings"] = agent_settings
+        handoffs = self._extract_subagents(options, init_system_message)
+        if handoffs:
+            manifest["handoffs"] = handoffs
         if init_system_message:
             tools = init_system_message.get("tools", []) or []
             manifest["tools"] = [{"name": tool} for tool in tools]
@@ -214,6 +264,102 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
         if "max_turns" in metadata:
             manifest["max_iterations"] = metadata["max_turns"]
         return manifest
+
+    @staticmethod
+    def _extract_instructions(system_prompt: Any) -> str:
+        """Return the caller's system prompt.
+
+        A preset ({"type": "preset", "preset": "claude_code", "append": ...}) is Claude Code's own prompt, which the
+        CLI builds and ddtrace never sees, so only the text the caller appends to it is reported.
+        """
+        if isinstance(system_prompt, str):
+            return system_prompt
+        if isinstance(system_prompt, dict):
+            append = system_prompt.get("append")
+            return append if isinstance(append, str) else ""
+        return ""
+
+    @staticmethod
+    def _extract_model_settings(options: Any) -> dict[str, Any]:
+        settings: dict[str, Any] = {}
+        for key in _MODEL_SETTINGS_OPTIONS:
+            value = _get_attr(options, key, None)
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool) and value:
+                settings[key] = value
+            elif isinstance(value, dict) and value:
+                # thinking is a small config dict such as {"type": "enabled", "budget_tokens": 1024}.
+                settings[key] = {k: v for k, v in value.items() if isinstance(v, (str, int, float, bool))}
+        output_format = _get_attr(options, "output_format", None)
+        # Only the kind of output is recorded; the JSON schema itself can be large.
+        if isinstance(output_format, dict) and isinstance(output_format.get("type"), str):
+            settings["output_format"] = output_format["type"]
+        return settings
+
+    @staticmethod
+    def _extract_agent_settings(options: Any, init_system_message: dict[str, Any]) -> dict[str, Any]:
+        """Return the permission settings that decide which tools the agent may run, and its spending limit."""
+        settings: dict[str, Any] = {}
+        permission_mode = _get_attr(options, "permission_mode", None) or init_system_message.get("permissionMode")
+        if isinstance(permission_mode, str) and permission_mode:
+            settings["permission_mode"] = permission_mode
+        for key in ("allowed_tools", "disallowed_tools"):
+            tools = _get_attr(options, key, None)
+            if isinstance(tools, (list, tuple)) and tools:
+                settings[key] = [str(tool) for tool in tools]
+        max_budget_usd = _get_attr(options, "max_budget_usd", None)
+        if isinstance(max_budget_usd, (int, float)) and not isinstance(max_budget_usd, bool):
+            settings["max_budget_usd"] = max_budget_usd
+        return settings
+
+    @staticmethod
+    def _extract_subagents(options: Any, init_system_message: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return the subagents the agent can hand work to: the caller's own, else those the CLI reported."""
+        agents = _get_attr(options, "agents", None)
+        if isinstance(agents, dict) and agents:
+            handoffs: list[dict[str, Any]] = []
+            for name, definition in agents.items():
+                handoff: dict[str, Any] = {"agent_name": str(name)}
+                description = _get_attr(definition, "description", None)
+                if isinstance(description, str) and description:
+                    handoff["description"] = description
+                handoffs.append(handoff)
+            return handoffs
+        init_agents = init_system_message.get("agents")
+        if isinstance(init_agents, list):
+            return [{"agent_name": name} for name in init_agents if isinstance(name, str) and name]
+        return []
+
+    def _extract_result_metadata(self, response: Any, init_system_message: dict[str, Any]) -> dict[str, Any]:
+        """Return what the CLI reported about the run in its ResultMessage: cost, timing, turns and how it ended."""
+        metadata: dict[str, Any] = {}
+        if not isinstance(response, list):
+            return metadata
+        result = next((msg for msg in reversed(response) if type(msg).__name__ == "ResultMessage"), None)
+        # The CLI's own session, which its transcript is saved under; named apart from LLM Observability sessions.
+        session_id = _get_attr(result, "session_id", None) or init_system_message.get("session_id")
+        if isinstance(session_id, str) and session_id:
+            metadata["cli_session_id"] = session_id
+        if result is None:
+            return metadata
+        for key in _RESULT_METADATA_FIELDS:
+            value = _get_attr(result, key, None)
+            if value is not None and value != "" and not isinstance(value, bool):
+                metadata[key] = value
+        subtype = _get_attr(result, "subtype", None)
+        if isinstance(subtype, str) and subtype:
+            metadata["result_subtype"] = subtype
+        terminal_reason = _get_attr(result, "terminal_reason", None)
+        if isinstance(terminal_reason, str) and terminal_reason:
+            metadata["terminal_reason"] = terminal_reason
+        denials = _get_attr(result, "permission_denials", None)
+        if isinstance(denials, list) and denials:
+            # The denied tool's input is left out: it is whatever the model asked the tool to do.
+            metadata["permission_denials"] = [
+                {"tool_name": denial.get("tool_name"), "tool_use_id": denial.get("tool_use_id")}
+                for denial in denials
+                if isinstance(denial, dict)
+            ]
+        return metadata
 
     def _extract_input_messages(self, prompt: Any, prompt_values: Optional[list[Any]]) -> list[Message]:
         """Return the prompt as messages.

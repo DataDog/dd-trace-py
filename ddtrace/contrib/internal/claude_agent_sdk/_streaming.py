@@ -70,6 +70,7 @@ class _MergedAssistantMessage:
     usage: Optional[dict]
     error: Any
     message_id: Optional[str]
+    stop_reason: Optional[str] = None
 
 
 class CapturingAsyncIterable(wrapt.ObjectProxy):
@@ -406,6 +407,7 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
                 "tool_input": tool_data["tool_input"],
                 "tool_output": tool_output,
                 "tool_id": tool_data.get("tool_id", ""),
+                "tool_name": tool_data.get("tool_name", ""),
             }
         )
         self._step_tool_span_refs.append(self._snapshot(tool_span))
@@ -532,6 +534,7 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
         error: Any = None
         model = ""
         message_id: Optional[str] = None
+        stop_reason: Optional[str] = None
         for c in chunks:
             merged_content.extend(getattr(c, "content", []) or [])
             # All chunks of one message repeat the same message-level usage; keep a copy of
@@ -545,8 +548,15 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
                 model = getattr(c, "model", "") or ""
             if message_id is None:
                 message_id = getattr(c, "message_id", None)
+            # The SDK (>= 0.2) reports why the turn ended on the chunk that ends it.
+            stop_reason = getattr(c, "stop_reason", None) or stop_reason
         return _MergedAssistantMessage(
-            content=merged_content, model=model, usage=usage, error=error, message_id=message_id
+            content=merged_content,
+            model=model,
+            usage=usage,
+            error=error,
+            message_id=message_id,
+            stop_reason=stop_reason,
         )
 
     def _handle_user_message(self, chunk: Any, content: Any) -> None:
@@ -590,6 +600,7 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
             "tool_ctx": tool_ctx,
             "tool_input": tool_input,
             "tool_id": tool_id,
+            "tool_name": tool_name,
         }
 
     def _handle_tool_result_block(self, block: Any) -> None:

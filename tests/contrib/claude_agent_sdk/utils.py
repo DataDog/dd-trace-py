@@ -54,6 +54,8 @@ def expected_agent_manifest(max_iterations=None):
             {"name": "Grep"},
         ],
         "dependencies": {"mcp_servers": []},
+        # From the init message's permissionMode.
+        "agent_settings": {"permission_mode": "default"},
     }
     if max_iterations is not None:
         manifest["max_iterations"] = max_iterations
@@ -222,6 +224,15 @@ MOCK_ASSISTANT_RESPONSE = create_mock_assistant_message("4")
 MOCK_ASSISTANT_RESPONSE_TWO = create_mock_assistant_message("8")
 MOCK_ASSISTANT_RESPONSE_WITH_USAGE = create_mock_assistant_message("4", usage=MOCK_ASSISTANT_USAGE)
 MOCK_RESULT_MESSAGE = create_mock_result_message()
+# What the agent span reports from MOCK_RESULT_MESSAGE.
+EXPECTED_RESULT_METADATA = {
+    "cli_session_id": "test-session-id",
+    "total_cost_usd": 0.0484227,
+    "duration_ms": 2021,
+    "duration_api_ms": 1925,
+    "num_turns": 1,
+    "result_subtype": "success",
+}
 
 
 MOCK_DOUBLE_ASSISTANT_NO_TOOLS_SEQUENCE = [

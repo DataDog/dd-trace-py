@@ -1,5 +1,7 @@
+from types import SimpleNamespace
 from unittest.mock import ANY
 from unittest.mock import MagicMock
+from unittest.mock import patch as mock_patch
 
 import claude_agent_sdk
 import pytest
@@ -13,9 +15,11 @@ from ddtrace.llmobs._utils import get_llmobs_span_links
 from ddtrace.llmobs._utils import safe_json
 from tests.contrib.claude_agent_sdk.utils import EXPECTED_ASSISTANT_USAGE
 from tests.contrib.claude_agent_sdk.utils import EXPECTED_QUERY_USAGE
+from tests.contrib.claude_agent_sdk.utils import EXPECTED_RESULT_METADATA
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_TEXT
 from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_MESSAGE_ERROR_TYPE
+from tests.contrib.claude_agent_sdk.utils import MOCK_ASSISTANT_USAGE
 from tests.contrib.claude_agent_sdk.utils import MOCK_BASH_TOOL_ID
 from tests.contrib.claude_agent_sdk.utils import MOCK_BASH_TOOL_INPUT
 from tests.contrib.claude_agent_sdk.utils import MOCK_CLI_ORDER_CACHE_WRITE_1H
@@ -31,11 +35,16 @@ from tests.contrib.claude_agent_sdk.utils import MOCK_GREP_TOOL_INPUT
 from tests.contrib.claude_agent_sdk.utils import MOCK_MODEL
 from tests.contrib.claude_agent_sdk.utils import MOCK_PARTIAL_SPLIT_TOOL_USE_ID
 from tests.contrib.claude_agent_sdk.utils import MOCK_READ_TOOL_ID
+from tests.contrib.claude_agent_sdk.utils import MOCK_RESULT_MESSAGE
 from tests.contrib.claude_agent_sdk.utils import MOCK_STRUCTURED_OUTPUT
 from tests.contrib.claude_agent_sdk.utils import MOCK_SUBAGENT_CHILD_OUTPUT_TOKENS
 from tests.contrib.claude_agent_sdk.utils import MOCK_SUBAGENT_MAIN_OUTPUT_TOKENS
+from tests.contrib.claude_agent_sdk.utils import MOCK_SYSTEM_MESSAGE
 from tests.contrib.claude_agent_sdk.utils import MOCK_TOOL_ERROR_MESSAGE
+from tests.contrib.claude_agent_sdk.utils import create_mock_assistant_message
+from tests.contrib.claude_agent_sdk.utils import create_mock_assistant_message_with_tool_use
 from tests.contrib.claude_agent_sdk.utils import create_mock_result_message
+from tests.contrib.claude_agent_sdk.utils import create_mock_user_message_with_tool_result
 from tests.contrib.claude_agent_sdk.utils import expected_agent_manifest
 from tests.llmobs._utils import _assert_span_link
 from tests.llmobs._utils import assert_llmobs_span_data
@@ -1483,6 +1492,7 @@ class TestLLMObsClaudeAgentSdk:
                         "model": MOCK_MODEL,
                         "tools": [{"name": "Read"}, {"name": "mcp__weather__get_forecast"}],
                         "dependencies": {"mcp_servers": [{"name": "weather", "status": "connected"}]},
+                        "agent_settings": {"permission_mode": "default"},
                     }
                 },
             },
@@ -1653,3 +1663,183 @@ def test_shadow_tags_llm_with_cache_tokens(tracer):
     assert span.get_metric("_dd.llmobs.output_tokens") == 8
     assert span.get_metric("_dd.llmobs.cache_read_input_tokens") == 3
     assert span.get_metric("_dd.llmobs.cache_write_input_tokens") == 5
+
+
+def _mock_query_stream(response_sequence):
+    """Patch the SDK's internal client so query() yields the given messages."""
+
+    async def mock_process_query(self, prompt, options, transport=None):
+        for msg in response_sequence:
+            yield msg
+
+    return mock_patch("claude_agent_sdk._internal.client.InternalClient.process_query", mock_process_query)
+
+
+def _agent_span_data(test_spans):
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    return _get_llmobs_data_metastruct(spans[0]), spans
+
+
+def _options(**fields):
+    """ClaudeAgentOptions with fields set after construction, so the test runs on SDKs that predate some of them."""
+    options = claude_agent_sdk.ClaudeAgentOptions()
+    for name, value in fields.items():
+        setattr(options, name, value)
+    return options
+
+
+async def test_llmobs_manifest_reports_the_agent_options(
+    claude_agent_sdk, mock_internal_client, claude_agent_sdk_llmobs, test_spans
+):
+    """The system prompt, generation settings, permissions and subagents the caller configured reach the manifest."""
+    options = _options(
+        system_prompt="Brief me on the weather.",
+        max_turns=4,
+        effort="high",
+        thinking={"type": "enabled", "budget_tokens": 1024},
+        fallback_model="claude-haiku-4-5",
+        output_format={"type": "json_schema", "schema": {"type": "object"}},
+        permission_mode="acceptEdits",
+        allowed_tools=["Read", "mcp__weather__get_forecast"],
+        disallowed_tools=["Bash"],
+        max_budget_usd=1.5,
+        agents={"researcher": SimpleNamespace(description="Finds local news.", prompt="Search the news.")},
+    )
+    async for _ in claude_agent_sdk.query(prompt="Brief me on Denver.", options=options):
+        pass
+
+    agent_data, _ = _agent_span_data(test_spans)
+    manifest = agent_data["meta"]["metadata"]["_dd"]["agent_manifest"]
+    assert manifest["instructions"] == "Brief me on the weather."
+    assert manifest["max_iterations"] == 4
+    assert manifest["model_settings"] == {
+        "effort": "high",
+        "thinking": {"type": "enabled", "budget_tokens": 1024},
+        "fallback_model": "claude-haiku-4-5",
+        "output_format": "json_schema",
+    }
+    assert manifest["agent_settings"] == {
+        "permission_mode": "acceptEdits",
+        "allowed_tools": ["Read", "mcp__weather__get_forecast"],
+        "disallowed_tools": ["Bash"],
+        "max_budget_usd": 1.5,
+    }
+    assert manifest["handoffs"] == [{"agent_name": "researcher", "description": "Finds local news."}]
+
+
+async def test_llmobs_client_query_reports_the_client_options(mock_client, claude_agent_sdk_llmobs, test_spans):
+    """A client's options live on the client, not in query()'s arguments, and still reach the agent span."""
+    mock_client.options.max_turns = 5
+    mock_client.options.system_prompt = "Answer in one word."
+
+    await mock_client.query(prompt="Hello from client!")
+    async for _ in mock_client.receive_messages():
+        pass
+
+    agent_data, _ = _agent_span_data(test_spans)
+    metadata = agent_data["meta"]["metadata"]
+    assert metadata["max_turns"] == 5
+    assert metadata["_dd"]["agent_manifest"]["max_iterations"] == 5
+    assert metadata["_dd"]["agent_manifest"]["instructions"] == "Answer in one word."
+
+
+def test_instructions_keep_only_the_callers_text_of_a_preset_prompt():
+    from ddtrace.llmobs._integrations.claude_agent_sdk import ClaudeAgentSdkIntegration
+
+    extract = ClaudeAgentSdkIntegration._extract_instructions
+    assert extract("Be brief.") == "Be brief."
+    assert extract({"type": "preset", "preset": "claude_code", "append": "Be brief."}) == "Be brief."
+    assert extract({"type": "preset", "preset": "claude_code"}) == ""
+    assert extract(None) == ""
+
+
+async def test_llmobs_agent_span_reports_the_run_result(
+    claude_agent_sdk, mock_internal_client, claude_agent_sdk_llmobs, test_spans
+):
+    async for _ in claude_agent_sdk.query(prompt="What is 2+2?"):
+        pass
+
+    agent_data, _ = _agent_span_data(test_spans)
+    metadata = agent_data["meta"]["metadata"]
+    assert {key: metadata.get(key) for key in EXPECTED_RESULT_METADATA} == EXPECTED_RESULT_METADATA
+
+
+async def test_llmobs_agent_span_reports_how_the_run_ended_and_denied_tools(
+    claude_agent_sdk, claude_agent_sdk_llmobs, test_spans
+):
+    result = create_mock_result_message(subtype="error_max_turns", is_error=True, num_turns=4)
+    result.terminal_reason = "max_turns"
+    result.permission_denials = [
+        {"tool_name": "Bash", "tool_use_id": "toolu_denied", "tool_input": {"command": "rm -rf /tmp/x"}}
+    ]
+    with _mock_query_stream([MOCK_SYSTEM_MESSAGE, create_mock_assistant_message("Stopping."), result]):
+        async for _ in claude_agent_sdk.query(prompt="Clean up."):
+            pass
+
+    agent_data, _ = _agent_span_data(test_spans)
+    metadata = agent_data["meta"]["metadata"]
+    assert metadata["result_subtype"] == "error_max_turns"
+    assert metadata["terminal_reason"] == "max_turns"
+    assert metadata["num_turns"] == 4
+    # The denied tool's input is not reported.
+    assert metadata["permission_denials"] == [{"tool_name": "Bash", "tool_use_id": "toolu_denied"}]
+
+
+async def test_llmobs_llm_span_reports_how_the_turn_ended(claude_agent_sdk, claude_agent_sdk_llmobs, test_spans):
+    assistant = create_mock_assistant_message(
+        "4", usage={**MOCK_ASSISTANT_USAGE, "service_tier": "standard", "inference_geo": "us"}
+    )
+    assistant.stop_reason = "end_turn"
+    with _mock_query_stream([MOCK_SYSTEM_MESSAGE, assistant, MOCK_RESULT_MESSAGE]):
+        async for _ in claude_agent_sdk.query(prompt="What is 2+2?"):
+            pass
+
+    _, spans = _agent_span_data(test_spans)
+    llm_span = next(s for s in spans if s.name == "claude_agent_sdk.llm")
+    step_span = next(s for s in spans if s.name == "claude_agent_sdk.step")
+    assert _get_llmobs_data_metastruct(llm_span)["meta"]["metadata"] == {
+        "stop_reason": "end_turn",
+        "service_tier": "standard",
+        "inference_geo": "us",
+    }
+    assert not _get_llmobs_data_metastruct(step_span)["meta"].get("metadata")
+
+
+async def test_llmobs_mcp_tool_span_reports_its_server(claude_agent_sdk, claude_agent_sdk_llmobs, test_spans):
+    tool_use = create_mock_assistant_message_with_tool_use(
+        [
+            ("mcp__weather__get_forecast", {"city": "Denver"}, "toolu_forecast"),
+            ("Read", {"file_path": "/a"}, "toolu_read"),
+        ]
+    )
+    tool_results = create_mock_user_message_with_tool_result([("toolu_forecast", "Sunny"), ("toolu_read", "a")])
+    with _mock_query_stream([MOCK_SYSTEM_MESSAGE, tool_use, tool_results, MOCK_RESULT_MESSAGE]):
+        async for _ in claude_agent_sdk.query(prompt="Weather in Denver?"):
+            pass
+
+    _, spans = _agent_span_data(test_spans)
+    metadata_by_tool = {
+        s.name: _get_llmobs_data_metastruct(s)["meta"]["metadata"]
+        for s in spans
+        if s.name.startswith("claude_agent_sdk.tool.")
+    }
+    assert metadata_by_tool == {
+        "claude_agent_sdk.tool.mcp__weather__get_forecast": {"tool_id": "toolu_forecast", "mcp_server": "weather"},
+        "claude_agent_sdk.tool.Read": {"tool_id": "toolu_read"},
+    }
+
+
+@pytest.mark.parametrize(
+    "tool_name, expected",
+    [
+        ("mcp__weather__get_forecast", "weather"),
+        ("mcp__google-news__search__by_topic", "google-news"),
+        ("mcp__weather", ""),
+        ("Read", ""),
+        ("", ""),
+    ],
+)
+def test_mcp_server_of_tool(tool_name, expected):
+    from ddtrace.llmobs._integrations.claude_agent_sdk import _mcp_server_of_tool
+
+    assert _mcp_server_of_tool(tool_name) == expected
