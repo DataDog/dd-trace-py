@@ -1097,6 +1097,21 @@ class TestLLMObsAnthropic:
         assert len(msgs[0]["content"]) == 4096
         assert msgs[0]["content"] == "x" * 4096
 
+    def test_document_metadata_shares_text_limit(self):
+        from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
+
+        integration = AnthropicIntegration(mock.MagicMock())
+        block = {
+            "type": "document",
+            "title": "Report",
+            "context": "Use the final figures",
+            "source": {"type": "text", "data": "x" * 4096},
+        }
+        messages = integration._extract_input_message([{"role": "user", "content": [block]}])
+
+        prefix = "Title: Report\nContext: Use the final figures\n"
+        assert messages == [{"content": prefix + "x" * (4096 - len(prefix)), "role": "user"}]
+
     def test_extract_input_message_cumulative_images_known_gap(self):
         """KNOWN GAP: the guard is per-image, so images that each fit are all captured even when their sum
         blows the per-event limit -- and the writer then drops the whole span I/O. Asserts the oversize
