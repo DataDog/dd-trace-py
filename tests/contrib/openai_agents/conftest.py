@@ -211,6 +211,8 @@ def openai(agents):
 
     set_default_openai_api("chat_completions")
     yield openai
+    # The default API is SDK-global: restore it so later tests use the Responses API their cassettes recorded.
+    set_default_openai_api("responses")
     unpatch_openai()
 
 
