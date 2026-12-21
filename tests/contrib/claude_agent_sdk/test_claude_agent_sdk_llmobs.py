@@ -1861,3 +1861,33 @@ def test_mcp_server_of_tool(tool_name, expected):
     from ddtrace.llmobs._integrations.claude_agent_sdk import _mcp_server_of_tool
 
     assert _mcp_server_of_tool(tool_name) == expected
+
+
+async def test_llmobs_cli_session_is_the_session_when_none_is_set(
+    claude_agent_sdk, mock_internal_client_tool_use, claude_agent_sdk_llmobs, test_spans
+):
+    """Without a session of the caller's, every span of the run joins the CLI's session."""
+    async for _ in claude_agent_sdk.query(prompt="Read /etc/hostname"):
+        pass
+
+    agent_data, spans = _agent_span_data(test_spans)
+    assert {s.name: _get_llmobs_data_metastruct(s).get("session_id") for s in spans} == {
+        s.name: "test-session-id" for s in spans
+    }
+    assert "cli_session_id" not in agent_data["meta"]["metadata"]
+
+
+async def test_llmobs_callers_session_takes_precedence_over_the_cli_session(
+    claude_agent_sdk, mock_internal_client_tool_use, claude_agent_sdk_llmobs, test_spans
+):
+    """A session the caller set is kept; the CLI's session is still reported on the agent span."""
+    with claude_agent_sdk_llmobs.workflow("chat turn", session_id="user-chat-42"):
+        async for _ in claude_agent_sdk.query(prompt="Read /etc/hostname"):
+            pass
+
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    sdk_spans = [s for s in spans if s.name.startswith("claude_agent_sdk.")]
+    assert len(sdk_spans) >= 3
+    assert {_get_llmobs_data_metastruct(s).get("session_id") for s in sdk_spans} == {"user-chat-42"}
+    agent_span = next(s for s in sdk_spans if s.name == "claude_agent_sdk.query")
+    assert _get_llmobs_data_metastruct(agent_span)["meta"]["metadata"]["cli_session_id"] == "test-session-id"

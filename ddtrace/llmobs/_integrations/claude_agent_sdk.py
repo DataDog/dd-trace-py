@@ -19,6 +19,7 @@ from ddtrace.llmobs._integrations.utils import anthropic_cache_write_split
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import add_span_link
+from ddtrace.llmobs._utils import get_llmobs_session_id
 from ddtrace.llmobs._utils import safe_json
 from ddtrace.llmobs.types import Message
 from ddtrace.llmobs.types import ToolCall
@@ -49,6 +50,12 @@ def _mcp_server_of_tool(tool_name: str) -> str:
         return ""
     server, separator, _ = tool_name[len(_MCP_TOOL_PREFIX) :].partition("__")
     return server if separator else ""
+
+
+def _last_result_message(response: Any) -> Any:
+    if not isinstance(response, list):
+        return None
+    return next((msg for msg in reversed(response) if type(msg).__name__ == "ResultMessage"), None)
 
 
 def _ends_with_assistant_text(messages: list[Message], text: str) -> bool:
@@ -87,6 +94,9 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
     ) -> None:
         for span_id, trace_id in kwargs.get("span_links") or ():
             add_span_link(span, span_id, trace_id, "output", "input")
+        if operation in ("tool", "llm", "step"):
+            # The agent span reports the CLI session in its metadata when the user's session takes precedence.
+            self._set_cli_session(span, kwargs.get("cli_session_id"))
         if operation == "tool":
             self._llmobs_set_tool_tags(span, kwargs)
         elif operation in ("llm", "step"):
@@ -216,7 +226,10 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             )
             if stop_reason:
                 metadata["stop_reason"] = stop_reason
-            metadata.update(self._extract_result_metadata(response, init_system_message))
+            metadata.update(self._extract_result_metadata(response))
+            cli_session_id = self._set_cli_session(span, self._extract_cli_session_id(response, init_system_message))
+            if cli_session_id:
+                metadata["cli_session_id"] = cli_session_id
             error_type, error_message = assistant_error
             if error_type:
                 span.error = 1
@@ -329,16 +342,30 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
             return [{"agent_name": name} for name in init_agents if isinstance(name, str) and name]
         return []
 
-    def _extract_result_metadata(self, response: Any, init_system_message: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _set_cli_session(span: _LLMObsSpan, cli_session_id: Any) -> Optional[str]:
+        """Use the CLI's session as the span's session unless one is already set on it or inherited.
+
+        Returns the CLI session id when a different session took precedence, so it can still be reported.
+        """
+        if not isinstance(cli_session_id, str) or not cli_session_id:
+            return None
+        session_id = get_llmobs_session_id(span)
+        if not session_id:
+            _annotate_llmobs_span_data(span, session_id=cli_session_id)
+            return None
+        return cli_session_id if session_id != cli_session_id else None
+
+    @staticmethod
+    def _extract_cli_session_id(response: Any, init_system_message: dict[str, Any]) -> Optional[str]:
+        result = _last_result_message(response)
+        session_id = _get_attr(result, "session_id", None) or init_system_message.get("session_id")
+        return session_id if isinstance(session_id, str) and session_id else None
+
+    def _extract_result_metadata(self, response: Any) -> dict[str, Any]:
         """Return what the CLI reported about the run in its ResultMessage: cost, timing, turns and how it ended."""
         metadata: dict[str, Any] = {}
-        if not isinstance(response, list):
-            return metadata
-        result = next((msg for msg in reversed(response) if type(msg).__name__ == "ResultMessage"), None)
-        # The CLI's own session, which its transcript is saved under; named apart from LLM Observability sessions.
-        session_id = _get_attr(result, "session_id", None) or init_system_message.get("session_id")
-        if isinstance(session_id, str) and session_id:
-            metadata["cli_session_id"] = session_id
+        result = _last_result_message(response)
         if result is None:
             return metadata
         for key in _RESULT_METADATA_FIELDS:
