@@ -22,6 +22,7 @@ from ddtrace.contrib.internal.web_framework import blocking_execute_adapter
 from ddtrace.contrib.internal.web_framework import run_web_framework_request
 from ddtrace.internal import core
 from ddtrace.internal.appsec import product_subscribers
+from ddtrace.internal.constants import BLOCKING_SECTION_DEPTH_KEY
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.settings.integration import IntegrationConfig
@@ -145,19 +146,25 @@ def test_outer_adapter_owns_response_inspection_with_real_waf() -> None:
     # The inner adapter's response is replaced by the outer one; the WAF must see the response the client gets.
     inner_response = Response(200, {}, b"inner")
     outer_body = Mock()
+    depths = []
+
+    def inner_callback(**kwargs: Any) -> Response:
+        depths.append(core.find_item(BLOCKING_SECTION_DEPTH_KEY))
+        return inner_response
 
     def outer_callback(**kwargs: Any) -> Response:
-        assert run(request_event(), Mock(return_value=inner_response)) is inner_response
+        depths.append(core.find_item(BLOCKING_SECTION_DEPTH_KEY))
+        assert run(request_event(), inner_callback) is inner_response
         return Response(404, {}, outer_body)
 
     settings = {"_asm_enabled": True, "_ep_enabled": False, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
     with asm_context(config=settings) as span:
-        environment = asm.get_active_asm_context()
-        assert environment is not None
         result = run(request_event(), outer_callback)
         assert result.status == 403
         assert outer_body.mock_calls == [call.close()]
-        assert environment.web_framework_adapter_depth == 0
+        assert depths == [1, 2]
+        # The section closes with its request context.
+        assert core.find_item(BLOCKING_SECTION_DEPTH_KEY) is None
     assert is_blocked(span)
 
 
@@ -257,8 +264,23 @@ def test_registration_is_owned_by_appsec(
     assert handler.call_count == 2 * int(enabled)
 
 
+def test_blocking_section_closes_when_adapter_returns() -> None:
+    # The context outlives the section here, as it does when reused or copied into a task.
+    previous = Mock()
+    event = request_event()
+    with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}, block_request_callable=previous):
+        with core.context_with_event(event):
+            for _ in range(2):
+                result = execute(event, Mock(return_value=Response(200, {}, b"ok")), {"item_id": "42"}, complete)
+                assert result.status == 200
+                assert core.find_item(BLOCKING_SECTION_DEPTH_KEY) is None
+            asm.block_request()
+    previous.assert_called_once_with()
+
+
 @pytest.mark.parametrize("outcome", ["success", "error", "block"])
-def test_adapter_restores_outer_sdk_callback(outcome: str) -> None:
+def test_sdk_blocking_in_section_leaves_outer_callback(outcome: str) -> None:
+    # Inside the section, SDK blocking raises for the adapter to catch; outside, the integration's callback still runs.
     previous = Mock()
     event = request_event()
     with asm_context(config={"_asm_enabled": True, "_ep_enabled": False}, block_request_callable=previous):

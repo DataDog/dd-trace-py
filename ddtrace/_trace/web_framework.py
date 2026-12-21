@@ -11,7 +11,7 @@ from ddtrace.internal import core
 from ddtrace.internal.constants import WEB_REQUEST_STARTING_EVENT
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
-from ddtrace.internal.core.events.http import HttpRequestBaseEvent
+from ddtrace.internal.core.events.http import HttpServerRequestEvent
 from ddtrace.internal.schema import SpanDirection
 from ddtrace.internal.schema import schematize_url_operation
 
@@ -24,14 +24,11 @@ class WebFrameworkEvents(str, Enum):
 
 
 @dataclass
-class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
+class WebFrameworkRequestEvent(HttpServerRequestEvent, TracingEvent):
     event_name = WebFrameworkEvents.WEB_REQUEST.value
 
     span_type = SpanTypes.WEB
     span_kind = SpanKind.SERVER
-
-    # Whether header keys should preserve their original casing during extraction.
-    headers_case_sensitive: bool = event_field()
 
     # Set at completion when a framework exception represents an HTTP response.
     response_from_exception: bool = event_field(default=False)
@@ -44,9 +41,6 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
 
     # Internal flag indicating fallback resource naming should be applied at finish.
     set_resource: bool = event_field(default=False)
-
-    # Framework-resolved route template/path used for http.route and resource enrichment.
-    request_route: Optional[str] = event_field(default=None)
 
     # Optional per-request override for query string tagging.
     # aiohttp supports app-level trace_query_string that can differ from integration_config.

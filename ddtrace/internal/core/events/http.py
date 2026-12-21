@@ -68,3 +68,14 @@ class HttpRequestBaseEvent(HttpBaseEvent):
 
     http_operation: str = event_field()
     query: Optional[str] = event_field(default=None)
+
+
+@dataclass
+class HttpServerRequestEvent(HttpRequestBaseEvent):
+    """Server-side HTTP request data that products can read without depending on tracing."""
+
+    # Whether header keys should preserve their original casing during extraction.
+    headers_case_sensitive: bool = event_field()
+
+    # Framework-resolved route template/path used for http.route and resource enrichment.
+    request_route: Optional[str] = event_field(default=None)

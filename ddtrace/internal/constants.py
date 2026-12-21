@@ -23,6 +23,9 @@ _WEB_REQUEST_STARTING_DISPATCHED = "_ddtrace_web_request_starting_dispatched"
 # core.root item kept current by RuntimeWorker, so shared code can tell whether runtime metrics
 # are running without importing the runtime metrics package.
 RUNTIME_METRICS_ENABLED_KEY = "runtime_metrics_enabled"
+# ExecutionContext item an integration sets on a section that catches BlockingException, so products
+# may raise it there. The value is the nesting depth of such sections; the outermost one has depth 1.
+BLOCKING_SECTION_DEPTH_KEY = "blocking_section_depth"
 
 
 class Constant_Class(type):
