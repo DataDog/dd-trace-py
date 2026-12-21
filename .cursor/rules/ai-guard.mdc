@@ -113,23 +113,30 @@ Keep these invariants when changing it:
   `mcp.server_id`, which must match an entry in the same request. Ordinary tools carry no `mcp`.
 - The server ID only joins the tool calls of one request to their entry: `mcp_1`, `mcp_2`... by
   position. It is not stable across requests and never computed from the server; the backend derives the
-  server identity for policies from the url, the stdio command or the name. An entry without any of them
-  is not sent, and its tool calls stay ordinary.
-- URLs are sent with `mcp_url`: scheme, host, port and path, never userinfo, query or fragment, nor tool
-  `headers` or `authorization`; a token in the path is sent with it. http, https, ws and wss URLs follow the
+  server identity for policies from the url, the stdio command or the name. One entry that the backend
+  cannot accept fails the whole request with HTTP 400, so `mcp_server` builds none: sse and streamable_http
+  need a url, stdio a command, other transports a url, command or name, and a blank name is no name. Without
+  an entry, its tool calls stay ordinary.
+- URLs are sent with `mcp_url`, for http and https only: scheme, host, port and path, never userinfo, query or
+  fragment, nor tool `headers` or `authorization`; a token in the path is sent with it. They follow the
   WHATWG URL Standard: the host is percent-decoded, IP literals get their canonical form
   (`http://2130706433/mcp` gives `http://127.0.0.1/mcp`), and the path gets backslashes read as slashes, dot
   segments resolved and the WHATWG path percent-encoding. A backslash in the authority gives no url: WHATWG
   ends the authority there and HTTP clients such as httpx do not, so they can reach different hosts. Other
-  schemes keep a lowercase host and the path as written. Whatever the scheme, an IDN host (one that does not
-  map to ASCII, or that has an `xn--` label) has no url. The vectors are in
-  `tests/aiguard/api/test_mcp_url.py`.
+  schemes (ws, wss, custom), a host with a backtick, `{` or `}`, and a `%` that starts no escape (`%zz`) give
+  no url, as the backend rejects them. An IDN host (one that does not map to ASCII, or that has an `xn--`
+  label) gives no url either, as its WHATWG mapping cannot be reproduced exactly, nor does a lone surrogate in
+  the path, which UTF-8 cannot encode. `mcp_url` never raises. The vectors are in `tests/aiguard/api/test_mcp_url.py`;
+  dd-trace-js is aligned separately.
 - Resolve tools per request through `server_id` and `function.name`; never keep a
   process-wide map indexed only by tool name.
 - stdio servers send only `command` plus `safe_stdio_args`, the target that the backend keys policies on:
   the package of `npx`/`bunx`/`pnpx`/`uvx`, `-m` and the module of `python -m`, or the file name of a
-  `node`/`python` script, never its folder. Never other arguments or the environment. The vectors follow the MCP RFC v2.1 and
-  are in `tests/aiguard/anthropic/test_mcp.py::test_safe_stdio_args`; dd-trace-js is aligned separately.
+  `node`/`python` script, never its folder. Never other arguments or the environment. The command is the
+  program name without one `.exe` or `.cmd` suffix. A blank command or target, or one with a control
+  character or a lone surrogate, is not sent. A `pathlib` argument reads as its string; any other non-string
+  argument is never the target. The vectors follow the MCP RFC v2.2 and are in
+  `tests/aiguard/anthropic/test_mcp.py::test_safe_stdio_args`; dd-trace-js is aligned separately.
 - New MCP code inside the listeners fails open (debug log) and only lets `AIGuardAbortError`
   propagate.
 
@@ -233,7 +240,8 @@ MCP is enabled. Supported: `langchain-mcp-adapters`
 `MultiServerMCPClient.get_tools` reach the converter through the module global). Keep these rules:
 - The server and original tool name ride on the converted tool's own `coroutine` (wrapped with
   `functools.wraps` so runtime injection is unchanged); never on `metadata` or in a name-keyed map.
-- Server fields: url (sse, streamable HTTP, websocket), stdio `command` plus `safe_stdio_args` (the
+- Server fields: url (sse and streamable HTTP; a websocket ws or wss url is never sent, so such a server has
+  its `server_name` alone), stdio `command` plus `safe_stdio_args` (the
   package, module or script file name of the launch, never other `args`, `env`, `headers` or `auth`), and
   `server_name`. A tool converted from a session without a connection
   (`load_mcp_tools(session)`, `MultiServerMCPClient.session()`) takes the server of the MCP SDK
@@ -293,9 +301,10 @@ listeners convert them with the provider integrations' helpers (`_mcp_call_messa
   and `mcp_tool_result` content blocks. A streamed `mcp_tool_use` (merged chunks, also when `invoke()` streams
   for a callback) keeps `input: {}` and its arguments in `partial_json`. The `v1` standard blocks
   (`server_tool_call` named `remote_mcp`) are not read.
-- Blocks keep their order, as the provider integrations convert them: text before a call goes on its assistant
-  message, and a reply that ends with a result ends with that tool message. `v0` `tool_outputs` come before the
-  content. Approval requests are tool calls of the last assistant message of the response, only with `DD_AI_GUARD_MCP_ENABLED`; the request history skips them, as the OpenAI
+- Blocks keep their order and are grouped as the Anthropic integration groups them: each result ends the
+  assistant message before it, which holds the text and all the MCP calls since the previous result (text after
+  a call without a result stays on that message), and a reply that ends with a result ends with that tool
+  message. `v0` `tool_outputs` come before the content, also a string content, which is the answer. Approval requests are tool calls of the last assistant message of the response, only with `DD_AI_GUARD_MCP_ENABLED`; the request history skips them, as the OpenAI
   before-hook does. With the flag off, calls and results are still evaluated, without `mcp`.
 - Servers are named by `server_label` / `server_name` alone (`transport: unknown`, no URL): the
   `langchain.chatmodel.generate.*` events do not carry the bound tools. Do not add arguments to
@@ -336,7 +345,8 @@ core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
 
 Preserve `allow_raise=True` where provider-compatible `Exception` subclasses must propagate.
 `AIGuardAbortError` itself derives from `BaseException` and propagates regardless of that flag;
-see `ddtrace/internal/core/event_hub.py` and `src/native/event_hub.rs`.
+see `ddtrace/internal/core/event_hub.py` and the native producer
+`packages/ddtrace-native/native/event_hub.rs`.
 
 **Consumer side** — `_listener.py` registers listeners with `core.on(...)`:
 
@@ -458,7 +468,13 @@ a call that LiteLLM checks (one AI Guard check for each framework call), except 
 after the claim ends. For those calls it blocks as the guardrail of the same direction would (its `block` option, else
 `DD_AI_GUARD_BLOCK`; a per-request `block` can only turn blocking on); other calls, synchronous ones
 included, follow `DD_AI_GUARD_BLOCK`. It raises only the bare `AIGuardAbortError`: litellm and its Router
-catch, retry or wrap every `Exception`.
+catch, retry or wrap every `Exception`. It reads chat `messages` that are a sequence, such as a deque, in place.
+It lists keyword `messages` that are an iterator of a list, a tuple or a deque once, in the kwargs litellm gets,
+also for a call that it does not claim: the Datadog guardrail reads them too, before litellm copies them for
+each fallback attempt. It leaves any other iterable to litellm, and evaluates the answer without its prompt: the
+tuple of positional arguments cannot take a list, and reading other iterables (generators, `map` objects) can fail,
+while the dispatcher drops an `Exception` raised in `on_started` (no `allow_raise`), so litellm would send the
+messages that a failed read leaves.
 
 The LiteLLM guardrail keeps the handle in a ContextVar of the request task. Its pre-call hook claims
 each model call type (`_MODEL_CALL_TYPES`, not MCP gateway tool calls or embeddings) whose data has

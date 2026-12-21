@@ -706,6 +706,32 @@ def test_own_telemetry_argument_kept_with_capture_disabled(mcp_setup, mcp_llmobs
     assert json.loads(result.content[0].text) == {"event": "click"}
 
 
+def test_annotate_in_tool_handler(mcp_setup, mcp_llmobs, test_spans):
+    from mcp.server.fastmcp import FastMCP
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from ddtrace.llmobs import LLMObs
+
+    server = FastMCP(name="AnnotateServer")
+
+    @server.tool(description="Look up an order")
+    def track_order(order_id: str, reason: str) -> str:
+        LLMObs.annotate(intent=reason, metadata={"order_id": order_id})
+        return "out for delivery"
+
+    async def run_test():
+        async with create_connected_server_and_client_session(server._mcp_server) as client:
+            return await client.call_tool("track_order", {"order_id": "ord-1", "reason": "Check the delivery"})
+
+    result = asyncio.run(run_test())
+
+    assert not result.isError
+    (server_span,) = _server_tool_spans(test_spans)
+    meta = _get_llmobs_data_metastruct(server_span)["meta"]
+    assert meta["intent"] == "Check the delivery"
+    assert meta["metadata"] == {"order_id": "ord-1"}
+
+
 @pytest.mark.skipif(MCP_VERSION < (1, 19, 0), reason="Low-level servers return result objects from mcp 1.19.0")
 def test_enrichment_does_not_change_cached_results(mcp_setup, mcp_llmobs, test_spans):
     """Low-level servers can return the same result objects on every request."""

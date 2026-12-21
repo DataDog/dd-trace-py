@@ -5,8 +5,7 @@ set -euo pipefail
 source "$(dirname "$0")/build-wheel-helpers.sh"
 
 SCCACHE_VERSION="0.15.0"
-# sccache keys include absolute source paths, and setup.py puts CARGO_TARGET_DIR (which is also
-# hashed) inside the source tree. pip unpacks an sdist into a random directory, so build from a
+# sccache keys include absolute source paths. pip unpacks an sdist into a random directory, so build from a
 # fixed one instead or every run would miss the cache.
 SDIST_DIR="/tmp/ddtrace-sdist"
 SDIST_FILES=("${CI_PROJECT_DIR}"/pywheels/*.tar.gz)
