@@ -11,6 +11,7 @@ Intent commands (resumable — re-run until a human gate):
   final X.Y                  Ship X.Y.0 from the last RC (set-version + draft).
   post-release <version>     After a maintainer publishes: wait for PyPI, open next bump.
   wait-pypi <version>        Poll until PyPI lists the version (tag-pipeline follow-up).
+  dogfood <version>          After PyPI: pin-PR scaffolding + smoke cmds; WAITING ON humans.
 
 Building blocks (also used by the intent commands):
   bump-rc / bump-version     Open a version-bump PR.
@@ -30,6 +31,7 @@ Usage:
   scripts/gh/create_gh_release.py wait-pypi v4.16.2 [--dry-run]
                                    [--wait-pypi|--no-wait-pypi]
                                    [--pypi-wait-timeout SECS] [--pypi-poll-interval SECS]
+  scripts/gh/create_gh_release.py dogfood v4.19.0rc1 [--dry-run] [--run-smoke]
   scripts/gh/create_gh_release.py bump-rc [--base-branch main] [--dry-run]
   scripts/gh/create_gh_release.py ensure-branch X.Y [--from A.B] [--dry-run]
   scripts/gh/create_gh_release.py draft-release [--target main] [--version 4.9.0rc3]
@@ -265,6 +267,12 @@ SLACK_WORKFLOW_STRUCTURED_ENV: str = "DDTRACE_RELEASE_SLACK_WORKFLOW_STRUCTURED"
 _GH_RELEASE_REQUIRED_FLAGS: tuple[str, ...] = ("--draft",)
 
 GH_REPO: str = "DataDog/dd-trace-py"
+DOGFOOD_DD_SOURCE_REPO: str = "ddoghq/dd-source"
+DOGFOOD_DOGWEB_REPO: str = "ddoghq/dogweb"
+DOGFOOD_SMOKE_SERVICES: tuple[str, ...] = (
+    "rapid_python_http_smoke_test",
+    "rapid_python_grpc_smoke_test",
+)
 BACKPORT_LABEL_RE: re.Pattern[str] = re.compile(r"^backport\s+(\d+\.\d+)$")
 SYSTEM_TESTS_PIN_MAX_AGE_DAYS: int = 14
 REVIEW_TEXT_TEMPLATE: str = ":headsup: The draft release for {version} is ready for review. Can I get a :lgtm:? {url}"
@@ -3015,17 +3023,218 @@ def check_slo_breaches_on_sha(sha: str) -> None:
 
 
 def print_dogfood_checklist(version: str) -> None:
+    """Legacy printed checklist; prefer ``dogfood`` / ``run_dogfood_phase``."""
     ver: str = normalize_version_str(version)
     print(
-        "\nDogfooding checklist (manual — not automated yet):\n"
+        "\nDogfooding checklist (run `dogfood` after PyPI for the automated path):\n"
         f"  1. dd-source: set ddtrace=={ver} in requirements.in, "
         "`bzl run //:requirements.update`, open PR; wait for #python approval before /propagate\n"
         f"  2. dogweb: set requirements.in, `rake python:compile_requirements`, "
         f"open PR titled `[apm] update ddtrace package to {ver}`; leave /to-staging to a human\n"
         "  3. Smoke: `rapid td create -s rapid_python_http_smoke_test` and "
         "`rapid td create -s rapid_python_grpc_smoke_test`\n"
-        "  4. After publish: re-run `post-release` then (later) `dogfood` / `experiment`."
+        f"  4. Or: `scripts/gh/create_gh_release.py dogfood v{ver}`"
     )
+
+
+def dogfood_smoke_commands() -> list[str]:
+    """Exact rapid Test Drive create commands for Release Management smoke."""
+    cmds: list[str] = []
+    for service in DOGFOOD_SMOKE_SERVICES:
+        cmds.append(f"rapid td create -s {service}")
+    return cmds
+
+
+def find_open_dogfood_prs(
+    repo: str,
+    version: str,
+    *,
+    gh_json_fn: Callable[[list[str]], Any] = gh_json,
+) -> list[dict[str, Any]]:
+    """Open PRs on ``repo`` whose title mentions ``version`` (PyPI pin or dogfood)."""
+    ver: str = normalize_version_str(version)
+    data: Any = gh_json_fn(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--search",
+            f"{ver} in:title",
+            "--json",
+            "number,title,url,headRefName,isDraft",
+            "--limit",
+            "20",
+        ]
+    )
+    matches: list[dict[str, Any]] = []
+    for item in data or []:
+        title: str = item.get("title") or ""
+        if ver in title:
+            matches.append(item)
+    return matches
+
+
+def format_dd_source_dogfood_scaffold(version: str) -> str:
+    """Printable dd-source pin steps (does not run bzl or open the PR)."""
+    ver: str = normalize_version_str(version)
+    return (
+        f"dd-source pin scaffolding for ddtrace=={ver} ({DOGFOOD_DD_SOURCE_REPO}):\n"
+        f"  1. On a clean checkout of main: set `ddtrace=={ver}` in requirements.in\n"
+        "  2. `bzl run //:requirements.update`\n"
+        f"  3. Open a draft PR titled `chore(deps): dogfood ddtrace {ver}`\n"
+        "  4. WAITING ON: #python approval, then human `/propagate` "
+        "(do not treat /propagate as unattended)"
+    )
+
+
+def format_dogweb_dogfood_scaffold(version: str) -> str:
+    """Printable dogweb pin steps (does not compile requirements or open the PR)."""
+    ver: str = normalize_version_str(version)
+    title: str = f"[apm] update ddtrace package to {ver}"
+    return (
+        f"dogweb pin scaffolding for ddtrace=={ver} ({DOGFOOD_DOGWEB_REPO}):\n"
+        f"  1. On a clean checkout: set `ddtrace=={ver}` in requirements.in\n"
+        "  2. `rake python:compile_requirements`\n"
+        f"  3. Open a PR titled `{title}`\n"
+        "  4. WAITING ON: human `/to-staging` (do not run /to-staging unattended)"
+    )
+
+
+def format_dogfood_waiting_on(
+    version: str,
+    *,
+    dd_source_prs: Sequence[dict[str, Any]],
+    dogweb_prs: Sequence[dict[str, Any]],
+) -> str:
+    """Human gates that remain after dogfood scaffolding."""
+    ver: str = normalize_version_str(version)
+    parts: list[str] = []
+    if dd_source_prs:
+        urls: str = ", ".join(str(p.get("url")) for p in dd_source_prs)
+        parts.append(f"#python review + /propagate on dd-source ({urls})")
+    else:
+        parts.append(f"open dd-source PyPI pin PR for ddtrace=={ver}, then #python + /propagate")
+    if dogweb_prs:
+        urls = ", ".join(str(p.get("url")) for p in dogweb_prs)
+        parts.append(f"human /to-staging on dogweb ({urls})")
+    else:
+        parts.append(f"open dogweb PR titled `[apm] update ddtrace package to {ver}`, then human /to-staging")
+    parts.append("smoke after propagate: " + " && ".join(dogfood_smoke_commands()))
+    return "; ".join(parts)
+
+
+def run_rapid_smoke_creates(
+    *,
+    dry_run: bool,
+    run_fn: Callable[..., subprocess.CompletedProcess[str]] = run,
+) -> list[str]:
+    """Create rapid Test Drives when requested; return status lines."""
+    lines: list[str] = []
+    for service in DOGFOOD_SMOKE_SERVICES:
+        cmd: list[str] = ["rapid", "td", "create", "-s", service]
+        if dry_run:
+            lines.append(f"(dry-run) would: {' '.join(cmd)}")
+            continue
+        try:
+            cp: subprocess.CompletedProcess[str] = run_fn(cmd, check=False, capture=True)
+            if cp.returncode == 0:
+                lines.append(f"smoke create ok: {service}")
+            else:
+                err: str = (cp.stderr or cp.stdout or "").strip()
+                lines.append(f"smoke create failed ({service}): {err or f'exit {cp.returncode}'}")
+        except FileNotFoundError:
+            lines.append(f"smoke skipped: `rapid` not on PATH (would run {' '.join(cmd)})")
+            break
+    return lines
+
+
+def run_dogfood_phase(
+    version: str,
+    *,
+    dry_run: bool = False,
+    run_smoke: bool = False,
+    require_pypi: bool = True,
+    gh_json_fn: Callable[[list[str]], Any] = gh_json,
+    has_version_fn: Optional[Callable[[str], bool]] = None,
+    run_fn: Callable[..., subprocess.CompletedProcess[str]] = run,
+) -> None:
+    """Post-PyPI dogfood: verify package, scaffold pin PRs, smoke cmds, WAITING ON.
+
+    Does not run unattended ``/propagate`` or ``/to-staging`` — those stay human gates.
+    Always ends by raising ``WaitingOn`` so the driver stays resumable.
+    """
+    ver: str = normalize_version_str(version)
+    check: Callable[[str], bool] = has_version_fn if has_version_fn is not None else pypi_has_version
+    if require_pypi:
+        if dry_run:
+            if check(ver):
+                print(f"(dry-run) PyPI already has ddtrace=={ver}")
+            else:
+                print(f"(dry-run) would require PyPI ddtrace=={ver} before dogfood")
+        elif not check(ver):
+            raise WaitingOn(
+                f"PyPI does not list ddtrace=={ver} yet — run wait-pypi / post-release first "
+                f"({pypi_project_json_url(ver)})"
+            )
+        else:
+            print(f"PyPI has ddtrace=={ver}")
+
+    dd_source_prs: list[dict[str, Any]] = []
+    dogweb_prs: list[dict[str, Any]] = []
+    if not dry_run:
+        try:
+            dd_source_prs = find_open_dogfood_prs(DOGFOOD_DD_SOURCE_REPO, ver, gh_json_fn=gh_json_fn)
+            dogweb_prs = find_open_dogfood_prs(DOGFOOD_DOGWEB_REPO, ver, gh_json_fn=gh_json_fn)
+        except (SystemExit, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            print(
+                f"WARN: could not list open dogfood PRs via gh ({exc}); printing scaffolding only",
+                file=sys.stderr,
+            )
+
+    print("\n=== Dogfood: dd-source ===")
+    if dd_source_prs:
+        for pr in dd_source_prs:
+            draft: str = " (draft)" if pr.get("isDraft") else ""
+            print(f"  open: {pr.get('title')}{draft} — {pr.get('url')}")
+        print("  (reuse/update the open PR; do not duplicate unless the pin is wrong)")
+    else:
+        print(format_dd_source_dogfood_scaffold(ver))
+
+    print("\n=== Dogfood: dogweb ===")
+    if dogweb_prs:
+        for pr in dogweb_prs:
+            draft = " (draft)" if pr.get("isDraft") else ""
+            print(f"  open: {pr.get('title')}{draft} — {pr.get('url')}")
+        print("  (reuse if the pin covers this version; else open a PyPI pin PR)")
+    else:
+        print(format_dogweb_dogfood_scaffold(ver))
+
+    print("\n=== Dogfood: smoke ===")
+    for cmd in dogfood_smoke_commands():
+        print(f"  {cmd}")
+    if run_smoke:
+        for line in run_rapid_smoke_creates(dry_run=dry_run, run_fn=run_fn):
+            print(f"  {line}")
+    elif dry_run:
+        print("  (dry-run) pass --run-smoke to attempt rapid td create")
+
+    waiting: str = format_dogfood_waiting_on(ver, dd_source_prs=dd_source_prs, dogweb_prs=dogweb_prs)
+    raise WaitingOn(waiting)
+
+
+def cmd_dogfood(args: argparse.Namespace) -> int:
+    """After RC/final is on PyPI: dogfood pin scaffolding + smoke; human gates."""
+    version: str = normalize_version_str(args.version)
+    dry_run: bool = bool(getattr(args, "dry_run", False))
+    run_smoke: bool = bool(getattr(args, "run_smoke", False))
+    if not dry_run:
+        ensure_gh_auth()
+    run_dogfood_phase(version, dry_run=dry_run, run_smoke=run_smoke)
+    return 0
 
 
 def gitlab_tag_pipelines_url(version: str) -> str:
@@ -3518,9 +3727,17 @@ def cmd_wait_pypi(args: argparse.Namespace) -> int:
     ensure_tag_pyproject_matches_version(version)
     if bool(getattr(args, "dry_run", False)):
         ensure_pypi_version_from_args(version, args)
+        print("(dry-run) next: dogfood after PyPI")
         return 0
     ensure_pypi_version_from_args(version, args)
     print_gitlab_watch_list(version)
+    # Post-PyPI: dogfood scaffolding ends in WAITING ON (#python /to-staging).
+    run_dogfood_phase(
+        version,
+        dry_run=False,
+        run_smoke=bool(getattr(args, "run_smoke", False)),
+        require_pypi=False,
+    )
     return 0
 
 
@@ -3565,47 +3782,54 @@ def cmd_post_release(args: argparse.Namespace) -> int:
         open_bps: list[dict[str, Any]] = find_open_bump_prs("main", next_ver)
         if open_bps:
             print(f"bump PR already open: {open_bps[0].get('url')}")
-            return 0
-        title: str = f"chore: bump {next_ver}"
-        pr_url: Optional[str] = open_version_bump_pr(
-            base_branch="main",
-            new_version=next_ver,
-            title=title,
-            dry_run=dry_run,
-        )
-        print(f"next: merge bump to {next_ver}" + (f" ({pr_url})" if pr_url else ""))
-        return 0
-
-    # Stable: bump X.Y branch to Z+1; if micro==0 also bump main to next minor rc1.
-    xy: str = f"{v.major}.{v.minor}"
-    next_patch: str = compute_next_patch(version)
-    bump_open: list[dict[str, Any]] = find_open_bump_prs(xy, next_patch)
-    if bump_open:
-        print(f"patch bump PR already open: {bump_open[0].get('url')}")
-    else:
-        pr_url = open_version_bump_pr(
-            base_branch=xy,
-            new_version=next_patch,
-            title=f"chore: bump version to {next_patch}",
-            dry_run=dry_run,
-        )
-        print(f"opened/would open bump to {next_patch}" + (f" ({pr_url})" if pr_url else ""))
-
-    if v.micro == 0:
-        next_main: str = compute_next_minor_rc1(version)
-        main_open: list[dict[str, Any]] = find_open_bump_prs("main", next_main)
-        if main_open:
-            print(f"main bump PR already open: {main_open[0].get('url')}")
         else:
-            main_url: Optional[str] = open_version_bump_pr(
+            title: str = f"chore: bump {next_ver}"
+            pr_url: Optional[str] = open_version_bump_pr(
                 base_branch="main",
-                new_version=next_main,
-                title=f"chore: bump {next_main}",
+                new_version=next_ver,
+                title=title,
                 dry_run=dry_run,
             )
-            print(f"opened/would open main bump to {next_main}" + (f" ({main_url})" if main_url else ""))
+            print(f"next: merge bump to {next_ver}" + (f" ({pr_url})" if pr_url else ""))
+    else:
+        # Stable: bump X.Y branch to Z+1; if micro==0 also bump main to next minor rc1.
+        xy: str = f"{v.major}.{v.minor}"
+        next_patch: str = compute_next_patch(version)
+        bump_open: list[dict[str, Any]] = find_open_bump_prs(xy, next_patch)
+        if bump_open:
+            print(f"patch bump PR already open: {bump_open[0].get('url')}")
+        else:
+            pr_url = open_version_bump_pr(
+                base_branch=xy,
+                new_version=next_patch,
+                title=f"chore: bump version to {next_patch}",
+                dry_run=dry_run,
+            )
+            print(f"opened/would open bump to {next_patch}" + (f" ({pr_url})" if pr_url else ""))
 
-    print("next (later phases, not implemented here): dogfood, then experiment")
+        if v.micro == 0:
+            next_main: str = compute_next_minor_rc1(version)
+            main_open: list[dict[str, Any]] = find_open_bump_prs("main", next_main)
+            if main_open:
+                print(f"main bump PR already open: {main_open[0].get('url')}")
+            else:
+                main_url: Optional[str] = open_version_bump_pr(
+                    base_branch="main",
+                    new_version=next_main,
+                    title=f"chore: bump {next_main}",
+                    dry_run=dry_run,
+                )
+                print(f"opened/would open main bump to {next_main}" + (f" ({main_url})" if main_url else ""))
+
+    if dry_run:
+        print("(dry-run) next: dogfood after PyPI (pin PRs + smoke; human /propagate /to-staging)")
+        return 0
+    run_dogfood_phase(
+        version,
+        dry_run=False,
+        run_smoke=bool(getattr(args, "run_smoke", False)),
+        require_pypi=False,
+    )
     return 0
 
 
@@ -4394,10 +4618,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     post_p: argparse.ArgumentParser = sub.add_parser(
         "post-release",
-        help="after publish: wait for PyPI (tag pipeline) + open the next bump PR",
+        help="after publish: wait for PyPI (tag pipeline) + open the next bump PR + dogfood",
     )
     post_p.add_argument("version", help="published version (vX.Y.Z or X.Y.Z)")
     post_p.add_argument("--dry-run", action="store_true")
+    post_p.add_argument(
+        "--run-smoke",
+        action="store_true",
+        help="after PyPI + bump, attempt `rapid td create` for dogfood smoke services",
+    )
     _add_pypi_wait_flags(post_p)
     _add_common_flags(post_p)
     post_p.set_defaults(func=cmd_post_release)
@@ -4408,9 +4637,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     wait_pypi_p.add_argument("version", help="published version (vX.Y.Z or X.Y.Z)")
     wait_pypi_p.add_argument("--dry-run", action="store_true")
+    wait_pypi_p.add_argument(
+        "--run-smoke",
+        action="store_true",
+        help="after PyPI, attempt `rapid td create` for dogfood smoke services",
+    )
     _add_pypi_wait_flags(wait_pypi_p)
     _add_common_flags(wait_pypi_p)
     wait_pypi_p.set_defaults(func=cmd_wait_pypi)
+
+    dogfood_p: argparse.ArgumentParser = sub.add_parser(
+        "dogfood",
+        help=(
+            "after PyPI: verify package, print/reuse dd-source+dogweb pin PR scaffolding, "
+            "print (or --run-smoke) rapid smoke cmds; always WAITING ON #python /to-staging"
+        ),
+    )
+    dogfood_p.add_argument("version", help="published version (vX.Y.Z or X.Y.Z)")
+    dogfood_p.add_argument("--dry-run", action="store_true")
+    dogfood_p.add_argument(
+        "--run-smoke",
+        action="store_true",
+        help="attempt `rapid td create` for HTTP/gRPC smoke services (default: print only)",
+    )
+    _add_common_flags(dogfood_p)
+    dogfood_p.set_defaults(func=cmd_dogfood)
 
     bp: argparse.ArgumentParser = sub.add_parser("bump-rc", help="open the rc(N+1) bump PR")
     bp.add_argument("--base-branch", default="main", help="base branch to PR against (default: main)")

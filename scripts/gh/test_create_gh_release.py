@@ -1713,6 +1713,84 @@ class WaitForPypiVersionTests(unittest.TestCase):
         self.assertIn("release_pypi_prod", str(ctx.exception))
 
 
+class DogfoodPhaseTests(unittest.TestCase):
+    def test_parser_has_dogfood_subcommand(self) -> None:
+        parser = build_parser()
+        args: Any = parser.parse_args(["dogfood", "v4.19.0rc1", "--dry-run"])
+        self.assertEqual(args.cmd, "dogfood")
+        self.assertTrue(args.dry_run)
+        self.assertFalse(args.run_smoke)
+
+    def test_smoke_commands_cover_http_and_grpc(self) -> None:
+        from create_gh_release import dogfood_smoke_commands
+
+        cmds: list[str] = dogfood_smoke_commands()
+        self.assertEqual(
+            cmds,
+            [
+                "rapid td create -s rapid_python_http_smoke_test",
+                "rapid td create -s rapid_python_grpc_smoke_test",
+            ],
+        )
+
+    def test_waiting_on_encodes_human_gates(self) -> None:
+        from create_gh_release import format_dogfood_waiting_on
+
+        msg: str = format_dogfood_waiting_on(
+            "4.19.0rc1",
+            dd_source_prs=[{"url": "https://github.com/ddoghq/dd-source/pull/1"}],
+            dogweb_prs=[],
+        )
+        self.assertIn("#python", msg)
+        self.assertIn("/propagate", msg)
+        self.assertIn("/to-staging", msg)
+        self.assertIn("https://github.com/ddoghq/dd-source/pull/1", msg)
+        self.assertIn("[apm] update ddtrace package to 4.19.0rc1", msg)
+
+    def test_run_dogfood_phase_requires_pypi(self) -> None:
+        from create_gh_release import run_dogfood_phase
+
+        with self.assertRaises(WaitingOn) as ctx:
+            run_dogfood_phase(
+                "4.19.0rc1",
+                dry_run=False,
+                require_pypi=True,
+                has_version_fn=lambda _v: False,
+            )
+        self.assertIn("PyPI does not list", str(ctx.exception))
+
+    def test_run_dogfood_phase_reuses_open_prs_and_waits(self) -> None:
+        from create_gh_release import run_dogfood_phase
+
+        def fake_gh(_cmd: list[str]) -> list[dict[str, Any]]:
+            return [
+                {
+                    "number": 1,
+                    "title": "chore(deps): dogfood ddtrace 4.19.0rc1",
+                    "url": "https://github.com/ddoghq/dd-source/pull/1",
+                    "isDraft": True,
+                }
+            ]
+
+        with self.assertRaises(WaitingOn) as ctx:
+            run_dogfood_phase(
+                "4.19.0rc1",
+                dry_run=False,
+                require_pypi=True,
+                has_version_fn=lambda _v: True,
+                gh_json_fn=fake_gh,
+            )
+        self.assertIn("#python", str(ctx.exception))
+        self.assertIn("/propagate", str(ctx.exception))
+
+    def test_run_smoke_dry_run_prints_would(self) -> None:
+        from create_gh_release import run_rapid_smoke_creates
+
+        lines: list[str] = run_rapid_smoke_creates(dry_run=True)
+        self.assertTrue(all(line.startswith("(dry-run) would:") for line in lines))
+        self.assertEqual(len(lines), 2)
+
+
 class LoadLocalEnvTests(unittest.TestCase):
     def test_missing_file_is_noop(self) -> None:
         missing: Path = Path(tempfile.mkdtemp()) / "no-such.env"
