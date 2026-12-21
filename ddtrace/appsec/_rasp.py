@@ -1,11 +1,5 @@
-from collections.abc import Iterable
-
-from ddtrace.appsec._constants import WAF_ACTIONS
+from ddtrace.appsec._constants import _must_block as _must_block
 from ddtrace.internal.settings.asm import config as asm_config
-
-
-def _must_block(actions: Iterable[str]) -> bool:
-    return any(action in (WAF_ACTIONS.BLOCK_ACTION, WAF_ACTIONS.REDIRECT_ACTION) for action in actions)
 
 
 def get_rasp_capability(capability: str) -> bool:

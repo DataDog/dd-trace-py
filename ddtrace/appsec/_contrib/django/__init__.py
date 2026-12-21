@@ -15,7 +15,7 @@ from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._asm_request_context import set_block_request_callable
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import LOGIN_EVENTS_MODE
-from ddtrace.appsec._constants import WAF_ACTIONS
+from ddtrace.appsec._constants import _must_block
 from ddtrace.appsec._contrib.django.user import _DjangoUserInfoRetriever
 from ddtrace.appsec._trace_utils import _asm_manual_keep
 from ddtrace.appsec._trace_utils import track_user_login_failure_event
@@ -232,7 +232,7 @@ def _on_django_process(
             res = call_waf_callback(custom_data=custom_data, force_sent=True)
     elif in_asm_context() and session_key:
         res = call_waf_callback(custom_data={"REQUEST_SESSION_ID": session_key})
-    if res and any(action in [WAF_ACTIONS.BLOCK_ACTION, WAF_ACTIONS.REDIRECT_ACTION] for action in res.actions):
+    if res and _must_block(res.actions):
         raise BlockingException(get_blocked())
 
 

@@ -1,5 +1,6 @@
 # this module must not load any other unsafe appsec module directly
 
+from collections.abc import Iterable
 import os
 from typing import Literal  # noqa:F401
 
@@ -217,6 +218,13 @@ class WAF_ACTIONS(metaclass=Constant_Class):
             PARAMETERS: DEFAULT_PARAMETERS,
         }
     }
+
+
+_BLOCKING_ACTIONS = frozenset({WAF_ACTIONS.BLOCK_ACTION, WAF_ACTIONS.REDIRECT_ACTION})
+
+
+def _must_block(actions: Iterable[str]) -> bool:
+    return not _BLOCKING_ACTIONS.isdisjoint(actions)
 
 
 class DEFAULT(metaclass=Constant_Class):

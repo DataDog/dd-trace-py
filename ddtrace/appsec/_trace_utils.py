@@ -11,7 +11,7 @@ from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import LOGIN_EVENTS_MODE
-from ddtrace.appsec._constants import WAF_ACTIONS
+from ddtrace.appsec._constants import _must_block
 from ddtrace.appsec._utils import _hash_user_id
 from ddtrace.contrib.internal.trace_utils_base import set_user
 from ddtrace.ext import user
@@ -37,12 +37,11 @@ _NO_ROOT_SPAN_WARNING = (
     "?tab=set_user&code-lang=python for more information."
 )
 
-_BLOCKING_ACTIONS = frozenset({WAF_ACTIONS.BLOCK_ACTION, WAF_ACTIONS.REDIRECT_ACTION})
 _T = TypeVar("_T")
 
 
 def _is_blocking(res: Optional["DDWaf_result"]) -> bool:
-    return res is not None and not _BLOCKING_ACTIONS.isdisjoint(res.actions)
+    return res is not None and _must_block(res.actions)
 
 
 def _maybe_hash(value: Optional[_T], mode: str) -> Optional[Union[_T, str]]:

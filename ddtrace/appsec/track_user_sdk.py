@@ -13,7 +13,7 @@ from ddtrace.appsec import _constants
 from ddtrace.appsec import _metrics
 from ddtrace.appsec import _trace_utils
 from ddtrace.appsec._asm_request_context import get_blocked as _get_blocked
-from ddtrace.appsec._constants import WAF_ACTIONS as _WAF_ACTIONS
+from ddtrace.appsec._constants import _must_block
 import ddtrace.appsec.trace_utils  # noqa: F401
 from ddtrace.contrib.internal.trace_utils_base import set_user
 from ddtrace.internal._exceptions import BlockingException
@@ -122,9 +122,7 @@ def track_user(
             if session_id:
                 custom_data["REQUEST_SESSION_ID"] = session_id
             res = _asm_request_context.call_waf_callback(custom_data=custom_data, force_sent=True)
-            if res and any(
-                action in [_WAF_ACTIONS.BLOCK_ACTION, _WAF_ACTIONS.REDIRECT_ACTION] for action in res.actions
-            ):
+            if res and _must_block(res.actions):
                 raise BlockingException(_get_blocked())
 
 
@@ -173,9 +171,7 @@ def track_user_id(
             if session_id:
                 custom_data["REQUEST_SESSION_ID"] = session_id
             res = _asm_request_context.call_waf_callback(custom_data=custom_data, force_sent=True)
-            if res and any(
-                action in [_WAF_ACTIONS.BLOCK_ACTION, _WAF_ACTIONS.REDIRECT_ACTION] for action in res.actions
-            ):
+            if res and _must_block(res.actions):
                 raise BlockingException(_get_blocked())
 
 
