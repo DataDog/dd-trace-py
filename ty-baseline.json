@@ -6173,18 +6173,6 @@
         "lineCount": 1
       },
       {
-        "rule": "missing-union-attribute",
-        "startColumn": 24,
-        "endColumn": 57,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 24,
-        "endColumn": 51,
-        "lineCount": 1
-      },
-      {
         "rule": "redundant-cast",
         "startColumn": 17,
         "endColumn": 49,
