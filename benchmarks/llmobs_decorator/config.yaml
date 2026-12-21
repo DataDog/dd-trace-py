@@ -1,0 +1,12 @@
+# One loop iteration is one call to a @workflow-decorated function, LLMObs
+# enabled, agent proxy mode (no intake traffic; see scenario.py).
+#
+# annotate-on: automatic I/O annotation on (the decorator default). Inputs are
+#   bound from the function signature and annotated, the return value too.
+# annotate-off: _automatic_io_annotation=False. Before the fix the wrapper still
+#   resolved the signature and bound the arguments on every call; after the fix
+#   both are skipped entirely.
+annotate-on:
+  automatic_io_annotation: true
+annotate-off:
+  automatic_io_annotation: false
