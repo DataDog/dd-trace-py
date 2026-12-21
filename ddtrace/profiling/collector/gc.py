@@ -121,11 +121,10 @@ class GCCollector(collector.Collector):
 
         for gen, pause_ns, end_monotonic_ns, thread_id, native_thread_id in window.events:
             event_handle: ddup.SampleHandle = ddup.SampleHandle()
-            # GC SampleHandle methods via getattr until ddtrace-native stubs ship them.
-            push_gc_time: Any = getattr(event_handle, "push_gc_time")
+            # Timeline-only SampleHandle methods via getattr until stubs ship them.
             push_gc_generation: Any = getattr(event_handle, "push_gc_generation")
             push_gc_event: Any = getattr(event_handle, "push_gc_event")
-            push_gc_time(pause_ns, 1)
+            event_handle.push_gc_time(pause_ns, 1)
             event_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
             push_gc_generation(gen)
             push_gc_event(_GC_EVENT_PAUSE)
@@ -140,18 +139,19 @@ class GCCollector(collector.Collector):
                 continue
 
             pause_handle: ddup.SampleHandle = ddup.SampleHandle()
-            # Window sum with count=1 (push_gc_time does ns*count); extra counts at 0 ns.
-            push_gc_time = getattr(pause_handle, "push_gc_time")
-            push_gc_time(window.pause_total_ns[gen], 1)
+            # pause_total_ns is already the window sum; push_gc_time multiplies
+            # ns*count (same contract as push_walltime), so pass count=1 for
+            # the duration, then add the remaining pause counts with zero
+            # duration so gc-samples matches n.
+            pause_handle.push_gc_time(window.pause_total_ns[gen], 1)
             if n > 1:
-                push_gc_time(0, n - 1)
+                pause_handle.push_gc_time(0, n - 1)
             pause_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
             pause_handle.flush_sample()
 
         config_handle: ddup.SampleHandle = ddup.SampleHandle()
         # Holds dropped-pause labels (no explicit-collect tally here).
-        push_gc_time = getattr(config_handle, "push_gc_time")
-        push_gc_time(0, 0)
+        config_handle.push_gc_time(0, 0)
         config_handle.push_frame(_GC_CONFIG_FRAME, _GC_FILE, 0, 0)
         if window.dropped_pauses:
             # Labels only — window totals above already include these pauses.
