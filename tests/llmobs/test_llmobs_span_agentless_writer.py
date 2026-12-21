@@ -2,6 +2,7 @@ from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
 import os
 import threading
+import time
 from unittest import mock
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from ddtrace.internal.utils.http import Response
 from ddtrace.llmobs._constants import AGENTLESS_SPAN_BASE_URL
 from ddtrace.llmobs._constants import SPAN_ENDPOINT
+from ddtrace.llmobs._routing import RoutingTarget
 from ddtrace.llmobs._writer import LLMObsSpanWriter
 from tests.llmobs._utils import _chat_completion_event
 from tests.llmobs._utils import _completion_event
@@ -92,12 +94,96 @@ def test_flush_queue_when_event_cause_queue_to_exceed_payload_limit(mock_send_pa
     llmobs_span_writer.periodic()
     mock_writer_logs.debug.assert_has_calls(
         [
-            mock.call("manually flushing buffer because queueing next event will exceed EVP payload limit"),
+            mock.call(
+                "scheduling buffer flush on the writer thread because queueing next event will exceed EVP payload limit"
+            ),
             mock.call("encoded %d LLMObs %s events to be sent", 2, "span"),
             mock.call("encoded %d LLMObs %s events to be sent", 1, "span"),
         ],
         any_order=True,
     )
+
+
+def test_enqueue_does_not_block_while_writer_thread_uploads(mock_writer_logs):
+    """The payload-limit flush uploads on the writer thread, never on the enqueueing thread."""
+    send_started = threading.Event()
+    send_release = threading.Event()
+
+    def slow_send(*args, **kwargs):
+        send_started.set()
+        send_release.wait(timeout=30)
+        return Response(status=200)
+
+    with mock.patch("ddtrace.llmobs._writer.BaseLLMObsWriter._send_payload", side_effect=slow_send):
+        llmobs_span_writer = LLMObsSpanWriter(300, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+        llmobs_span_writer.start()
+        try:
+            with override_global_config(dict(_llmobs_payload_size_limit=100)):
+                llmobs_span_writer.enqueue(_completion_event())
+                # Crosses the payload limit: swaps the buffer and wakes the writer thread,
+                # which picks the batch up and blocks inside slow_send.
+                llmobs_span_writer.enqueue(_completion_event())
+                assert send_started.wait(timeout=10), "writer thread did not start the upload"
+                # The upload is in flight on the writer thread; enqueueing must not wait on it.
+                start = time.monotonic()
+                llmobs_span_writer.enqueue(_completion_event())
+                assert time.monotonic() - start < 1.0
+        finally:
+            send_release.set()
+            llmobs_span_writer.stop()
+            llmobs_span_writer.join(timeout=10)
+
+
+def test_pending_batches_limit_drops_events(mock_writer_logs):
+    """Swapped-out batches are bounded: at the cap, enqueueing drops events like a full buffer."""
+    with override_global_config(dict(_llmobs_payload_size_limit=100)):
+        llmobs_span_writer = LLMObsSpanWriter(1, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+        for _ in range(llmobs_span_writer.PENDING_BATCH_LIMIT * 2 + 1):
+            llmobs_span_writer.enqueue(_completion_event())
+        assert len(llmobs_span_writer._pending_batches) == llmobs_span_writer.PENDING_BATCH_LIMIT
+        mock_writer_logs.warning.assert_called_with(
+            "%r pending flush batches full (limit is %d), dropping event",
+            "LLMObsSpanWriter",
+            llmobs_span_writer.PENDING_BATCH_LIMIT,
+        )
+
+
+@mock.patch("ddtrace.llmobs._writer.BaseLLMObsWriter._send_payload")
+def test_routed_flush_swaps_into_pending_batches(mock_send_payload, mock_writer_logs):
+    """Routed buffers swap into pending batches at the payload limit; periodic() sends them to the tenant."""
+    mock_send_payload.return_value = Response(status=200)
+    target = RoutingTarget(api_key="tenant-key", site="us5.datadoghq.com")
+    with override_global_config(dict(_llmobs_payload_size_limit=100)):
+        llmobs_span_writer = LLMObsSpanWriter(1, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+        llmobs_span_writer.enqueue(_completion_event(), targets=[target])
+        llmobs_span_writer.enqueue(_completion_event(), targets=[target])
+        # The second enqueue crossed the limit: the first event waits in a pending batch for the
+        # writer thread; nothing has been sent yet.
+        assert mock_send_payload.call_count == 0
+        assert len(llmobs_span_writer._pending_batches) == 1
+        pending_events, pending_target = llmobs_span_writer._pending_batches[0]
+        assert pending_target is target
+        assert len(pending_events) == 1
+        llmobs_span_writer.periodic()
+        # Pending routed batch first, then the tenant buffer remainder; both to the tenant intake.
+        assert mock_send_payload.call_count == 2
+        for call in mock_send_payload.call_args_list:
+            assert call.args[2] == f"{AGENTLESS_SPAN_BASE_URL}.us5.datadoghq.com"
+
+
+def test_routed_pending_batches_limit_drops_events(mock_writer_logs):
+    """The pending-batch cap also bounds routed flushes."""
+    target = RoutingTarget(api_key="tenant-key", site="us5.datadoghq.com")
+    with override_global_config(dict(_llmobs_payload_size_limit=100)):
+        llmobs_span_writer = LLMObsSpanWriter(1, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+        for _ in range(llmobs_span_writer.PENDING_BATCH_LIMIT + 2):
+            llmobs_span_writer.enqueue(_completion_event(), targets=[target])
+        assert len(llmobs_span_writer._pending_batches) == llmobs_span_writer.PENDING_BATCH_LIMIT
+        mock_writer_logs.warning.assert_called_with(
+            "%r pending flush batches full (limit is %d), dropping event",
+            "LLMObsSpanWriter",
+            llmobs_span_writer.PENDING_BATCH_LIMIT,
+        )
 
 
 def test_truncating_oversized_events(mock_writer_logs):
@@ -385,7 +471,7 @@ def test_configurable_payload_size_limit(mock_send_payload, mock_writer_logs):
         llmobs_span_writer.enqueue(_completion_event())
         llmobs_span_writer.enqueue(_completion_event())
     mock_writer_logs.debug.assert_any_call(
-        "manually flushing buffer because queueing next event will exceed EVP payload limit"
+        "scheduling buffer flush on the writer thread because queueing next event will exceed EVP payload limit"
     )
 
 
