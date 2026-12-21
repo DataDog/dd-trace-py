@@ -346,19 +346,40 @@ _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS = 4096
 
 
 def format_anthropic_document_block(block: Any) -> str:
-    """Extract bounded text from an Anthropic document block without recording binary data."""
+    """Keep document metadata and text within one limit, without recording binary data."""
+    limit = _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS
+    fields = []
+    for key in ("title", "context"):
+        value = _get_attr(block, key, None)
+        if isinstance(value, str) and value:
+            fields.append(f"{key.title()}: {value[:limit]}")
+    header = "\n".join(fields)[:limit]
+
     source = _get_attr(block, "source", {})
+    remaining = max(0, limit - len(header) - 1) if header else limit
+    text = _anthropic_document_text(source, remaining)
+    if text is None:
+        media_type = _get_attr(source, "media_type", None)
+        if not isinstance(media_type, str) or not media_type or len(media_type) > limit - len("[document omitted: ]"):
+            media_type = "unknown"
+        text = f"[document omitted: {media_type}]"
+        header = header[: max(0, limit - len(text) - 1)]
+    return "\n".join(part for part in (header, text) if part)
+
+
+def _anthropic_document_text(source: Any, remaining: int) -> Optional[str]:
     source_type = _get_attr(source, "type", "")
     if source_type == "text":
         data = _get_attr(source, "data", "")
         if isinstance(data, str):
-            return data[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+            return data[:remaining]
     elif source_type == "content":
         content = _get_attr(source, "content", [])
         if isinstance(content, str):
-            return content[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+            return content[:remaining]
         if isinstance(content, Iterable) and not isinstance(content, (bytes, dict)):
-            remaining = _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS
+            if not remaining:
+                return ""
             parts = []
             for item in content:
                 if _get_attr(item, "type", "") != "text":
@@ -373,8 +394,7 @@ def format_anthropic_document_block(block: Any) -> str:
             if parts:
                 return "".join(parts)
 
-    media_type = _get_attr(source, "media_type", "unknown") or "unknown"
-    return f"[document omitted: {media_type}]"
+    return None
 
 
 def _summarize_web_fetch(content: dict[str, Any]) -> dict[str, Any]:

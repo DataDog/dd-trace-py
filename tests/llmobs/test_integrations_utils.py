@@ -2077,6 +2077,29 @@ class TestBedrockInvokeModelInputMessages:
 
         assert extract(prompt) == [{"content": "Quarterly report", "role": "user"}]
 
+    @pytest.mark.parametrize(
+        "title,context,expected",
+        [
+            ("Report", None, "Title: Report\nSummary"),
+            ("", "Final", "Context: Final\nSummary"),
+            ({"ignored": 1}, b"ignored", "Summary"),
+        ],
+    )
+    def test_document_optional_metadata(self, extract, title, context, expected):
+        source = {"type": "content", "content": "Summary"}
+        block = {"type": "document", "title": title, "context": context, "source": source}
+        assert extract([{"role": "user", "content": [block]}]) == [{"content": expected, "role": "user"}]
+
+    def test_document_metadata_leaves_room_for_binary_marker(self, extract):
+        source = {"type": "base64", "media_type": "application/pdf", "data": "omitted payload"}
+        block = {"type": "document", "title": "Report", "context": "x" * 5000, "source": source}
+        content = extract([{"role": "user", "content": [block]}])[0]["content"]
+
+        assert len(content) == 4096
+        assert content.startswith("Title: Report\nContext: x")
+        assert content.endswith("\n[document omitted: application/pdf]")
+        assert source["data"] not in content
+
     def test_document_blocks_limit_mixed_content(self, extract):
         def blocks():
             yield {"type": "text", "text": "a" * 4095}
