@@ -846,6 +846,7 @@ def _annotate_llmobs_span_data(
     dd_sampling_decision: Optional[str] = None,
     dd_ab_base_model: Optional[str] = None,
     dd_ab_error: Optional[str] = None,
+    dd_ab_experiment_id: Optional[str] = None,
 ) -> None:
     """Annotate llmobs data on span meta_struct field.
 
@@ -970,6 +971,8 @@ def _annotate_llmobs_span_data(
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_BASE_MODEL] = str.__str__(dd_ab_base_model)
         if dd_ab_error is not None:
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_ERROR] = str(dd_ab_error)
+        if dd_ab_experiment_id is not None:
+            llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_EXPERIMENT_ID] = dd_ab_experiment_id
     except Exception as e:
         log.warning("Error auto-annotating llmobs data: %s", e)
     finally:
