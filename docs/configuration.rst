@@ -1574,7 +1574,9 @@ Logs
          When used with ``ddtrace-run`` this configuration enables support for exporting OTLP logs generated
          by the OpenTelemetry Logging API. Setting ``OTEL_LOGS_EXPORTER=otlp`` also enables this support, while
          ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
-         ``DD_LOGS_OTEL_ENABLED`` takes precedence. The application must also include its own OTLP logs exporter.
+         ``DD_LOGS_OTEL_ENABLED`` takes precedence. Install ``ddtrace[opentelemetry]`` to include the OTLP
+         exporters and logging instrumentation. With OpenTelemetry 1.46 or newer, applications installing the
+         exporters separately must also install ``opentelemetry-instrumentation-logging>=0.61b0``.
 
      version_added:
        v3.12.0: Adds support for submitting logs via an OTLP Exporter.

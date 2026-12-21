@@ -129,7 +129,7 @@ def _window(
     dropped_pauses: int = 0,
     dropped_pause_ns: int = 0,
 ) -> gc_pause.Window:
-    return _gc_pause.Window((pause_count, pause_total_ns, events, dropped_pauses, dropped_pause_ns, 0))
+    return _gc_pause.Window((pause_count, pause_total_ns, events, dropped_pauses, dropped_pause_ns, 0))  # type: ignore[no-any-return]
 
 
 def _snapshot_handles(col: GCCollector, window: Optional[gc_pause.Window]) -> list[mock.MagicMock]:
@@ -362,7 +362,6 @@ def test_gc_pause_samples_appear_in_profile() -> None:
         version="1.0",
         output_filename=pprof_prefix,
     )
-    ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
     ddup.start()
 
     col: GCCollector = GCCollector()
@@ -429,7 +428,6 @@ def test_gc_pause_labels_in_profile() -> None:
         output_filename=pprof_prefix,
         timeline_enabled=True,
     )
-    ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
     ddup.start()
 
     slack_ns: int = 20_000_000
@@ -533,8 +531,8 @@ def test_enable_gc_collector_via_env() -> None:
     assert any(isinstance(col, gc_collector.GCCollector) for col in profiler.Profiler()._profiler._collectors)
 
 
-def test_rejected_gc_sample_types_clear_tag_and_settings() -> None:
-    """Rejected GC columns must not leave profiler_config advertising gctime while settings say off."""
+def test_suppressed_gc_clears_settings_enabled() -> None:
+    """Collector suppressed on this instance must report gc_time.enabled false in settings."""
     import json
 
     from ddtrace.internal.datadog.profiling import ddup
@@ -548,48 +546,6 @@ def test_rejected_gc_sample_types_clear_tag_and_settings() -> None:
 
     with (
         mock.patch.object(profiling_config.gc_time, "enabled", True),
-        mock.patch.object(ddup, "config_sample_type", return_value=False) as mock_add_type,
-        mock.patch.object(ddup, "config") as mock_config,
-        mock.patch.object(ddup, "start"),
-        mock.patch.object(ddup, "set_profiler_settings_json", side_effect=_capture_settings),
-    ):
-        inst: profiler._ProfilerInstance = profiler._ProfilerInstance(
-            _gc_collector_enabled=True,
-            endpoint_collection_enabled=False,
-            _stack_collector_enabled=False,
-            _lock_collector_enabled=False,
-            _memory_collector_enabled=False,
-            _exception_profiling_enabled=False,
-        )
-        assert any(isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
-        inst._start_exporter()
-
-    mock_add_type.assert_called_once_with(ddup.SAMPLE_TYPE_GC)
-    assert mock_config.call_count == 2  # provisional tag, then rewrite without gctime
-    assert inst._gc_collector_enabled is False
-    assert all(not isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
-    assert "gctime" not in str(inst.tags.get("profiler_config", "")).split("_")
-    assert settings_payloads, "expected set_profiler_settings_json"
-    settings: dict[str, Any] = json.loads(settings_payloads[0])["profiler"]["settings"]
-    assert settings["gc_time.enabled"] is False
-
-
-def test_suppressed_gc_still_reserves_sample_types() -> None:
-    """Env GC opt-in must reserve schema columns even when this instance suppresses the collector."""
-    import json
-
-    from ddtrace.internal.datadog.profiling import ddup
-    from ddtrace.profiling import profiler
-    from ddtrace.profiling.collector import gc as gc_mod
-
-    settings_payloads: list[str] = []
-
-    def _capture_settings(payload: str) -> None:
-        settings_payloads.append(payload)
-
-    with (
-        mock.patch.object(profiling_config.gc_time, "enabled", True),
-        mock.patch.object(ddup, "config_sample_type", return_value=True) as mock_add_type,
         mock.patch.object(ddup, "config"),
         mock.patch.object(ddup, "start"),
         mock.patch.object(ddup, "set_profiler_settings_json", side_effect=_capture_settings),
@@ -605,7 +561,6 @@ def test_suppressed_gc_still_reserves_sample_types() -> None:
         assert all(not isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
         inst._start_exporter()
 
-    mock_add_type.assert_called_once_with(ddup.SAMPLE_TYPE_GC)
     assert "gctime" not in str(inst.tags.get("profiler_config", "")).split("_")
     assert settings_payloads, "expected set_profiler_settings_json"
     settings: dict[str, Any] = json.loads(settings_payloads[0])["profiler"]["settings"]
@@ -615,9 +570,11 @@ def test_suppressed_gc_still_reserves_sample_types() -> None:
 @pytest.mark.subprocess(err=None)
 def test_profiler_starts_without_gc_collector_where_the_extension_is_missing() -> None:
     # The profiler imports the collector everywhere, and _gc_pause only builds where ddup does.
+    # Block the native module name: gc_pause/__init__ imports
+    # `_ddtrace_native.profiling.gc_pause._gc_pause` and overwrites the compat alias.
     import sys
 
-    sys.modules["ddtrace.internal.datadog.profiling.gc_pause._gc_pause"] = None  # type: ignore[assignment]
+    sys.modules["_ddtrace_native.profiling.gc_pause._gc_pause"] = None  # type: ignore[assignment]
 
     import pytest
 
@@ -750,7 +707,6 @@ def test_gc_exported_counts_and_durations() -> None:
     ddup.config(
         env="test", service="test_gc_exported_counts_and_durations", version="1.0", output_filename=pprof_prefix
     )
-    ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
     ddup.start()
 
     # Only explicit collections, so the window holds exactly the pauses below, and none of them becomes an event.

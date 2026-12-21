@@ -1,5 +1,13 @@
+from typing import Any
+from typing import Callable
+from typing import Optional
+from typing import Union
+
 # 3p
 import sqlalchemy
+from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Engine
+from sqlalchemy.engine.url import URL
 from sqlalchemy.event import listen
 
 # project
@@ -18,10 +26,14 @@ from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
+from ddtrace.trace import Span
+from ddtrace.trace import Tracer
 from ddtrace.trace import tracer
 
 
-def trace_engine(engine, tracer=None, service=None):
+def trace_engine(
+    engine: Union[Engine, type[Engine]], tracer: Optional[Tracer] = None, service: Optional[str] = None
+) -> None:
     """
     Add tracing instrumentation to the given sqlalchemy engine or instance.
 
@@ -40,7 +52,9 @@ def trace_engine(engine, tracer=None, service=None):
     EngineTracer.attach(service, engine)
 
 
-def _wrap_create_engine(func, module, args, kwargs):
+def _wrap_create_engine(
+    func: Callable[..., Engine], module: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Engine:
     """Trace the SQLAlchemy engine using an event-listening EngineTracer."""
     # A None service selects the engine name by default. trace_engine can
     # update the EngineTracer service later.
@@ -53,8 +67,8 @@ class EngineTracer:
     __datadog_tracer_attr__ = "_datadog_sqlalchemy_engine_tracer"
 
     @classmethod
-    def attach(cls, service, engine):
-        engine_tracer = getattr(engine, cls.__datadog_tracer_attr__, None)
+    def attach(cls, service: Optional[str], engine: Union[Engine, type[Engine]]) -> "EngineTracer":
+        engine_tracer: Optional[EngineTracer] = getattr(engine, cls.__datadog_tracer_attr__, None)
         if engine_tracer is None:
             engine_tracer = cls(service, engine)
             setattr(engine, cls.__datadog_tracer_attr__, engine_tracer)
@@ -64,7 +78,7 @@ class EngineTracer:
             engine_tracer.service = schematize_service_name(service)
         return engine_tracer
 
-    def __init__(self, service, engine):
+    def __init__(self, service: Optional[str], engine: Union[Engine, type[Engine]]) -> None:
         self.engine = engine
         self.vendor = sqlx.normalize_vendor(engine.name)
         self.service = schematize_service_name(service or self.vendor)
@@ -81,7 +95,7 @@ class EngineTracer:
             error_event = "dbapi_error"
         listen(engine, error_event, self._handle_db_error)
 
-    def _before_cur_exec(self, conn, cursor, statement, *args):
+    def _before_cur_exec(self, conn: Connection, cursor: Any, statement: str, *args: Any) -> None:
         if not is_tracing_enabled():
             # don't trace the execution
             return
@@ -106,7 +120,7 @@ class EngineTracer:
         if not _set_tags_from_url(span, conn.engine.url):
             _set_tags_from_cursor(span, self.vendor, cursor)
 
-    def _after_cur_exec(self, conn, cursor, statement, *args):
+    def _after_cur_exec(self, conn: Connection, cursor: Any, statement: str, *args: Any) -> None:
         if not is_tracing_enabled():
             # don't trace the execution
             return
@@ -121,7 +135,7 @@ class EngineTracer:
         finally:
             span.finish()
 
-    def _handle_db_error(self, *args):
+    def _handle_db_error(self, *args: Any) -> None:
         if not is_tracing_enabled():
             # don't trace the execution
             return
@@ -136,7 +150,7 @@ class EngineTracer:
             span.finish()
 
 
-def _set_tags_from_url(span, url):
+def _set_tags_from_url(span: Span, url: URL) -> bool:
     """set connection tags from the url. return true if successful."""
     if url.host:
         span._set_attribute(netx.TARGET_HOST, url.host)
@@ -149,7 +163,7 @@ def _set_tags_from_url(span, url):
     return bool(span.get_tag(netx.TARGET_HOST))
 
 
-def _set_tags_from_cursor(span, vendor, cursor):
+def _set_tags_from_cursor(span: Span, vendor: str, cursor: Any) -> None:
     """attempt to set db connection tags by introspecting the cursor."""
     if "postgres" == vendor:
         if hasattr(cursor, "connection"):

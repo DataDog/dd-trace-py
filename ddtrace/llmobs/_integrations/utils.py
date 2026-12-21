@@ -415,6 +415,23 @@ def get_tool_definitions_from_anthropic_tools(tools: Optional[Any]) -> list[Tool
     return tool_definitions
 
 
+def anthropic_cache_write_split(usage: Any, cache_write_tokens: int) -> tuple[int, int]:
+    """Split an Anthropic usage block's cache write tokens into (1h TTL, 5m TTL) counts.
+
+    The breakdown comes from usage.cache_creation. Cache writes not covered by the breakdown count as 5m TTL
+    writes. This covers legacy responses without a breakdown, and streamed responses, where the breakdown comes
+    from message_start but the total comes from message_delta and also counts server tool (e.g. web search)
+    result writes made later in the agentic loop. The API always writes those with the 5m TTL.
+    """
+    cache_creation_breakdown = _get_attr(usage, "cache_creation", {}) or {}
+    cache_creation_1h_tokens = _get_attr(cache_creation_breakdown, "ephemeral_1h_input_tokens", None) or 0
+    cache_creation_5m_tokens = _get_attr(cache_creation_breakdown, "ephemeral_5m_input_tokens", None) or 0
+    uncovered_cache_write_tokens = cache_write_tokens - cache_creation_1h_tokens - cache_creation_5m_tokens
+    if uncovered_cache_write_tokens > 0:
+        cache_creation_5m_tokens += uncovered_cache_write_tokens
+    return cache_creation_1h_tokens, cache_creation_5m_tokens
+
+
 def anthropic_tool_call_from_block(block: Any) -> ToolCall:
     """Build a ToolCall from an Anthropic `tool_use` content block.
 

@@ -2,23 +2,27 @@ import json
 from json.decoder import JSONDecodeError
 from typing import Optional
 from typing import Union
-from typing import cast
 
 from ddtrace import config
-from ddtrace._trace.sampling_rule import SamplingRule
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings import env
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_LOG_LEVEL
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+from ddtrace.llmobs._sampler import LLMObsSamplingRule
 from ddtrace.llmobs._span import _LLMObsSpan
 
 
 logger = get_logger(__name__)
 
 
-class EvaluatorRunnerSamplingRule(SamplingRule):
+class EvaluatorRunnerSamplingRule:
+    """A single DD_LLMOBS_EVALUATOR_SAMPLING_RULES entry.
+
+    Matches on the exact evaluator label and span name, and samples with the same deterministic
+    trace-id hash as LLMObs trace sampling.
+    """
+
     NO_RULE = object()
     SAMPLE_RATE_KEY = "sample_rate"
     EVALUATOR_LABEL_KEY = "evaluator_label"
@@ -30,17 +34,23 @@ class EvaluatorRunnerSamplingRule(SamplingRule):
         evaluator_label: Optional[Union[str, object]] = None,
         span_name: Optional[object] = None,
     ) -> None:
-        super().__init__(sample_rate)
+        # A tagless LLMObsSamplingRule supplies the rate clamping and the trace-id hash.
+        self._rule = LLMObsSamplingRule(sample_rate)
         self.evaluator_label = evaluator_label
         self.span_name = span_name
 
-    # Intentionally narrows the base SamplingRule.matches(span) interface: evaluator rules match on
-    # (evaluator_label, span_name) instead of a span.
-    def matches(self, evaluator_label: str, span_name: str) -> bool:  # type: ignore[override]
+    @property
+    def sample_rate(self) -> float:
+        return self._rule.sample_rate
+
+    def matches(self, evaluator_label: str, span_name: str) -> bool:
         for prop, pattern in [(span_name, self.span_name), (evaluator_label, self.evaluator_label)]:
             if pattern != self.NO_RULE and prop != pattern:
                 return False
         return True
+
+    def sample(self, span: _LLMObsSpan) -> bool:
+        return self._rule.sample(span)
 
     def __repr__(self) -> str:
         return (
@@ -60,8 +70,7 @@ class EvaluatorRunnerSampler:
     def sample(self, evaluator_label: str, span: _LLMObsSpan) -> bool:
         for rule in self.rules:
             if rule.matches(evaluator_label=evaluator_label, span_name=span.name):
-                # LLMObs spans are concrete ddtrace spans (SpanData subclasses) at runtime.
-                return rule.sample(cast(SpanData, span))
+                return rule.sample(span)
         return True
 
     def parse_rules(self) -> list[EvaluatorRunnerSamplingRule]:

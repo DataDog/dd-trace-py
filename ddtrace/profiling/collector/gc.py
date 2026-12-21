@@ -4,6 +4,7 @@ import gc
 import logging
 import math
 import time
+from typing import Any
 from typing import Iterator
 from typing import Optional
 
@@ -84,10 +85,14 @@ class GCCollector(collector.Collector):
 
         for gen, pause_ns, end_monotonic_ns, thread_id, native_thread_id in window.events:
             event_handle: ddup.SampleHandle = ddup.SampleHandle()
-            event_handle.push_gc_time(pause_ns, 1)
+            # GC SampleHandle methods via getattr until ddtrace-native stubs ship them.
+            push_gc_time: Any = getattr(event_handle, "push_gc_time")
+            push_gc_generation: Any = getattr(event_handle, "push_gc_generation")
+            push_gc_event: Any = getattr(event_handle, "push_gc_event")
+            push_gc_time(pause_ns, 1)
             event_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
-            event_handle.push_gc_generation(gen)
-            event_handle.push_gc_event(_GC_EVENT_PAUSE)
+            push_gc_generation(gen)
+            push_gc_event(_GC_EVENT_PAUSE)
             event_handle.push_monotonic_ns(end_monotonic_ns)
             # Empty name drops all three thread labels.
             thread_name: str = _threading.get_thread_name(thread_id) or str(thread_id)
@@ -101,20 +106,24 @@ class GCCollector(collector.Collector):
 
             pause_handle: ddup.SampleHandle = ddup.SampleHandle()
             # Window sum with count=1 (push_gc_time does ns*count); extra counts at 0 ns.
-            pause_handle.push_gc_time(window.pause_total_ns[gen], 1)
+            push_gc_time = getattr(pause_handle, "push_gc_time")
+            push_gc_time(window.pause_total_ns[gen], 1)
             if n > 1:
-                pause_handle.push_gc_time(0, n - 1)
+                push_gc_time(0, n - 1)
             pause_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
             pause_handle.flush_sample()
 
         config_handle: ddup.SampleHandle = ddup.SampleHandle()
         # Holds dropped-pause labels (no explicit-collect tally here).
-        config_handle.push_gc_time(0, 0)
+        push_gc_time = getattr(config_handle, "push_gc_time")
+        push_gc_time(0, 0)
         config_handle.push_frame(_GC_CONFIG_FRAME, _GC_FILE, 0, 0)
         if window.dropped_pauses:
             # Labels only — window totals above already include these pauses.
-            config_handle.push_gc_dropped_pauses(window.dropped_pauses)
-            config_handle.push_gc_dropped_pause_ns(window.dropped_pause_ns)
+            push_gc_dropped_pauses: Any = getattr(config_handle, "push_gc_dropped_pauses")
+            push_gc_dropped_pause_ns: Any = getattr(config_handle, "push_gc_dropped_pause_ns")
+            push_gc_dropped_pauses(window.dropped_pauses)
+            push_gc_dropped_pause_ns(window.dropped_pause_ns)
         config_handle.push_monotonic_ns(time.monotonic_ns())
         config_handle.flush_sample()
 

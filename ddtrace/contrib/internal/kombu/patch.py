@@ -1,5 +1,7 @@
 from typing import Any
+from typing import Callable
 from typing import Optional
+from typing import cast
 
 # 3p
 import kombu
@@ -48,7 +50,7 @@ def _supported_versions() -> dict[str, str]:
     return {"kombu": ">=4.6.6"}
 
 
-def patch():
+def patch() -> None:
     """Patch the instrumented methods
 
     This duplicated doesn't look nice. The nicer alternative is to use an ObjectProxy on top
@@ -74,7 +76,7 @@ def patch():
     )
 
 
-def unpatch():
+def unpatch() -> None:
     if getattr(kombu, "_datadog_patch", False):
         kombu._datadog_patch = False
         unwrap(kombu.Producer, "_publish")
@@ -92,13 +94,13 @@ def _get_service(instance: Any) -> Optional[str]:
     return service
 
 
-def traced_receive(func, instance, args, kwargs):
+def traced_receive(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     service = _get_service(instance)
     if not is_tracing_enabled():
         return func(*args, **kwargs)
 
     # Signature only takes 2 args: (body, message)
-    message = get_argument_value(args, kwargs, 1, "message")
+    message: Any = get_argument_value(args, kwargs, 1, "message")
     exchange = message.delivery_info["exchange"]
 
     event = MessagingConsumeEvent(
@@ -125,7 +127,7 @@ def traced_receive(func, instance, args, kwargs):
         return result
 
 
-def traced_publish(func, instance, args, kwargs):
+def traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     service = _get_service(instance)
     if not is_tracing_enabled():
         return func(*args, **kwargs)
@@ -148,7 +150,8 @@ def traced_publish(func, instance, args, kwargs):
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
         # Has to happen after trace injection for actual payload size
-        event.tags[kombux.BODY_LEN] = get_body_length_from_args(args)
+        # Messaging subscribers accept numeric metrics alongside string tags.
+        cast(dict[str, Any], event.tags)[kombux.BODY_LEN] = get_body_length_from_args(args)
 
         core.dispatch("kombu.amqp.publish.pre", (args, kwargs, span))
         return func(*args, **kwargs)

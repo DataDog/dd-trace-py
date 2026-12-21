@@ -12,6 +12,7 @@ from ddtrace.internal.service import ServiceStatus
 from ddtrace.internal.settings._config import config as global_config
 from ddtrace.internal.settings.profiling import config as profiling_config
 from ddtrace.internal.settings.profiling import exception_is_available
+from ddtrace.internal.settings.profiling import heap_sample_size_for_total_memory
 from ddtrace.internal.settings.profiling import stack_is_available
 
 
@@ -100,10 +101,6 @@ def _profilers_from_env() -> dict[str, bool]:
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
 
-# Remote Config does not change heap.sample_size. With size 0 the memory collector cannot run, so heap views are
-# unavailable the same way stack/exception are when their backends are missing.
-memory_is_available: bool = profiling_config.heap.sample_size > 0
-
 
 def _get_default_config() -> dict[str, t.Any]:
     """Return the configuration from the environment, which applies to the values no remote configuration sets."""
@@ -162,6 +159,13 @@ def _apply_collectors(wanted: dict[str, bool]) -> None:
     """
     for argument, enabled in wanted.items():
         setattr(*_setting_owner(_COLLECTOR_ARGUMENTS[argument]), enabled)
+
+    # The memory collector samples nothing with a heap sample size of 0, which DD_PROFILING_HEAP_ENABLED=false sets, so
+    # the memory collector remote config enables uses the default size instead.
+    if profiling_config.heap.parsed.sample_size == 0:
+        profiling_config.heap.sample_size = (
+            heap_sample_size_for_total_memory() if wanted["_memory_collector_enabled"] else 0
+        )
 
 
 def _normalize(name: t.Optional[str]) -> t.Optional[str]:
@@ -403,27 +407,28 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
     """
     return {
         "_stack_collector_enabled": stack_is_available and bool(profilers.get("cpuTime") or profilers.get("wallTime")),
-        # Remote Config can ask for heap views, but heap.sample_size stays at the env value; with size 0 the
-        # memory collector cannot run, so treat those views as unavailable like stack/exception.
-        "_memory_collector_enabled": memory_is_available
-        and bool(profilers.get("heapObjects") or profilers.get("heapSize") or profilers.get("allocations")),
+        "_memory_collector_enabled": bool(
+            profilers.get("heapObjects") or profilers.get("heapSize") or profilers.get("allocations")
+        ),
         "_lock_collector_enabled": bool(profilers.get("locks")),
         "_exception_profiling_enabled": exception_is_available and bool(profilers.get("exceptions")),
     }
 
 
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
-    """True when matching policies explicitly disable every available profiler view."""
+    """True when matching policies explicitly disable every available profiler key."""
     available: set[str] = set()
     for name in _PROFILERS_FROM_ENV:
         collectors: dict[str, bool] = _wanted_collectors({name: True})
         if any(collectors.values()):
             available.add(name)
+
     explicitly_disabled: set[str] = set()
     for config in configs:
         profilers: t.Any = config.get("profilers")
         if isinstance(profilers, dict):
             explicitly_disabled.update(name for name, enabled in profilers.items() if enabled is False)
+
     return available <= explicitly_disabled
 
 
