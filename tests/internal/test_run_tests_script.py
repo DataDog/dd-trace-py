@@ -5,8 +5,10 @@ import importlib.util
 import io
 import os
 import pathlib
+import socket
 import subprocess
 import sys
+import tempfile
 import types
 from unittest import mock
 
@@ -14,6 +16,7 @@ import pytest
 
 
 _SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "run-tests"
+_DDTEST_PATH = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "ddtest"
 
 
 @pytest.fixture(scope="module")
@@ -166,9 +169,46 @@ def test_resolve_docker_host_honors_named_colima_context(run_tests_mod, monkeypa
     monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "colima-work")
+    monkeypatch.setattr(run_tests_mod, "_docker_context_endpoint", lambda ctx, env: f"unix://{profile_sock}")
     monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path == profile_sock)
 
     assert run_tests_mod._resolve_docker_host({}) == f"unix://{profile_sock}"
+
+
+def test_resolve_docker_host_uses_colima_context_endpoint_with_custom_colima_home(run_tests_mod, monkeypatch, tmp_path):
+    stale_sock = tmp_path / ".colima" / "default" / "docker.sock"
+    stale_sock.parent.mkdir(parents=True)
+    custom_sock = tmp_path / "custom-colima" / "default" / "docker.sock"
+    custom_sock.parent.mkdir(parents=True)
+
+    monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "colima")
+    monkeypatch.setattr(run_tests_mod, "_docker_context_endpoint", lambda ctx, env: f"unix://{custom_sock}")
+    monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path in (stale_sock, custom_sock))
+
+    assert run_tests_mod._resolve_docker_host({}) == f"unix://{custom_sock}"
+
+    # When the custom context's socket is stopped/absent, do not fall back to the stale ~/.colima socket.
+    monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path == stale_sock)
+    assert run_tests_mod._resolve_docker_host({}) is None
+
+
+@pytest.mark.parametrize("endpoint", ["tcp://127.0.0.1:2375", "ssh://colima-host", "unix://", "", None])
+def test_resolve_docker_host_preserves_non_unix_or_missing_colima_context_endpoint(
+    run_tests_mod, monkeypatch, tmp_path, endpoint
+):
+    stale_sock = tmp_path / ".colima" / "default" / "docker.sock"
+    stale_sock.parent.mkdir(parents=True)
+
+    monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "colima")
+    monkeypatch.setattr(run_tests_mod, "_docker_context_endpoint", lambda ctx, env: endpoint)
+    monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path == stale_sock)
+    monkeypatch.setattr(run_tests_mod, "_socket_connectable", lambda path: path == stale_sock)
+
+    assert run_tests_mod._resolve_docker_host({}) is None
 
 
 def test_resolve_docker_host_does_not_fallback_when_named_colima_profile_is_stopped(
@@ -176,14 +216,181 @@ def test_resolve_docker_host_does_not_fallback_when_named_colima_profile_is_stop
 ):
     default_sock = tmp_path / ".colima" / "default" / "docker.sock"
     default_sock.parent.mkdir(parents=True)
+    work_sock = tmp_path / ".colima" / "work" / "docker.sock"
 
     monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "colima-work")
+    monkeypatch.setattr(run_tests_mod, "_docker_context_endpoint", lambda ctx, env: f"unix://{work_sock}")
     monkeypatch.setattr(run_tests_mod, "_is_socket", lambda path: path == default_sock)
     monkeypatch.setattr(run_tests_mod, "_socket_connectable", lambda path: path == default_sock)
 
     assert run_tests_mod._resolve_docker_host({}) is None
+
+
+def test_resolve_docker_host_scans_custom_colima_home(run_tests_mod, monkeypatch, tmp_path):
+    custom_home = tmp_path / "custom-colima"
+    custom_sock = custom_home / "default" / "docker.sock"
+    custom_sock.parent.mkdir(parents=True)
+
+    monkeypatch.setattr(run_tests_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(run_tests_mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(run_tests_mod, "_docker_context_name", lambda env: "default")
+    monkeypatch.setattr(run_tests_mod, "_socket_connectable", lambda path: path == custom_sock)
+
+    assert run_tests_mod._resolve_docker_host({"COLIMA_HOME": str(custom_home)}) == f"unix://{custom_sock}"
+
+
+def test_docker_context_endpoint_queries_docker_inspect(run_tests_mod, monkeypatch):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(cmd, 0, stdout="unix:///custom/colima/work/docker.sock\n")
+
+    monkeypatch.setattr(run_tests_mod.shutil, "which", lambda name: "/usr/local/bin/docker")
+    monkeypatch.setattr(run_tests_mod.subprocess, "run", fake_run)
+
+    env = {"DOCKER_CONFIG": "/tmp/docker-cfg"}
+    assert run_tests_mod._docker_context_endpoint("colima-work", env) == "unix:///custom/colima/work/docker.sock"
+    assert captured["cmd"] == [
+        "docker",
+        "context",
+        "inspect",
+        "--format",
+        "{{with .Endpoints.docker}}{{.Host}}{{end}}",
+        "--",
+        "colima-work",
+    ]
+    assert captured["env"] == env
+
+    monkeypatch.setattr(
+        run_tests_mod.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, stdout=""),
+    )
+    assert run_tests_mod._docker_context_endpoint("colima-work", env) is None
+
+    monkeypatch.setattr(
+        run_tests_mod.subprocess,
+        "run",
+        mock.Mock(side_effect=subprocess.TimeoutExpired(["docker"], 3)),
+    )
+    assert run_tests_mod._docker_context_endpoint("colima-work", env) is None
+
+
+def _run_ddtest_with_stub_docker(tmp_dir: pathlib.Path, *, ctx: str, endpoint: str | None, extra_env=None) -> str:
+    bin_dir = tmp_dir / "bin"
+    bin_dir.mkdir(exist_ok=True)
+
+    uname_stub = bin_dir / "uname"
+    uname_stub.write_text("#!/usr/bin/env bash\necho Darwin\n")
+    uname_stub.chmod(0o755)
+
+    curl_stub = bin_dir / "curl"
+    curl_stub.write_text("#!/usr/bin/env bash\nexit 1\n")
+    curl_stub.chmod(0o755)
+
+    inspect_body = f"printf '%s\\n' '{endpoint}'" if endpoint is not None else "exit 1"
+    docker_stub = bin_dir / "docker"
+    docker_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "context" ] && [ "$2" = "show" ]; then\n'
+        f"    printf '%s\\n' '{ctx}'\n"
+        "    exit 0\n"
+        "fi\n"
+        'if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then\n'
+        f"    {inspect_body}\n"
+        "    exit 0\n"
+        "fi\n"
+        'if [ "$1" = "compose" ]; then\n'
+        '    printf "DOCKER_HOST=%s\\n" "${DOCKER_HOST:-}"\n'
+        "    exit 0\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    docker_stub.chmod(0o755)
+
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "HOME": str(tmp_dir / "home"),
+        "USER": os.environ.get("USER", "bits"),
+        "DD_TEST_CACHE_DIR": str(tmp_dir / "cache"),
+        "COMPOSE_PROJECT_NAME": "ddtest-unit",
+    }
+    if extra_env:
+        env.update(extra_env)
+
+    result = subprocess.run(
+        ["bash", str(_DDTEST_PATH), "true"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for line in result.stdout.splitlines():
+        if line.startswith("DOCKER_HOST="):
+            return line.split("=", 1)[1]
+    raise AssertionError(f"DOCKER_HOST marker missing from ddtest output: {result.stdout!r} / {result.stderr!r}")
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or os.geteuid() == 0, reason="requires non-root POSIX AF_UNIX")
+def test_ddtest_preserves_selected_colima_context_endpoint():
+    with tempfile.TemporaryDirectory(prefix="ddtest-colima-") as raw_tmp:
+        tmp_dir = pathlib.Path(raw_tmp)
+        stale_sock_path = tmp_dir / "home" / ".colima" / "default" / "docker.sock"
+        custom_sock_path = tmp_dir / "custom-colima" / "default" / "docker.sock"
+        stale_sock_path.parent.mkdir(parents=True)
+        custom_sock_path.parent.mkdir(parents=True)
+
+        stale_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        custom_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            stale_sock.bind(str(stale_sock_path))
+            custom_sock.bind(str(custom_sock_path))
+
+            # Uses configured endpoint from docker context inspect, not ~/.colima.
+            assert (
+                _run_ddtest_with_stub_docker(tmp_dir, ctx="colima", endpoint=f"unix://{custom_sock_path}")
+                == f"unix://{custom_sock_path}"
+            )
+
+            # Non-unix or failed inspect leaves DOCKER_HOST unset instead of overriding with ~/.colima.
+            assert _run_ddtest_with_stub_docker(tmp_dir, ctx="colima", endpoint="tcp://127.0.0.1:2375") == ""
+            assert _run_ddtest_with_stub_docker(tmp_dir, ctx="colima", endpoint=None) == ""
+
+            # When the context's custom socket does not exist, do not hijack with stale ~/.colima socket.
+            custom_sock.close()
+            custom_sock_path.unlink()
+            assert _run_ddtest_with_stub_docker(tmp_dir, ctx="colima", endpoint=f"unix://{custom_sock_path}") == ""
+        finally:
+            stale_sock.close()
+            custom_sock.close()
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or os.geteuid() == 0, reason="requires non-root POSIX AF_UNIX")
+def test_ddtest_scans_custom_colima_home_when_default_context_inactive():
+    with tempfile.TemporaryDirectory(prefix="ddtest-colima-") as raw_tmp:
+        tmp_dir = pathlib.Path(raw_tmp)
+        custom_home = tmp_dir / "custom-colima"
+        custom_sock_path = custom_home / "default" / "docker.sock"
+        custom_sock_path.parent.mkdir(parents=True)
+
+        custom_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            custom_sock.bind(str(custom_sock_path))
+            assert (
+                _run_ddtest_with_stub_docker(
+                    tmp_dir,
+                    ctx="default",
+                    endpoint="unix:///var/run/docker.sock",
+                    extra_env={"COLIMA_HOME": f"{custom_home}/"},
+                )
+                == f"unix://{custom_sock_path}"
+            )
+        finally:
+            custom_sock.close()
 
 
 def test_resolve_docker_host_does_not_hijack_non_colima_context(run_tests_mod, monkeypatch, tmp_path):

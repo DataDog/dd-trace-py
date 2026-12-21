@@ -78,15 +78,16 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${DOCKER_HOST:-}" ] && [ "${DD_TEST_POD
     _ddtest_ctx="$(docker context show 2>/dev/null || true)"
     _ddtest_scan_colima=0
     case "$_ddtest_ctx" in
-        colima)
-            if [ -S "$HOME/.colima/default/docker.sock" ]; then
-                export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"
-            fi
-            ;;
-        colima-*)
-            _ddtest_profile="${_ddtest_ctx#colima-}"
-            if [ -S "$HOME/.colima/${_ddtest_profile}/docker.sock" ]; then
-                export DOCKER_HOST="unix://$HOME/.colima/${_ddtest_profile}/docker.sock"
+        colima|colima-*)
+            if _ddtest_endpoint="$(docker context inspect --format '{{with .Endpoints.docker}}{{.Host}}{{end}}' -- "$_ddtest_ctx" 2>/dev/null)"; then
+                case "$_ddtest_endpoint" in
+                    unix:///*)
+                        _ddtest_sock="${_ddtest_endpoint#unix://}"
+                        if [ -S "$_ddtest_sock" ]; then
+                            export DOCKER_HOST="$_ddtest_endpoint"
+                        fi
+                        ;;
+                esac
             fi
             ;;
         ""|default|desktop-linux)
@@ -107,12 +108,14 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${DOCKER_HOST:-}" ] && [ "${DD_TEST_POD
             fi
         done
         if [ "$_ddtest_default_live" -eq 0 ]; then
+            _ddtest_colima_dir="${COLIMA_HOME:-$HOME/.colima}"
+            _ddtest_colima_dir="${_ddtest_colima_dir%/}"
             _ddtest_chosen=""
-            _ddtest_default_colima="$HOME/.colima/default/docker.sock"
+            _ddtest_default_colima="${_ddtest_colima_dir}/default/docker.sock"
             if _ddtest_sock_live "$_ddtest_default_colima"; then
                 _ddtest_chosen="$_ddtest_default_colima"
             else
-                for _ddtest_sock in "$HOME/.colima"/*/docker.sock; do
+                for _ddtest_sock in "${_ddtest_colima_dir}"/*/docker.sock; do
                     [ "$_ddtest_sock" = "$_ddtest_default_colima" ] && continue
                     if _ddtest_sock_live "$_ddtest_sock"; then
                         _ddtest_chosen="$_ddtest_sock"
@@ -124,7 +127,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${DOCKER_HOST:-}" ] && [ "${DD_TEST_POD
                 if [ -S "$_ddtest_default_colima" ]; then
                     _ddtest_chosen="$_ddtest_default_colima"
                 else
-                    for _ddtest_sock in "$HOME/.colima"/*/docker.sock; do
+                    for _ddtest_sock in "${_ddtest_colima_dir}"/*/docker.sock; do
                         [ "$_ddtest_sock" = "$_ddtest_default_colima" ] && continue
                         if [ -S "$_ddtest_sock" ]; then
                             _ddtest_chosen="$_ddtest_sock"

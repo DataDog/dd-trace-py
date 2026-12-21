@@ -186,6 +186,24 @@ def _docker_context_name(env: dict[str, str]) -> str | None:
     return None
 
 
+def _docker_context_endpoint(ctx: str, env: dict[str, str]) -> str | None:
+    if not shutil.which("docker"):
+        return None
+    try:
+        result = subprocess.run(
+            ["docker", "context", "inspect", "--format", "{{with .Endpoints.docker}}{{.Host}}{{end}}", "--", ctx],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip() or None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def _is_socket(path: Path) -> bool:
     try:
         return path.is_socket()
@@ -198,12 +216,13 @@ def _resolve_docker_host(env: dict[str, str]) -> str | None:
     if platform.system() != "Darwin" or env.get("DOCKER_HOST"):
         return None
 
-    colima_dir = Path.home() / ".colima"
     ctx = _docker_context_name(env)
     if ctx and (ctx == "colima" or ctx.startswith("colima-")):
-        profile = "default" if ctx == "colima" else ctx[len("colima-") :]
-        ctx_sock = colima_dir / profile / "docker.sock"
-        return f"unix://{ctx_sock}" if _is_socket(ctx_sock) else None
+        endpoint = _docker_context_endpoint(ctx, env)
+        if endpoint and endpoint.startswith("unix:///"):
+            ctx_sock = Path(endpoint[len("unix://") :])
+            return endpoint if _is_socket(ctx_sock) else None
+        return None
 
     if env.get("DOCKER_CONTEXT") or ctx not in (None, "default", "desktop-linux"):
         return None
@@ -216,6 +235,8 @@ def _resolve_docker_host(env: dict[str, str]) -> str | None:
     if any(_socket_connectable(sock) for sock in default_sockets):
         return None
 
+    colima_home = env.get("COLIMA_HOME")
+    colima_dir = Path(colima_home).expanduser() if colima_home else Path.home() / ".colima"
     candidates = [colima_dir / "default" / "docker.sock"]
     if colima_dir.is_dir():
         for sock in sorted(colima_dir.glob("*/docker.sock")):
