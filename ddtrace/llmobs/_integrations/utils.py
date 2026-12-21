@@ -358,11 +358,20 @@ def format_anthropic_document_block(block: Any) -> str:
         if isinstance(content, str):
             return content[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
         if isinstance(content, Iterable) and not isinstance(content, (bytes, dict)):
-            text = "".join(
-                str(_get_attr(item, "text", "")) for item in content if _get_attr(item, "type", "") == "text"
-            )
-            if text:
-                return text[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+            remaining = _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS
+            parts = []
+            for item in content:
+                if _get_attr(item, "type", "") != "text":
+                    continue
+                text = _get_attr(item, "text", "")
+                if not isinstance(text, str) or not text:
+                    continue
+                parts.append(text[:remaining])
+                remaining -= len(parts[-1])
+                if not remaining:
+                    break
+            if parts:
+                return "".join(parts)
 
     media_type = _get_attr(source, "media_type", "unknown") or "unknown"
     return f"[document omitted: {media_type}]"
