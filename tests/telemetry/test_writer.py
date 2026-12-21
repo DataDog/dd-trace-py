@@ -77,6 +77,17 @@ def _no_inherited_api_key(monkeypatch):
     monkeypatch.delenv("DD_API_KEY", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_inherited_dependency_collection_setting(monkeypatch):
+    """Let the subprocesses these tests spawn collect dependencies by default.
+
+    A test runner can turn dependency collection off for its own pytest processes, as ddtest does with
+    ``DD_TELEMETRY_DEPENDENCY_COLLECTION_ENABLED=0``. The subprocesses inherit ``os.environ.copy()``, so the tests
+    that expect app-dependencies-loaded events would get none. A test that needs another value sets it in its env.
+    """
+    monkeypatch.delenv("DD_TELEMETRY_DEPENDENCY_COLLECTION_ENABLED", raising=False)
+
+
 def _to_config_str(value):
     """Mirror the native worker's configuration value serialization.
 
