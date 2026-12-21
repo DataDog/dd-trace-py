@@ -7,6 +7,7 @@ import wrapt
 
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
+from ddtrace.contrib.internal.claude_agent_sdk.utils import CLI_SESSION_EVENT
 from ddtrace.contrib.internal.claude_agent_sdk.utils import _extract_model_from_response
 from ddtrace.contrib.internal.claude_agent_sdk.utils import _retrieve_context
 from ddtrace.contrib.internal.claude_agent_sdk.utils import extract_partial_message_usage
@@ -262,6 +263,8 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
         self.chunks.append(chunk)
         if self._cli_session_id is None:
             self._cli_session_id = _cli_session_id_of(chunk)
+            if self._cli_session_id is not None:
+                core.dispatch(CLI_SESSION_EVENT, (span_from_context(self.ctx), self._cli_session_id))
 
         if chunk_type == "ResultMessage":
             if self.instance and self.context is None:

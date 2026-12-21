@@ -11,6 +11,7 @@ from ddtrace.contrib.internal.claude_agent_sdk.utils import extract_partial_mess
 from ddtrace.contrib.internal.claude_agent_sdk.utils import llmobs_enabled
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs import LLMObs
+from ddtrace.llmobs._constants import PROPAGATED_SESSION_ID_KEY
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import get_llmobs_span_links
 from ddtrace.llmobs._utils import safe_json
@@ -1891,3 +1892,33 @@ async def test_llmobs_callers_session_takes_precedence_over_the_cli_session(
     assert {_get_llmobs_data_metastruct(s).get("session_id") for s in sdk_spans} == {"user-chat-42"}
     agent_span = next(s for s in sdk_spans if s.name == "claude_agent_sdk.query")
     assert _get_llmobs_data_metastruct(agent_span)["meta"]["metadata"]["cli_session_id"] == "test-session-id"
+
+
+async def test_llmobs_cli_session_reaches_spans_started_during_and_after_the_run(
+    claude_agent_sdk, mock_internal_client_tool_use, claude_agent_sdk_llmobs, test_spans
+):
+    """Once the stream reports the CLI session, spans started later in the trace join it, and it propagates."""
+    with claude_agent_sdk_llmobs.workflow("chat turn") as wrapper:
+        async for message in claude_agent_sdk.query(prompt="Read /etc/hostname"):
+            if type(message).__name__ == "AssistantMessage":
+                with claude_agent_sdk_llmobs.task("work during the run"):
+                    pass
+        with claude_agent_sdk_llmobs.task("work after the run"):
+            pass
+        assert wrapper.context._meta.get(PROPAGATED_SESSION_ID_KEY) == "test-session-id"
+
+    spans = {s.name: s for trace in test_spans.pop_traces() for s in trace}
+    for name in ("work during the run", "work after the run", "claude_agent_sdk.query", "claude_agent_sdk.llm"):
+        assert _get_llmobs_data_metastruct(spans[name]).get("session_id") == "test-session-id", name
+    # The wrapper started before the CLI session existed, and the integration never changes the caller's spans.
+    assert not _get_llmobs_data_metastruct(spans["chat turn"]).get("session_id")
+
+
+async def test_llmobs_cli_session_does_not_replace_the_traces_session(
+    claude_agent_sdk, mock_internal_client_tool_use, claude_agent_sdk_llmobs, test_spans
+):
+    with claude_agent_sdk_llmobs.workflow("chat turn", session_id="user-chat-42") as wrapper:
+        async for _ in claude_agent_sdk.query(prompt="Read /etc/hostname"):
+            pass
+        assert wrapper.context._meta.get(PROPAGATED_SESSION_ID_KEY) == "user-chat-42"
+    test_spans.pop_traces()

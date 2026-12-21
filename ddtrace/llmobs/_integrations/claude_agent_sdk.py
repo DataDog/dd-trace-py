@@ -12,12 +12,14 @@ from ddtrace.llmobs._constants import CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import CACHE_WRITE_INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import OUTPUT_TOKENS_METRIC_KEY
+from ddtrace.llmobs._constants import PROPAGATED_SESSION_ID_KEY
 from ddtrace.llmobs._constants import REASONING_OUTPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import TOTAL_TOKENS_METRIC_KEY
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
 from ddtrace.llmobs._integrations.utils import anthropic_cache_write_split
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
+from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import add_span_link
 from ddtrace.llmobs._utils import get_llmobs_session_id
 from ddtrace.llmobs._utils import safe_json
@@ -341,6 +343,20 @@ class ClaudeAgentSdkIntegration(BaseLLMIntegration):
         if isinstance(init_agents, list):
             return [{"agent_name": name} for name in init_agents if isinstance(name, str) and name]
         return []
+
+    @staticmethod
+    def adopt_cli_session(span: _LLMObsSpan, cli_session_id: str) -> None:
+        """Put the run in the CLI's session as soon as the stream reports it, unless it has a session already.
+
+        The agent span takes the session, so spans started under it from then on inherit it. The trace takes it as
+        its default session too, if it has none, so other spans of the trace started later fall back to it and it
+        propagates to downstream services.
+        """
+        if not _get_llmobs_data_metastruct(span) or get_llmobs_session_id(span):
+            return
+        _annotate_llmobs_span_data(span, session_id=cli_session_id)
+        if span.context._meta.get(PROPAGATED_SESSION_ID_KEY) is None:
+            span.context._meta[PROPAGATED_SESSION_ID_KEY] = cli_session_id
 
     @staticmethod
     def _set_cli_session(span: _LLMObsSpan, cli_session_id: Any) -> Optional[str]:

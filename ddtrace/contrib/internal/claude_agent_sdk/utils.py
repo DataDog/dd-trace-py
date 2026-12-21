@@ -20,6 +20,10 @@ COMPONENT = "claude_agent_sdk"
 # module does not import the product. Nothing listens unless the LLMObs hooks are loaded.
 LLMOBS_ENABLED_QUERY_EVENT = "claude_agent_sdk.llmobs_enabled"
 
+# Dispatched with (agent span, CLI session id) once the stream first reports the CLI's session, so
+# LLMObs can put spans started during the rest of the run in that session.
+CLI_SESSION_EVENT = "claude_agent_sdk.cli_session"
+
 
 def llmobs_enabled() -> bool:
     state = {"enabled": False}
