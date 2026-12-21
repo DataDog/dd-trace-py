@@ -42,7 +42,7 @@ def start_profiler() -> None:
             LOG.debug("[profiling] No collector is enabled, not starting the profiler")
             return
 
-        # Profiler() reads collector opt-ins from profiling_config (incl. gc_time).
+        # Export the profiler so we can introspect it if needed
         new_profiler = profiler.Profiler()
         lifecycle.set_profiler(new_profiler)
         new_profiler.start()

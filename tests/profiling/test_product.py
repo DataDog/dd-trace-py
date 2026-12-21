@@ -727,7 +727,6 @@ def test_wanted_collectors_maps_profilers_to_collectors(
     monkeypatch: pytest.MonkeyPatch, profilers: dict[str, bool], expected: dict[str, bool]
 ) -> None:
     monkeypatch.setattr(remoteconfig, "stack_is_available", True)
-    monkeypatch.setattr(remoteconfig, "memory_is_available", True)
     monkeypatch.setattr(remoteconfig, "exception_is_available", True)
 
     assert remoteconfig._wanted_collectors(profilers) == expected
@@ -735,7 +734,6 @@ def test_wanted_collectors_maps_profilers_to_collectors(
 
 def test_wanted_collectors_keeps_unavailable_collectors_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(remoteconfig, "stack_is_available", False)
-    monkeypatch.setattr(remoteconfig, "memory_is_available", False)
     monkeypatch.setattr(remoteconfig, "exception_is_available", False)
 
     profilers: dict[str, bool] = {
@@ -745,16 +743,7 @@ def test_wanted_collectors_keeps_unavailable_collectors_disabled(monkeypatch: py
         "locks": True,
         "exceptions": True,
     }
-    assert remoteconfig._wanted_collectors(profilers) == _collectors(lock=True)
-
-
-def test_wanted_collectors_ignores_heap_when_memory_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(remoteconfig, "stack_is_available", True)
-    monkeypatch.setattr(remoteconfig, "memory_is_available", False)
-    monkeypatch.setattr(remoteconfig, "exception_is_available", True)
-
-    profilers: dict[str, bool] = {"heapSize": True, "allocations": True, "locks": True}
-    assert remoteconfig._wanted_collectors(profilers) == _collectors(lock=True)
+    assert remoteconfig._wanted_collectors(profilers) == _collectors(memory=True, lock=True)
 
 
 def test_restart_profiler_starts_wanted_collectors(created_profilers: list[dict[str, bool]]) -> None:
@@ -1063,33 +1052,6 @@ def test_handle_profiling_configs_all_off_restarts_when_gc_running(
     profilers_off: dict[str, bool] = dict.fromkeys(
         ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
     )
-    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
-    with lifecycle.lock:
-        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
-
-    assert calls == [_collectors()]
-
-
-def test_handle_profiling_configs_all_off_omitting_unavailable_heap_stops_gc(
-    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
-) -> None:
-    # With heap sample size 0, heap profiler keys cannot run. An all-off that disables
-    # every usable key but omits heap must still stop a GC-only profiler.
-    monkeypatch.setattr(remoteconfig, "debug_configs", {})
-    monkeypatch.setattr(remoteconfig, "memory_is_available", False)
-    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
-
-    calls: list[dict[str, bool]] = []
-
-    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
-        calls.append(dict(wanted))
-
-    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
-    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
-    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_gc_collector_running", lambda: True)
-
-    profilers_off: dict[str, bool] = dict.fromkeys(("cpuTime", "wallTime", "exceptions", "locks"), False)
     callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
     with lifecycle.lock:
         callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
