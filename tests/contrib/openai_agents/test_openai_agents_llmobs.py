@@ -1145,6 +1145,8 @@ async def test_llmobs_response_span_traced_by_openai_is_a_workflow(
 
 def test_agent_manifest_records_mcp_servers_by_name_and_type(agents):
     """Only the name and transport class are recorded: launch commands, env, URLs and headers can hold secrets."""
+    # agents.mcp imports without the mcp package, but only defines its server classes when mcp is installed.
+    pytest.importorskip("mcp")
     mcp = pytest.importorskip("agents.mcp")
     stdio = mcp.MCPServerStdio(
         params={"command": "python", "args": ["server.py"], "env": {"API_KEY": _MCP_QUERY_KEY}}, name="inventory"
