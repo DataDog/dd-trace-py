@@ -216,6 +216,8 @@ class heap_tracker_t
      * live allocations of that size it represents. Draws from the PRNG, so must be called with the GIL
      * held and without making any C Python API calls. */
     int64_t heap_live_count_no_cpython(size_t size);
+    /* heap_live_count_no_cpython for a caller that already holds gil_guard. */
+    int64_t heap_live_count_held_no_cpython(size_t size);
 
     /* The probability p that an allocation of the given size is sampled (see heap_live_count_no_cpython). */
     double sample_probability(size_t size) const;
@@ -352,7 +354,12 @@ int64_t
 heap_tracker_t::heap_live_count_no_cpython(size_t size)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
+    return heap_live_count_held_no_cpython(size);
+}
 
+int64_t
+heap_tracker_t::heap_live_count_held_no_cpython(size_t size)
+{
     /* The weight is w = 1 / p, with p = sample_probability(S) (see memalloc_heap_track_invokes_cpython). */
     if (sample_size <= 1) {
         return 1;
@@ -446,7 +453,7 @@ heap_tracker_t::refit_live_sample_no_cpython(void* ptr, size_t size, bool size_k
         pool_put_no_cpython(std::move(node.mapped()));
         return;
     }
-    const int64_t heap_count = heap_live_count_no_cpython(size);
+    const int64_t heap_count = heap_live_count_held_no_cpython(size);
     tb.live_size = size;
     tb.sample.reset_heap();
     tb.sample.push_heap(static_cast<int64_t>(size) * heap_count, heap_count);
