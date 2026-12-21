@@ -39,12 +39,47 @@ def test_native_profiler_available_on_supported_wheels():
 def test_unavailable_profiler_keeps_importable_packages():
     import sys
 
-    sys.modules["_ddtrace_native.profiling"] = None
+    # A wheel without the native profiler ships the _ddtrace_native.profiling packages but not their extensions.
+    for name in (
+        "_ddtrace_native.profiling.collector._memalloc",
+        "_ddtrace_native.profiling.ddup._ddup",
+        "_ddtrace_native.profiling.gc_pause._gc_pause",
+        "_ddtrace_native.profiling.stack._stack",
+    ):
+        sys.modules[name] = None
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.internal.datadog.profiling import gc_pause
     from ddtrace.internal.datadog.profiling import stack
 
     assert all(not bridge.is_available and bridge.failure_msg for bridge in (ddup, stack, gc_pause))
+    assert sys.modules["ddtrace.internal.datadog.profiling.ddup"] is sys.modules["_datadog_profiling.internal.ddup"]
+    assert sys.modules["ddtrace.internal.datadog.profiling.stack"] is sys.modules["_datadog_profiling.internal.stack"]
+
+
+@pytest.mark.subprocess()
+def test_missing_datadog_profiling_keeps_importable_packages():
+    import sys
+
+    import pytest
+
+    # Windows installs neither datadog-profiling nor the native profiler.
+    for name in (
+        "_datadog_profiling",
+        "_ddtrace_native.profiling.collector._memalloc",
+        "_ddtrace_native.profiling.ddup._ddup",
+        "_ddtrace_native.profiling.gc_pause._gc_pause",
+        "_ddtrace_native.profiling.stack._stack",
+    ):
+        sys.modules[name] = None
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.datadog.profiling import gc_pause
+    from ddtrace.internal.datadog.profiling import stack
+    import ddtrace.profiling
+
+    assert all(not bridge.is_available and bridge.failure_msg for bridge in (ddup, stack, gc_pause))
+    assert not ddtrace.profiling.is_available
+    with pytest.raises(ImportError):
+        ddtrace.profiling.Profiler()
 
 
 def test_ddup_forwards_metadata_and_preserves_upload_outcome(monkeypatch):
