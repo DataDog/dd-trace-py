@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 import ddtrace
+from ddtrace.internal.profiling.tracer_hooks import profiler_hooks
 
 
 def test_native_profiler_available_on_supported_wheels():
@@ -20,10 +21,13 @@ def test_native_profiler_available_on_supported_wheels():
             import_module("ddtrace.profiling.collector._memalloc")
         return
 
-    for package, extension in (("ddup", "_ddup"), ("stack", "_stack"), ("gc_pause", "_gc_pause")):
-        historic = f"ddtrace.internal.datadog.profiling.{package}"
-        packaged = f"_ddtrace_native.profiling.{package}"
-        assert import_module(f"{historic}.{extension}") is import_module(f"{packaged}.{extension}")
+    # datadog-profiling binds _ddup and _stack to the public native facades, and gc_pause stays in ddtrace.
+    for historic, packaged in (
+        ("ddtrace.internal.datadog.profiling.ddup._ddup", "_ddtrace_native.profiling.ddup"),
+        ("ddtrace.internal.datadog.profiling.stack._stack", "_ddtrace_native.profiling.stack"),
+        ("ddtrace.internal.datadog.profiling.gc_pause._gc_pause", "_ddtrace_native.profiling.gc_pause._gc_pause"),
+    ):
+        assert import_module(historic) is import_module(packaged)
     assert import_module("ddtrace.profiling.collector._memalloc") is import_module(
         "_ddtrace_native.profiling.collector._memalloc"
     )
@@ -55,12 +59,17 @@ def test_ddup_forwards_metadata_and_preserves_upload_outcome(monkeypatch):
     tracer = Mock(agent_trace_url="http://localhost:8126")
     processor = tracer._endpoint_call_counter_span_processor
     processor.reset.return_value = ({"route": 3}, {"route": [42]})
+    hooks = profiler_hooks(tracer)
 
     ddup.config(service="app")
     assert native.config.call_args.kwargs["profiler_version"] == ddtrace.__version__
     assert native.config.call_args.kwargs["service"] == "app"
 
-    assert ddup.upload(tracer=tracer, enable_code_provenance=True) == ("{}", "rejected")
+    assert ddup.upload(
+        agent_url=hooks["agent_url"],
+        drain_endpoint_counts=hooks["drain_endpoint_counts"],
+        enable_code_provenance=True,
+    ) == ("{}", "rejected")
     processor.reset.assert_called_once_with()
     native.upload.assert_called_once_with(
         runtime_id="runtime",
@@ -71,6 +80,6 @@ def test_ddup_forwards_metadata_and_preserves_upload_outcome(monkeypatch):
         code_provenance_file="/tmp/provenance.json",
     )
 
-    ddup.reset(tracer=tracer)
+    ddup.reset(drain_endpoint_counts=hooks["drain_endpoint_counts"])
     assert processor.reset.call_count == 2
     native.reset.assert_called_once_with()

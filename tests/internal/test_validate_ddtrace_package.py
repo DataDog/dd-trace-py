@@ -98,6 +98,35 @@ def test_native_dependency(validator, tmp_path, flavor, requirement, duplicate, 
                 validator.check_native_dependency(wheel, metadata, flavor)
 
 
+_PROFILING = 'datadog-profiling==0.1.0; sys_platform != "win32"'
+
+
+@pytest.mark.parametrize(
+    "requirement,duplicate,error",
+    [
+        (_PROFILING, None, None),
+        (None, None, "expected a dependency"),
+        ("datadog-profiling==0.1.0", None, "expected a dependency"),
+        ('datadog-profiling>=0.1.0; sys_platform != "win32"', None, "exact pin"),
+        (_PROFILING, "ddtrace/profiling/collector/_lock.cpython-313-x86_64-linux-gnu.so", "contains artifacts"),
+        (_PROFILING, "_datadog_profiling/profiler.py", "contains artifacts"),
+    ],
+)
+def test_profiling_dependency(validator, tmp_path, requirement, duplicate, error):
+    files = {"ddtrace/profiling/profiler.py": ""}
+    if duplicate is not None:
+        files[duplicate] = ""
+    wheel_path = _write_fixture_wheel(tmp_path, "ddtrace", "4.0.0", files, requirement)
+
+    with ZipFile(wheel_path) as wheel:
+        metadata = validator.read_wheel_metadata(wheel, "ddtrace", Version("4.0.0"))
+        if error is None:
+            validator.check_profiling_dependency(wheel, metadata)
+        else:
+            with pytest.raises(ValueError, match=error):
+                validator.check_profiling_dependency(wheel, metadata)
+
+
 _CHECK_INSTALLED_FLAVOR = """\
 from importlib import import_module, metadata, util
 from pathlib import Path
@@ -182,7 +211,8 @@ def test_parse_actual_wheels_validates_metadata(
         wheel.writestr("ddtrace/__init__.py", "")
         if metadata is not None:
             wheel.writestr(
-                f"{name}-{version}.dist-info/METADATA", f"{metadata}Requires-Dist: {native_name}=={_NATIVE_VERSION}\n"
+                f"{name}-{version}.dist-info/METADATA",
+                f"{metadata}Requires-Dist: {native_name}=={_NATIVE_VERSION}\nRequires-Dist: {_PROFILING}\n",
             )
 
     actual, errors, valid_count = validator.parse_actual_wheels(str(tmp_path))

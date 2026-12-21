@@ -22,8 +22,9 @@ def test_asyncio_task_lists_found_when_neither_module_was_imported() -> None:
     assert "asyncio" not in sys.modules and "_asyncio" not in sys.modules
     messages = capture_asyncio_log()
 
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.internal.datadog.profiling import stack
-    from ddtrace.internal.datadog.profiling.stack import _stack
     from ddtrace.profiling import profiler
 
     assert stack.is_available, stack.failure_msg
@@ -51,7 +52,8 @@ def test_asyncio_task_lists_found_when_asyncio_c_was_imported_first() -> None:
     assert "_asyncio" in sys.modules and "asyncio" in sys.modules
     messages = capture_asyncio_log()
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
 
     p = profiler.Profiler()
@@ -79,7 +81,8 @@ def test_asyncio_task_lists_found_when_asyncio_c_is_imported_after_the_hooks() -
     messages = capture_asyncio_log()
     calls = record_init_asyncio()
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
 
     p = profiler.Profiler()
@@ -117,8 +120,9 @@ def test_asyncio_task_lists_missing_when_asyncio_c_is_blocked() -> None:
     sys.modules["_asyncio"] = None  # type: ignore[assignment]
     messages = capture_asyncio_log()
 
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.internal.datadog.profiling import stack
-    from ddtrace.internal.datadog.profiling.stack import _stack
     from ddtrace.profiling import _asyncio
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
@@ -166,7 +170,8 @@ def test_asyncio_task_lists_missing_when_asyncio_c_cannot_be_imported() -> None:
     sys.meta_path.insert(0, BlockAsyncioC())
     messages = capture_asyncio_log()
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import _asyncio
     from ddtrace.profiling import profiler
 
@@ -210,7 +215,8 @@ def test_suspended_task_wall_time_is_bounded_by_elapsed_time() -> None:
     import os
     import time
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
 
@@ -257,7 +263,8 @@ def test_task_of_an_exited_thread_is_sampled() -> None:
     import threading
     import time
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
 
@@ -408,7 +415,7 @@ def test_asyncio_task_lists_found_when_profiler_starts_inside_asyncio_c_hook() -
     ModuleWatchdog.register_module_hook("_asyncio", start_profiling)
     import _asyncio  # noqa: F401
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
 
     [(p, initializing)] = started
     try:
@@ -446,7 +453,8 @@ def test_asyncio_task_lists_found_when_profiling_is_imported_inside_asyncio_c_ho
     import _asyncio  # noqa: F401
 
     assert imported == [True], imported
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
 
     p = profiler.Profiler()
@@ -490,7 +498,7 @@ def test_asyncio_task_lists_found_when_profiler_starts_inside_a_later_watchdog_a
     try:
         import _asyncio  # noqa: F401
 
-        from ddtrace.internal.datadog.profiling.stack import _stack
+        from _ddtrace_native.profiling.stack import _stack
 
         [(p, initializing)] = started
         try:
@@ -543,7 +551,8 @@ def test_asyncio_task_lists_found_when_profiling_is_imported_in_another_thread_i
     assert not errors, errors
     assert imported == [True], imported
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
 
     p = profiler.Profiler()
@@ -602,7 +611,8 @@ def test_asyncio_task_lists_found_when_profiler_starts_while_another_thread_exec
     try:
         assert entered.wait(10), "_asyncio did not create its WeakSet"
 
-        from ddtrace.internal.datadog.profiling.stack import _stack
+        from _ddtrace_native.profiling.stack import _stack
+
         from ddtrace.profiling import profiler
 
         p = profiler.Profiler()
