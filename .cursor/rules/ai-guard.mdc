@@ -142,6 +142,12 @@ Keep these invariants when changing it:
 
 `AIGuardClient._evaluate_policies()` evaluates one target against the AI Guard policies, for example an MCP
 server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.
+- The target is a `PolicyTarget` dataclass: `MCPPolicyTarget` for an MCP server. Another type of resource is
+  another subclass, whose `type` is also the name of the request field with its details.
+- `MCPPolicyTarget` is exported from `ddtrace.aiguard`, so that applications do not import it from a private
+  module. Its fields, their order and their defaults must stay compatible, even while the method is protected.
+- `_to_request()` converts the target to the dict that the request and the meta-struct carry, without the
+  fields that are `None`. Never put the dataclass itself in a payload: the JSON encoder writes it as a string.
 - It sends one target to `{endpoint}/policies/evaluate`, with the `meta` of `evaluate()` plus
   `profile: custom_agents` inside it.
 - It decides with the top-level `action` and `is_blocking_enabled` alone: the backend combines the
@@ -154,7 +160,8 @@ server connection. It is protected: no integration calls it yet, and it is not p
   `ai_guard.requests`: `evaluate` or `policy`.
 - Middlewares do not run for it. It shares only `_copy_request_tags()` with `evaluate()`, for the client
   IP and the anomaly-detection tags.
-- It sends the target as it gets it. The integration builds the target from its sanitized `mcp_servers` entry.
+- It sends the values of the target as it gets them. The integration builds the target from its sanitized
+  `mcp_servers` entry.
 
 Provider-managed MCP for Anthropic (the MCP connector: `mcp_servers` of `beta.messages.create`) is
 converted in `_anthropic.py`:
