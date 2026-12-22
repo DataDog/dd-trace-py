@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from ._api_client import Evaluation
     from ._api_client import Function
     from ._api_client import ImageURL
+    from ._api_client import MCPPolicyTarget
     from ._api_client import MCPServer
     from ._api_client import Message
     from ._api_client import Options
@@ -38,6 +39,7 @@ __all__ = [
     "Function",
     "ImageURL",
     "MCP",
+    "MCPPolicyTarget",
     "MCPServer",
     "Message",
     "Options",
