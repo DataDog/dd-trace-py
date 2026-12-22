@@ -2893,18 +2893,6 @@
         "startColumn": 3,
         "endColumn": 20,
         "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 28,
-        "lineCount": 1
       }
     ],
     "ddtrace/contrib/internal/rq/patch.py": [
