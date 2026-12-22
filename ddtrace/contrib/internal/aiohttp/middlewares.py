@@ -215,13 +215,15 @@ async def trace_middleware(
                 )
 
             try:
+                ctx.set_item("blocking_supported", True)
                 try:
                     response = await _handle_request(ctx, request, handler)
                 except BaseException as exc:
                     if (blocking := find_exception(exc, BlockingException)) is None:
                         raise
-                    response = _blocked_response(ctx, request, blocking.args[0])
+                    response = _blocked_response(ctx, request, blocking.block_config)
                 finally:
+                    ctx.set_item("blocking_supported", False)
                     core.dispatch("aiohttp.request.end", (ctx, (None, None, None)))
                 # An earlier preparation callback may fail before on_prepare records the response.
                 if not ctx._end_event_dispatched and ctx.get_item("aiohttp.response") is None:

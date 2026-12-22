@@ -27,8 +27,8 @@ from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.utils import Block_config
 from ddtrace.internal.utils import get_blocked
-from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.formats import asbool
@@ -479,6 +479,9 @@ class TraceMiddleware:
                 blocked = get_blocked()
                 if blocked:
                     raise BlockingException(blocked)
+                if message.get("type") == "http.response.start":
+                    # Once response headers are forwarded, replacement blocking is no longer legal.
+                    ctx.set_item("blocking_supported", False)
                 try:
                     return await send(message)
                 finally:
@@ -499,9 +502,11 @@ class TraceMiddleware:
                         # traceback and exception message is available
                         _finish_request_span(scope, span)
 
+            blocked_config: Optional[Block_config] = None
+
             async def wrapped_blocked_send(message: Mapping[str, Any]):
                 result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "asgi.block.started", (ctx, url)
+                    "asgi.block.started", (ctx, url, blocked_config)
                 ).status_headers_content
                 if result:
                     status, headers, content = result.value
@@ -527,13 +532,15 @@ class TraceMiddleware:
                         _finish_request_span(scope, span)
 
             wrapped_recv = wrapped_receive if scope["type"] == "websocket" else receive
+            if scope["type"] == "http":
+                ctx.set_item("blocking_supported", True)
             try:
                 if not is_subapp:
                     core.dispatch("asgi.start_request", ("asgi",))
                 # Do not block right here. Wait for route to be resolved in starlette/patch.py
                 return await self.app(scope, wrapped_recv, wrapped_send)
             except BlockingException as e:
-                set_blocked(e.args[0])
+                blocked_config = e.block_config
                 return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
             except Exception as exc:
                 (exc_type, exc_val, exc_tb) = sys.exc_info()
@@ -543,11 +550,12 @@ class TraceMiddleware:
             except BaseException as exception:
                 # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
                 if exc := find_exception(exception, BlockingException):
-                    set_blocked(exc.args[0])
+                    blocked_config = exc.block_config
                     return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
                 span.set_exc_info(*sys.exc_info())
                 raise
             finally:
+                ctx.set_item("blocking_supported", False)
                 core.dispatch("web.request.final_tags", (span,))
                 # If resource_paths was never populated (e.g. CORSMiddleware short-circuited
                 # before traced_handler ran), let framework integrations resolve a route

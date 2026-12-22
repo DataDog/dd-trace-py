@@ -1,6 +1,7 @@
 from collections.abc import Callable
 import json
 from typing import Any
+from typing import Optional
 
 from ddtrace.appsec._asm_request_context import _on_context_ended
 from ddtrace.appsec._asm_request_context import _use_html
@@ -8,6 +9,7 @@ from ddtrace.appsec._asm_request_context import call_waf_callback
 from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import get_headers
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
+from ddtrace.appsec._asm_request_context import resolve_block_config
 from ddtrace.appsec._asm_request_context import set_waf_address
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._utils import Block_config
@@ -22,8 +24,13 @@ from ddtrace.internal.utils.http import classify_media_type
 logger = get_logger(__name__)
 
 
-def tornado_block(_integration: str, handler: Any, block: Block_config) -> Any:
+def tornado_block(_integration: str, handler: Any, block: Optional[Block_config]) -> Any:
+    block = resolve_block_config(block)
     setattr(handler, "__dd_appsec_blocked", True)
+    if getattr(handler, "_finished", False):
+        return None
+    if getattr(handler, "_headers_written", False):
+        return handler.finish()
     handler.clear()
     handler.set_status(block.status_code)
     handler._transforms = ()

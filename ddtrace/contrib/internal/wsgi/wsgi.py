@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Sized
+from http import HTTPStatus
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
@@ -39,8 +40,8 @@ from ddtrace.internal._exceptions import find_exception
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
+from ddtrace.internal.utils import Block_config
 from ddtrace.internal.utils import get_blocked
-from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.propagation._utils import from_wsgi_header
@@ -205,6 +206,13 @@ def _wrap_response(
     return _WSGIResponseIterable(response, on_complete, app_is_iterator or is_file_wrapper)
 
 
+def _format_wsgi_status(status: int) -> str:
+    try:
+        return f"{status} {HTTPStatus(status).phrase}"
+    except ValueError:
+        return f"{status} Blocked"
+
+
 class _DDWSGIMiddlewareBase:
     """Base WSGI middleware class.
 
@@ -319,9 +327,9 @@ class _DDWSGIMiddlewareBase:
             try:
                 ctx.set_item("wsgi.construct_url", construct_url)
 
-                def blocked_view():
+                def blocked_view(block_config: Optional[Block_config] = None):
                     result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                        "wsgi.block.started", (ctx, construct_url)
+                        "wsgi.block.started", (ctx, construct_url, block_config)
                     ).status_headers_content
                     if result:
                         status, headers, content = result.value
@@ -331,7 +339,7 @@ class _DDWSGIMiddlewareBase:
 
                 if get_blocked():
                     content, status, headers = blocked_view()
-                    start_response(str(status), headers)
+                    start_response(_format_wsgi_status(status), headers)
                     closing_iterable = [content]
                     not_blocked = False
 
@@ -344,14 +352,14 @@ class _DDWSGIMiddlewareBase:
                     # reference cycle that holds the environ and spans until cyclic garbage collection.
                     intercept_start_response = ctx.find_item("intercept_start_response")
                     ctx.discard_local_item("intercept_start_response")
+                    ctx.set_item("blocking_supported", True)
                     try:
                         closing_iterable = self.app(environ, intercept_start_response)
                     except BlockingException as e:
-                        set_blocked(e.args[0])
-                        content, status, headers = blocked_view()
-                        start_response(str(status), headers)
+                        content, status, headers = blocked_view(e.block_config)
+                        start_response(_format_wsgi_status(status), headers)
                         closing_iterable = [content]
-                        core.dispatch("wsgi.app.exception", (ctx,))
+                        core.dispatch("wsgi.app.success", (ctx, closing_iterable))
                     except StopIteration as e:
                         """
                         WSGI frameworks emit `StopIteration` when closing connections
@@ -366,21 +374,22 @@ class _DDWSGIMiddlewareBase:
                     except BaseException as exc:
                         # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
                         if blocking_exc := find_exception(exc, BlockingException):
-                            set_blocked(blocking_exc.args[0])
-                            content, status, headers = blocked_view()
-                            start_response(str(status), headers)
+                            content, status, headers = blocked_view(blocking_exc.block_config)
+                            start_response(_format_wsgi_status(status), headers)
                             closing_iterable = [content]
-                            core.dispatch("wsgi.app.exception", (ctx,))
+                            core.dispatch("wsgi.app.success", (ctx, closing_iterable))
                         else:
                             core.dispatch("wsgi.app.exception", (ctx,))
                             raise
                     else:
                         if get_blocked():
                             _, _, content = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                                "wsgi.block.started", (ctx, construct_url)
+                                "wsgi.block.started", (ctx, construct_url, None)
                             ).status_headers_content.value or (None, None, "")
                             closing_iterable = [content]
                         core.dispatch("wsgi.app.success", (ctx, closing_iterable))
+                    finally:
+                        ctx.set_item("blocking_supported", False)
 
                 modifier = getattr(self, "_response_call_modifier", None) or self._response_span_modifier
                 # The response span keeps the request span as its parent, has no type or kind,

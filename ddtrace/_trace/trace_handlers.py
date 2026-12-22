@@ -18,7 +18,6 @@ from ddtrace._trace._span_pointer import _SpanPointerDescription
 from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.http_tags import set_instrumentation_resource
-from ddtrace._trace.http_tags import set_url_tags_server
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -346,10 +345,14 @@ def _on_traced_request_context_started_flask(ctx):
     flask_request = ctx.get_item("flask_request")
     _set_flask_request_tags(flask_request, current_span, flask_config)
     # The active span here is flask.application. Also update the outer request
-    # span before start_response so timed-out workers keep the route resource.
+    # span before start_response so timed-out workers and blocked requests keep
+    # the route, normalized route, and view_args tags.
     req_span = ctx.find_item("req_span")
     if req_span is not None and req_span is not current_span:
-        _set_flask_request_route_tags(flask_request, req_span, flask_config)
+        _set_flask_request_tags(flask_request, req_span, flask_config)
+        url_rule = req_span.get_tag(FLASK_URL_RULE)
+        if url_rule:
+            trace_utils.set_http_meta(req_span, flask_config, route=url_rule)
     request_span = _start_span(ctx)
     request_span._ignore_exception(ctx.get_item("ignored_exception_type"))
 
@@ -563,7 +566,7 @@ def _on_request_span_modifier_post(ctx, flask_config, request, req_body):
     )
 
 
-def _on_traced_get_response_pre(_, ctx: core.ExecutionContext, request, before_request_tags):
+def _on_traced_get_response_pre(ctx: core.ExecutionContext, request, before_request_tags):
     before_request_tags(span_from_context(ctx), request)
     span_from_context(ctx)._set_attribute(_SPAN_MEASURED_KEY, 1)
 
@@ -655,12 +658,6 @@ def _on_django_func_wrapped(args, _unused2, _unused3, ctx, ignored_excs):
             request_span._set_ctx_item(_DJANGO_OTEL_ROUTE_APPLIED, route)
             return
         request_span = request_span._parent
-
-
-def _on_django_block_request(ctx: core.ExecutionContext, metadata: dict[str, str], django_config, url: str, query: str):
-    for tk, tv in metadata.items():
-        span_from_context(ctx)._set_attribute(tk, tv)
-    set_url_tags_server(django_config, span_from_context(ctx), url, query)
 
 
 def _on_django_after_request_headers_post(
@@ -1670,7 +1667,6 @@ def listen():
     core.on("django.finalize_response.pre", _on_django_finalize_response_pre)
     core.on("django.start_response", _on_django_start_response)
     core.on("django.func.wrapped", _on_django_func_wrapped)
-    core.on("django.block_request_callback", _on_django_block_request)
     core.on("django.after_request_headers.post", _on_django_after_request_headers_post)
     core.on("botocore.patched_api_call.exception", _on_botocore_patched_api_call_exception)
     core.on("botocore.patched_api_call.success", _on_botocore_patched_api_call_success)

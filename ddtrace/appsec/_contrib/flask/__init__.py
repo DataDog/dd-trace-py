@@ -5,7 +5,6 @@ import json
 from typing import Any
 from typing import Callable
 from typing import Optional
-from typing import cast
 
 from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import _on_context_ended
@@ -16,8 +15,9 @@ from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
 from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._asm_request_context import is_blocked
-from ddtrace.appsec._asm_request_context import set_block_request_callable
+from ddtrace.appsec._asm_request_context import resolve_block_config
 from ddtrace.appsec._asm_request_context import set_waf_address
+from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._utils import Block_config
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.trace_utils_base import _get_request_header_user_agent
@@ -30,10 +30,8 @@ from ddtrace.internal.constants import RESPONSE_HEADERS
 from ddtrace.internal.core import ExecutionContext
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.settings.integration import IntegrationConfig
-from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils import http as http_utils
 from ddtrace.internal.utils.http import MediaType
 from ddtrace.internal.utils.http import classify_media_type
@@ -123,25 +121,6 @@ def _on_request_span_modifier(
     return req_body
 
 
-def _on_flask_blocked_request(span: SpanData) -> None:
-    request = core.find_item("flask_request")
-    flask_config = core.find_item("flask_config")
-    method = query = user_agent = None
-    try:
-        base_url = getattr(request, "base_url", None)
-        query_string = getattr(request, "query_string", None)
-        if base_url and query_string:
-            set_url_tags_server(flask_config, cast(Any, span), base_url, query_string)
-        if query_string and flask_config.trace_query_string:
-            query = query_string
-        method = request.method
-        user_agent = _get_request_header_user_agent(request.headers)
-    except Exception as e:
-        logger.warning("Could not set some span tags on blocked request: %s", str(e))
-    for key, value in http_block_metadata(method, 403, query=query, user_agent=user_agent).items():
-        span._set_attribute(key, value)
-
-
 def _on_start_response_blocked(
     ctx: ExecutionContext[Event],
     flask_config: IntegrationConfig,
@@ -187,33 +166,9 @@ def _on_wrapped_view(kwargs: Mapping[str, object]) -> Optional[Callable[[], _Blo
     return callback_block
 
 
-def _flask_block_request_callable(span: SpanData) -> None:
-    import flask
-    from werkzeug.exceptions import abort
-
-    from ddtrace.internal.utils import get_blocked as _get_blocked
-    from ddtrace.internal.utils import set_blocked as _set_blocked
-
-    if not _get_blocked():
-        _set_blocked()
-    core.dispatch("flask.blocked_request_callable", (span,))
-    block_config = _get_blocked()
-    ctype = block_config.content_type if block_config else "application/json"
-    block_id = block_config.block_id if block_config else "(default)"
-    status = block_config.status_code if block_config else 403
-    if block_config and block_config.type == "none":
-        abort(flask.Response(b"", status=status, headers={"location": block_config.location}))
-    else:
-        abort(flask.Response(http_utils._get_blocked_template(ctype, block_id), content_type=ctype, status=status))
-
-
-def _on_pre_tracedrequest(ctx: ExecutionContext[Event]) -> None:
-    import functools
-
-    if asm_config._asm_enabled:
-        set_block_request_callable(functools.partial(_flask_block_request_callable, span_from_context(ctx)))
-        if get_blocked():
-            block_request()
+def _on_pre_tracedrequest(_ctx: ExecutionContext[Event]) -> None:
+    if asm_config._asm_enabled and get_blocked():
+        block_request()
 
 
 def _on_block_decided(callback: Callable[[], Any]) -> None:
@@ -224,7 +179,9 @@ def _on_block_decided(callback: Callable[[], Any]) -> None:
 
 
 def _wsgi_make_block_content(
-    ctx: ExecutionContext[Event], construct_url: Callable[[MutableMapping[str, str]], str]
+    ctx: ExecutionContext[Event],
+    construct_url: Callable[[MutableMapping[str, str]], str],
+    block_config: Optional[Block_config] = None,
 ) -> tuple[int, list[tuple[str, str]], bytes]:
     middleware = ctx.get_item("middleware")
     req_span = ctx.get_item("req_span")
@@ -233,7 +190,7 @@ def _wsgi_make_block_content(
     environ = ctx.get_item("environ")
     if req_span is None:
         raise ValueError("request span not found")
-    block_config = get_blocked() or Block_config()
+    block_config = resolve_block_config(block_config)
     ctype = None
     if block_config.type == "none":
         content = b""
@@ -261,12 +218,13 @@ def _wsgi_make_block_content(
         req_span._set_attribute(key, value)
     name_blocked_request_span(req_span, method)
     resp_headers.append(("Content-Length", str(len(content))))
+    set_waf_address(SPAN_DATA_NAMES.RESPONSE_STATUS, str(status))
+    set_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, resp_headers)
     return status, resp_headers, content
 
 
 def listen() -> None:
     core.on("flask.request_call_modifier", _on_request_span_modifier, "request_body")
-    core.on("flask.blocked_request_callable", _on_flask_blocked_request)
     core.on("flask.start_response.blocked", _on_start_response_blocked)
     core.on("wsgi.block.started", _wsgi_make_block_content, "status_headers_content")
 
