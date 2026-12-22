@@ -551,6 +551,28 @@ def test_taint_structure(iast_context_defaults, mapping_factory, container, key)
     assert (source.name, source.origin) == (str(key), OriginType.PARAMETER)
 
 
+@pytest.mark.parametrize("text_type", [str, bytes, bytearray])
+def test_taint_structure_lazy_text_is_tainted_not_wrapped(iast_context_defaults, text_type):
+    # A source such as Flask's Request.get_data returns text, not a container: it must not become a list proxy.
+    value = text_type(b"request body") if text_type is not str else "request body"
+    eager = taint_utils._taint_structure_eager(value, OriginType.BODY, OriginType.BODY, override_pyobject_tainted=True)
+    lazy = taint_utils._taint_structure_lazy(value, OriginType.BODY, OriginType.BODY, override_pyobject_tainted=True)
+
+    assert type(lazy) is text_type
+    assert lazy == value
+    assert is_pyobject_tainted(lazy)
+    eager_source = get_tainted_ranges(eager)[0].source
+    lazy_source = get_tainted_ranges(lazy)[0].source
+    assert (lazy_source.name, lazy_source.origin) == (eager_source.name, eager_source.origin)
+
+
+@pytest.mark.parametrize("value", [None, 0, 42, 1.5, True, False, object()])
+def test_taint_structure_lazy_returns_scalars_unchanged(iast_context_defaults, value):
+    # A JSON body such as `42` or `true` reaches the source wrappers as a scalar, which must pass through untouched.
+    result = taint_utils._taint_structure_lazy(value, OriginType.BODY, OriginType.BODY, override_pyobject_tainted=True)
+    assert result is value
+
+
 def _fresh_source_value(payload, text_type):
     if text_type is str:
         return payload.decode()
