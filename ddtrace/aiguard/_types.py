@@ -4,11 +4,16 @@ Split out from ``_api_client`` so that ``_redaction`` can depend on ``Message`` 
 creating an import cycle back into ``_api_client``.
 """
 
+from dataclasses import asdict
+from dataclasses import dataclass
 from typing import Any
+from typing import ClassVar
 from typing import Literal
 from typing import Optional
 from typing import TypedDict
 from typing import Union
+
+from ddtrace.aiguard._constants import AI_GUARD
 
 
 Action = Literal["ALLOW", "DENY", "ABORT"]
@@ -85,33 +90,38 @@ class Evaluation(TypedDict):
     messages: list[Message]
 
 
-ResourceTargetType = Literal["mcp_server"]
 MCPOperation = Literal["connect"]
 
 
-class _MCPServerTargetRequired(TypedDict):
-    operation: MCPOperation
-    managed_by: MCPManagedBy
+@dataclass(frozen=True)
+class PolicyTarget:
+    """What a policy evaluation checks. Each subclass has the details of one type of resource."""
+
+    # Also the name of the request field that holds the details.
+    type: ClassVar[str]
+
+    def _to_request(self) -> dict[str, Any]:
+        """The target as the request sends it: a new dict, without the fields that are None."""
+        details = {name: value for name, value in asdict(self).items() if value is not None}
+        return {"type": self.type, self.type: details}
+
+
+@dataclass(frozen=True)
+class MCPPolicyTarget(PolicyTarget):
+    """MCP server of a connection check: the identity fields of its MCPServer, without the id and tools.
+
+    The values are sent as they are: keep credentials out of url (userinfo, query, fragment) and args.
+    """
+
+    type: ClassVar[str] = AI_GUARD.TARGET_MCP_SERVER
+
     transport: MCPTransport
-
-
-class MCPServerTarget(_MCPServerTargetRequired, total=False):
-    """MCP server of a connection check: the identity fields of its mcp_servers entry, without the id and tools."""
-
-    name: str
-    url: str
-    command: str
-    args: list[str]
-
-
-class _ResourceTargetRequired(TypedDict):
-    type: ResourceTargetType
-
-
-class ResourceTarget(_ResourceTargetRequired, total=False):
-    """Target of a policy evaluation. The field that type names holds the details of the target."""
-
-    mcp_server: MCPServerTarget
+    name: Optional[str] = None
+    url: Optional[str] = None
+    command: Optional[str] = None
+    args: Optional[list[str]] = None
+    managed_by: MCPManagedBy = "client"
+    operation: MCPOperation = AI_GUARD.MCP_OPERATION_CONNECT
 
 
 def _policy_field(value: Any) -> Optional[str]:

@@ -14,7 +14,8 @@ from .session import TracedSession
 
 
 # requests default settings
-config._add(
+# Integration registration is not yet annotated in the shared configuration API.
+config._add(  # type: ignore[no-untyped-call]
     "requests",
     {
         "distributed_tracing": asbool(env.get("DD_REQUESTS_DISTRIBUTED_TRACING", default=True)),
@@ -38,21 +39,21 @@ def _supported_versions() -> dict[str, str]:
     return {"requests": ">=2.25.1"}
 
 
-def patch():
+def patch() -> None:
     """Activate http calls tracing"""
     if getattr(requests, "__datadog_patch", False):
         return
-    requests.__datadog_patch = True
+    setattr(requests, "__datadog_patch", True)
 
     _w("requests", "Session.send", _wrap_send)
     integration_hooks.on_patch("requests")
 
 
-def unpatch():
+def unpatch() -> None:
     """Disable traced sessions"""
     if not getattr(requests, "__datadog_patch", False):
         return
-    requests.__datadog_patch = False
+    setattr(requests, "__datadog_patch", False)
 
     integration_hooks.on_unpatch("requests")
     try:

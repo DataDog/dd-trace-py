@@ -50,6 +50,32 @@ def test_otel_span_attributes(oteltracer):
         span.set_attribute("should_not_be_set", "attributes can not be added after a span is ended")
 
 
+@pytest.mark.parametrize("semantics_enabled", [False, True])
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize(
+    "key,value,tag,metric",
+    [
+        ("customer", "premium", "premium", None),
+        ("customer", "\u2603", "\u2603", None),
+        ("count", 2, None, 2),
+        ("ratio", 0.5, None, 0.5),
+        ("flag", True, None, 1),
+        ("flag", False, None, 0),
+        ("customer", b"premium", "premium", None),
+        ("http.status_code", 201, "201", None),
+    ],
+)
+def test_otel_scalar_attribute_compatibility(oteltracer, semantics_enabled, batch, key, value, tag, metric):
+    with patch.object(config, "_otel_trace_semantics_enabled", semantics_enabled):
+        with oteltracer.start_span("operation") as span:
+            if batch:
+                span.set_attributes({key: value})
+            else:
+                span.set_attribute(key, value)
+            assert span._ddspan.get_tag(key) == tag
+            assert span._ddspan.get_metric(key) == metric
+
+
 @pytest.mark.snapshot(wait_for_num_traces=2)
 def test_otel_span_events(oteltracer):
     with oteltracer.start_span("webpage.load") as span1:

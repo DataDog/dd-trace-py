@@ -534,6 +534,24 @@ check_requirements_lockfiles:
     - uv run --no-project --with toml==0.10.2 python scripts/requirements_to_csv.py
     - scripts/check-diff 'requirements.csv' 'Tracer dependency requirements in requirements.csv is out of date. Run `python scripts/requirements_to_csv.py` and commit the result.'
 
+# A queue candidate can change when its base moves, even if the PR head is unchanged.
+check_merge_queue_typing:
+  extends: .testrunner
+  stage: tests
+  needs: []
+  allow_failure: false
+  rules:
+    - if: !reference [.is_gh_merge_queue]
+    - if: !reference [.is_devflow_merge_queue]
+  script:
+    - |
+      if [ "$(git rev-parse HEAD)" != "${CI_COMMIT_SHA}" ]; then
+        echo "Type checking requires the merge queue candidate checkout."
+        exit 1
+      fi
+      echo "Type checking merge queue candidate ${CI_COMMIT_SHA}"
+    - scripts/lint ty
+
 check_ci_dependencies:
   stage: tests
   needs: []
@@ -986,12 +1004,6 @@ configure_system_tests:
 
 system_tests:
   needs: ["configure_system_tests", "oci-internal-test-publish", "kubernetes-injection-test-ecr-publish"]
-
-# The reliability environment installs commit-scoped wheels from the CI index.
-deploy_to_reliability_env:
-  needs:
-    - job: "upload all"
-      artifacts: false
 
 # Clear the one-pipeline publishing-gate's `needs: []` so it falls back to
 # stage-based ordering and waits for all prior stages before publishing.

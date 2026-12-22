@@ -41,7 +41,7 @@ dependencies = [
     "bytecode>=0.14.0,<1; python_version~='3.11.0'",
     "bytecode>=0.13.0,<1; python_version<'3.11'",
     "ddtrace-internal==0.5.0",
-    "ddtrace-native==0.2.1",
+    "ddtrace-native==0.3.0",
     "envier~=0.6.1",
     "opentelemetry-api>=1,<2",
     # TODO: lift the `!=2.2.0` exclusion once wrapt ships a release that
@@ -78,6 +78,7 @@ datadog = "ddtrace.contrib.internal.mlflow.auth_plugin:DatadogHeaderProvider"
 
 [project.entry-points.'ddtrace.integration_hooks']
 anthropic = "ddtrace.llmobs._contrib.anthropic"
+elevenlabs = "ddtrace.llmobs._contrib.elevenlabs"
 botocore = "ddtrace.llmobs._contrib.botocore"
 crewai = "ddtrace.llmobs._contrib.crewai"
 google_adk = "ddtrace.llmobs._contrib.google_adk"
@@ -147,7 +148,7 @@ lint = [
     "coverage==7.3.0",
     "envier==0.6.1",
     "ddtrace-internal==0.5.0",
-    "ddtrace-native==0.2.1",
+    "ddtrace-native==0.3.0",
     # ddtrace-internal depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x
     # ships type information that mypy flags across contrib code (fix tracked in #21989).
     "wrapt==1.17.3",

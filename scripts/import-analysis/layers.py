@@ -25,8 +25,15 @@ _Violation = TypedDict(
         "to_zone": str,
         "score": int,
         "in_tangle": bool,
+        "rule": str,
     },
 )
+
+# What a violation breaks: the dependency direction (LA-1), the public surface of a product that
+# another product declares as a dependency (LA-9), or the boundary of a contract zone (LA-10).
+_DIRECTION = "direction"
+_PRIVATE_SURFACE = "private-surface"
+_CONTRACT = "contract"
 
 # Module prefixes we don't control and can't restructure (e.g. vendored
 # third-party code), so there's no point reporting them.
@@ -67,6 +74,8 @@ class _Config(NamedTuple):
     module_zones: dict[str, str]
     forbid_from: set[str]
     exceptions: set[tuple[str, str]]
+    # (product, product it is built on) pairs.
+    dependencies: set[tuple[str, str]]
     contract_zones: dict[str, _ContractZone]
     foundation_top_level: set[str]
 
@@ -74,11 +83,19 @@ class _Config(NamedTuple):
 def _load_zones(config_path: Path) -> _Config:
     config = json.loads(config_path.read_text())
     rules = config["rules"]
+    exceptions = {(e["from_zone"], e["to_zone"]) for e in rules["exceptions"]}
+    dependencies = {(d["product"], d["depends_on"]) for d in rules.get("product_dependencies", [])}
+    for product, dependency in dependencies:
+        if not (product.startswith("product:") and dependency.startswith("product:")):
+            raise ValueError(f"product_dependencies must link two product zones: {product} -> {dependency}")
+    if both := exceptions & dependencies:
+        raise ValueError(f"zone pairs listed both as exceptions and as product dependencies: {sorted(both)}")
     return _Config(
         zones=config["zones"],
         module_zones={k: v for k, v in config.get("module_zones", {}).items() if k != "//"},
         forbid_from=set(rules["forbid_from_zones_into_products"]),
-        exceptions={(e["from_zone"], e["to_zone"]) for e in rules["exceptions"]},
+        exceptions=exceptions,
+        dependencies=dependencies,
         contract_zones={
             zone: _ContractZone(frozenset(spec["may_import"]), frozenset(spec["forbidden_importers"]))
             for zone, spec in rules.get("contract_zones", {}).items()
@@ -120,19 +137,28 @@ def _zone_of(module: str, zones: dict[str, str], prefixes: list[str], module_zon
     return None
 
 
-def _violates(from_zone: str, to_zone: str, imported: str, config: _Config) -> bool:
+def _is_public(module: str) -> bool:
+    """Whether no component of the dotted module name is private (a leading underscore)."""
+    return not any(part.startswith("_") and not part.endswith("__") for part in module.split("."))
+
+
+def _violation(from_zone: str, to_zone: str, imported: str, config: _Config) -> str | None:
+    """The rule the edge breaks, or None if it is allowed."""
     if from_zone == to_zone or (from_zone, to_zone) in config.exceptions:
-        return False
+        return None
     target_contract = config.contract_zones.get(to_zone)
     if target_contract is not None and from_zone in target_contract.forbidden_importers:
-        return True
+        return _CONTRACT
     source_contract = config.contract_zones.get(from_zone)
     if source_contract is not None:
-        return imported not in source_contract.may_import
+        return None if imported in source_contract.may_import else _CONTRACT
+    if (from_zone, to_zone) in config.dependencies:
+        # A product built on another uses only its public surface (LA-9).
+        return None if _is_public(imported) else _PRIVATE_SURFACE
     is_product = to_zone.startswith("product:")
     if from_zone in config.forbid_from:
-        return is_product
-    return from_zone.startswith("product:") and is_product
+        return _DIRECTION if is_product else None
+    return _DIRECTION if from_zone.startswith("product:") and is_product else None
 
 
 def _severity(from_zone: str, metrics: dict[str, ModuleMetrics], imported: str) -> int:
@@ -159,7 +185,7 @@ def analyze(args: argparse.Namespace) -> None:
             continue
         for imported in imports:
             to_zone = _zone_of(imported, zones, prefixes, module_zones)
-            if to_zone is None or not _violates(from_zone, to_zone, imported, config):
+            if to_zone is None or (rule := _violation(from_zone, to_zone, imported, config)) is None:
                 continue
             target = metrics.get(imported)
             violations.append(
@@ -170,6 +196,7 @@ def analyze(args: argparse.Namespace) -> None:
                     "to_zone": to_zone,
                     "score": _severity(from_zone, metrics, imported),
                     "in_tangle": target is not None and target.nccd > 1.0,
+                    "rule": rule,
                 }
             )
 
@@ -209,7 +236,10 @@ def compare(args: argparse.Namespace) -> bool:
     def describe(v: _Violation, delta: int | None = None) -> str:
         arrow = "=×=>" if v["in_tangle"] else "-×->"
         trend = f", {delta:+d} vs base" if delta else ""
-        return f"{v['from']} {arrow} {v['to']}  ({v['from_zone']} -> {v['to_zone']}, score={v['score']}{trend})"
+        private = ", private module of a dependency" if v.get("rule") == _PRIVATE_SURFACE else ""
+        return (
+            f"{v['from']} {arrow} {v['to']}  ({v['from_zone']} -> {v['to_zone']}{private}, score={v['score']}{trend})"
+        )
 
     def print_lines(lines: list[str]) -> None:
         print("```")
@@ -247,7 +277,8 @@ def compare(args: argparse.Namespace) -> bool:
         print_capped([describe(v) for v in sorted_new], "Show new violations")
         print(
             "`ddtrace.internal` and `ddtrace.contrib` must not depend on product code, and products must not "
-            "depend on each other directly. See the `dependency-direction-analysis` skill for how to fix this."
+            "depend on each other directly. A product built on another (`product_dependencies` in `layers.json`) "
+            "uses only its public modules. See the `dependency-direction-analysis` skill for how to fix this."
         )
         print()
 

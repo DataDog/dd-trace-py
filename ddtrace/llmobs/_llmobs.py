@@ -24,8 +24,6 @@ import ddtrace
 from ddtrace import config
 from ddtrace import patch
 from ddtrace._trace.processor import _NoopTraceProcessor
-from ddtrace._trace.span import Span
-from ddtrace._trace.tracer import Tracer
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
@@ -85,6 +83,7 @@ from ddtrace.llmobs._constants import DEFAULT_PROJECT_NAME
 from ddtrace.llmobs._constants import DEFAULT_PROMPTS_CACHE_TTL
 from ddtrace.llmobs._constants import DEFAULT_PROMPTS_TIMEOUT
 from ddtrace.llmobs._constants import DISPATCH_ON_GUARDRAIL_SPAN_START
+from ddtrace.llmobs._constants import DISPATCH_ON_LLM_SPAN_EVENT
 from ddtrace.llmobs._constants import DISPATCH_ON_LLM_SPAN_FINISH
 from ddtrace.llmobs._constants import DISPATCH_ON_LLM_TOOL_CHOICE
 from ddtrace.llmobs._constants import DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH
@@ -253,6 +252,8 @@ from ddtrace.llmobs.utils import Messages
 from ddtrace.llmobs.utils import extract_tool_definitions
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.propagation.http import _BaggageHeader
+from ddtrace.trace import Span
+from ddtrace.trace import Tracer
 from ddtrace.version import __version__
 
 
@@ -806,6 +807,9 @@ class LLMObs(Service):
             # clear meta_struct if no event to export (dropped by user processor / error during preparation/assembly)
             span._remove_struct_tag(LLMOBS_STRUCT.KEY)
             return
+
+        if span_kind == "llm":
+            core.dispatch(DISPATCH_ON_LLM_SPAN_EVENT, (span,))
 
         if self._evaluator_runner and span_kind == "llm":
             self._evaluator_runner.enqueue(span_event, span)
@@ -3408,6 +3412,7 @@ class LLMObs(Service):
         tool_definitions: Optional[list[dict[str, Any]]] = None,
         cost_tags: Optional[list[str]] = None,
         agent: Optional[Union[dict[str, Any], Agent]] = None,
+        intent: Optional[str] = None,
         _name: Optional[str] = None,
         _linked_spans: Optional[list[ExportedLLMObsSpan]] = None,
         _suppress_span_kind_error: bool = False,
@@ -3486,6 +3491,8 @@ class LLMObs(Service):
                       manifest, on agent spans only. All keys are optional; unreportable values are
                       dropped, not raised, and an unset value leaves what an earlier annotation
                       declared in place.
+        :param intent: The intent the agent gave for a tool call, for example from a tool argument. Use it only on
+                       tool spans, usually MCP server tool calls.
         """
         error = None
         try:
@@ -3553,6 +3560,11 @@ class LLMObs(Service):
                 validated_tool_definitions = extract_tool_definitions(tool_definitions)
                 if validated_tool_definitions:
                     _annotate_llmobs_span_data(span, tool_definitions=validated_tool_definitions)
+            if intent is not None:
+                if isinstance(intent, str) and intent:
+                    _annotate_llmobs_span_data(span, intent=intent)
+                else:
+                    log.debug("Ignoring intent that is not a non-empty string: %r", intent)
             span_kind = get_llmobs_span_kind(span)
             if _name is not None:
                 span.name = _name

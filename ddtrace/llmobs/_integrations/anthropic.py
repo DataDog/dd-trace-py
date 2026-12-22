@@ -20,6 +20,7 @@ from ddtrace.llmobs._constants import TOTAL_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
 from ddtrace.llmobs._constants import WEB_SEARCH_COUNT_METRIC_KEY
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
+from ddtrace.llmobs._integrations.utils import anthropic_cache_write_split
 from ddtrace.llmobs._integrations.utils import anthropic_tool_call_from_block
 from ddtrace.llmobs._integrations.utils import anthropic_tool_result_from_block
 from ddtrace.llmobs._integrations.utils import format_image_part_with_guard
@@ -249,16 +250,7 @@ class AnthropicIntegration(BaseLLMIntegration):
 
         if cache_write_tokens is not None:
             metrics[CACHE_WRITE_INPUT_TOKENS_METRIC_KEY] = cache_write_tokens
-            cache_creation_breakdown = _get_attr(usage, "cache_creation", {})
-            cache_creation_1h_tokens = _get_attr(cache_creation_breakdown, "ephemeral_1h_input_tokens", None) or 0
-            cache_creation_5m_tokens = _get_attr(cache_creation_breakdown, "ephemeral_5m_input_tokens", None) or 0
-            # Cache writes not covered by the breakdown count as 5m TTL writes. This covers legacy responses
-            # without a breakdown, and streamed responses, where the breakdown comes from message_start but the
-            # total comes from message_delta and also counts server tool (e.g. web search) result writes made
-            # later in the agentic loop. The API always writes those with the 5m TTL.
-            uncovered_cache_write_tokens = cache_write_tokens - cache_creation_1h_tokens - cache_creation_5m_tokens
-            if uncovered_cache_write_tokens > 0:
-                cache_creation_5m_tokens += uncovered_cache_write_tokens
+            cache_creation_1h_tokens, cache_creation_5m_tokens = anthropic_cache_write_split(usage, cache_write_tokens)
             metrics[CACHE_WRITE_1H_INPUT_TOKENS_METRIC_KEY] = cache_creation_1h_tokens
             metrics[CACHE_WRITE_5M_INPUT_TOKENS_METRIC_KEY] = cache_creation_5m_tokens
 

@@ -2,6 +2,7 @@ from collections.abc import Callable
 from collections.abc import MutableMapping
 from typing import Any
 from typing import Optional
+from typing import Union
 from typing import cast
 
 from bottle import HTTPResponse
@@ -26,7 +27,9 @@ class TracePlugin:
     name = "trace"
     api = 2
 
-    def __init__(self, service="bottle", tracer=None, distributed_tracing=None):
+    def __init__(
+        self, service: str = "bottle", tracer: Optional[object] = None, distributed_tracing: Optional[bool] = None
+    ) -> None:
         if tracer is not None:
             deprecate(
                 "The tracer parameter is deprecated",
@@ -39,11 +42,11 @@ class TracePlugin:
             config.bottle.distributed_tracing = distributed_tracing
 
     @property
-    def distributed_tracing(self):
-        return config.bottle.distributed_tracing
+    def distributed_tracing(self) -> bool:
+        return cast(bool, config.bottle.distributed_tracing)
 
     @distributed_tracing.setter
-    def distributed_tracing(self, distributed_tracing):
+    def distributed_tracing(self, distributed_tracing: Union[bool, str, None]) -> None:
         config.bottle["distributed_tracing"] = asbool(distributed_tracing)
 
     def apply(self, callback: Callable[..., Any], route: Any) -> Callable[..., Any]:
