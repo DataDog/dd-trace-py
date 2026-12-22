@@ -131,6 +131,37 @@ def test_broken_datadog_profiling_keeps_tracing():
     assert "tracer" in manager.__products__
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="datadog-profiling has no Windows wheels")
+@pytest.mark.subprocess(err=None)
+def test_profiler_uses_no_input_fallback():
+    import sys
+
+    from _datadog_profiling import _inputs
+
+    from ddtrace.internal.entry_points import get_entry_points
+    from ddtrace.profiling import Profiler
+
+    profiler = Profiler()
+    profiler.start()
+    try:
+        names = {entry_point.name for entry_point, _ in get_entry_points(_inputs.GROUP)}
+        assert names == {
+            "code_provenance",
+            "gitmetadata",
+            "heap_gotter",
+            "monitoring",
+            "process_tags",
+            "runtime_id",
+            "version",
+            "wrapping",
+        }
+        fallbacks = {name for name in names if _inputs.is_fallback(name, _inputs.load_input(name))}
+        # ddtrace.internal.monitoring needs sys.monitoring, which the profiler only uses on Python 3.12+.
+        assert fallbacks == ({"monitoring"} if sys.version_info < (3, 12) else set())
+    finally:
+        profiler.stop()
+
+
 def test_ddup_forwards_metadata_and_preserves_upload_outcome(monkeypatch):
     from ddtrace.internal.datadog.profiling import ddup
 
