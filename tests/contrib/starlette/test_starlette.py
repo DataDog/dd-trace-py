@@ -1068,6 +1068,62 @@ def test_cors_preflight_route_match_cache_does_not_keep_app_alive(tracer, test_s
     assert app_ref() is None
 
 
+def test_cors_preflight_route_match_cache_does_not_keep_app_alive_through_custom_matches(tracer, test_spans):
+    """A matches() that refers back to the app must not keep it alive, even though caching is off for the app."""
+    import gc
+    import weakref
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    def make_app():
+        async def describe_app(request):
+            return PlainTextResponse(type(app).__name__)
+
+        route = Route("/about", endpoint=describe_app)
+        # Holds the bound matcher, so also the route, its endpoint and the app.
+        stock_matches = route.matches
+        route.matches = lambda scope: stock_matches(scope)
+        app = _cors_app([route])
+        return app
+
+    app = make_app()
+    with TestClient(app) as client:
+        _preflight(client, "/about")
+    assert app in starlette_patch_module._route_match_caches
+
+    app_ref = weakref.ref(app)
+    del app, client
+    gc.collect()
+    assert app_ref() is None
+
+
+def test_cors_preflight_route_match_not_validated_when_caching_is_off(tracer, test_spans, count_route_walks):
+    """An app whose results are never cached only pays for the route walk, not for cache validation."""
+    from unittest import mock
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    class CustomRoute(Route):
+        def matches(self, scope):
+            return super().matches(scope)
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([CustomRoute("/items/{item_id}", endpoint=handler)])
+
+    with mock.patch.object(
+        starlette_patch_module._RouteMatchCache, "is_valid_for", side_effect=AssertionError("validated")
+    ) as is_valid_for:
+        with TestClient(app) as client:
+            _preflight(client, "/items/1")
+
+    assert is_valid_for.call_count == 0
+    assert count_route_walks == ["/items/1", "/items/1"]
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /items/{item_id}"]
+
+
 def test_cors_preflight_route_match_cache_is_bounded(tracer, test_spans):
     """The cache keeps at most _ROUTE_MATCH_CACHE_MAXSIZE entries per app."""
     from unittest import mock

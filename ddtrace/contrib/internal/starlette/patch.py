@@ -180,7 +180,16 @@ _MISSING = object()
 
 
 class _RouteMatchCache:
-    __slots__ = ("route_ids", "route_matches", "route_refs", "stale", "cacheable", "uses_host", "results")
+    __slots__ = (
+        "route_ids",
+        "known_matches",
+        "route_matches",
+        "route_refs",
+        "stale",
+        "cacheable",
+        "uses_host",
+        "results",
+    )
 
     # Each result is stored with the number of top-level routes the walk checked
     # and whether it checked all of them. A walk that stopped at a full match
@@ -199,7 +208,8 @@ class _RouteMatchCache:
         self.route_ids = list(map(id, routes))
         # The matches() each top-level route had when the cache was built, so a
         # matcher installed later (on the route or its class) is noticed on a hit.
-        self.route_matches = [_unbound_matches(route) for route in routes]
+        self.known_matches = _known_route_matches()
+        self.route_matches = self._stock_matches(routes)
         self.uses_host = False
         self.results: dict[tuple, tuple[Optional[tuple[str, bool]], int, bool]] = {}
         try:
@@ -209,7 +219,16 @@ class _RouteMatchCache:
             self.route_refs = []
             self.cacheable = False
             return
-        self.cacheable = self._scan(routes, _known_route_matches(), getattr(starlette.routing, "Host", None), set())
+        self.cacheable = self._scan(routes, self.known_matches, getattr(starlette.routing, "Host", None), set())
+
+    def _stock_matches(self, routes: Any) -> list:
+        """Return each route's matches() if it is a stock one, else None.
+
+        A custom matches() can refer back to the app, like the routes above, so
+        the cache must not hold a reference to it.
+        """
+        known_matches = self.known_matches
+        return [func if func in known_matches else None for func in map(_unbound_matches, routes)]
 
     def _scan(self, routes: Any, known_matches: tuple, host_class: Any, seen: set[int]) -> bool:
         """Return True if every route the matcher can visit matches on cache-key scope values only."""
@@ -248,7 +267,7 @@ class _RouteMatchCache:
         elif len(routes) < checked or list(map(id, routes[:checked])) != route_ids[:checked]:
             return False
         # Same routes: also confirm they still use the matcher that was vetted.
-        return list(map(_unbound_matches, routes[:checked])) == self.route_matches[:checked]
+        return self._stock_matches(routes[:checked]) == self.route_matches[:checked]
 
     def key(self, scope: Mapping[str, Any]) -> tuple:
         host = None
@@ -338,10 +357,13 @@ def _find_matching_route_path_cached(app: Any, scope: Mapping[str, Any]) -> Opti
         # The app cannot be weakly referenced: match without caching.
         return _find_matching_route_path(routes, scope)
 
-    if cache.cacheable:
-        entry = cache.results.get(cache.key(scope), _MISSING)
-        if entry is not _MISSING and cache.is_valid_for(routes, entry[1], entry[2]):
-            return entry[0]
+    if not cache.cacheable:
+        # Results are never stored for this app, so there is nothing to look up or validate.
+        return _find_matching_route_path(routes, scope)
+
+    entry = cache.results.get(cache.key(scope), _MISSING)
+    if entry is not _MISSING and cache.is_valid_for(routes, entry[1], entry[2]):
+        return entry[0]
 
     result, checked, exhausted = _find_matching_route_path_and_stop(routes, scope)
     if not cache.is_valid_for(routes, checked, exhausted):
