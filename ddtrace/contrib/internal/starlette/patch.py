@@ -294,7 +294,9 @@ _route_match_caches: IdentityWeakKeyDictionary[Any, _RouteMatchCache] = Identity
 
 def _unbound_matches(route: Any) -> Any:
     route_matches = getattr(route, "matches", None)
-    return getattr(route_matches, "__func__", route_matches)
+    # Only unwrap a plain bound method. A wrapt wrapper also exposes __func__, but
+    # it is the function being wrapped, not the one that will be called.
+    return route_matches.__func__ if type(route_matches) is types.MethodType else route_matches
 
 
 def _is_stock_matches(func: Any, module_name: str) -> bool:

@@ -1206,6 +1206,34 @@ def test_cors_preflight_route_match_cache_sees_matches_installed_after_warm_hit(
     assert resources == ["OPTIONS /items/{item_id}"] * 2 + ["OPTIONS /{rest:path}"]
 
 
+@pytest.mark.parametrize("warm_first", [False, True])
+def test_cors_preflight_route_match_not_cached_for_wrapt_wrapped_matches(tracer, test_spans, warm_first):
+    """A wrapt wrapper around the stock matches() is a custom matcher, before or after a result was cached."""
+    from starlette.routing import Match
+    import wrapt
+
+    def header_matches(wrapped, instance, args, kwargs):
+        if (b"x-version", b"2") not in args[0].get("headers", []):
+            return Match.NONE, {}
+        return wrapped(*args, **kwargs)
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    item_route = Route("/items/{item_id}", endpoint=handler)
+    app = _cors_app([item_route, Route("/{rest:path}", handler)])
+
+    with TestClient(app) as client:
+        if warm_first:
+            _preflight(client, "/items/1")
+        item_route.matches = wrapt.FunctionWrapper(item_route.matches, header_matches)
+        _preflight(client, "/items/1", **{"x-version": "2"})
+        _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources[-2:] == ["OPTIONS /items/{item_id}", "OPTIONS /{rest:path}"]
+
+
 def test_cors_preflight_route_match_cache_sees_routes_after_early_match(tracer, test_spans):
     """Routes added after the matched route keep the cached match, and still reach paths they match."""
 
