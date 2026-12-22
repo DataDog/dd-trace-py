@@ -37,6 +37,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._msgpack import packb
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings._config import config
+from ddtrace.internal.utils.formats import format_exception_type
 from ddtrace.internal.utils.time import Time
 
 
@@ -433,9 +434,7 @@ class Span(SpanData):
         self.error = 1
         tb = self._get_traceback(exc_type, exc_val, exc_tb, limit=limit)
 
-        # readable version of type (e.g. exceptions.ZeroDivisionError)
-        exc_type_str = "%s.%s" % (exc_type.__module__, exc_type.__name__)
-        self._set_attribute(ERROR_TYPE, exc_type_str)
+        self._set_attribute(ERROR_TYPE, format_exception_type(exc_type))
 
         try:
             self._set_attribute(ERROR_MSG, str(exc_val))
@@ -470,7 +469,7 @@ class Span(SpanData):
         tb = self._get_traceback(type(exception), exception, exception.__traceback__)
 
         attrs: dict[str, _AttributeValueType] = {
-            "exception.type": "%s.%s" % (exception.__class__.__module__, exception.__class__.__name__),
+            "exception.type": format_exception_type(exception.__class__),
             "exception.message": str(exception),
             "exception.stacktrace": tb,
         }
