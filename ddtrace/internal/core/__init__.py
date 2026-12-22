@@ -134,12 +134,12 @@ from typing import Generic
 from typing import Optional
 from typing import TypeVar
 
-from ddtrace.internal.native._native import Product as Product
-from ddtrace.internal.native._native import _get_execution_value
-from ddtrace.internal.native._native import _reset_execution_value
-from ddtrace.internal.native._native import _set_execution_value
-
 from . import event_hub as event_hub
+from ._execution_context import Product as Product
+from ._execution_context import get_current_value as get_current_value
+from ._execution_context import reset_current_value as reset_current_value
+from ._execution_context import resolve_active_context as resolve_active_context
+from ._execution_context import set_current_value as set_current_value
 from .event_hub import EventResultDict as EventResultDict
 from .event_hub import dispatch as dispatch
 from .event_hub import dispatch_event as dispatch_event
@@ -157,10 +157,6 @@ log = logging.getLogger(__name__)
 
 
 ROOT_CONTEXT_ID = "__root"
-
-get_current_value = _get_execution_value
-set_current_value = _set_execution_value
-reset_current_value = _reset_execution_value
 
 ContextEventType_co = TypeVar("ContextEventType_co", bound=Event, covariant=True)
 
@@ -450,6 +446,11 @@ def activate_context(ctx: ExecutionContext[Event]) -> Generator[ExecutionContext
 
 def add_suppress_exception(exc_type: type[BaseException]) -> None:
     _CURRENT_CONTEXT.get().add_suppress_exception(exc_type)
+
+
+def get_current_event() -> Optional[Event]:
+    """Return the event attached to the current context, or None if it has none."""
+    return _CURRENT_CONTEXT.get()._event
 
 
 def find_item(data_key: str, default: Optional[Any] = None) -> Any:

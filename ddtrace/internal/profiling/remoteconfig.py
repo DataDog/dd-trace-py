@@ -12,6 +12,7 @@ from ddtrace.internal.service import ServiceStatus
 from ddtrace.internal.settings._config import config as global_config
 from ddtrace.internal.settings.profiling import config as profiling_config
 from ddtrace.internal.settings.profiling import exception_is_available
+from ddtrace.internal.settings.profiling import heap_sample_size_for_total_memory
 from ddtrace.internal.settings.profiling import stack_is_available
 
 
@@ -156,10 +157,15 @@ def _apply_collectors(wanted: dict[str, bool]) -> None:
     The profiler_config tag and the settings uploaded with each profile read the collectors from profiling_config, so
     they describe the profiler remote config started instead of the configuration from the environment.
     """
-    # TODO: DD_PROFILING_HEAP_ENABLED=false sets heap.sample_size to 0. Remote config can enable heapSize or
-    # allocations, but doesn't change heap.sample_size, so the Profiler still won't start the memory collector.
     for argument, enabled in wanted.items():
         setattr(*_setting_owner(_COLLECTOR_ARGUMENTS[argument]), enabled)
+
+    # The memory collector samples nothing with a heap sample size of 0, which DD_PROFILING_HEAP_ENABLED=false sets, so
+    # the memory collector remote config enables uses the default size instead.
+    if profiling_config.heap.parsed.sample_size == 0:
+        profiling_config.heap.sample_size = (
+            heap_sample_size_for_total_memory() if wanted["_memory_collector_enabled"] else 0
+        )
 
 
 def _normalize(name: t.Optional[str]) -> t.Optional[str]:
@@ -318,8 +324,13 @@ class ProfilingRCCallback(RCCallback):
         wanted = _wanted_collectors(merged_config["profilers"])
         settings: dict[str, t.Any] = merged_config["settings"]
         if wanted == _running_collectors() and settings == _applied_settings():
-            log.debug("[profiling-remote-config] The running Profiler already has the wanted configuration, skipping.")
-            return
+            # GC is not in _COLLECTOR_ARGUMENTS, so a GC-only profiler looks like
+            # all-false collectors. An explicit all-off must still fall through and stop it.
+            if any(wanted.values()) or not _gc_collector_running() or not _configs_set_profilers(configs):
+                log.debug(
+                    "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
+                )
+                return
 
         log.debug("[profiling-remote-config] Restarting the Profiler with the new settings: %s", merged_config)
         _restart_profiler(wanted, settings)
@@ -402,6 +413,36 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
         "_lock_collector_enabled": bool(profilers.get("locks")),
         "_exception_profiling_enabled": exception_is_available and bool(profilers.get("exceptions")),
     }
+
+
+def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
+    """True when matching policies explicitly disable every available profiler key."""
+    available: set[str] = set()
+    for name in _PROFILERS_FROM_ENV:
+        collectors: dict[str, bool] = _wanted_collectors({name: True})
+        if any(collectors.values()):
+            available.add(name)
+
+    explicitly_disabled: set[str] = set()
+    for config in configs:
+        profilers: t.Any = config.get("profilers")
+        if isinstance(profilers, dict):
+            explicitly_disabled.update(name for name, enabled in profilers.items() if enabled is False)
+
+    return available <= explicitly_disabled
+
+
+def _gc_collector_running() -> bool:
+    """True when the running bootstrap profiler has an active GC collector."""
+    current = lifecycle.current_profiler()
+    if current is None or current._profiler.status != ServiceStatus.RUNNING:
+        return False
+
+    from ddtrace.profiling.collector.gc import GCCollector
+
+    return any(
+        isinstance(col, GCCollector) and col.status == ServiceStatus.RUNNING for col in current._profiler._collectors
+    )
 
 
 def _running_collectors() -> dict[str, bool]:

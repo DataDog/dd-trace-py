@@ -10,6 +10,7 @@ from unittest import mock
 import pytest
 
 from ddtrace._trace.provider import DefaultContextProvider
+from ddtrace._trace.provider import ProductContextProvider
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ENV_KEY
 from ddtrace.constants import MANUAL_DROP_KEY
@@ -193,7 +194,9 @@ def test_tags_not_string():
 @pytest.mark.parametrize("context_key", [Product.APM, Product.CI_VISIBILITY])
 @pytest.mark.parametrize("setter", ["set_tag", "_set_attributes", "_set_default_attributes"])
 def test_attribute_string_coercion_can_read_active_span(tracer, context_key, setter):
-    tracer.context_provider = DefaultContextProvider(product=context_key)
+    tracer.context_provider = (
+        DefaultContextProvider() if context_key is Product.APM else ProductContextProvider(Product.CI_VISIBILITY)
+    )
 
     class ReentrantTag:
         def __str__(self):

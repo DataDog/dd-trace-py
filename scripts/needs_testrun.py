@@ -262,12 +262,15 @@ def _merge_queue_changes() -> tuple[set[str], str]:
     return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}, messages.decode("utf-8", "replace")
 
 
+def is_merge_queue() -> bool:
+    return os.environ.get("CI_COMMIT_REF_NAME", "").startswith(("mq-working-branch-", "gh-readonly-queue/"))
+
+
 def pr_matches_patterns(patterns: set[str], *, merge_queue_suite: t.Optional[str] = None) -> bool:
     if _changed_files_override is not None:
         return bool([_ for p in patterns for _ in fnmatch.filter(_changed_files_override, p)])
     try:
-        ref = os.environ.get("CI_COMMIT_REF_NAME", "")
-        if merge_queue_suite and ref.startswith(("mq-working-branch-", "gh-readonly-queue/")):
+        if merge_queue_suite and is_merge_queue():
             changed_files, messages = _merge_queue_changes()
             # The synthetic commit's message may omit the source PR's CI selections.
             if "itr:noskip" in messages.lower() or extract_git_commit_selections(messages) & {"all", merge_queue_suite}:

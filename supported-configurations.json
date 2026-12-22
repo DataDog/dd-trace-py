@@ -2983,6 +2983,13 @@
         "default": null
       }
     ],
+    "DD_PROFILING_GC_TIME_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
     "DD_PROFILING_HEAP_ENABLED": [
       {
         "implementation": "C",
@@ -3858,6 +3865,13 @@
         "implementation": "C",
         "type": "boolean",
         "default": "false"
+      }
+    ],
+    "DD_TEST_OPTIMIZATION_RUNTIME_TAGS": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": null
       }
     ],
     "DD_TEST_SESSION_NAME": [

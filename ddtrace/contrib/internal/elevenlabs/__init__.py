@@ -1,5 +1,6 @@
 """
-The ElevenLabs integration instruments Python Agents conversations over WebSocket.
+The ElevenLabs integration instruments Python Agents conversations and standalone
+speech-to-text and text-to-speech calls.
 
 Enable it with ``ddtrace-run`` or ``ddtrace.patch(elevenlabs=True)`` and enable
 LLM Observability to collect conversation turns, transcripts, client tools, and audio.
@@ -19,5 +20,19 @@ configuration or event subscriptions. Without usable VAD, existing audio playbac
 and phase-based colors remain available. VAD timing is estimated and does not enable
 latency measurements.
 
-Standalone speech-to-text, text-to-speech, and browser transports are not instrumented.
+Standalone speech calls record audio and text on model spans. The integration supports:
+
+- Synchronous and asynchronous ``speech_to_text.convert()``, including multichannel results.
+  Requests with ``webhook=True`` report the submission. Transcription delivered later to the
+  callback requires separate instrumentation.
+- Synchronous and asynchronous ``text_to_speech.convert()`` and ``text_to_speech.stream()``,
+  including both timestamp variants.
+- Realtime ``speech_to_text.realtime.connect()`` through either SDK client, with one model span
+  per connection and a workflow span per committed transcript.
+- Realtime ``text_to_speech.convert_realtime()`` on the synchronous SDK client.
+
+Standalone audio shares the same 4 MiB encoded limit per span. Realtime transcription
+attaches attributable audio to the connection span and records transcripts on the segment spans. The integration
+does not fetch remote audio or record raw transcripts for requests with entity redaction enabled.
+Browser and direct WebSocket clients are outside the Python SDK integration.
 """

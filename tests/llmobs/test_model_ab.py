@@ -56,9 +56,11 @@ FLAG_KEY = "__llmobs__.model.test-model-ab-app"
 OTHER_ML_APP = "test-model-ab-other"
 OTHER_FLAG_KEY = "__llmobs__.model.test-model-ab-other"
 VARIANT = "v-4o-mini"
+EXPERIMENT_ID = "80de3c96-7972-55df-a28b-152dd33e806a"
 
 # The base model is recorded for every eligible call.
 ELIGIBLE_FIELDS = {LLMOBS_STRUCT.AB_BASE_MODEL: ORIGINAL}
+EXPERIMENT_FIELDS = {**ELIGIBLE_FIELDS, LLMOBS_STRUCT.AB_EXPERIMENT_ID: EXPERIMENT_ID}
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +184,11 @@ CASES = [
         flag=create_model_ab_flag(FLAG_KEY, ORIGINAL, {"control": None}),
     ),
     ModelABCase(
+        id="malformed_experiment_key_does_not_prevent_the_swap",
+        flag=swap_flag(allocation_key="experiment-not-a-uuid"),
+        expect_models_sent=(REPLACEMENT,),
+    ),
+    ModelABCase(
         id="allocation_targeting_another_model_is_ignored",
         flag=swap_flag(original="gpt-4o"),
     ),
@@ -216,6 +223,20 @@ def test_model_ab_matrix(case, captured, model_ab_enabled, llmobs, test_spans):
     assert_wire_and_fields(captured, one_llm_span(test_spans), case)
 
 
+@pytest.mark.parametrize("replacement", [None, REPLACEMENT], ids=["control", "treatment"])
+def test_model_ab_experiment_id_on_each_assigned_span(replacement, captured, model_ab_enabled, llmobs, test_spans):
+    deliver(swap_flag(replacement=replacement, allocation_key=f"experiment-{EXPERIMENT_ID}"))
+    with llmobs.workflow("agent") as workflow:
+        openai_chat(captured, model=ORIGINAL)
+        openai_chat(captured, model=ORIGINAL)
+
+    assert captured.models == [replacement or ORIGINAL] * 2
+    first, cached = llm_spans(test_spans)
+    assert_model_ab_fields(first, EXPERIMENT_FIELDS)
+    assert_model_ab_fields(cached, EXPERIMENT_FIELDS)
+    assert_model_ab_fields(workflow, {})
+
+
 def test_disabled_feature_does_not_evaluate_flags(captured, llmobs, test_spans):
     """With the feature off there must be no flag evaluation on the LLM hot path at all.
 
@@ -239,11 +260,13 @@ def test_flag_key_matches_the_expected_format():
 
 def test_model_ab_fields_share_one_prefix():
     """Keep the field names discoverable by the model A/B assertion helper."""
-    assert all(key.startswith("ab_") for key in (LLMOBS_STRUCT.AB_BASE_MODEL, LLMOBS_STRUCT.AB_ERROR))
+    fields = (LLMOBS_STRUCT.AB_BASE_MODEL, LLMOBS_STRUCT.AB_EXPERIMENT_ID, LLMOBS_STRUCT.AB_ERROR)
+    assert all(key.startswith("ab_") for key in fields)
 
 
 def test_model_ab_field_names_match_the_intake_contract():
     assert LLMOBS_STRUCT.AB_BASE_MODEL == "ab_base_model"
+    assert LLMOBS_STRUCT.AB_EXPERIMENT_ID == "ab_experiment_id"
     assert LLMOBS_STRUCT.AB_ERROR == "ab_error"
 
 
@@ -989,15 +1012,16 @@ class TestRetry:
     @pytest.mark.asyncio
     async def test_the_async_path_also_falls_back(self, model_ab_enabled, llmobs, test_spans, llmobs_events):
         captured = CapturedRequests(fail_models={REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)})
-        deliver(swap_flag())
+        deliver(swap_flag(allocation_key=f"experiment-{EXPERIMENT_ID}"))
 
         await openai_chat_async(captured, model=ORIGINAL)
 
         assert captured.models == [REPLACEMENT, ORIGINAL]
         span = one_llm_span(test_spans)
-        assert_model_ab_fields(span, {**ELIGIBLE_FIELDS, LLMOBS_STRUCT.AB_ERROR: "model_not_found"})
+        assert_model_ab_fields(span, {**EXPERIMENT_FIELDS, LLMOBS_STRUCT.AB_ERROR: "model_not_found"})
         (event,) = llmobs_events
         assert event["_dd"]["ab_base_model"] == ORIGINAL
+        assert event["_dd"]["ab_experiment_id"] == EXPERIMENT_ID
         assert event["_dd"]["ab_error"] == "model_not_found"
         assert not any(tag.startswith("_dd.ab_") for tag in event["tags"])
 

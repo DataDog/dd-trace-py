@@ -2,17 +2,32 @@
 
 import base64
 from collections import deque
+from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import sys
 import time
 from typing import Any
+from typing import Callable
+from typing import Generator
 from typing import Optional
 
 from ddtrace import config
+from ddtrace.ext import user
+from ddtrace.internal import core
+from ddtrace.internal.core.span_lifecycle import SpanContextSnapshot
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
+from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
 from ddtrace.llmobs._constants import AUDIO_FALLBACK_MARKER
+from ddtrace.llmobs._constants import LLMOBS_PROPAGATION_TAG_PREFIXES
+from ddtrace.llmobs._constants import LLMOBS_SAMPLING
+from ddtrace.llmobs._constants import PARENT_AGENT_VERSION
+from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_ID_KEY
+from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_NAME_KEY
+from ddtrace.llmobs._constants import PROPAGATED_SAMPLE_RATE
+from ddtrace.llmobs._constants import PROPAGATED_SAMPLING_DECISION
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
 from ddtrace.llmobs._integrations.audio_utils import format_audio_part_with_guard
 from ddtrace.llmobs._integrations.audio_utils import pcm16_to_wav
@@ -20,6 +35,7 @@ from ddtrace.llmobs._routing import _ROUTING_CONTEXTVAR
 from ddtrace.llmobs._routing import RoutingContextType
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import _resolve_parent_agent
 from ddtrace.llmobs._utils import activate_llmobs_context
 from ddtrace.llmobs._utils import get_llmobs_context
 from ddtrace.llmobs.types import ToolDefinition
@@ -99,6 +115,25 @@ class InputAudio:
         return bytes(self.data[start - base : end - base])
 
 
+@dataclass(frozen=True)
+class ToolSpanParent:
+    llmobs_context: Optional[Context]
+    apm_context: Context
+    session_id: str
+    user_id: Optional[str]
+
+
+@dataclass
+class ToolInvocation:
+    tool_id: str
+    name: str
+    start_ns: int
+    start_clock_ns: Optional[int] = None
+    end_ns: Optional[int] = None
+    result_sent: bool = False
+    parent: Optional[ToolSpanParent] = None
+
+
 class Turn:
     def __init__(self) -> None:
         self.windows: list[dict[str, Any]] = []
@@ -107,6 +142,7 @@ class Turn:
         self.speculative_text = ""
         self.tools: list[dict[str, Any]] = []
         self.tool_results: list[dict[str, Any]] = []
+        self.tool_invocations: list[ToolInvocation] = []
         self.input_pcm = b""
         self.input_rate = 0
         self.input_start_ns: Optional[int] = None
@@ -203,6 +239,9 @@ class SonicState:
         activate_context: bool = False,
         llmobs_context: Optional[Context] = None,
         routing_context: Optional[RoutingContextType] = None,
+        capture_context: Optional[Callable[[bool], Optional[Context]]] = None,
+        apm_context_provider: Optional[BaseContextProvider] = None,
+        annotations: tuple[dict[str, Any], ...] = (),
     ) -> None:
         self.integration = integration
         self.model = model
@@ -210,6 +249,9 @@ class SonicState:
         self.activate_context = activate_context
         self.llmobs_context = llmobs_context
         self.routing_context = routing_context
+        self.capture_context = capture_context
+        self.apm_context_provider = apm_context_provider
+        self.annotations = annotations
         self.session_id = uuid4()
         self.audio = InputAudio()
         self.pending = Turn()
@@ -231,6 +273,8 @@ class SonicState:
         }
         self.usage_gaps: dict[str, Optional[Turn]] = {}
         self.completed_ids: deque[str] = deque(maxlen=MAX_BLOCKS)
+        self.pending_tools: dict[str, ToolInvocation] = {}
+        self.completed_tool_ids: deque[str] = deque(maxlen=MAX_BLOCKS)
 
     def observe(self, event: Any, outbound: bool = False) -> None:
         if self.closed:
@@ -238,15 +282,17 @@ class SonicState:
         try:
             payload = json.loads(event.value.bytes_)
             for name, data in payload.get("event", {}).items():
+                now = time.time_ns()
+                tool_clock_ns = time.monotonic_ns() if name in ("toolUse", "toolResult") else None
                 if outbound:
-                    self.sent(name, data, time.time_ns())
+                    self.sent(name, data, now, tool_clock_ns)
                 else:
-                    self.received(name, data, time.time_ns())
+                    self.received(name, data, now, tool_clock_ns)
         except Exception:
             # Never expose captured text/audio in logs or change application behavior.
             log.debug("Cannot process Nova Sonic telemetry", exc_info=True)
 
-    def sent(self, name: str, data: dict[str, Any], now: int) -> None:
+    def sent(self, name: str, data: dict[str, Any], now: int, tool_clock_ns: Optional[int] = None) -> None:
         key = data.get("contentName", "")
         if name == "sessionStart":
             self.configuration = {
@@ -283,6 +329,22 @@ class SonicState:
                 block["text"] = (block["text"] + data.get("content", ""))[:MAX_TEXT]
         elif name == "toolResult":
             block = self.outbound.get(key, {})
+            configuration = block.get("toolResultInputConfiguration", {})
+            if not isinstance(configuration, dict):
+                return
+            tool_id = configuration.get("toolUseId", "")
+            content = data.get("content", "")
+            if (
+                isinstance(key, str)
+                and key
+                and block.get("type", "TOOL") == "TOOL"
+                and isinstance(tool_id, str)
+                and tool_id
+                and isinstance(content, str)
+                and "content" in data
+                and self._matches_tool_prompt(block, data)
+            ):
+                self._complete_tool(tool_id, now, tool_clock_ns, result_sent=True)
             target = self.current or self.pending
             if len(target.tool_results) < MAX_TOOLS:
                 target.tool_results.append(
@@ -291,8 +353,8 @@ class SonicState:
                         "content": "",
                         "tool_results": [
                             {
-                                "result": data.get("content", "")[:MAX_TOOL_TEXT],
-                                "tool_id": block.get("toolResultInputConfiguration", {}).get("toolUseId", ""),
+                                "result": content[:MAX_TOOL_TEXT],
+                                "tool_id": tool_id,
                                 "type": "tool_result",
                             }
                         ],
@@ -308,6 +370,51 @@ class SonicState:
                     block["text"] = block["text"][:remaining]
                     self.history.append({"role": block.get("role", "USER").lower(), "content": block["text"]})
         self._bound_maps()
+
+    def _matches_tool_prompt(self, block: dict[str, Any], data: dict[str, Any]) -> bool:
+        block_prompt: object = block.get("promptName", self.prompt)
+        event_prompt: object = data.get("promptName", self.prompt)
+        return block_prompt == event_prompt == self.prompt
+
+    def _record_tool(
+        self, turn: Turn, block: dict[str, Any], data: dict[str, Any], now: int, tool_clock_ns: Optional[int]
+    ) -> None:
+        tool_id, name = data.get("toolUseId"), data.get("toolName")
+        content_id = data.get("contentId")
+        if (
+            block.get("type") != "TOOL"
+            or not isinstance(content_id, str)
+            or not content_id
+            or not isinstance(tool_id, str)
+            or not 0 < len(tool_id) <= MAX_TOOL_TEXT
+            or not isinstance(name, str)
+            or not 0 < len(name) <= MAX_TOOL_TEXT
+            or tool_id in self.pending_tools
+            or tool_id in self.completed_tool_ids
+            or len(self.pending_tools) >= MAX_BLOCKS
+            or len(turn.tool_invocations) >= MAX_BLOCKS
+            or not self._matches_tool_prompt(block, data)
+        ):
+            return
+        invocation = ToolInvocation(tool_id, name, now, tool_clock_ns)
+        self.pending_tools[tool_id] = invocation
+        turn.tool_invocations.append(invocation)
+
+    def _complete_tool(self, tool_id: str, now: int, tool_clock_ns: Optional[int], *, result_sent: bool) -> None:
+        invocation = self.pending_tools.pop(tool_id, None)
+        if invocation is None:
+            return
+        self.completed_tool_ids.append(tool_id)
+        # Place the tool on the wall-clock timeline while measuring elapsed time
+        # independently of clock adjustments. Direct event replays supply timestamps.
+        if invocation.start_clock_ns is not None and tool_clock_ns is not None:
+            invocation.end_ns = invocation.start_ns + max(0, tool_clock_ns - invocation.start_clock_ns)
+        else:
+            invocation.end_ns = max(invocation.start_ns, now)
+        invocation.result_sent = result_sent
+        if invocation.parent is not None:
+            span = self._start_tool_span(invocation, invocation.parent)
+            self._finish_tool_span(span, invocation.end_ns, invocation.parent)
 
     def _set_tool_definitions(self, configuration: Any) -> None:
         self.tool_definitions = []
@@ -378,7 +485,7 @@ class SonicState:
             self.blocks = {key: value for key, value in self.blocks.items() if value["turn"] is turn}
         return self.current
 
-    def received(self, name: str, data: dict[str, Any], now: int) -> None:
+    def received(self, name: str, data: dict[str, Any], now: int, tool_clock_ns: Optional[int] = None) -> None:
         # Prefer provider identity when available; one SDK invocation remains one session.
         if data.get("sessionId"):
             self.session_id = data["sessionId"]
@@ -458,6 +565,7 @@ class SonicState:
                     now,
                 )
             elif name == "toolUse":
+                self._record_tool(turn, block["data"], data, now, tool_clock_ns)
                 if len(turn.tools) < MAX_TOOLS:
                     try:
                         encoded = data.get("content", "{}")
@@ -617,23 +725,120 @@ class SonicState:
             messages[1]["tool_calls"] = turn.tools
         return self.history + [messages[0]] + turn.tool_results, [messages[1]]
 
-    def _emit(self, turn: Turn, now: int, error: Any = None) -> None:
-        if turn.emitted:
-            return
-        turn.emitted = True
+    @contextmanager
+    def _span_context(self, parent: Any) -> Generator[None, None, None]:
         previous_context = get_llmobs_context() if self.activate_context else None
         # An unrouted invocation must not inherit the receiver's destination either.
         routing_token = _ROUTING_CONTEXTVAR.set(self.routing_context)
         try:
             if self.activate_context:
-                activate_llmobs_context(self.llmobs_context)
-            self._emit_turn(turn, now, error)
-        except Exception:
-            log.debug("Cannot emit Nova Sonic turn", exc_info=True)
+                activate_llmobs_context(parent)
+            yield
         finally:
             _ROUTING_CONTEXTVAR.reset(routing_token)
             if self.activate_context:
                 activate_llmobs_context(previous_context)
+
+    def _emit(self, turn: Turn, now: int, error: Any = None) -> None:
+        if turn.emitted:
+            return
+        turn.emitted = True
+        try:
+            with self._span_context(self.llmobs_context):
+                self._emit_turn(turn, now, error)
+        except Exception:
+            log.debug("Cannot emit Nova Sonic turn", exc_info=True)
+
+    @contextmanager
+    def _tool_context(self, parent: ToolSpanParent, llmobs_parent: Any) -> Generator[None, None, None]:
+        with self._span_context(llmobs_parent):
+            provider = self.apm_context_provider
+            previous = provider.active() if provider is not None else None
+            try:
+                if provider is not None:
+                    provider.activate(parent.apm_context)
+                yield
+            finally:
+                if provider is not None:
+                    provider.activate(previous)
+
+    def _start_tool_span(self, invocation: ToolInvocation, parent: ToolSpanParent, root: Any = None) -> Any:
+        try:
+            with self._tool_context(parent, root if root is not None else parent.llmobs_context):
+                captured_user = None if root is not None else ({"id": parent.user_id} if parent.user_id else {})
+                return self.integration.start_span(
+                    invocation.name,
+                    "tool",
+                    self.model,
+                    parent.session_id,
+                    root if root is not None else parent.apm_context,
+                    invocation.start_ns,
+                    metadata={
+                        "tool_use_id": invocation.tool_id,
+                        "tool_status": "result_sent" if invocation.result_sent else "incomplete",
+                    },
+                    captured_user=captured_user,
+                    strip_apm_tags=self.routing_context is not None,
+                    defer_finish_on_error=root is not None,
+                    annotations=self.annotations,
+                )
+        except Exception:
+            log.debug("Cannot start Nova Sonic tool span", exc_info=True)
+            return None
+
+    def _finish_tool_span(self, span: Any, end_ns: int, parent: ToolSpanParent) -> None:
+        if span is None:
+            return
+        try:
+            with self._tool_context(parent, span):
+                span._finish_ns(end_ns)
+        except Exception:
+            log.debug("Cannot finish Nova Sonic tool span", exc_info=True)
+
+    def _capture_tool_parent(self, root: Any, session_id: str) -> Optional[ToolSpanParent]:
+        # Export can scrub the root's metadata. Capture identity before that,
+        # leaving sampling to the normal finish and export callbacks.
+        try:
+            llmobs_context = None
+            if self.capture_context is not None:
+                with self._span_context(root):
+                    llmobs_context = self.capture_context(False)
+            if llmobs_context is not None:
+                # This context stays in-process. Keep names and versions that
+                # cannot be represented in a distributed propagation header.
+                name, span_id, version = _resolve_parent_agent(root)
+                for key, value in (
+                    (PROPAGATED_PARENT_AGENT_NAME_KEY, name),
+                    (PROPAGATED_PARENT_AGENT_ID_KEY, span_id),
+                    (PARENT_AGENT_VERSION, version),
+                ):
+                    if value is None:
+                        llmobs_context._meta.pop(key, None)
+                    else:
+                        llmobs_context._meta[key] = value
+            event = SpanContextSnapshot(root, LLMOBS_PROPAGATION_TAG_PREFIXES)
+            core.dispatch_event(event)
+            apm_context = event.snapshot
+            if apm_context is None:
+                return None
+            user_id = (root._local_root or root).get_tag(user.ID)
+            return ToolSpanParent(llmobs_context, apm_context, session_id, user_id)
+        except Exception:
+            log.debug("Cannot capture Nova Sonic tool parent", exc_info=True)
+            return None
+
+    def _retain_pending_tool_parent(self, turn: Turn, root: Any, parent: ToolSpanParent) -> None:
+        llmobs_context = parent.llmobs_context
+        if llmobs_context is None:
+            return
+        sampling = root._get_ctx_item(LLMOBS_SAMPLING)
+        if sampling is not None and sampling.frozen is not None:
+            rate, decision = sampling.frozen
+            llmobs_context._meta[PROPAGATED_SAMPLE_RATE] = rate
+            llmobs_context._meta[PROPAGATED_SAMPLING_DECISION] = decision
+        for invocation in turn.tool_invocations:
+            if invocation.end_ns is None:
+                invocation.parent = parent
 
     def _emit_turn(self, turn: Turn, now: int, error: Any = None) -> None:
         unknown = turn.missing_metrics | {key for key, owner in self.usage_gaps.items() if owner is turn}
@@ -655,6 +860,8 @@ class SonicState:
             "nova sonic audio turn", "workflow", self.model, self.session_id, self.parent, start
         )
         spans = [(root, end)]
+        tool_parent = None
+        completed_tool_spans: list[tuple[Any, int]] = []
         try:
             if self.activate_context:
                 activate_llmobs_context(root)
@@ -706,11 +913,27 @@ class SonicState:
                     activate_llmobs_context(root)
                 phase = self.integration.start_span(name, "workflow", self.model, self.session_id, root, begin)
                 spans.append((phase, finish))
+            if turn.tool_invocations:
+                tool_parent = self._capture_tool_parent(root, self.session_id)
+            if tool_parent is not None:
+                for invocation in turn.tool_invocations:
+                    if invocation.end_ns is not None:
+                        tool_span = self._start_tool_span(invocation, tool_parent, root)
+                        completed_tool_spans.append((tool_span, invocation.end_ns))
         finally:
-            for span, finish in reversed(spans):
-                if error is not None:
-                    span.set_exc_info(*error)
-                span.finish(finish_time=max(span.start_ns, finish) / 1e9)
+            try:
+                for span, finish in reversed(spans):
+                    if error is not None:
+                        span.set_exc_info(*error)
+                    span.finish(finish_time=max(span.start_ns, finish) / 1e9)
+            finally:
+                if tool_parent is not None:
+                    # Completed tools join the live APM trace, but only finish
+                    # after the root so they cannot freeze sampling early.
+                    for tool_span, finish in completed_tool_spans:
+                        self._finish_tool_span(tool_span, finish, tool_parent)
+        if tool_parent is not None:
+            self._retain_pending_tool_parent(turn, root, tool_parent)
 
     def finish_error(self, error: Any = None) -> None:
         self.finish(error=error or sys.exc_info())
@@ -721,6 +944,9 @@ class SonicState:
         self.closed = True
         now = time.time_ns()
         try:
+            tool_clock_ns = time.monotonic_ns() if self.pending_tools else None
+            for tool_id in list(self.pending_tools):
+                self._complete_tool(tool_id, now, tool_clock_ns, result_sent=False)
             # Recover incomplete text blocks on shutdown without duplicating completed ones.
             for block in self.blocks.values():
                 if not block.get("control"):
@@ -747,5 +973,8 @@ class SonicState:
             self.outbound.clear()
             self.history.clear()
             self.tool_definitions = []
+            self.annotations = ()
             self.usage_gaps.clear()
+            self.pending_tools.clear()
+            self.completed_tool_ids.clear()
             self.audio.data.clear()
