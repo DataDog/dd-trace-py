@@ -6,7 +6,9 @@ coverage against a real uwsgi binary lives in tests/profiling/wsgi/test_uwsgi.py
 """
 
 import os
+import pickle
 import sys
+import traceback
 import types
 
 import pytest
@@ -242,3 +244,30 @@ def test_get_uwsgi_absent(monkeypatch):
     assert uwsgi._get_uwsgi() is None
     monkeypatch.setitem(sys.modules, "uwsgi", None)
     assert uwsgi._get_uwsgi() is None
+
+
+@pytest.mark.parametrize("name", ["uWSGIConfigError", "uWSGIConfigDeprecationWarning", "uWSGIMasterProcess"])
+def test_exception_classes_keep_ddtrace_module_path(name):
+    """uWSGI startup errors must keep naming ddtrace.internal.uwsgi, and still pickle."""
+    cls = getattr(uwsgi, name)
+    assert cls.__module__ == "ddtrace.internal.uwsgi"
+
+    exc = cls("boom")
+    assert traceback.format_exception_only(type(exc), exc) == ["ddtrace.internal.uwsgi.%s: boom\n" % name]
+
+    assert pickle.loads(pickle.dumps(cls)) is cls
+    loaded = pickle.loads(pickle.dumps(exc))
+    assert type(loaded) is cls
+    assert loaded.args == ("boom",)
+
+
+@pytest.mark.subprocess()
+def test_import_ddtrace_sets_module_path_on_shared_classes():
+    """Code that raises from _ddtrace_internal.uwsgi directly must also print the ddtrace path."""
+    from _ddtrace_internal import uwsgi
+
+    import ddtrace  # noqa: F401
+
+    assert uwsgi.uWSGIConfigError.__module__ == "ddtrace.internal.uwsgi"
+    assert uwsgi.uWSGIConfigDeprecationWarning.__module__ == "ddtrace.internal.uwsgi"
+    assert uwsgi.uWSGIMasterProcess.__module__ == "ddtrace.internal.uwsgi"
