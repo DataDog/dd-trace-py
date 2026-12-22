@@ -1,0 +1,1255 @@
+interactions:
+- request:
+    body: '{"anthropic_version": "bedrock-2023-05-31", "max_tokens": 60, "system":
+      [{"type": "text", "text": "[1h] Guideline 0: services must log structured events
+      and expose health checks. Guideline 1: services must log structured events and
+      expose health checks. Guideline 2: services must log structured events and expose
+      health checks. Guideline 3: services must log structured events and expose health
+      checks. Guideline 4: services must log structured events and expose health checks.
+      Guideline 5: services must log structured events and expose health checks. Guideline
+      6: services must log structured events and expose health checks. Guideline 7:
+      services must log structured events and expose health checks. Guideline 8: services
+      must log structured events and expose health checks. Guideline 9: services must
+      log structured events and expose health checks. Guideline 10: services must
+      log structured events and expose health checks. Guideline 11: services must
+      log structured events and expose health checks. Guideline 12: services must
+      log structured events and expose health checks. Guideline 13: services must
+      log structured events and expose health checks. Guideline 14: services must
+      log structured events and expose health checks. Guideline 15: services must
+      log structured events and expose health checks. Guideline 16: services must
+      log structured events and expose health checks. Guideline 17: services must
+      log structured events and expose health checks. Guideline 18: services must
+      log structured events and expose health checks. Guideline 19: services must
+      log structured events and expose health checks. Guideline 20: services must
+      log structured events and expose health checks. Guideline 21: services must
+      log structured events and expose health checks. Guideline 22: services must
+      log structured events and expose health checks. Guideline 23: services must
+      log structured events and expose health checks. Guideline 24: services must
+      log structured events and expose health checks. Guideline 25: services must
+      log structured events and expose health checks. Guideline 26: services must
+      log structured events and expose health checks. Guideline 27: services must
+      log structured events and expose health checks. Guideline 28: services must
+      log structured events and expose health checks. Guideline 29: services must
+      log structured events and expose health checks. Guideline 30: services must
+      log structured events and expose health checks. Guideline 31: services must
+      log structured events and expose health checks. Guideline 32: services must
+      log structured events and expose health checks. Guideline 33: services must
+      log structured events and expose health checks. Guideline 34: services must
+      log structured events and expose health checks. Guideline 35: services must
+      log structured events and expose health checks. Guideline 36: services must
+      log structured events and expose health checks. Guideline 37: services must
+      log structured events and expose health checks. Guideline 38: services must
+      log structured events and expose health checks. Guideline 39: services must
+      log structured events and expose health checks. Guideline 40: services must
+      log structured events and expose health checks. Guideline 41: services must
+      log structured events and expose health checks. Guideline 42: services must
+      log structured events and expose health checks. Guideline 43: services must
+      log structured events and expose health checks. Guideline 44: services must
+      log structured events and expose health checks. Guideline 45: services must
+      log structured events and expose health checks. Guideline 46: services must
+      log structured events and expose health checks. Guideline 47: services must
+      log structured events and expose health checks. Guideline 48: services must
+      log structured events and expose health checks. Guideline 49: services must
+      log structured events and expose health checks. Guideline 50: services must
+      log structured events and expose health checks. Guideline 51: services must
+      log structured events and expose health checks. Guideline 52: services must
+      log structured events and expose health checks. Guideline 53: services must
+      log structured events and expose health checks. Guideline 54: services must
+      log structured events and expose health checks. Guideline 55: services must
+      log structured events and expose health checks. Guideline 56: services must
+      log structured events and expose health checks. Guideline 57: services must
+      log structured events and expose health checks. Guideline 58: services must
+      log structured events and expose health checks. Guideline 59: services must
+      log structured events and expose health checks. Guideline 60: services must
+      log structured events and expose health checks. Guideline 61: services must
+      log structured events and expose health checks. Guideline 62: services must
+      log structured events and expose health checks. Guideline 63: services must
+      log structured events and expose health checks. Guideline 64: services must
+      log structured events and expose health checks. Guideline 65: services must
+      log structured events and expose health checks. Guideline 66: services must
+      log structured events and expose health checks. Guideline 67: services must
+      log structured events and expose health checks. Guideline 68: services must
+      log structured events and expose health checks. Guideline 69: services must
+      log structured events and expose health checks. Guideline 70: services must
+      log structured events and expose health checks. Guideline 71: services must
+      log structured events and expose health checks. Guideline 72: services must
+      log structured events and expose health checks. Guideline 73: services must
+      log structured events and expose health checks. Guideline 74: services must
+      log structured events and expose health checks. Guideline 75: services must
+      log structured events and expose health checks. Guideline 76: services must
+      log structured events and expose health checks. Guideline 77: services must
+      log structured events and expose health checks. Guideline 78: services must
+      log structured events and expose health checks. Guideline 79: services must
+      log structured events and expose health checks. Guideline 80: services must
+      log structured events and expose health checks. Guideline 81: services must
+      log structured events and expose health checks. Guideline 82: services must
+      log structured events and expose health checks. Guideline 83: services must
+      log structured events and expose health checks. Guideline 84: services must
+      log structured events and expose health checks. Guideline 85: services must
+      log structured events and expose health checks. Guideline 86: services must
+      log structured events and expose health checks. Guideline 87: services must
+      log structured events and expose health checks. Guideline 88: services must
+      log structured events and expose health checks. Guideline 89: services must
+      log structured events and expose health checks. Guideline 90: services must
+      log structured events and expose health checks. Guideline 91: services must
+      log structured events and expose health checks. Guideline 92: services must
+      log structured events and expose health checks. Guideline 93: services must
+      log structured events and expose health checks. Guideline 94: services must
+      log structured events and expose health checks. Guideline 95: services must
+      log structured events and expose health checks. Guideline 96: services must
+      log structured events and expose health checks. Guideline 97: services must
+      log structured events and expose health checks. Guideline 98: services must
+      log structured events and expose health checks. Guideline 99: services must
+      log structured events and expose health checks. Guideline 100: services must
+      log structured events and expose health checks. Guideline 101: services must
+      log structured events and expose health checks. Guideline 102: services must
+      log structured events and expose health checks. Guideline 103: services must
+      log structured events and expose health checks. Guideline 104: services must
+      log structured events and expose health checks. Guideline 105: services must
+      log structured events and expose health checks. Guideline 106: services must
+      log structured events and expose health checks. Guideline 107: services must
+      log structured events and expose health checks. Guideline 108: services must
+      log structured events and expose health checks. Guideline 109: services must
+      log structured events and expose health checks. Guideline 110: services must
+      log structured events and expose health checks. Guideline 111: services must
+      log structured events and expose health checks. Guideline 112: services must
+      log structured events and expose health checks. Guideline 113: services must
+      log structured events and expose health checks. Guideline 114: services must
+      log structured events and expose health checks. Guideline 115: services must
+      log structured events and expose health checks. Guideline 116: services must
+      log structured events and expose health checks. Guideline 117: services must
+      log structured events and expose health checks. Guideline 118: services must
+      log structured events and expose health checks. Guideline 119: services must
+      log structured events and expose health checks. Guideline 120: services must
+      log structured events and expose health checks. Guideline 121: services must
+      log structured events and expose health checks. Guideline 122: services must
+      log structured events and expose health checks. Guideline 123: services must
+      log structured events and expose health checks. Guideline 124: services must
+      log structured events and expose health checks. Guideline 125: services must
+      log structured events and expose health checks. Guideline 126: services must
+      log structured events and expose health checks. Guideline 127: services must
+      log structured events and expose health checks. Guideline 128: services must
+      log structured events and expose health checks. Guideline 129: services must
+      log structured events and expose health checks. Guideline 130: services must
+      log structured events and expose health checks. Guideline 131: services must
+      log structured events and expose health checks. Guideline 132: services must
+      log structured events and expose health checks. Guideline 133: services must
+      log structured events and expose health checks. Guideline 134: services must
+      log structured events and expose health checks. Guideline 135: services must
+      log structured events and expose health checks. Guideline 136: services must
+      log structured events and expose health checks. Guideline 137: services must
+      log structured events and expose health checks. Guideline 138: services must
+      log structured events and expose health checks. Guideline 139: services must
+      log structured events and expose health checks. Guideline 140: services must
+      log structured events and expose health checks. Guideline 141: services must
+      log structured events and expose health checks. Guideline 142: services must
+      log structured events and expose health checks. Guideline 143: services must
+      log structured events and expose health checks. Guideline 144: services must
+      log structured events and expose health checks. Guideline 145: services must
+      log structured events and expose health checks. Guideline 146: services must
+      log structured events and expose health checks. Guideline 147: services must
+      log structured events and expose health checks. Guideline 148: services must
+      log structured events and expose health checks. Guideline 149: services must
+      log structured events and expose health checks. Guideline 150: services must
+      log structured events and expose health checks. Guideline 151: services must
+      log structured events and expose health checks. Guideline 152: services must
+      log structured events and expose health checks. Guideline 153: services must
+      log structured events and expose health checks. Guideline 154: services must
+      log structured events and expose health checks. Guideline 155: services must
+      log structured events and expose health checks. Guideline 156: services must
+      log structured events and expose health checks. Guideline 157: services must
+      log structured events and expose health checks. Guideline 158: services must
+      log structured events and expose health checks. Guideline 159: services must
+      log structured events and expose health checks. Guideline 160: services must
+      log structured events and expose health checks. Guideline 161: services must
+      log structured events and expose health checks. Guideline 162: services must
+      log structured events and expose health checks. Guideline 163: services must
+      log structured events and expose health checks. Guideline 164: services must
+      log structured events and expose health checks. Guideline 165: services must
+      log structured events and expose health checks. Guideline 166: services must
+      log structured events and expose health checks. Guideline 167: services must
+      log structured events and expose health checks. Guideline 168: services must
+      log structured events and expose health checks. Guideline 169: services must
+      log structured events and expose health checks. Guideline 170: services must
+      log structured events and expose health checks. Guideline 171: services must
+      log structured events and expose health checks. Guideline 172: services must
+      log structured events and expose health checks. Guideline 173: services must
+      log structured events and expose health checks. Guideline 174: services must
+      log structured events and expose health checks. Guideline 175: services must
+      log structured events and expose health checks. Guideline 176: services must
+      log structured events and expose health checks. Guideline 177: services must
+      log structured events and expose health checks. Guideline 178: services must
+      log structured events and expose health checks. Guideline 179: services must
+      log structured events and expose health checks. Guideline 180: services must
+      log structured events and expose health checks. Guideline 181: services must
+      log structured events and expose health checks. Guideline 182: services must
+      log structured events and expose health checks. Guideline 183: services must
+      log structured events and expose health checks. Guideline 184: services must
+      log structured events and expose health checks. Guideline 185: services must
+      log structured events and expose health checks. Guideline 186: services must
+      log structured events and expose health checks. Guideline 187: services must
+      log structured events and expose health checks. Guideline 188: services must
+      log structured events and expose health checks. Guideline 189: services must
+      log structured events and expose health checks. Guideline 190: services must
+      log structured events and expose health checks. Guideline 191: services must
+      log structured events and expose health checks. Guideline 192: services must
+      log structured events and expose health checks. Guideline 193: services must
+      log structured events and expose health checks. Guideline 194: services must
+      log structured events and expose health checks. Guideline 195: services must
+      log structured events and expose health checks. Guideline 196: services must
+      log structured events and expose health checks. Guideline 197: services must
+      log structured events and expose health checks. Guideline 198: services must
+      log structured events and expose health checks. Guideline 199: services must
+      log structured events and expose health checks. Guideline 200: services must
+      log structured events and expose health checks. Guideline 201: services must
+      log structured events and expose health checks. Guideline 202: services must
+      log structured events and expose health checks. Guideline 203: services must
+      log structured events and expose health checks. Guideline 204: services must
+      log structured events and expose health checks. Guideline 205: services must
+      log structured events and expose health checks. Guideline 206: services must
+      log structured events and expose health checks. Guideline 207: services must
+      log structured events and expose health checks. Guideline 208: services must
+      log structured events and expose health checks. Guideline 209: services must
+      log structured events and expose health checks. Guideline 210: services must
+      log structured events and expose health checks. Guideline 211: services must
+      log structured events and expose health checks. Guideline 212: services must
+      log structured events and expose health checks. Guideline 213: services must
+      log structured events and expose health checks. Guideline 214: services must
+      log structured events and expose health checks. Guideline 215: services must
+      log structured events and expose health checks. Guideline 216: services must
+      log structured events and expose health checks. Guideline 217: services must
+      log structured events and expose health checks. Guideline 218: services must
+      log structured events and expose health checks. Guideline 219: services must
+      log structured events and expose health checks. Guideline 220: services must
+      log structured events and expose health checks. Guideline 221: services must
+      log structured events and expose health checks. Guideline 222: services must
+      log structured events and expose health checks. Guideline 223: services must
+      log structured events and expose health checks. Guideline 224: services must
+      log structured events and expose health checks. Guideline 225: services must
+      log structured events and expose health checks. Guideline 226: services must
+      log structured events and expose health checks. Guideline 227: services must
+      log structured events and expose health checks. Guideline 228: services must
+      log structured events and expose health checks. Guideline 229: services must
+      log structured events and expose health checks. Guideline 230: services must
+      log structured events and expose health checks. Guideline 231: services must
+      log structured events and expose health checks. Guideline 232: services must
+      log structured events and expose health checks. Guideline 233: services must
+      log structured events and expose health checks. Guideline 234: services must
+      log structured events and expose health checks. Guideline 235: services must
+      log structured events and expose health checks. Guideline 236: services must
+      log structured events and expose health checks. Guideline 237: services must
+      log structured events and expose health checks. Guideline 238: services must
+      log structured events and expose health checks. Guideline 239: services must
+      log structured events and expose health checks. Guideline 240: services must
+      log structured events and expose health checks. Guideline 241: services must
+      log structured events and expose health checks. Guideline 242: services must
+      log structured events and expose health checks. Guideline 243: services must
+      log structured events and expose health checks. Guideline 244: services must
+      log structured events and expose health checks. Guideline 245: services must
+      log structured events and expose health checks. Guideline 246: services must
+      log structured events and expose health checks. Guideline 247: services must
+      log structured events and expose health checks. Guideline 248: services must
+      log structured events and expose health checks. Guideline 249: services must
+      log structured events and expose health checks. Guideline 250: services must
+      log structured events and expose health checks. Guideline 251: services must
+      log structured events and expose health checks. Guideline 252: services must
+      log structured events and expose health checks. Guideline 253: services must
+      log structured events and expose health checks. Guideline 254: services must
+      log structured events and expose health checks. Guideline 255: services must
+      log structured events and expose health checks. Guideline 256: services must
+      log structured events and expose health checks. Guideline 257: services must
+      log structured events and expose health checks. Guideline 258: services must
+      log structured events and expose health checks. Guideline 259: services must
+      log structured events and expose health checks. Guideline 260: services must
+      log structured events and expose health checks. Guideline 261: services must
+      log structured events and expose health checks. Guideline 262: services must
+      log structured events and expose health checks. Guideline 263: services must
+      log structured events and expose health checks. Guideline 264: services must
+      log structured events and expose health checks. Guideline 265: services must
+      log structured events and expose health checks. Guideline 266: services must
+      log structured events and expose health checks. Guideline 267: services must
+      log structured events and expose health checks. Guideline 268: services must
+      log structured events and expose health checks. Guideline 269: services must
+      log structured events and expose health checks. Guideline 270: services must
+      log structured events and expose health checks. Guideline 271: services must
+      log structured events and expose health checks. Guideline 272: services must
+      log structured events and expose health checks. Guideline 273: services must
+      log structured events and expose health checks. Guideline 274: services must
+      log structured events and expose health checks. Guideline 275: services must
+      log structured events and expose health checks. Guideline 276: services must
+      log structured events and expose health checks. Guideline 277: services must
+      log structured events and expose health checks. Guideline 278: services must
+      log structured events and expose health checks. Guideline 279: services must
+      log structured events and expose health checks. Guideline 280: services must
+      log structured events and expose health checks. Guideline 281: services must
+      log structured events and expose health checks. Guideline 282: services must
+      log structured events and expose health checks. Guideline 283: services must
+      log structured events and expose health checks. Guideline 284: services must
+      log structured events and expose health checks. Guideline 285: services must
+      log structured events and expose health checks. Guideline 286: services must
+      log structured events and expose health checks. Guideline 287: services must
+      log structured events and expose health checks. Guideline 288: services must
+      log structured events and expose health checks. Guideline 289: services must
+      log structured events and expose health checks. Guideline 290: services must
+      log structured events and expose health checks. Guideline 291: services must
+      log structured events and expose health checks. Guideline 292: services must
+      log structured events and expose health checks. Guideline 293: services must
+      log structured events and expose health checks. Guideline 294: services must
+      log structured events and expose health checks. Guideline 295: services must
+      log structured events and expose health checks. Guideline 296: services must
+      log structured events and expose health checks. Guideline 297: services must
+      log structured events and expose health checks. Guideline 298: services must
+      log structured events and expose health checks. Guideline 299: services must
+      log structured events and expose health checks. Guideline 300: services must
+      log structured events and expose health checks. Guideline 301: services must
+      log structured events and expose health checks. Guideline 302: services must
+      log structured events and expose health checks. Guideline 303: services must
+      log structured events and expose health checks. Guideline 304: services must
+      log structured events and expose health checks. Guideline 305: services must
+      log structured events and expose health checks. Guideline 306: services must
+      log structured events and expose health checks. Guideline 307: services must
+      log structured events and expose health checks. Guideline 308: services must
+      log structured events and expose health checks. Guideline 309: services must
+      log structured events and expose health checks. Guideline 310: services must
+      log structured events and expose health checks. Guideline 311: services must
+      log structured events and expose health checks. Guideline 312: services must
+      log structured events and expose health checks. Guideline 313: services must
+      log structured events and expose health checks. Guideline 314: services must
+      log structured events and expose health checks. Guideline 315: services must
+      log structured events and expose health checks. Guideline 316: services must
+      log structured events and expose health checks. Guideline 317: services must
+      log structured events and expose health checks. Guideline 318: services must
+      log structured events and expose health checks. Guideline 319: services must
+      log structured events and expose health checks. Guideline 320: services must
+      log structured events and expose health checks. Guideline 321: services must
+      log structured events and expose health checks. Guideline 322: services must
+      log structured events and expose health checks. Guideline 323: services must
+      log structured events and expose health checks. Guideline 324: services must
+      log structured events and expose health checks. Guideline 325: services must
+      log structured events and expose health checks. Guideline 326: services must
+      log structured events and expose health checks. Guideline 327: services must
+      log structured events and expose health checks. Guideline 328: services must
+      log structured events and expose health checks. Guideline 329: services must
+      log structured events and expose health checks. Guideline 330: services must
+      log structured events and expose health checks. Guideline 331: services must
+      log structured events and expose health checks. Guideline 332: services must
+      log structured events and expose health checks. Guideline 333: services must
+      log structured events and expose health checks. Guideline 334: services must
+      log structured events and expose health checks. Guideline 335: services must
+      log structured events and expose health checks. Guideline 336: services must
+      log structured events and expose health checks. Guideline 337: services must
+      log structured events and expose health checks. Guideline 338: services must
+      log structured events and expose health checks. Guideline 339: services must
+      log structured events and expose health checks. Guideline 340: services must
+      log structured events and expose health checks. Guideline 341: services must
+      log structured events and expose health checks. Guideline 342: services must
+      log structured events and expose health checks. Guideline 343: services must
+      log structured events and expose health checks. Guideline 344: services must
+      log structured events and expose health checks. Guideline 345: services must
+      log structured events and expose health checks. Guideline 346: services must
+      log structured events and expose health checks. Guideline 347: services must
+      log structured events and expose health checks. Guideline 348: services must
+      log structured events and expose health checks. Guideline 349: services must
+      log structured events and expose health checks. Guideline 350: services must
+      log structured events and expose health checks. Guideline 351: services must
+      log structured events and expose health checks. Guideline 352: services must
+      log structured events and expose health checks. Guideline 353: services must
+      log structured events and expose health checks. Guideline 354: services must
+      log structured events and expose health checks. Guideline 355: services must
+      log structured events and expose health checks. Guideline 356: services must
+      log structured events and expose health checks. Guideline 357: services must
+      log structured events and expose health checks. Guideline 358: services must
+      log structured events and expose health checks. Guideline 359: services must
+      log structured events and expose health checks. Guideline 360: services must
+      log structured events and expose health checks. Guideline 361: services must
+      log structured events and expose health checks. Guideline 362: services must
+      log structured events and expose health checks. Guideline 363: services must
+      log structured events and expose health checks. Guideline 364: services must
+      log structured events and expose health checks. Guideline 365: services must
+      log structured events and expose health checks. Guideline 366: services must
+      log structured events and expose health checks. Guideline 367: services must
+      log structured events and expose health checks. Guideline 368: services must
+      log structured events and expose health checks. Guideline 369: services must
+      log structured events and expose health checks. Guideline 370: services must
+      log structured events and expose health checks. Guideline 371: services must
+      log structured events and expose health checks. Guideline 372: services must
+      log structured events and expose health checks. Guideline 373: services must
+      log structured events and expose health checks. Guideline 374: services must
+      log structured events and expose health checks. Guideline 375: services must
+      log structured events and expose health checks. Guideline 376: services must
+      log structured events and expose health checks. Guideline 377: services must
+      log structured events and expose health checks. Guideline 378: services must
+      log structured events and expose health checks. Guideline 379: services must
+      log structured events and expose health checks. Guideline 380: services must
+      log structured events and expose health checks. Guideline 381: services must
+      log structured events and expose health checks. Guideline 382: services must
+      log structured events and expose health checks. Guideline 383: services must
+      log structured events and expose health checks. Guideline 384: services must
+      log structured events and expose health checks. Guideline 385: services must
+      log structured events and expose health checks. Guideline 386: services must
+      log structured events and expose health checks. Guideline 387: services must
+      log structured events and expose health checks. Guideline 388: services must
+      log structured events and expose health checks. Guideline 389: services must
+      log structured events and expose health checks. Guideline 390: services must
+      log structured events and expose health checks. Guideline 391: services must
+      log structured events and expose health checks. Guideline 392: services must
+      log structured events and expose health checks. Guideline 393: services must
+      log structured events and expose health checks. Guideline 394: services must
+      log structured events and expose health checks. Guideline 395: services must
+      log structured events and expose health checks. Guideline 396: services must
+      log structured events and expose health checks. Guideline 397: services must
+      log structured events and expose health checks. Guideline 398: services must
+      log structured events and expose health checks. Guideline 399: services must
+      log structured events and expose health checks. Guideline 400: services must
+      log structured events and expose health checks. Guideline 401: services must
+      log structured events and expose health checks. Guideline 402: services must
+      log structured events and expose health checks. Guideline 403: services must
+      log structured events and expose health checks. Guideline 404: services must
+      log structured events and expose health checks. Guideline 405: services must
+      log structured events and expose health checks. Guideline 406: services must
+      log structured events and expose health checks. Guideline 407: services must
+      log structured events and expose health checks. Guideline 408: services must
+      log structured events and expose health checks. Guideline 409: services must
+      log structured events and expose health checks. Guideline 410: services must
+      log structured events and expose health checks. Guideline 411: services must
+      log structured events and expose health checks. Guideline 412: services must
+      log structured events and expose health checks. Guideline 413: services must
+      log structured events and expose health checks. Guideline 414: services must
+      log structured events and expose health checks. Guideline 415: services must
+      log structured events and expose health checks. Guideline 416: services must
+      log structured events and expose health checks. Guideline 417: services must
+      log structured events and expose health checks. Guideline 418: services must
+      log structured events and expose health checks. Guideline 419: services must
+      log structured events and expose health checks. Guideline 420: services must
+      log structured events and expose health checks. Guideline 421: services must
+      log structured events and expose health checks. Guideline 422: services must
+      log structured events and expose health checks. Guideline 423: services must
+      log structured events and expose health checks. Guideline 424: services must
+      log structured events and expose health checks. Guideline 425: services must
+      log structured events and expose health checks. Guideline 426: services must
+      log structured events and expose health checks. Guideline 427: services must
+      log structured events and expose health checks. Guideline 428: services must
+      log structured events and expose health checks. Guideline 429: services must
+      log structured events and expose health checks. Guideline 430: services must
+      log structured events and expose health checks. Guideline 431: services must
+      log structured events and expose health checks. Guideline 432: services must
+      log structured events and expose health checks. Guideline 433: services must
+      log structured events and expose health checks. Guideline 434: services must
+      log structured events and expose health checks. Guideline 435: services must
+      log structured events and expose health checks. Guideline 436: services must
+      log structured events and expose health checks. Guideline 437: services must
+      log structured events and expose health checks. Guideline 438: services must
+      log structured events and expose health checks. Guideline 439: services must
+      log structured events and expose health checks. Guideline 440: services must
+      log structured events and expose health checks. Guideline 441: services must
+      log structured events and expose health checks. Guideline 442: services must
+      log structured events and expose health checks. Guideline 443: services must
+      log structured events and expose health checks. Guideline 444: services must
+      log structured events and expose health checks. Guideline 445: services must
+      log structured events and expose health checks. Guideline 446: services must
+      log structured events and expose health checks. Guideline 447: services must
+      log structured events and expose health checks. Guideline 448: services must
+      log structured events and expose health checks. Guideline 449: services must
+      log structured events and expose health checks.", "cache_control": {"type":
+      "ephemeral", "ttl": "1h"}}], "messages": [{"role": "user", "content": [{"type":
+      "text", "text": "What is structured logging? One sentence."}]}]}'
+    headers:
+      Content-Length:
+      - '34816'
+      User-Agent:
+      - !!binary |
+        Qm90bzMvMS4zOC4yNiBtZC9Cb3RvY29yZSMxLjM4LjI2IHVhLzIuMSBvcy9saW51eCM2LjguMC0x
+        MDAtZ2VuZXJpYyBtZC9hcmNoI2FhcmNoNjQgbGFuZy9weXRob24jMy4xNC44IG1kL3B5aW1wbCND
+        UHl0aG9uIG0vWixiIGNmZy9yZXRyeS1tb2RlI2xlZ2FjeSBCb3RvY29yZS8xLjM4LjI2
+      X-Amz-Date:
+      - !!binary |
+        MjAyNjEyMTVUMDAyOTM0Wg==
+      amz-sdk-invocation-id:
+      - !!binary |
+        YzZmYWQzNTktMzRiNi00OTQ4LWJmODMtNjM0ZWFiNDZkMGUy
+      amz-sdk-request:
+      - !!binary |
+        YXR0ZW1wdD0x
+      baggage:
+      - !!binary |
+        bGxtb2JzLnBhcmVudF9pZD00ODg4NjIxNjU1Mjc2MDIzODgzLGxsbW9icy50cmFjZV9pZD02YjIw
+        ODllZTAwMDAwMDAwMTk2OTQ1ZmIwM2VkYWJhMixsbG1vYnMubWxfYXBwPTxtbC1hcHAtbmFtZT4s
+        bGxtb2JzLnNhbXBsZV9yYXRlPTEsbGxtb2JzLnNhbXBsaW5nX2RlY2lzaW9uPTE=
+      traceparent:
+      - !!binary |
+        MDAtNmIyMDg5ZWUwMDAwMDAwMDgxN2EzZjRmZjQ0OWQwNjctNDNkN2RmN2U5NDAyNzA0Yi0wMQ==
+      tracestate:
+      - !!binary |
+        ZGQ9cDo0M2Q3ZGY3ZTk0MDI3MDRiO3M6MTt0LmRtOi0wO3QubGxtb2JzX3BhcmVudF9pZDo0ODg4
+        NjIxNjU1Mjc2MDIzODgzO3QubGxtb2JzX3RyYWNlX2lkOjE0MjM5NjM0NjU5NDg3NzQ5MTU2MDQx
+        MTgzMTAzNzMyNjEwOTYwMjt0LmxsbW9ic19tbF9hcHA6PG1sLWFwcC1uYW1lPjt0LmxsbW9ic19z
+        cjoxO3QubGxtb2JzX3NkOjE7dC50aWQ6NmIyMDg5ZWUwMDAwMDAwMCxvdD1ydjo2ZjJjYzdiMmE5
+        YzU4ODt0aDow
+      x-datadog-parent-id:
+      - !!binary |
+        NDg4ODYyMTY1NTI3NjAyMzg4Mw==
+      x-datadog-sampling-priority:
+      - !!binary |
+        MQ==
+      x-datadog-tags:
+      - !!binary |
+        X2RkLnAuZG09LTAsX2RkLnAubGxtb2JzX3BhcmVudF9pZD00ODg4NjIxNjU1Mjc2MDIzODgzLF9k
+        ZC5wLmxsbW9ic190cmFjZV9pZD0xNDIzOTYzNDY1OTQ4Nzc0OTE1NjA0MTE4MzEwMzczMjYxMDk2
+        MDIsX2RkLnAubGxtb2JzX21sX2FwcD08bWwtYXBwLW5hbWU+LF9kZC5wLmxsbW9ic19zcj0xLF9k
+        ZC5wLmxsbW9ic19zZD0xLF9kZC5wLnRpZD02YjIwODllZTAwMDAwMDAw
+      x-datadog-trace-id:
+      - !!binary |
+        OTMyOTgzOTE5MDY4NDg0ODIzMQ==
+    method: POST
+    uri: https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke-with-response-stream
+  response:
+    body:
+      string: !!binary |
+        AAADDgAAAEu9iIu+CzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0
+        aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaWJXVnpj
+        MkZuWlY5emRHRnlkQ0lzSW0xbGMzTmhaMlVpT25zaWJXOWtaV3dpT2lKaGJuUm9jbTl3YVdNdVky
+        eGhkV1JsTFdoaGFXdDFMVFF0TlMweU1ESTFNVEF3TVMxMk1Ub3dJaXdpYVdRaU9pSnRjMmRmWW1S
+        eWExOWlZbUYwZFdnM1kzbG5NMjV2YW5Gb2JtbDFkVFEzY21SaWF6TnlhWFUwYTNrMU5IaHNZbkY0
+        YTI1c2FYTnJhWFowYVhkaElpd2lkSGx3WlNJNkltMWxjM05oWjJVaUxDSnliMnhsSWpvaVlYTnph
+        WE4wWVc1MElpd2lZMjl1ZEdWdWRDSTZXMTBzSW1OdmJuUmhhVzVsY2lJNmJuVnNiQ3dpYzNSdmNG
+        OXlaV0Z6YjI0aU9tNTFiR3dzSW5OMGIzQmZjMlZ4ZFdWdVkyVWlPbTUxYkd3c0luTjBiM0JmWkdW
+        MFlXbHNjeUk2Ym5Wc2JDd2lkWE5oWjJVaU9uc2lhVzV3ZFhSZmRHOXJaVzV6SWpveE5Dd2lZMkZq
+        YUdWZlkzSmxZWFJwYjI1ZmFXNXdkWFJmZEc5clpXNXpJam8zTWpBMUxDSmpZV05vWlY5eVpXRmtY
+        Mmx1Y0hWMFgzUnZhMlZ1Y3lJNk1Dd2lZMkZqYUdWZlkzSmxZWFJwYjI0aU9uc2laWEJvWlcxbGNt
+        RnNYelZ0WDJsdWNIVjBYM1J2YTJWdWN5STZNQ3dpWlhCb1pXMWxjbUZzWHpGb1gybHVjSFYwWDNS
+        dmEyVnVjeUk2TnpJd05YMHNJbTkxZEhCMWRGOTBiMnRsYm5NaU9qY3NJbk5sY25acFkyVmZkR2xs
+        Y2lJNkluTjBZVzVrWVhKa0luMTlmUT09IiwicCI6ImFiY2QifcoXJsEAAAEAAAAAS09wlNQLOmV2
+        ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbg06bWVzc2Fn
+        ZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRHVnVkRjlpYkc5amExOXpk
+        R0Z5ZENJc0ltbHVaR1Y0SWpvd0xDSmpiMjUwWlc1MFgySnNiMk5ySWpwN0luUjVjR1VpT2lKMFpY
+        aDBJaXdpZEdWNGRDSTZJaUo5ZlE9PSIsInAiOiJhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ekFC
+        Q0RFRkdIIn0sip/WAAABIAAAAEuOsbvQCzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlw
+        ZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5SjBl
+        WEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4MFlT
+        STZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUpUZEhKMVkzUjFjbVZrSUd4
+        dloyZHBibWNnYVhNZ1lTQnNiMmRuYVc1bklHRndjSEp2WVdOb0luMTkiLCJwIjoiYWJjZGVmZ2hp
+        amtsbW5vcHFyIn19jtHTAAABAgAAAEs1sMe0CzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQt
+        dHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5
+        SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4
+        MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUlnZDJobGNtVWlmWDA9
+        IiwicCI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6QUJDREVGIn1SVNJHAAAA/AAAAEsJ6Pot
+        CzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1l
+        c3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWph
+        MTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pX
+        eDBZU0lzSW5SbGVIUWlPaUlnWlhabGJuUnpJbjE5IiwicCI6ImFiY2RlZmdoaWprbG1ub3BxcnN0
+        dXZ3eHl6In3DWOeOAAABJgAAAEsB8U5wCzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlw
+        ZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5SjBl
+        WEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4MFlT
+        STZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUlnWVhKbElISmxZMjl5WkdW
+        a0luMTkiLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJT
+        VFVWV1hZWjAxMjM0NTY3In0agcgSAAAA5QAAAEtkGA/eCzpldmVudC10eXBlBwAFY2h1bmsNOmNv
+        bnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRl
+        cyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dM
+        Q0prWld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUlnWVhNaWZY
+        MD0iLCJwIjoiYWJjZGVmZyJ91/kNFQAAAPIAAABLtthETAs6ZXZlbnQtdHlwZQcABWNodW5rDTpj
+        b250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0
+        ZXMiOiJleUowZVhCbElqb2lZMjl1ZEdWdWRGOWliRzlqYTE5a1pXeDBZU0lzSW1sdVpHVjRJam93
+        TENKa1pXeDBZU0k2ZXlKMGVYQmxJam9pZEdWNGRGOWtaV3gwWVNJc0luUmxlSFFpT2lJZ2JXRmph
+        R2x1WlNKOWZRPT0iLCJwIjoiYWJjZGVmZ2hpamtsIn3cEA0rAAABJAAAAEt7MR0QCzpldmVudC10
+        eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlw
+        ZQcABWV2ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlT
+        SXNJbWx1WkdWNElqb3dMQ0prWld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5S
+        bGVIUWlPaUl0Y21WaFpHRmliR1VnWkdGMFlTQW9JbjE5IiwicCI6ImFiY2RlZmdoaWprbG1ub3Bx
+        cnN0dXZ3eHl6QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMSJ9OmOyIQAAAQQAAABLuvAyFAs6
+        ZXZlbnQtdHlwZQcABWNodW5rDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNz
+        YWdlLXR5cGUHAAVldmVudHsiYnl0ZXMiOiJleUowZVhCbElqb2lZMjl1ZEdWdWRGOWliRzlqYTE5
+        a1pXeDBZU0lzSW1sdVpHVjRJam93TENKa1pXeDBZU0k2ZXlKMGVYQmxJam9pZEdWNGRGOWtaV3gw
+        WVNJc0luUmxlSFFpT2lKMGVYQnBZMkZzYkhraWZYMD0iLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFy
+        c3R1dnd4eXpBQkNEIn3dwoEZAAABBgAAAEvAMGF0CzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRl
+        bnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6
+        ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0pr
+        Wld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUlnU2xOUFRpa2dk
+        MmwwYUNKOWZRPT0iLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQiJ9r4jm+gAAAO4A
+        AABLE8g+zws6ZXZlbnQtdHlwZQcABWNodW5rDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9q
+        c29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0ZXMiOiJleUowZVhCbElqb2lZMjl1ZEdWdWRG
+        OWliRzlqYTE5a1pXeDBZU0lzSW1sdVpHVjRJam93TENKa1pXeDBZU0k2ZXlKMGVYQmxJam9pZEdW
+        NGRGOWtaV3gwWVNJc0luUmxlSFFpT2lJZ2NISmxaQ0o5ZlE9PSIsInAiOiJhYmNkZWZnaGlqa2wi
+        fSDQhmYAAAEaAAAAS2UgG/cLOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBw
+        bGljYXRpb24vanNvbg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9p
+        WTI5dWRHVnVkRjlpYkc5amExOWtaV3gwWVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBl
+        WEJsSWpvaWRHVjRkRjlrWld4MFlTSXNJblJsZUhRaU9pSmxabWx1WldRZ1ptbGxiR1J6TENCbGJt
+        RmliR2x1WnlKOWZRPT0iLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUYifRwV
+        SRAAAAEUAAAAS9oQpZYLOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGlj
+        YXRpb24vanNvbg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5
+        dWRHVnVkRjlpYkc5amExOWtaV3gwWVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBlWEJs
+        SWpvaWRHVjRkRjlrWld4MFlTSXNJblJsZUhRaU9pSWdaV0Z6YVdWeUluMTkiLCJwIjoiYWJjZGVm
+        Z2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJTVFVWV1gifcdA524AAAERAAAA
+        SxLwKuYLOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNv
+        bg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRHVnVkRjlp
+        Ykc5amExOWtaV3gwWVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBlWEJsSWpvaWRHVjRk
+        RjlrWld4MFlTSXNJblJsZUhRaU9pSWdjR0Z5YzJsdVp5d2djMlZoY21Ob2FXNW5JbjE5IiwicCI6
+        ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6QUJDREUiffDajh4AAAEZAAAASyKAYScLOmV2ZW50
+        LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbg06bWVzc2FnZS10
+        eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRHVnVkRjlpYkc5amExOWtaV3gw
+        WVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBlWEJsSWpvaWRHVjRkRjlrWld4MFlTSXNJ
+        blJsZUhRaU9pSXNJR0Z1WkNCaGJtRnNlWE5wY3lCamIyMXdZWEpsWkNKOWZRPT0iLCJwIjoiYWJj
+        ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERSJ9x3U1fAAAATIAAABLlJF/Mgs6ZXZlbnQtdHlw
+        ZQcABWNodW5rDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUH
+        AAVldmVudHsiYnl0ZXMiOiJleUowZVhCbElqb2lZMjl1ZEdWdWRGOWliRzlqYTE5a1pXeDBZU0lz
+        SW1sdVpHVjRJam93TENKa1pXeDBZU0k2ZXlKMGVYQmxJam9pZEdWNGRGOWtaV3gwWVNJc0luUmxl
+        SFFpT2lJZ2RHOGdkVzV6ZEhKMVkzUjFjbVZrSUhSbGVIUWlmWDA9IiwicCI6ImFiY2RlZmdoaWpr
+        bG1ub3BxcnN0dXZ3eHl6QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2NyJ9//YJVQAA
+        AO0AAABLVGhEHws6ZXZlbnQtdHlwZQcABWNodW5rDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlv
+        bi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0ZXMiOiJleUowZVhCbElqb2lZMjl1ZEdW
+        dWRGOWliRzlqYTE5a1pXeDBZU0lzSW1sdVpHVjRJam93TENKa1pXeDBZU0k2ZXlKMGVYQmxJam9p
+        ZEdWNGRGOWtaV3gwWVNJc0luUmxlSFFpT2lJZ2JHOW5jeUo5ZlE9PSIsInAiOiJhYmNkZWZnaGlq
+        ayJ99o1voAAAANwAAABLyCnVKQs6ZXZlbnQtdHlwZQcABWNodW5rDTpjb250ZW50LXR5cGUHABBh
+        cHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0ZXMiOiJleUowZVhCbElq
+        b2lZMjl1ZEdWdWRGOWliRzlqYTE5a1pXeDBZU0lzSW1sdVpHVjRJam93TENKa1pXeDBZU0k2ZXlK
+        MGVYQmxJam9pZEdWNGRGOWtaV3gwWVNJc0luUmxlSFFpT2lJdUluMTkiLCJwIjoiYWIifbezfzIA
+        AACvAAAAS3ZbTzYLOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRp
+        b24vanNvbg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRH
+        VnVkRjlpYkc5amExOXpkRzl3SWl3aWFXNWtaWGdpT2pCOSIsInAiOiJhYmNkZWZnaGlqa2xtIn20
+        w4ZQAAABygAAAEvs1WSuCzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxp
+        Y2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaWJX
+        VnpjMkZuWlY5a1pXeDBZU0lzSW1SbGJIUmhJanA3SW5OMGIzQmZjbVZoYzI5dUlqb2laVzVrWDNS
+        MWNtNGlMQ0p6ZEc5d1gzTmxjWFZsYm1ObElqcHVkV3hzTENKemRHOXdYMlJsZEdGcGJITWlPbTUx
+        Ykd3c0ltTnZiblJoYVc1bGNpSTZiblZzYkgwc0luVnpZV2RsSWpwN0ltbHVjSFYwWDNSdmEyVnVj
+        eUk2TVRRc0ltTmhZMmhsWDJOeVpXRjBhVzl1WDJsdWNIVjBYM1J2YTJWdWN5STZOekl3TlN3aVky
+        RmphR1ZmY21WaFpGOXBibkIxZEY5MGIydGxibk1pT2pBc0ltOTFkSEIxZEY5MGIydGxibk1pT2pR
+        MGZYMD0iLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVIi
+        fbOU5PsAAAG3AAAAS+2XQNALOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBw
+        bGljYXRpb24vanNvbg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9p
+        YldWemMyRm5aVjl6ZEc5d0lpd2lZVzFoZW05dUxXSmxaSEp2WTJzdGFXNTJiMk5oZEdsdmJrMWxk
+        SEpwWTNNaU9uc2lhVzV3ZFhSVWIydGxia052ZFc1MElqb3hOQ3dpYjNWMGNIVjBWRzlyWlc1RGIz
+        VnVkQ0k2TkRRc0ltbHVkbTlqWVhScGIyNU1ZWFJsYm1ONUlqbzNNallzSW1acGNuTjBRbmwwWlV4
+        aGRHVnVZM2tpT2pRMk15d2lZMkZqYUdWU1pXRmtTVzV3ZFhSVWIydGxia052ZFc1MElqb3dMQ0pq
+        WVdOb1pWZHlhWFJsU1c1d2RYUlViMnRsYmtOdmRXNTBJam8zTWpBMWZYMD0iLCJwIjoiYWJjZGVm
+        Z2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJTIn1Qgc96
+    headers:
+      Connection:
+      - keep-alive
+      Content-Type:
+      - application/vnd.amazon.eventstream
+      Date:
+      - Tue, 15 Dec 2026 00:29:35 GMT
+      Transfer-Encoding:
+      - chunked
+      X-Amzn-Bedrock-Content-Type:
+      - application/json
+      x-amzn-RequestId:
+      - f6deb489-cbea-4530-a7e9-70cfbc632819
+    status:
+      code: 200
+      message: OK
+- request:
+    body: '{"anthropic_version": "bedrock-2023-05-31", "max_tokens": 60, "system":
+      [{"type": "text", "text": "[1h] Guideline 0: services must log structured events
+      and expose health checks. Guideline 1: services must log structured events and
+      expose health checks. Guideline 2: services must log structured events and expose
+      health checks. Guideline 3: services must log structured events and expose health
+      checks. Guideline 4: services must log structured events and expose health checks.
+      Guideline 5: services must log structured events and expose health checks. Guideline
+      6: services must log structured events and expose health checks. Guideline 7:
+      services must log structured events and expose health checks. Guideline 8: services
+      must log structured events and expose health checks. Guideline 9: services must
+      log structured events and expose health checks. Guideline 10: services must
+      log structured events and expose health checks. Guideline 11: services must
+      log structured events and expose health checks. Guideline 12: services must
+      log structured events and expose health checks. Guideline 13: services must
+      log structured events and expose health checks. Guideline 14: services must
+      log structured events and expose health checks. Guideline 15: services must
+      log structured events and expose health checks. Guideline 16: services must
+      log structured events and expose health checks. Guideline 17: services must
+      log structured events and expose health checks. Guideline 18: services must
+      log structured events and expose health checks. Guideline 19: services must
+      log structured events and expose health checks. Guideline 20: services must
+      log structured events and expose health checks. Guideline 21: services must
+      log structured events and expose health checks. Guideline 22: services must
+      log structured events and expose health checks. Guideline 23: services must
+      log structured events and expose health checks. Guideline 24: services must
+      log structured events and expose health checks. Guideline 25: services must
+      log structured events and expose health checks. Guideline 26: services must
+      log structured events and expose health checks. Guideline 27: services must
+      log structured events and expose health checks. Guideline 28: services must
+      log structured events and expose health checks. Guideline 29: services must
+      log structured events and expose health checks. Guideline 30: services must
+      log structured events and expose health checks. Guideline 31: services must
+      log structured events and expose health checks. Guideline 32: services must
+      log structured events and expose health checks. Guideline 33: services must
+      log structured events and expose health checks. Guideline 34: services must
+      log structured events and expose health checks. Guideline 35: services must
+      log structured events and expose health checks. Guideline 36: services must
+      log structured events and expose health checks. Guideline 37: services must
+      log structured events and expose health checks. Guideline 38: services must
+      log structured events and expose health checks. Guideline 39: services must
+      log structured events and expose health checks. Guideline 40: services must
+      log structured events and expose health checks. Guideline 41: services must
+      log structured events and expose health checks. Guideline 42: services must
+      log structured events and expose health checks. Guideline 43: services must
+      log structured events and expose health checks. Guideline 44: services must
+      log structured events and expose health checks. Guideline 45: services must
+      log structured events and expose health checks. Guideline 46: services must
+      log structured events and expose health checks. Guideline 47: services must
+      log structured events and expose health checks. Guideline 48: services must
+      log structured events and expose health checks. Guideline 49: services must
+      log structured events and expose health checks. Guideline 50: services must
+      log structured events and expose health checks. Guideline 51: services must
+      log structured events and expose health checks. Guideline 52: services must
+      log structured events and expose health checks. Guideline 53: services must
+      log structured events and expose health checks. Guideline 54: services must
+      log structured events and expose health checks. Guideline 55: services must
+      log structured events and expose health checks. Guideline 56: services must
+      log structured events and expose health checks. Guideline 57: services must
+      log structured events and expose health checks. Guideline 58: services must
+      log structured events and expose health checks. Guideline 59: services must
+      log structured events and expose health checks. Guideline 60: services must
+      log structured events and expose health checks. Guideline 61: services must
+      log structured events and expose health checks. Guideline 62: services must
+      log structured events and expose health checks. Guideline 63: services must
+      log structured events and expose health checks. Guideline 64: services must
+      log structured events and expose health checks. Guideline 65: services must
+      log structured events and expose health checks. Guideline 66: services must
+      log structured events and expose health checks. Guideline 67: services must
+      log structured events and expose health checks. Guideline 68: services must
+      log structured events and expose health checks. Guideline 69: services must
+      log structured events and expose health checks. Guideline 70: services must
+      log structured events and expose health checks. Guideline 71: services must
+      log structured events and expose health checks. Guideline 72: services must
+      log structured events and expose health checks. Guideline 73: services must
+      log structured events and expose health checks. Guideline 74: services must
+      log structured events and expose health checks. Guideline 75: services must
+      log structured events and expose health checks. Guideline 76: services must
+      log structured events and expose health checks. Guideline 77: services must
+      log structured events and expose health checks. Guideline 78: services must
+      log structured events and expose health checks. Guideline 79: services must
+      log structured events and expose health checks. Guideline 80: services must
+      log structured events and expose health checks. Guideline 81: services must
+      log structured events and expose health checks. Guideline 82: services must
+      log structured events and expose health checks. Guideline 83: services must
+      log structured events and expose health checks. Guideline 84: services must
+      log structured events and expose health checks. Guideline 85: services must
+      log structured events and expose health checks. Guideline 86: services must
+      log structured events and expose health checks. Guideline 87: services must
+      log structured events and expose health checks. Guideline 88: services must
+      log structured events and expose health checks. Guideline 89: services must
+      log structured events and expose health checks. Guideline 90: services must
+      log structured events and expose health checks. Guideline 91: services must
+      log structured events and expose health checks. Guideline 92: services must
+      log structured events and expose health checks. Guideline 93: services must
+      log structured events and expose health checks. Guideline 94: services must
+      log structured events and expose health checks. Guideline 95: services must
+      log structured events and expose health checks. Guideline 96: services must
+      log structured events and expose health checks. Guideline 97: services must
+      log structured events and expose health checks. Guideline 98: services must
+      log structured events and expose health checks. Guideline 99: services must
+      log structured events and expose health checks. Guideline 100: services must
+      log structured events and expose health checks. Guideline 101: services must
+      log structured events and expose health checks. Guideline 102: services must
+      log structured events and expose health checks. Guideline 103: services must
+      log structured events and expose health checks. Guideline 104: services must
+      log structured events and expose health checks. Guideline 105: services must
+      log structured events and expose health checks. Guideline 106: services must
+      log structured events and expose health checks. Guideline 107: services must
+      log structured events and expose health checks. Guideline 108: services must
+      log structured events and expose health checks. Guideline 109: services must
+      log structured events and expose health checks. Guideline 110: services must
+      log structured events and expose health checks. Guideline 111: services must
+      log structured events and expose health checks. Guideline 112: services must
+      log structured events and expose health checks. Guideline 113: services must
+      log structured events and expose health checks. Guideline 114: services must
+      log structured events and expose health checks. Guideline 115: services must
+      log structured events and expose health checks. Guideline 116: services must
+      log structured events and expose health checks. Guideline 117: services must
+      log structured events and expose health checks. Guideline 118: services must
+      log structured events and expose health checks. Guideline 119: services must
+      log structured events and expose health checks. Guideline 120: services must
+      log structured events and expose health checks. Guideline 121: services must
+      log structured events and expose health checks. Guideline 122: services must
+      log structured events and expose health checks. Guideline 123: services must
+      log structured events and expose health checks. Guideline 124: services must
+      log structured events and expose health checks. Guideline 125: services must
+      log structured events and expose health checks. Guideline 126: services must
+      log structured events and expose health checks. Guideline 127: services must
+      log structured events and expose health checks. Guideline 128: services must
+      log structured events and expose health checks. Guideline 129: services must
+      log structured events and expose health checks. Guideline 130: services must
+      log structured events and expose health checks. Guideline 131: services must
+      log structured events and expose health checks. Guideline 132: services must
+      log structured events and expose health checks. Guideline 133: services must
+      log structured events and expose health checks. Guideline 134: services must
+      log structured events and expose health checks. Guideline 135: services must
+      log structured events and expose health checks. Guideline 136: services must
+      log structured events and expose health checks. Guideline 137: services must
+      log structured events and expose health checks. Guideline 138: services must
+      log structured events and expose health checks. Guideline 139: services must
+      log structured events and expose health checks. Guideline 140: services must
+      log structured events and expose health checks. Guideline 141: services must
+      log structured events and expose health checks. Guideline 142: services must
+      log structured events and expose health checks. Guideline 143: services must
+      log structured events and expose health checks. Guideline 144: services must
+      log structured events and expose health checks. Guideline 145: services must
+      log structured events and expose health checks. Guideline 146: services must
+      log structured events and expose health checks. Guideline 147: services must
+      log structured events and expose health checks. Guideline 148: services must
+      log structured events and expose health checks. Guideline 149: services must
+      log structured events and expose health checks. Guideline 150: services must
+      log structured events and expose health checks. Guideline 151: services must
+      log structured events and expose health checks. Guideline 152: services must
+      log structured events and expose health checks. Guideline 153: services must
+      log structured events and expose health checks. Guideline 154: services must
+      log structured events and expose health checks. Guideline 155: services must
+      log structured events and expose health checks. Guideline 156: services must
+      log structured events and expose health checks. Guideline 157: services must
+      log structured events and expose health checks. Guideline 158: services must
+      log structured events and expose health checks. Guideline 159: services must
+      log structured events and expose health checks. Guideline 160: services must
+      log structured events and expose health checks. Guideline 161: services must
+      log structured events and expose health checks. Guideline 162: services must
+      log structured events and expose health checks. Guideline 163: services must
+      log structured events and expose health checks. Guideline 164: services must
+      log structured events and expose health checks. Guideline 165: services must
+      log structured events and expose health checks. Guideline 166: services must
+      log structured events and expose health checks. Guideline 167: services must
+      log structured events and expose health checks. Guideline 168: services must
+      log structured events and expose health checks. Guideline 169: services must
+      log structured events and expose health checks. Guideline 170: services must
+      log structured events and expose health checks. Guideline 171: services must
+      log structured events and expose health checks. Guideline 172: services must
+      log structured events and expose health checks. Guideline 173: services must
+      log structured events and expose health checks. Guideline 174: services must
+      log structured events and expose health checks. Guideline 175: services must
+      log structured events and expose health checks. Guideline 176: services must
+      log structured events and expose health checks. Guideline 177: services must
+      log structured events and expose health checks. Guideline 178: services must
+      log structured events and expose health checks. Guideline 179: services must
+      log structured events and expose health checks. Guideline 180: services must
+      log structured events and expose health checks. Guideline 181: services must
+      log structured events and expose health checks. Guideline 182: services must
+      log structured events and expose health checks. Guideline 183: services must
+      log structured events and expose health checks. Guideline 184: services must
+      log structured events and expose health checks. Guideline 185: services must
+      log structured events and expose health checks. Guideline 186: services must
+      log structured events and expose health checks. Guideline 187: services must
+      log structured events and expose health checks. Guideline 188: services must
+      log structured events and expose health checks. Guideline 189: services must
+      log structured events and expose health checks. Guideline 190: services must
+      log structured events and expose health checks. Guideline 191: services must
+      log structured events and expose health checks. Guideline 192: services must
+      log structured events and expose health checks. Guideline 193: services must
+      log structured events and expose health checks. Guideline 194: services must
+      log structured events and expose health checks. Guideline 195: services must
+      log structured events and expose health checks. Guideline 196: services must
+      log structured events and expose health checks. Guideline 197: services must
+      log structured events and expose health checks. Guideline 198: services must
+      log structured events and expose health checks. Guideline 199: services must
+      log structured events and expose health checks. Guideline 200: services must
+      log structured events and expose health checks. Guideline 201: services must
+      log structured events and expose health checks. Guideline 202: services must
+      log structured events and expose health checks. Guideline 203: services must
+      log structured events and expose health checks. Guideline 204: services must
+      log structured events and expose health checks. Guideline 205: services must
+      log structured events and expose health checks. Guideline 206: services must
+      log structured events and expose health checks. Guideline 207: services must
+      log structured events and expose health checks. Guideline 208: services must
+      log structured events and expose health checks. Guideline 209: services must
+      log structured events and expose health checks. Guideline 210: services must
+      log structured events and expose health checks. Guideline 211: services must
+      log structured events and expose health checks. Guideline 212: services must
+      log structured events and expose health checks. Guideline 213: services must
+      log structured events and expose health checks. Guideline 214: services must
+      log structured events and expose health checks. Guideline 215: services must
+      log structured events and expose health checks. Guideline 216: services must
+      log structured events and expose health checks. Guideline 217: services must
+      log structured events and expose health checks. Guideline 218: services must
+      log structured events and expose health checks. Guideline 219: services must
+      log structured events and expose health checks. Guideline 220: services must
+      log structured events and expose health checks. Guideline 221: services must
+      log structured events and expose health checks. Guideline 222: services must
+      log structured events and expose health checks. Guideline 223: services must
+      log structured events and expose health checks. Guideline 224: services must
+      log structured events and expose health checks. Guideline 225: services must
+      log structured events and expose health checks. Guideline 226: services must
+      log structured events and expose health checks. Guideline 227: services must
+      log structured events and expose health checks. Guideline 228: services must
+      log structured events and expose health checks. Guideline 229: services must
+      log structured events and expose health checks. Guideline 230: services must
+      log structured events and expose health checks. Guideline 231: services must
+      log structured events and expose health checks. Guideline 232: services must
+      log structured events and expose health checks. Guideline 233: services must
+      log structured events and expose health checks. Guideline 234: services must
+      log structured events and expose health checks. Guideline 235: services must
+      log structured events and expose health checks. Guideline 236: services must
+      log structured events and expose health checks. Guideline 237: services must
+      log structured events and expose health checks. Guideline 238: services must
+      log structured events and expose health checks. Guideline 239: services must
+      log structured events and expose health checks. Guideline 240: services must
+      log structured events and expose health checks. Guideline 241: services must
+      log structured events and expose health checks. Guideline 242: services must
+      log structured events and expose health checks. Guideline 243: services must
+      log structured events and expose health checks. Guideline 244: services must
+      log structured events and expose health checks. Guideline 245: services must
+      log structured events and expose health checks. Guideline 246: services must
+      log structured events and expose health checks. Guideline 247: services must
+      log structured events and expose health checks. Guideline 248: services must
+      log structured events and expose health checks. Guideline 249: services must
+      log structured events and expose health checks. Guideline 250: services must
+      log structured events and expose health checks. Guideline 251: services must
+      log structured events and expose health checks. Guideline 252: services must
+      log structured events and expose health checks. Guideline 253: services must
+      log structured events and expose health checks. Guideline 254: services must
+      log structured events and expose health checks. Guideline 255: services must
+      log structured events and expose health checks. Guideline 256: services must
+      log structured events and expose health checks. Guideline 257: services must
+      log structured events and expose health checks. Guideline 258: services must
+      log structured events and expose health checks. Guideline 259: services must
+      log structured events and expose health checks. Guideline 260: services must
+      log structured events and expose health checks. Guideline 261: services must
+      log structured events and expose health checks. Guideline 262: services must
+      log structured events and expose health checks. Guideline 263: services must
+      log structured events and expose health checks. Guideline 264: services must
+      log structured events and expose health checks. Guideline 265: services must
+      log structured events and expose health checks. Guideline 266: services must
+      log structured events and expose health checks. Guideline 267: services must
+      log structured events and expose health checks. Guideline 268: services must
+      log structured events and expose health checks. Guideline 269: services must
+      log structured events and expose health checks. Guideline 270: services must
+      log structured events and expose health checks. Guideline 271: services must
+      log structured events and expose health checks. Guideline 272: services must
+      log structured events and expose health checks. Guideline 273: services must
+      log structured events and expose health checks. Guideline 274: services must
+      log structured events and expose health checks. Guideline 275: services must
+      log structured events and expose health checks. Guideline 276: services must
+      log structured events and expose health checks. Guideline 277: services must
+      log structured events and expose health checks. Guideline 278: services must
+      log structured events and expose health checks. Guideline 279: services must
+      log structured events and expose health checks. Guideline 280: services must
+      log structured events and expose health checks. Guideline 281: services must
+      log structured events and expose health checks. Guideline 282: services must
+      log structured events and expose health checks. Guideline 283: services must
+      log structured events and expose health checks. Guideline 284: services must
+      log structured events and expose health checks. Guideline 285: services must
+      log structured events and expose health checks. Guideline 286: services must
+      log structured events and expose health checks. Guideline 287: services must
+      log structured events and expose health checks. Guideline 288: services must
+      log structured events and expose health checks. Guideline 289: services must
+      log structured events and expose health checks. Guideline 290: services must
+      log structured events and expose health checks. Guideline 291: services must
+      log structured events and expose health checks. Guideline 292: services must
+      log structured events and expose health checks. Guideline 293: services must
+      log structured events and expose health checks. Guideline 294: services must
+      log structured events and expose health checks. Guideline 295: services must
+      log structured events and expose health checks. Guideline 296: services must
+      log structured events and expose health checks. Guideline 297: services must
+      log structured events and expose health checks. Guideline 298: services must
+      log structured events and expose health checks. Guideline 299: services must
+      log structured events and expose health checks. Guideline 300: services must
+      log structured events and expose health checks. Guideline 301: services must
+      log structured events and expose health checks. Guideline 302: services must
+      log structured events and expose health checks. Guideline 303: services must
+      log structured events and expose health checks. Guideline 304: services must
+      log structured events and expose health checks. Guideline 305: services must
+      log structured events and expose health checks. Guideline 306: services must
+      log structured events and expose health checks. Guideline 307: services must
+      log structured events and expose health checks. Guideline 308: services must
+      log structured events and expose health checks. Guideline 309: services must
+      log structured events and expose health checks. Guideline 310: services must
+      log structured events and expose health checks. Guideline 311: services must
+      log structured events and expose health checks. Guideline 312: services must
+      log structured events and expose health checks. Guideline 313: services must
+      log structured events and expose health checks. Guideline 314: services must
+      log structured events and expose health checks. Guideline 315: services must
+      log structured events and expose health checks. Guideline 316: services must
+      log structured events and expose health checks. Guideline 317: services must
+      log structured events and expose health checks. Guideline 318: services must
+      log structured events and expose health checks. Guideline 319: services must
+      log structured events and expose health checks. Guideline 320: services must
+      log structured events and expose health checks. Guideline 321: services must
+      log structured events and expose health checks. Guideline 322: services must
+      log structured events and expose health checks. Guideline 323: services must
+      log structured events and expose health checks. Guideline 324: services must
+      log structured events and expose health checks. Guideline 325: services must
+      log structured events and expose health checks. Guideline 326: services must
+      log structured events and expose health checks. Guideline 327: services must
+      log structured events and expose health checks. Guideline 328: services must
+      log structured events and expose health checks. Guideline 329: services must
+      log structured events and expose health checks. Guideline 330: services must
+      log structured events and expose health checks. Guideline 331: services must
+      log structured events and expose health checks. Guideline 332: services must
+      log structured events and expose health checks. Guideline 333: services must
+      log structured events and expose health checks. Guideline 334: services must
+      log structured events and expose health checks. Guideline 335: services must
+      log structured events and expose health checks. Guideline 336: services must
+      log structured events and expose health checks. Guideline 337: services must
+      log structured events and expose health checks. Guideline 338: services must
+      log structured events and expose health checks. Guideline 339: services must
+      log structured events and expose health checks. Guideline 340: services must
+      log structured events and expose health checks. Guideline 341: services must
+      log structured events and expose health checks. Guideline 342: services must
+      log structured events and expose health checks. Guideline 343: services must
+      log structured events and expose health checks. Guideline 344: services must
+      log structured events and expose health checks. Guideline 345: services must
+      log structured events and expose health checks. Guideline 346: services must
+      log structured events and expose health checks. Guideline 347: services must
+      log structured events and expose health checks. Guideline 348: services must
+      log structured events and expose health checks. Guideline 349: services must
+      log structured events and expose health checks. Guideline 350: services must
+      log structured events and expose health checks. Guideline 351: services must
+      log structured events and expose health checks. Guideline 352: services must
+      log structured events and expose health checks. Guideline 353: services must
+      log structured events and expose health checks. Guideline 354: services must
+      log structured events and expose health checks. Guideline 355: services must
+      log structured events and expose health checks. Guideline 356: services must
+      log structured events and expose health checks. Guideline 357: services must
+      log structured events and expose health checks. Guideline 358: services must
+      log structured events and expose health checks. Guideline 359: services must
+      log structured events and expose health checks. Guideline 360: services must
+      log structured events and expose health checks. Guideline 361: services must
+      log structured events and expose health checks. Guideline 362: services must
+      log structured events and expose health checks. Guideline 363: services must
+      log structured events and expose health checks. Guideline 364: services must
+      log structured events and expose health checks. Guideline 365: services must
+      log structured events and expose health checks. Guideline 366: services must
+      log structured events and expose health checks. Guideline 367: services must
+      log structured events and expose health checks. Guideline 368: services must
+      log structured events and expose health checks. Guideline 369: services must
+      log structured events and expose health checks. Guideline 370: services must
+      log structured events and expose health checks. Guideline 371: services must
+      log structured events and expose health checks. Guideline 372: services must
+      log structured events and expose health checks. Guideline 373: services must
+      log structured events and expose health checks. Guideline 374: services must
+      log structured events and expose health checks. Guideline 375: services must
+      log structured events and expose health checks. Guideline 376: services must
+      log structured events and expose health checks. Guideline 377: services must
+      log structured events and expose health checks. Guideline 378: services must
+      log structured events and expose health checks. Guideline 379: services must
+      log structured events and expose health checks. Guideline 380: services must
+      log structured events and expose health checks. Guideline 381: services must
+      log structured events and expose health checks. Guideline 382: services must
+      log structured events and expose health checks. Guideline 383: services must
+      log structured events and expose health checks. Guideline 384: services must
+      log structured events and expose health checks. Guideline 385: services must
+      log structured events and expose health checks. Guideline 386: services must
+      log structured events and expose health checks. Guideline 387: services must
+      log structured events and expose health checks. Guideline 388: services must
+      log structured events and expose health checks. Guideline 389: services must
+      log structured events and expose health checks. Guideline 390: services must
+      log structured events and expose health checks. Guideline 391: services must
+      log structured events and expose health checks. Guideline 392: services must
+      log structured events and expose health checks. Guideline 393: services must
+      log structured events and expose health checks. Guideline 394: services must
+      log structured events and expose health checks. Guideline 395: services must
+      log structured events and expose health checks. Guideline 396: services must
+      log structured events and expose health checks. Guideline 397: services must
+      log structured events and expose health checks. Guideline 398: services must
+      log structured events and expose health checks. Guideline 399: services must
+      log structured events and expose health checks. Guideline 400: services must
+      log structured events and expose health checks. Guideline 401: services must
+      log structured events and expose health checks. Guideline 402: services must
+      log structured events and expose health checks. Guideline 403: services must
+      log structured events and expose health checks. Guideline 404: services must
+      log structured events and expose health checks. Guideline 405: services must
+      log structured events and expose health checks. Guideline 406: services must
+      log structured events and expose health checks. Guideline 407: services must
+      log structured events and expose health checks. Guideline 408: services must
+      log structured events and expose health checks. Guideline 409: services must
+      log structured events and expose health checks. Guideline 410: services must
+      log structured events and expose health checks. Guideline 411: services must
+      log structured events and expose health checks. Guideline 412: services must
+      log structured events and expose health checks. Guideline 413: services must
+      log structured events and expose health checks. Guideline 414: services must
+      log structured events and expose health checks. Guideline 415: services must
+      log structured events and expose health checks. Guideline 416: services must
+      log structured events and expose health checks. Guideline 417: services must
+      log structured events and expose health checks. Guideline 418: services must
+      log structured events and expose health checks. Guideline 419: services must
+      log structured events and expose health checks. Guideline 420: services must
+      log structured events and expose health checks. Guideline 421: services must
+      log structured events and expose health checks. Guideline 422: services must
+      log structured events and expose health checks. Guideline 423: services must
+      log structured events and expose health checks. Guideline 424: services must
+      log structured events and expose health checks. Guideline 425: services must
+      log structured events and expose health checks. Guideline 426: services must
+      log structured events and expose health checks. Guideline 427: services must
+      log structured events and expose health checks. Guideline 428: services must
+      log structured events and expose health checks. Guideline 429: services must
+      log structured events and expose health checks. Guideline 430: services must
+      log structured events and expose health checks. Guideline 431: services must
+      log structured events and expose health checks. Guideline 432: services must
+      log structured events and expose health checks. Guideline 433: services must
+      log structured events and expose health checks. Guideline 434: services must
+      log structured events and expose health checks. Guideline 435: services must
+      log structured events and expose health checks. Guideline 436: services must
+      log structured events and expose health checks. Guideline 437: services must
+      log structured events and expose health checks. Guideline 438: services must
+      log structured events and expose health checks. Guideline 439: services must
+      log structured events and expose health checks. Guideline 440: services must
+      log structured events and expose health checks. Guideline 441: services must
+      log structured events and expose health checks. Guideline 442: services must
+      log structured events and expose health checks. Guideline 443: services must
+      log structured events and expose health checks. Guideline 444: services must
+      log structured events and expose health checks. Guideline 445: services must
+      log structured events and expose health checks. Guideline 446: services must
+      log structured events and expose health checks. Guideline 447: services must
+      log structured events and expose health checks. Guideline 448: services must
+      log structured events and expose health checks. Guideline 449: services must
+      log structured events and expose health checks.", "cache_control": {"type":
+      "ephemeral", "ttl": "1h"}}], "messages": [{"role": "user", "content": [{"type":
+      "text", "text": "What is an event? One sentence."}]}]}'
+    headers:
+      Content-Length:
+      - '34806'
+      User-Agent:
+      - !!binary |
+        Qm90bzMvMS4zOC4yNiBtZC9Cb3RvY29yZSMxLjM4LjI2IHVhLzIuMSBvcy9saW51eCM2LjguMC0x
+        MDAtZ2VuZXJpYyBtZC9hcmNoI2FhcmNoNjQgbGFuZy9weXRob24jMy4xNC44IG1kL3B5aW1wbCND
+        UHl0aG9uIG0vWixiIGNmZy9yZXRyeS1tb2RlI2xlZ2FjeSBCb3RvY29yZS8xLjM4LjI2
+      X-Amz-Date:
+      - !!binary |
+        MjAyNjEyMTVUMDAyOTM1Wg==
+      amz-sdk-invocation-id:
+      - !!binary |
+        NWU2ZDFjYTMtZjFmMS00MmRhLWExOWUtN2JhMjc2ODc4NmRh
+      amz-sdk-request:
+      - !!binary |
+        YXR0ZW1wdD0x
+      baggage:
+      - !!binary |
+        bGxtb2JzLnBhcmVudF9pZD02NjgyMTQ5ODgyOTg0MTI4MTM4LGxsbW9icy50cmFjZV9pZD02YjIw
+        ODllZjAwMDAwMDAwNzZlYmVhNDYzODQ0MGM3MCxsbG1vYnMubWxfYXBwPTxtbC1hcHAtbmFtZT4s
+        bGxtb2JzLnNhbXBsZV9yYXRlPTEsbGxtb2JzLnNhbXBsaW5nX2RlY2lzaW9uPTE=
+      traceparent:
+      - !!binary |
+        MDAtNmIyMDg5ZWYwMDAwMDAwMDUwNGNkYzBjODJiOWNlMjgtNWNiYmMzZWEzZjJmZGU4YS0wMQ==
+      tracestate:
+      - !!binary |
+        ZGQ9cDo1Y2JiYzNlYTNmMmZkZThhO3M6MTt0LmRtOi0wO3QubGxtb2JzX3BhcmVudF9pZDo2Njgy
+        MTQ5ODgyOTg0MTI4MTM4O3QubGxtb2JzX3RyYWNlX2lkOjE0MjM5NjM0NjY3NDEwNTY1NDA4MTQx
+        NDI5NzI2NjI3NzMyMTg0MDt0LmxsbW9ic19tbF9hcHA6PG1sLWFwcC1uYW1lPjt0LmxsbW9ic19z
+        cjoxO3QubGxtb2JzX3NkOjE7dC50aWQ6NmIyMDg5ZWYwMDAwMDAwMCxvdD1ydjo1Mzg5MjNmN2Nl
+        ZjExNjt0aDow
+      x-datadog-parent-id:
+      - !!binary |
+        NjY4MjE0OTg4Mjk4NDEyODEzOA==
+      x-datadog-sampling-priority:
+      - !!binary |
+        MQ==
+      x-datadog-tags:
+      - !!binary |
+        X2RkLnAuZG09LTAsX2RkLnAubGxtb2JzX3BhcmVudF9pZD02NjgyMTQ5ODgyOTg0MTI4MTM4LF9k
+        ZC5wLmxsbW9ic190cmFjZV9pZD0xNDIzOTYzNDY2NzQxMDU2NTQwODE0MTQyOTcyNjYyNzczMjE4
+        NDAsX2RkLnAubGxtb2JzX21sX2FwcD08bWwtYXBwLW5hbWU+LF9kZC5wLmxsbW9ic19zcj0xLF9k
+        ZC5wLmxsbW9ic19zZD0xLF9kZC5wLnRpZD02YjIwODllZjAwMDAwMDAw
+      x-datadog-trace-id:
+      - !!binary |
+        NTc4NjI0MTU2NzU1NTE3ODAyNA==
+    method: POST
+    uri: https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke-with-response-stream
+  response:
+    body:
+      string: !!binary |
+        AAADNgAAAEss2Xj5CzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0
+        aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaWJXVnpj
+        MkZuWlY5emRHRnlkQ0lzSW0xbGMzTmhaMlVpT25zaWJXOWtaV3dpT2lKaGJuUm9jbTl3YVdNdVky
+        eGhkV1JsTFdoaGFXdDFMVFF0TlMweU1ESTFNVEF3TVMxMk1Ub3dJaXdpYVdRaU9pSnRjMmRmWW1S
+        eWExOTZhbkUzYW5VME5YbHhiR2hqZUdoNGVubHVhamRyWkhaNU5IVnRNM0Z3TnpWaFlXUnBOWEl6
+        ZFhvelkyZHdiV3RoYUdweElpd2lkSGx3WlNJNkltMWxjM05oWjJVaUxDSnliMnhsSWpvaVlYTnph
+        WE4wWVc1MElpd2lZMjl1ZEdWdWRDSTZXMTBzSW1OdmJuUmhhVzVsY2lJNmJuVnNiQ3dpYzNSdmNG
+        OXlaV0Z6YjI0aU9tNTFiR3dzSW5OMGIzQmZjMlZ4ZFdWdVkyVWlPbTUxYkd3c0luTjBiM0JmWkdW
+        MFlXbHNjeUk2Ym5Wc2JDd2lkWE5oWjJVaU9uc2lhVzV3ZFhSZmRHOXJaVzV6SWpveE5Dd2lZMkZq
+        YUdWZlkzSmxZWFJwYjI1ZmFXNXdkWFJmZEc5clpXNXpJam93TENKallXTm9aVjl5WldGa1gybHVj
+        SFYwWDNSdmEyVnVjeUk2TnpJd05Td2lZMkZqYUdWZlkzSmxZWFJwYjI0aU9uc2laWEJvWlcxbGNt
+        RnNYelZ0WDJsdWNIVjBYM1J2YTJWdWN5STZNQ3dpWlhCb1pXMWxjbUZzWHpGb1gybHVjSFYwWDNS
+        dmEyVnVjeUk2TUgwc0ltOTFkSEIxZEY5MGIydGxibk1pT2pVc0luTmxjblpwWTJWZmRHbGxjaUk2
+        SW5OMFlXNWtZWEprSW4xOWZRPT0iLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNE
+        RUZHSElKS0xNTk9QUVJTVFVWIn3LO2EzAAABAQAAAEtyEL1kCzpldmVudC10eXBlBwAFY2h1bmsN
+        OmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJi
+        eXRlcyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTl6ZEdGeWRDSXNJbWx1WkdWNElq
+        b3dMQ0pqYjI1MFpXNTBYMkpzYjJOcklqcDdJblI1Y0dVaU9pSjBaWGgwSWl3aWRHVjRkQ0k2SWlK
+        OWZRPT0iLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSEkifetC4awAAAEz
+        AAAAS6nxVoILOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24v
+        anNvbg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRHVnVk
+        RjlpYkc5amExOWtaV3gwWVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBlWEJsSWpvaWRH
+        VjRkRjlrWld4MFlTSXNJblJsZUhRaU9pSkJiaUJsZG1WdWRDQnBjeUJoSUhOcFoyNXBabWxqWVc1
+        MEluMTkiLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkNERUZHSElKS0xNTk9QUVJT
+        VFVWV1hZWjAxMjM0In0N9T76AAABFgAAAEug0Pb2CzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRl
+        bnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6
+        ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0pr
+        Wld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUlnYjJOamRYSnla
+        VzVqWlNCdmNpSjlmUT09IiwicCI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6QUJDREVGR0hJ
+        SktMTU4ifdgK/cQAAAD/AAAAS05IgP0LOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBl
+        BwAQYXBwbGljYXRpb24vanNvbg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVY
+        QmxJam9pWTI5dWRHVnVkRjlpYkc5amExOWtaV3gwWVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJ
+        NmV5SjBlWEJsSWpvaWRHVjRkRjlrWld4MFlTSXNJblJsZUhRaU9pSWdZMmhoYm1kbEluMTkiLCJw
+        IjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXpBQkMifcx3oJ4AAAEhAAAAS7PRkmALOmV2ZW50
+        LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbg06bWVzc2FnZS10
+        eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRHVnVkRjlpYkc5amExOWtaV3gw
+        WVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBlWEJsSWpvaWRHVjRkRjlrWld4MFlTSXNJ
+        blJsZUhRaU9pSWdhVzRnYzNSaGRHVWlmWDA9IiwicCI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3
+        eHl6QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2In1KSDfKAAABEQAAAEsS8CrmCzpl
+        dmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3Nh
+        Z2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlr
+        Wld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZ
+        U0lzSW5SbGVIUWlPaUlnZEdoaGRDQm9ZWEJ3Wlc1eklHRjBJR0VnYzNCbFkybG1hV01nY0c5cGJu
+        UWlmWDA9IiwicCI6ImFiY2RlZmdoaWprIn0BX7LqAAAA7wAAAEsuqBd/CzpldmVudC10eXBlBwAF
+        Y2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2
+        ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1
+        WkdWNElqb3dMQ0prWld4MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlP
+        aUlnYVc0Z2RHbHRaU0JoYm1RaWZYMD0iLCJwIjoiYWJjZGUifYavfRcAAAEHAAAAS/1QSMQLOmV2
+        ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbg06bWVzc2Fn
+        ZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRHVnVkRjlpYkc5amExOWta
+        V3gwWVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBlWEJsSWpvaWRHVjRkRjlrWld4MFlT
+        SXNJblJsZUhRaU9pSWdhWE1pZlgwPSIsInAiOiJhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ekFC
+        Q0RFRkdISUpLTE1OTyJ9WnAEMgAAARkAAABLIoBhJws6ZXZlbnQtdHlwZQcABWNodW5rDTpjb250
+        ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0ZXMi
+        OiJleUowZVhCbElqb2lZMjl1ZEdWdWRGOWliRzlqYTE5a1pXeDBZU0lzSW1sdVpHVjRJam93TENK
+        a1pXeDBZU0k2ZXlKMGVYQmxJam9pZEdWNGRGOWtaV3gwWVNJc0luUmxlSFFpT2lJZ2QyOXlkR2dp
+        ZlgwPSIsInAiOiJhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ekFCQ0RFRkdISUpLTE1OT1BRUlNU
+        VVZXWFlaMDEyIn0JYKlaAAAA8QAAAEvxeD6cCzpldmVudC10eXBlBwAFY2h1bmsNOmNvbnRlbnQt
+        dHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJieXRlcyI6ImV5
+        SjBlWEJsSWpvaVkyOXVkR1Z1ZEY5aWJHOWphMTlrWld4MFlTSXNJbWx1WkdWNElqb3dMQ0prWld4
+        MFlTSTZleUowZVhCbElqb2lkR1Y0ZEY5a1pXeDBZU0lzSW5SbGVIUWlPaUlnY21WamIzSmthVzVu
+        SW4xOSIsInAiOiJhYmNkZWZnaGlqayJ9Q3vTsgAAAPoAAABLhqgPjQs6ZXZlbnQtdHlwZQcABWNo
+        dW5rDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVu
+        dHsiYnl0ZXMiOiJleUowZVhCbElqb2lZMjl1ZEdWdWRGOWliRzlqYTE5a1pXeDBZU0lzSW1sdVpH
+        VjRJam93TENKa1pXeDBZU0k2ZXlKMGVYQmxJam9pZEdWNGRGOWtaV3gwWVNJc0luUmxlSFFpT2lJ
+        Z2IzSWlmWDA9IiwicCI6ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6QUIifZZsmZYAAADyAAAA
+        S7bYREwLOmV2ZW50LXR5cGUHAAVjaHVuaw06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNv
+        bg06bWVzc2FnZS10eXBlBwAFZXZlbnR7ImJ5dGVzIjoiZXlKMGVYQmxJam9pWTI5dWRHVnVkRjlp
+        Ykc5amExOWtaV3gwWVNJc0ltbHVaR1Y0SWpvd0xDSmtaV3gwWVNJNmV5SjBlWEJsSWpvaWRHVjRk
+        RjlrWld4MFlTSXNJblJsZUhRaU9pSWdjbVZ6Y0c5dVpHbHVaeUo5ZlE9PSIsInAiOiJhYmNkZWZn
+        aCJ9bUI/6QAAAO0AAABLVGhEHws6ZXZlbnQtdHlwZQcABWNodW5rDTpjb250ZW50LXR5cGUHABBh
+        cHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0ZXMiOiJleUowZVhCbElq
+        b2lZMjl1ZEdWdWRGOWliRzlqYTE5a1pXeDBZU0lzSW1sdVpHVjRJam93TENKa1pXeDBZU0k2ZXlK
+        MGVYQmxJam9pZEdWNGRGOWtaV3gwWVNJc0luUmxlSFFpT2lJZ2RHOHVJbjE5IiwicCI6ImFiY2Rl
+        ZmdoaWprbG1ubyJ9j5eIzwAAALkAAABLmfstFAs6ZXZlbnQtdHlwZQcABWNodW5rDTpjb250ZW50
+        LXR5cGUHABBhcHBsaWNhdGlvbi9qc29uDTptZXNzYWdlLXR5cGUHAAVldmVudHsiYnl0ZXMiOiJl
+        eUowZVhCbElqb2lZMjl1ZEdWdWRGOWliRzlqYTE5emRHOXdJaXdpYVc1a1pYZ2lPakI5IiwicCI6
+        ImFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3In1uNC04AAABwgAAAEvcpS9vCzpldmVudC10eXBlBwAF
+        Y2h1bmsNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2
+        ZW50eyJieXRlcyI6ImV5SjBlWEJsSWpvaWJXVnpjMkZuWlY5a1pXeDBZU0lzSW1SbGJIUmhJanA3
+        SW5OMGIzQmZjbVZoYzI5dUlqb2laVzVrWDNSMWNtNGlMQ0p6ZEc5d1gzTmxjWFZsYm1ObElqcHVk
+        V3hzTENKemRHOXdYMlJsZEdGcGJITWlPbTUxYkd3c0ltTnZiblJoYVc1bGNpSTZiblZzYkgwc0lu
+        VnpZV2RsSWpwN0ltbHVjSFYwWDNSdmEyVnVjeUk2TVRRc0ltTmhZMmhsWDJOeVpXRjBhVzl1WDJs
+        dWNIVjBYM1J2YTJWdWN5STZNQ3dpWTJGamFHVmZjbVZoWkY5cGJuQjFkRjkwYjJ0bGJuTWlPamN5
+        TURVc0ltOTFkSEIxZEY5MGIydGxibk1pT2pJNWZYMD0iLCJwIjoiYWJjZGVmZ2hpamtsbW5vcHFy
+        c3R1dnd4eXpBQkNERUZHSElKIn3hVJZMAAABjQAAAEsGBuD3CzpldmVudC10eXBlBwAFY2h1bmsN
+        OmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJi
+        eXRlcyI6ImV5SjBlWEJsSWpvaWJXVnpjMkZuWlY5emRHOXdJaXdpWVcxaGVtOXVMV0psWkhKdlky
+        c3RhVzUyYjJOaGRHbHZiazFsZEhKcFkzTWlPbnNpYVc1d2RYUlViMnRsYmtOdmRXNTBJam94TkN3
+        aWIzVjBjSFYwVkc5clpXNURiM1Z1ZENJNk1qa3NJbWx1ZG05allYUnBiMjVNWVhSbGJtTjVJam8y
+        TXpVc0ltWnBjbk4wUW5sMFpVeGhkR1Z1WTNraU9qUTFOU3dpWTJGamFHVlNaV0ZrU1c1d2RYUlVi
+        MnRsYmtOdmRXNTBJam8zTWpBMUxDSmpZV05vWlZkeWFYUmxTVzV3ZFhSVWIydGxia052ZFc1MElq
+        b3dmWDA9IiwicCI6ImFiYyJ9CX/E+g==
+    headers:
+      Connection:
+      - keep-alive
+      Content-Type:
+      - application/vnd.amazon.eventstream
+      Date:
+      - Tue, 15 Dec 2026 00:29:36 GMT
+      Transfer-Encoding:
+      - chunked
+      X-Amzn-Bedrock-Content-Type:
+      - application/json
+      x-amzn-RequestId:
+      - 9eb7b13d-74b8-4f9a-b664-c5e53c82582d
+    status:
+      code: 200
+      message: OK
+version: 1

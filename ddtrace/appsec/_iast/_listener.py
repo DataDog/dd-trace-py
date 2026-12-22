@@ -42,8 +42,8 @@ def iast_listen() -> None:
     iast_instrumentation_listen()
 
     def _iast_context_end(
-        ctx: core.ExecutionContext,
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+        ctx: core.ExecutionContext[core.Event],
+        _exc_info: tuple[Optional[type[BaseException]], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         _iast_end_request(ctx)
 
@@ -77,7 +77,7 @@ def iast_listen() -> None:
     core.on("starlette.route.handle", _iast_instrument_starlette_scope)
     core.on("aiohttp.request.start", _on_aiohttp_request_start)
 
-    core.on("context.ended.wsgi.__call__", _iast_context_end)
+    core.on("wsgi.application.returned", _iast_context_end)
     core.on("context.ended.asgi.__call__", _iast_context_end)
 
     # Sink points
@@ -86,5 +86,5 @@ def iast_listen() -> None:
     langchain_listen()
 
 
-def _on_grpc_server_response(message):
+def _on_grpc_server_response(message: object) -> None:
     _on_grpc_response(message)

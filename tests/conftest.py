@@ -280,6 +280,20 @@ def test_spans(tracer):
     container.reset()
 
 
+@pytest.fixture
+def otel_thread_context():
+    """Publish the global tracer's context to the OpenTelemetry thread context, as ddtrace-run does.
+
+    Request it before patching integrations: some install their context-switch fallbacks only when
+    a listener exists at patch time.
+    """
+    from ddtrace.internal.opentelemetry import thread_context_product
+
+    thread_context_product.start()
+    yield
+    thread_context_product.stop()
+
+
 @pytest.fixture(autouse=True)
 def clear_context_after_every_test():
     try:

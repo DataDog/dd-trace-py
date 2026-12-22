@@ -23,8 +23,15 @@ from .hello_pb2 import HelloRequest
 from .hello_pb2_grpc import HelloStub
 
 
+def _grpc_subprocess_env(**overrides: str) -> dict[str, str]:
+    # Recent grpcio versions log the server's normal GOAWAY frame at INFO during shutdown.
+    return dict(GRPC_VERBOSITY="ERROR", **overrides)
+
+
 class GrpcTestCase(GrpcBaseTestCase):
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=_grpc_subprocess_env(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1")
+    )
     def test_user_specified_service_v1(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
             stub = HelloStub(channel)
@@ -34,7 +41,9 @@ class GrpcTestCase(GrpcBaseTestCase):
         client_span, server_span = spans
         assert client_span.service == "mysvc"
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=_grpc_subprocess_env(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0")
+    )
     def test_user_specified_service_v0(self):
         from ddtrace import config
 
@@ -47,7 +56,7 @@ class GrpcTestCase(GrpcBaseTestCase):
         client_span, server_span = spans
         assert spans[0].service == "grpc-client"
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+    @TracerTestCase.run_in_subprocess(env_overrides=_grpc_subprocess_env(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
     def test_unspecified_service_v1(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
             stub = HelloStub(channel)
@@ -57,7 +66,7 @@ class GrpcTestCase(GrpcBaseTestCase):
         client_span, server_span = spans
         assert spans[0].service == DEFAULT_SPAN_SERVICE_NAME
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
+    @TracerTestCase.run_in_subprocess(env_overrides=_grpc_subprocess_env(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
     def test_unspecified_service_v0(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
             stub = HelloStub(channel)
@@ -67,7 +76,9 @@ class GrpcTestCase(GrpcBaseTestCase):
         client_span, server_span = spans
         assert client_span.service == "grpc-client"
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=_grpc_subprocess_env(DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0")
+    )
     def test_client_service_name_config_env_override_v0(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
             stub = HelloStub(channel)
@@ -77,7 +88,9 @@ class GrpcTestCase(GrpcBaseTestCase):
         client_span, server_span = spans
         assert spans[0].service == "mygrpc"
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=_grpc_subprocess_env(DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1")
+    )
     def test_client_service_name_config_env_override_v1(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
             stub = HelloStub(channel)
@@ -88,7 +101,9 @@ class GrpcTestCase(GrpcBaseTestCase):
         assert client_span.service == "mygrpc"
 
     @TracerTestCase.run_in_subprocess(
-        env_overrides=dict(DD_SERVICE="mysvc", DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1")
+        env_overrides=_grpc_subprocess_env(
+            DD_SERVICE="mysvc", DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"
+        )
     )
     def test_service_precedence_v1(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
@@ -100,7 +115,9 @@ class GrpcTestCase(GrpcBaseTestCase):
         assert client_span.service == "mygrpc"
 
     @TracerTestCase.run_in_subprocess(
-        env_overrides=dict(DD_SERVICE="mysvc", DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0")
+        env_overrides=_grpc_subprocess_env(
+            DD_SERVICE="mysvc", DD_GRPC_SERVICE="mygrpc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"
+        )
     )
     def test_service_precedence_v0(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
@@ -338,6 +355,9 @@ class GrpcTestCase(GrpcBaseTestCase):
             del responses_iterator
             gc.collect()
 
+        # The server span finishes on the pool thread. _stop_server() joins the pool, so the span
+        # is finished before we read spans (server.stop() alone doesn't wait for the handler).
+        self._stop_server()
         spans = self.get_spans_with_sync_and_assert(size=2)
         client_span, server_span = spans
         assert client_span.duration is not None
@@ -580,7 +600,7 @@ class GrpcTestCase(GrpcBaseTestCase):
             rpc_error = exception_context.exception
             assert grpc.StatusCode.UNIMPLEMENTED == rpc_error.code()
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc"))
+    @TracerTestCase.run_in_subprocess(env_overrides=_grpc_subprocess_env(DD_SERVICE="mysvc"))
     def test_app_service_name(self):
         """
         When a service name is specified by the user
@@ -603,7 +623,7 @@ class GrpcTestCase(GrpcBaseTestCase):
         self._check_server_span(spans[1], "mysvc", "SayHello", "unary")
         self._check_client_span(spans[0], "grpc-client", "SayHello", "unary")
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc"))
+    @TracerTestCase.run_in_subprocess(env_overrides=_grpc_subprocess_env(DD_SERVICE="mysvc"))
     def test_service_name_config_override(self):
         """
         When a service name is specified by the user in config.grpc{_server}
@@ -622,7 +642,7 @@ class GrpcTestCase(GrpcBaseTestCase):
         self._check_server_span(spans[1], "myserversvc", "SayHello", "unary")
         self._check_client_span(spans[0], "myclientsvc", "SayHello", "unary")
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_GRPC_SERVICE="myclientsvc"))
+    @TracerTestCase.run_in_subprocess(env_overrides=_grpc_subprocess_env(DD_GRPC_SERVICE="myclientsvc"))
     def test_client_service_name_config_env_override(self):
         """
         When a service name is specified by the user in the DD_GRPC_SERVICE env var
@@ -636,7 +656,7 @@ class GrpcTestCase(GrpcBaseTestCase):
         spans = self.get_spans_with_sync_and_assert(size=2)
         self._check_client_span(spans[0], "myclientsvc", "SayHello", "unary")
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
+    @TracerTestCase.run_in_subprocess(env_overrides=_grpc_subprocess_env(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
     def test_schematized_operation_name_v0(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
             stub = HelloStub(channel)
@@ -647,7 +667,7 @@ class GrpcTestCase(GrpcBaseTestCase):
         assert client_span.name == "grpc", "Expected 'grpc', got %s" % client_span.name
         assert server_span.name == "grpc", "Expected 'grpc', got %s" % server_span.name
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+    @TracerTestCase.run_in_subprocess(env_overrides=_grpc_subprocess_env(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
     def test_schematized_operation_name_v1(self):
         with grpc.insecure_channel("127.0.0.1:%d" % (self._grpc_port)) as channel:
             stub = HelloStub(channel)

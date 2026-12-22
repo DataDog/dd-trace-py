@@ -1,5 +1,8 @@
+from typing import Any
+from typing import Callable
+
 import pyramid
-import pyramid.config  # noqa: F401
+from pyramid.config import Configurator
 import wrapt
 
 from ddtrace import config
@@ -32,7 +35,7 @@ def _supported_versions() -> dict[str, str]:
     return {"pyramid": ">=1.10"}
 
 
-def patch():
+def patch() -> None:
     """
     Patch pyramid.config.Configurator
     """
@@ -43,11 +46,13 @@ def patch():
     _w("pyramid.config", "Configurator.__init__", traced_init)
 
 
-def traced_init(wrapped, instance, args, kwargs):
+def traced_init(
+    wrapped: Callable[..., None], instance: Configurator, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
     settings = kwargs.pop("settings", {})
     service = config._get_service(default="pyramid")
 
-    trace_settings = {
+    trace_settings: dict[str, Any] = {
         SETTINGS_SERVICE: service,
         SETTINGS_DISTRIBUTED_TRACING: config.pyramid.distributed_tracing,
     }
@@ -72,7 +77,7 @@ def traced_init(wrapped, instance, args, kwargs):
     trace_pyramid(instance)
 
 
-def insert_tween_if_needed(settings):
+def insert_tween_if_needed(settings: dict[str, Any]) -> None:
     tweens = settings.get("pyramid.tweens")
     # If the list is empty, pyramid does not consider the tweens have been
     # set explicitly.

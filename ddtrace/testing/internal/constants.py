@@ -66,3 +66,5 @@ TEST_OPTIMIZATION_SKIPPABLE_TESTS_FILE = "skippable_tests.json"
 # Prefix of the temp directory holding a manifest cache we generated ourselves for pytest-xdist workers, as opposed to
 # one provided by an external tool such as the Bazel rule. The controller pid follows the prefix.
 XDIST_MANIFEST_DIR_PREFIX = "dd_xdist_manifest_"
+# The controller PID identifies a failed lookup inherited by its own workers.
+XDIST_SKIPPABLE_TESTS_FALLBACK = "PYTEST_XDIST_DDTRACE_SKIPPABLE_TESTS_FALLBACK"

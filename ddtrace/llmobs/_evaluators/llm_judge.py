@@ -869,6 +869,8 @@ class LLMJudge(BaseEvaluator):
             return value
 
         def replace(match: re.Match[str]) -> str:
+            if match.group(1) is None:
+                return match.group(0)
             value = resolve(match.group(1).strip())
             if value is None:
                 return ""
@@ -876,7 +878,8 @@ class LLMJudge(BaseEvaluator):
                 return json.dumps(value, indent=2)
             return str(value)
 
-        return re.sub(r"\{\{(.+?)\}\}", replace, template)
+        # No {{ after an unclosed {{ can close on that line: .* keeps the rest of the line and the scan linear.
+        return re.sub(r"\{\{(?:(.+?)\}\}|.*)", replace, template)
 
     def _parse_response(self, response: str) -> Union[EvaluatorResult, Any]:
         """Parse the LLM response and extract structured evaluation results.

@@ -52,7 +52,7 @@ from ddtrace.llmobs._integrations.audio_utils import g711_variant  # noqa: F401
 from ddtrace.llmobs._integrations.audio_utils import is_pcm16_audio_mime  # noqa: F401
 from ddtrace.llmobs._integrations.audio_utils import is_renderable_audio_mime  # noqa: F401
 from ddtrace.llmobs._integrations.audio_utils import pcm16_to_wav  # noqa: F401
-from ddtrace.llmobs._integrations.audio_utils import realtime_audio_format_to_mime  # noqa: F401
+from ddtrace.llmobs._integrations.audio_utils import realtime_audio_format_to_mime as realtime_audio_format_to_mime
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import _validate_prompt
@@ -341,22 +341,54 @@ def get_content_from_langchain_message(message: Any) -> Union[str, tuple[str, st
         return str(message)
 
 
+# Fetched page text is replayed on every later turn; an oversized span event drops all input and output.
+_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS = 4096
+
+
+def _summarize_web_fetch(content: dict[str, Any]) -> dict[str, Any]:
+    """Keep what identifies a fetched page; a PDF or other binary source is replaced by a marker."""
+    summary = {k: content[k] for k in ("url", "retrieved_at") if content.get(k)}
+    document = content.get("content")
+    document = document if isinstance(document, dict) else {}
+    if document.get("title"):
+        summary["title"] = document["title"]
+    source = document.get("source")
+    if isinstance(source, dict):
+        if source.get("type") == "text":
+            summary["text"] = str(source.get("data", ""))[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+        else:
+            summary["document"] = "[document omitted: {}]".format(source.get("media_type", "unknown"))
+    return summary
+
+
 def format_anthropic_tool_result_content(content: Any) -> str:
     """Flatten the `content` field of an Anthropic `tool_result` block into a string."""
     if isinstance(content, str):
         return content
     elif isinstance(content, dict):
+        if content.get("type") == "web_fetch_result":
+            return safe_json(_summarize_web_fetch(content)) or ""
         # safe_json returns None on serialization failure; preserve that.
         serialized: str = safe_json(content)
         return serialized
     elif isinstance(content, Iterable):
         formatted_content = []
+        sources = []
         for tool_result_block in content:
-            if _get_attr(tool_result_block, "text", "") != "":
+            if _get_attr(tool_result_block, "type", None) == "web_search_result":
+                # Keep only url and title: encrypted_content is a large opaque blob.
+                source = {"url": _get_attr(tool_result_block, "url", "")}
+                title = _get_attr(tool_result_block, "title", None)
+                if title:
+                    source["title"] = title
+                sources.append(source)
+            elif _get_attr(tool_result_block, "text", "") != "":
                 formatted_content.append(_get_attr(tool_result_block, "text", ""))
             elif _get_attr(tool_result_block, "type", None) == "image":
                 # Store a placeholder for potentially enormous binary image data.
                 formatted_content.append(IMAGE_DETECTED_MARKER)
+        if sources:
+            return safe_json({"sources": sources}) or ""
         return ",".join(formatted_content)
     return str(content)
 
@@ -381,6 +413,23 @@ def get_tool_definitions_from_anthropic_tools(tools: Optional[Any]) -> list[Tool
             )
         )
     return tool_definitions
+
+
+def anthropic_cache_write_split(usage: Any, cache_write_tokens: int) -> tuple[int, int]:
+    """Split an Anthropic usage block's cache write tokens into (1h TTL, 5m TTL) counts.
+
+    The breakdown comes from usage.cache_creation. Cache writes not covered by the breakdown count as 5m TTL
+    writes. This covers legacy responses without a breakdown, and streamed responses, where the breakdown comes
+    from message_start but the total comes from message_delta and also counts server tool (e.g. web search)
+    result writes made later in the agentic loop. The API always writes those with the 5m TTL.
+    """
+    cache_creation_breakdown = _get_attr(usage, "cache_creation", {}) or {}
+    cache_creation_1h_tokens = _get_attr(cache_creation_breakdown, "ephemeral_1h_input_tokens", None) or 0
+    cache_creation_5m_tokens = _get_attr(cache_creation_breakdown, "ephemeral_5m_input_tokens", None) or 0
+    uncovered_cache_write_tokens = cache_write_tokens - cache_creation_1h_tokens - cache_creation_5m_tokens
+    if uncovered_cache_write_tokens > 0:
+        cache_creation_5m_tokens += uncovered_cache_write_tokens
+    return cache_creation_1h_tokens, cache_creation_5m_tokens
 
 
 def anthropic_tool_call_from_block(block: Any) -> ToolCall:
@@ -996,6 +1045,64 @@ def openai_get_input_messages_from_response_input(
     return processed
 
 
+_OPENAI_HOSTED_TOOL_NAMES = {
+    "web_search_call": "web_search",
+    "file_search_call": "file_search",
+    "code_interpreter_call": "code_interpreter",
+}
+# Allowlist: SDK models accept extra fields, so new provider fields must not reach the span unreviewed.
+_OPENAI_WEB_SEARCH_ACTION_KEYS = ("type", "query", "queries", "url", "pattern")
+# Code interpreter stdout can be MBs and is replayed as input on later turns; an oversized event drops all I/O.
+_HOSTED_TOOL_LOGS_MAX_CHARS = 4096
+
+
+def _openai_hosted_tool_message(item: Any) -> Message:
+    """Build a tool call + tool result message for a tool OpenAI runs server-side (web/file search, code)."""
+    item_type = str(_get_attr(item, "type", ""))
+    name = _OPENAI_HOSTED_TOOL_NAMES[item_type]
+    tool_id = str(_get_attr(item, "id", ""))
+    status = _get_attr(item, "status", None)
+    result: dict[str, Any] = {"status": status}
+    if item_type == "web_search_call":
+        action = load_data_value(_get_attr(item, "action", None)) or {}
+        arguments = (
+            {k: action[k] for k in _OPENAI_WEB_SEARCH_ACTION_KEYS if k in action} if isinstance(action, dict) else {}
+        )
+        sources = action.get("sources") if isinstance(action, dict) else None
+        if sources:
+            result["sources"] = [
+                {k: s[k] for k in ("url", "title") if isinstance(s, dict) and s.get(k)} for s in sources
+            ]
+    elif item_type == "file_search_call":
+        arguments = {"queries": load_data_value(_get_attr(item, "queries", None)) or []}
+        results = _get_attr(item, "results", None)
+        if results:
+            result["results"] = [
+                {
+                    k: _get_attr(r, k, None)
+                    for k in ("file_id", "filename", "score")
+                    if _get_attr(r, k, None) is not None
+                }
+                for r in results
+            ]
+    else:
+        arguments = {k: _get_attr(item, k, None) for k in ("code", "container_id") if _get_attr(item, k, None)}
+        outputs = _get_attr(item, "outputs", None)
+        if outputs:
+            result["outputs"] = [
+                str(_get_attr(o, "logs", ""))[:_HOSTED_TOOL_LOGS_MAX_CHARS]
+                if _get_attr(o, "type", None) == "logs"
+                else IMAGE_FALLBACK_MARKER
+                for o in outputs
+            ]
+    return Message(
+        role="assistant",
+        content="",
+        tool_calls=[ToolCall(name=name, arguments=arguments, tool_id=tool_id, type=item_type)],
+        tool_results=[ToolResult(name=name, result=safe_json(result) or "", tool_id=tool_id, type="tool_result")],
+    )
+
+
 def _openai_parse_input_response_messages(
     messages: Optional[Union[str, list[dict[str, Any]]]], system_instructions: Optional[str] = None
 ) -> tuple[list[Message], list[str]]:
@@ -1106,6 +1213,9 @@ def _openai_parse_input_response_messages(
             # this is where it actually arrives. Without a branch here the item matches nothing and
             # is dropped, losing the screenshot entirely.
             processed_item.update({"role": "user", "content": _extract_image_reference(output)})
+        elif item_type in _OPENAI_HOSTED_TOOL_NAMES:
+            # A hosted tool item from a prior turn, passed back as input.
+            processed_item.update(_openai_hosted_tool_message(item))
         if processed_item:
             processed.append(processed_item)
 
@@ -1234,6 +1344,9 @@ def _openai_parse_output_response_messages(
         elif message_type == "computer_call_output":
             # A screenshot's image_url may be an inline data URL, which must not reach the text.
             message.update({"content": _extract_image_reference(_get_attr(item, "output", None)), "role": "user"})
+        elif message_type in _OPENAI_HOSTED_TOOL_NAMES:
+            # Not added to tool_call_outputs: OpenAI runs these itself, so no client tool span will consume the link.
+            message.update(_openai_hosted_tool_message(item))
         else:
             # Bound the catch-all: an unrecognized item may carry a binary payload on any field, and
             # str() of an SDK model renders every value. Truncate rather than leak the next one.
@@ -1670,6 +1783,12 @@ class OaiSpanAdapter:
         if hasattr(self._raw_oai_span, "span_data") and hasattr(self._raw_oai_span.span_data, "name"):
             name: str = self._raw_oai_span.span_data.name
             return name
+        if self.span_type == "turn":
+            # Turn spans carry no name: name them after the agent and the turn number.
+            agent_name = getattr(self._raw_oai_span.span_data, "agent_name", None)
+            turn = getattr(self._raw_oai_span.span_data, "turn", None)
+            if agent_name and turn is not None:
+                return f"{agent_name} turn {turn}"
         return f"openai_agents.{self.span_type.lower()}"
 
     @property
@@ -1689,8 +1808,16 @@ class OaiSpanAdapter:
             "response": "llm",
             "guardrail": "task",
             "custom": "task",
+            # One Runner run, and one turn of its agent loop (openai-agents >= 0.14).
+            "task": "workflow",
+            "turn": "task",
         }
         return kind_mapping.get(self.span_type)
+
+    @property
+    def is_runner_span(self) -> bool:
+        """Whether this is a task or turn span, which the SDK nests between the trace, agents and model calls."""
+        return self.span_type in ("task", "turn")
 
     @property
     def input(self) -> Union[str, list[Any]]:
@@ -1833,6 +1960,22 @@ class OaiSpanAdapter:
             custom_data = getattr(self._raw_oai_span.span_data, "data", None)
             if custom_data:
                 metadata.update(custom_data)
+
+        if self.is_runner_span:
+            span_data = self._raw_oai_span.span_data
+            if self.span_type == "turn":
+                for field in ("turn", "agent_name"):
+                    value = getattr(span_data, field, None)
+                    if value is not None:
+                        metadata[field] = value
+            # Aggregate token usage of the run or turn. It goes in metadata rather than metrics, since the model
+            # call spans below already report these tokens and metrics on both would count them twice.
+            usage = getattr(span_data, "usage", None)
+            if isinstance(usage, dict) and usage:
+                metadata["usage"] = usage
+            extra_metadata = getattr(span_data, "metadata", None)
+            if isinstance(extra_metadata, dict):
+                metadata.update({key: value for key, value in extra_metadata.items() if key not in metadata})
 
         return metadata if metadata else None
 

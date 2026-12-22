@@ -37,7 +37,7 @@ from ddtrace.internal.module import origin
 from ddtrace.internal.native import SymDBSender
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native_runtime import get_native_runtime
-from ddtrace.internal.periodic import Timer
+from ddtrace.internal.periodic import Debouncer
 from ddtrace.internal.safety import _isinstance
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.dynamic_instrumentation import config as di_config
@@ -574,14 +574,15 @@ class ScopeContext:
     __scope_limit__: int = 400
 
     def __init__(self, scopes: t.Optional[list[Scope]] = None) -> None:
-        # Both locks are taken by application threads on module import, so
-        # another thread can fork while one is held. Fork-safe locks are
+        # The lock is taken by application threads on module import, so
+        # another thread can fork while it is held. A fork-safe lock is
         # replaced in the child instead of being inherited locked.
         self._scopes: list[Scope] = scopes if scopes is not None else []
         self._scopes_lock = forksafe.RLock()
 
-        self._timer: t.Optional[Timer] = None
-        self._timer_lock = forksafe.RLock()
+        # Set once the uploader that owns this context is uninstalled. An
+        # import that was already being processed then must not add its scope.
+        self._closed = False
 
         # upload_id is stable for the lifetime of this process; all batches
         # uploaded by the process share it. A forked child gets a fresh
@@ -617,45 +618,51 @@ class ScopeContext:
         # import time), so the calls below return the post-fork values.
         self._upload_id = uuid4()
         self._batch_counter = 0
+        # Scopes still pending at fork time are the parent's to upload. The
+        # child inherits the debouncer's pending deadline too, so without this
+        # every child would send a duplicate of the parent's batch.
+        self._scopes.clear()
         self._event_data["uploadId"] = self._upload_id
         self._event_data["runtimeId"] = get_runtime_id()
         self._event_data["parentId"] = get_ancestor_runtime_id()
 
-    def _set_timer(self) -> None:
-        with self._timer_lock:
-            if self._timer is None:
-
-                class BatchTimer(Timer):
-                    def timeout(_timer) -> None:
-                        with self._scopes_lock:
-                            log.debug(
-                                "[PID %d] SymDB: Flushing batch of %d module scopes due to timeout",
-                                os.getpid(),
-                                len(self._scopes),
-                            )
-                            self._upload_locked()
-
-                        with self._timer_lock:
-                            self._timer = None
-
-                self._timer = BatchTimer(1.0)  # 1 second batch timer
-                self._timer.start()
-
-            else:
-                self._timer.reset()
+    def upload(self) -> None:
+        """Upload the pending scopes, if any."""
+        with self._scopes_lock:
+            batch = self._take_batch_locked()
+        self._send_batch(batch)
 
     def add_scope(self, scope: Scope) -> None:
+        batch = None
         with self._scopes_lock:
+            if self._closed:
+                return
+
             # Flush the scopes if we reached the size limit.
             if (n := len(self._scopes)) >= self.__scope_limit__:
                 log.debug("[PID %d] SymDB: Flushing batch of %d module scopes due to size limit", os.getpid(), n)
-                self._upload_locked()
+                batch = self._take_batch_locked()
 
             # Add the new scope.
             self._scopes.append(scope)
 
-            # Set the timer to upload after a short delay.
-            self._set_timer()
+        # Send outside the lock, which application threads take on module import.
+        self._send_batch(batch)
+
+    def close(self) -> None:
+        """Upload the pending batch and drop every scope added from now on."""
+        with self._scopes_lock:
+            if self._closed:
+                return
+            self._closed = True
+
+        # Scopes added before the context was closed are still uploaded. A scope
+        # added after, by an import in flight, is dropped under the lock.
+        self.upload()
+
+        # The fork hook is the last reference to this context once its uploader
+        # is gone, so every install/uninstall cycle would leave one behind.
+        forksafe.unregister(self._reset_on_fork)
 
     def to_json(self) -> dict[str, t.Any]:
         with self._scopes_lock:
@@ -668,10 +675,11 @@ class ScopeContext:
                 "scopes": [_.to_json() for _ in self._scopes],
             }
 
-    # The caller must hold _scopes_lock.
-    def _upload_locked(self) -> None:
+    # The caller must hold _scopes_lock. The batch is sent with _send_batch, without the lock: a
+    # thread that holds it while sending would make module imports on application threads wait.
+    def _take_batch_locked(self) -> t.Optional[tuple[bytes, str, int]]:
         if not self._scopes:
-            return
+            return None
 
         self._batch_counter += 1
         batch_num = self._batch_counter
@@ -712,10 +720,16 @@ class ScopeContext:
         # breaks the final payload. We add a placeholder instead and manually
         # replace it with the compressed JSON.
         body = body.replace(b"[symbols_placeholder]", compressed)
+        return body, headers["Content-Type"], n
+
+    def _send_batch(self, batch: t.Optional[tuple[bytes, str, int]]) -> None:
+        if batch is None:
+            return
+        body, content_type, n = batch
 
         log.debug("[PID %d] SymDB: Uploading symbols context with %d scopes", os.getpid(), n)
         try:
-            response = self._sender.send(body, headers["Content-Type"])
+            response = self._sender.send(body, content_type)
         except Exception:
             log.exception("[PID %d] SymDB: Failed to upload symbols context with %d scopes", os.getpid(), n)
         else:
@@ -764,6 +778,13 @@ def is_module_included(module: ModuleType) -> bool:
 
 class SymbolDatabaseUploader(BaseModuleWatchdog):
     __file_number_limit__: int = 10000
+    # Scopes are uploaded once none has been added for this many seconds.
+    __batch_delay__: float = 1.0
+
+    # Uploads the scopes of the installed uploader once none has been added for
+    # a while. There is one for the process: it goes dormant, rather than
+    # stopping, while no uploader is installed.
+    _upload_debouncer: t.ClassVar[t.Optional[Debouncer]] = None
 
     def __init__(self) -> None:
         super().__init__()
@@ -773,8 +794,31 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
         self._processed_files_count = 0
 
         self._context = ScopeContext()
+        # Not "is the installed instance": install() makes this uploader the installed one only
+        # after this constructor, which already collects the symbols of loaded modules.
+        self._uninstalled = False
+
+        # Installed at startup or by remote configuration, never by an
+        # application thread, which only touches the debouncer.
+        cls = type(self)
+        if (debouncer := cls._upload_debouncer) is None:
+            debouncer = cls._upload_debouncer = Debouncer(cls.__batch_delay__)
+            debouncer.start()
+        # Set rather than passed to the constructor: the debouncer outlives
+        # this uploader, and every later install points it at its own context.
+        debouncer.target = self._context.upload
+        self._debouncer = debouncer
 
         self._process_unseen_loaded_modules()
+
+    def _add_scope(self, scope: Scope) -> None:
+        if self._uninstalled:
+            # Uninstalled, e.g. by remote configuration while an import was in flight: this
+            # uploader no longer collects symbols, and its final upload has already run.
+            return
+        self._context.add_scope(scope)
+        # After the scope is in, as the debouncer requires.
+        self._debouncer.touch()
 
     def _process_unseen_loaded_modules(self) -> None:
         # Look for all the modules that are already imported when this is
@@ -808,7 +852,7 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
 
             if scope is not None:
                 log.debug("[PID %d] SymDB: Adding Symbol DB module scope %r", os.getpid(), scope.name)
-                self._context.add_scope(scope)
+                self._add_scope(scope)
                 self._processed_files_count += 1
 
     def after_import(self, module: ModuleType) -> None:
@@ -820,8 +864,13 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
             log.debug("[PID %d] SymDB: Excluding imported module %s from symbol database", os.getpid(), module.__name__)
             return
 
+        # Mark the module as seen so that update() does not collect it again.
+        # Excluded modules are not recorded: update() skips them anyway, and an
+        # application that keeps creating modules would grow the set forever.
+        self._seen_modules.add(module.__name__)
+
         if (scope := Scope.from_module(module)) is not None:
-            self._context.add_scope(scope)
+            self._add_scope(scope)
             self._processed_files_count += 1
 
     @classmethod
@@ -842,3 +891,17 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
     @classmethod
     def install(cls) -> None:
         return super().install()
+
+    @classmethod
+    def uninstall(cls) -> None:
+        instance = t.cast(SymbolDatabaseUploader, cls._instance) if cls.is_installed() else None
+        super().uninstall()
+        if instance is not None:
+            instance._uninstalled = True
+            # Only the installed uploader sets the target. The debouncer goes
+            # dormant: upload what it would have. Closing also drops, under the
+            # context lock, any scope that an import in flight adds after the
+            # check in _add_scope.
+            if (debouncer := cls._upload_debouncer) is not None:
+                debouncer.target = None
+            instance._context.close()

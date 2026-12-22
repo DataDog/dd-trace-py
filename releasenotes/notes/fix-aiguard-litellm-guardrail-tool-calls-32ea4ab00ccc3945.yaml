@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where the LiteLLM proxy guardrail fails a chat request when a tool call has a null
+    function.
+  - |
+    AI Guard: Fixes an issue where a LiteLLM SDK call with the AI Guard guardrail does not evaluate the tool calls
+    of an assistant message that LiteLLM passes as an object (for example with Gemini models), such as the
+    message of an earlier answer.

@@ -1,0 +1,5 @@
+fixes:
+  - |
+    AI Guard: Fixes missing Model Context Protocol (MCP) server details for tool
+    calls made through the Anthropic MCP connector on the LiteLLM proxy's
+    ``/v1/messages`` route, including streamed responses.

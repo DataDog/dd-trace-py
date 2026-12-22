@@ -28,7 +28,7 @@ _IS_PATCHED = False
 _MAX_FRAMES_TO_INSPECT = 8
 
 
-def patch():
+def patch() -> None:
     global _IS_PATCHED
     if _IS_PATCHED and not asm_config._iast_is_testing:
         return
@@ -153,5 +153,5 @@ def _iast_report_code_injection(code_string: str):
             # Report Telemetry Metrics
             _set_metric_iast_executed_sink(CodeInjection.vulnerability_type)
     except Exception as e:
-        iast_error("propagation::sink_point::Error in _iast_report_code_injection", e)
+        iast_error("propagation::sink_point::Error in _iast_report_code_injection", exc=e)
     return reported

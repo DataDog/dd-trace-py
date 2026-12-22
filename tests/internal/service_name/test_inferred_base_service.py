@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import tempfile
 import textwrap
+import time
 from unittest.mock import patch
 
 import pytest
@@ -305,3 +306,11 @@ def test_python_detector_pattern_matching(command, should_match, expected_captur
         )
     else:
         assert match is None, f"Expected '{command}' not to match but it did: {match.group(0) if match else None}"
+
+
+def test_python_detector_pattern_takes_linear_time():
+    detector = PythonDetector(dict(os.environ))
+
+    start = time.perf_counter()
+    assert not detector.matches("/" * 200_000 + ".")
+    assert time.perf_counter() - start < 1

@@ -8,8 +8,8 @@ include:
     ref: 'main'
 
 linux-python-flask-realworld-parallel:
-  image: registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu:6845f3c7
+  image: registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu:dd07dc38
 
 python-flask-realworld-parallel-check-slo-breaches:
-  image: registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu:6845f3c7
+  image: registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu:dd07dc38
   when: on_success

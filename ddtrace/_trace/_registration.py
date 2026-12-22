@@ -7,15 +7,22 @@ from ddtrace.internal.core.subscriber import SubscriberBundle
 
 WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.web_framework",
-    subscribers=("WebFrameworkRequestSubscriber",),
+    subscribers=(
+        "WebFrameworkRequestSubscriber",
+        "WebFrameworkResponseStartedSubscriber",
+    ),
 )
 SPAN_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
-    subscribers=("TracingSubscriber",),
+    subscribers=("TracingSubscriber", "SpanContextTagExclusionSubscriber", "SpanContextSnapshotSubscriber"),
 )
 HTTP_CLIENT_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.http_client",
     subscribers=("HttpClientTracingSubscriber",),
+)
+DATABASE_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace._trace.subscribers.database",
+    subscribers=("DatabaseTracingSubscriber",),
 )
 MESSAGING_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.messaging",
@@ -60,8 +67,10 @@ SPAN_EXCEPTION_SUBSCRIBERS = SubscriberBundle(
 
 
 MANUAL_SUBSCRIBER_BUNDLES = (
+    SPAN_EXCEPTION_SUBSCRIBERS,
     SPAN_SUBSCRIBERS,
     HTTP_CLIENT_SUBSCRIBERS,
+    DATABASE_SUBSCRIBERS,
     MESSAGING_SUBSCRIBERS,
     KAFKA_SUBSCRIBERS,
     LLM_SUBSCRIBERS,
@@ -70,7 +79,7 @@ MANUAL_SUBSCRIBER_BUNDLES = (
 )
 
 
-subscriber_bundles = (WEB_FRAMEWORK_SUBSCRIBERS, SPAN_EXCEPTION_SUBSCRIBERS, *MANUAL_SUBSCRIBER_BUNDLES)
+subscriber_bundles = (WEB_FRAMEWORK_SUBSCRIBERS, *MANUAL_SUBSCRIBER_BUNDLES)
 
 
 def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bundles) -> None:

@@ -1,6 +1,8 @@
 from typing import TYPE_CHECKING
 
-from ddtrace.constants import USER_KEEP
+from ddtrace.internal.constants import SamplingMechanism
+from ddtrace.internal.constants import TraceSource
+from ddtrace.internal.security._trace_utils import keep_security_trace
 
 
 if TYPE_CHECKING:
@@ -8,14 +10,4 @@ if TYPE_CHECKING:
 
 
 def _aiguard_manual_keep(span: "SpanTraceSourceProtocol") -> None:
-    from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
-    from ddtrace.internal.constants import TraceSource
-    from ddtrace.internal.sampling import SamplingMechanism
-    from ddtrace.internal.sampling import add_trace_source
-
-    span._override_sampling_decision(USER_KEEP)
-    # set decision maker to AI_GUARD = -13
-    span._set_attribute(SAMPLING_DECISION_TRACE_TAG_KEY, f"-{SamplingMechanism.AI_GUARD}")
-
-    # set trace source propagation tag (_dd.p.ts) with the AI Guard bit
-    add_trace_source(span, TraceSource.AI_GUARD)
+    keep_security_trace(span, SamplingMechanism.AI_GUARD, TraceSource.AI_GUARD)

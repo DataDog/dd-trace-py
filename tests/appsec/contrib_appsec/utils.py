@@ -13,13 +13,13 @@ import pytest
 import ddtrace
 from ddtrace.appsec import _asm_request_context
 from ddtrace.appsec import _constants as asm_constants
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.ext import http
 from ddtrace.internal import constants
 from ddtrace.internal import core
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils.http import _format_template
 import tests.appsec.rules as rules
+from tests.appsec.utils import get_triggers
 from tests.utils import override_config
 from tests.utils import override_env
 from tests.utils import override_global_config
@@ -1680,6 +1680,49 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                 }
             else:
                 assert value is None
+
+    @pytest.mark.parametrize("content_type", ["application/json", "Application/JSON"])
+    def test_api_security_response_body_content_type_case(self, interface: Interface, get_entry_span_tag, content_type):
+        """The response body schema is collected whatever the casing of the response Content-Type."""
+        import base64
+        import gzip
+
+        from ddtrace.appsec._api_security.api_manager import APIManager
+
+        with override_global_config(
+            dict(_asm_enabled=True, _api_security_enabled=True, _api_security_sample_delay=0.0)
+        ):
+            assert APIManager._instance, "APIManager instance should be initialized"
+            APIManager._instance._hashtable.clear()
+            self.update_tracer(interface)
+            response = interface.client.get(f"/asm/?priority=keep&headers=Content-Type={content_type}")
+            assert self.status(response) == 200
+            value = get_entry_span_tag("_dd.appsec.s.res.body")
+            assert value, "response body schema missing"
+            assert json.loads(gzip.decompress(base64.b64decode(value)).decode())
+
+    @pytest.mark.xfail_interface("tornado", skip=True)
+    @pytest.mark.parametrize("coding", ["gzip", "deflate"])
+    def test_api_security_response_body_content_encoding(self, interface: Interface, get_entry_span_tag, coding):
+        """The response body schema is collected from a compressed response body."""
+        import base64
+        import gzip
+
+        from ddtrace.appsec._api_security.api_manager import APIManager
+
+        with override_global_config(
+            dict(_asm_enabled=True, _api_security_enabled=True, _api_security_sample_delay=0.0)
+        ):
+            assert APIManager._instance, "APIManager instance should be initialized"
+            APIManager._instance._hashtable.clear()
+            self.update_tracer(interface)
+            response = interface.client.get(f"/asm/?priority=keep&compress={coding}")
+            assert self.status(response) == 200
+            assert self.headers(response).get("content-encoding") == coding
+            value = get_entry_span_tag("_dd.appsec.s.res.body")
+            assert value, "response body schema missing"
+            schema = json.loads(gzip.decompress(base64.b64decode(value)).decode())
+            assert "method" in schema[0], f"unexpected response body schema {schema}"
 
     @pytest.mark.parametrize("apisec_enabled", [True, False])
     @pytest.mark.parametrize("priority", ["keep", "drop"])
