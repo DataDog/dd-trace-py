@@ -99,6 +99,38 @@ def test_missing_datadog_profiling_keeps_tracing():
     assert lifecycle.current_profiler() is None
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the crashtracker runs on Linux only")
+@pytest.mark.subprocess(env=dict(DD_CRASHTRACKING_ENABLED="true", DD_PROFILING_ENABLED="false"), err=None)
+def test_broken_datadog_profiling_keeps_tracing():
+    import importlib.abc
+    import importlib.util
+    import sys
+
+    # datadog-profiling is installed but raises on import, e.g. after a partial upgrade.
+    class BrokenSettings(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+        def find_spec(self, fullname, path, target=None):
+            if fullname == "_datadog_profiling.settings":
+                return importlib.util.spec_from_loader(fullname, self)
+            return None
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            raise RuntimeError("broken datadog-profiling")
+
+    sys.meta_path.insert(0, BrokenSettings())
+    import ddtrace.auto  # noqa: F401
+    from ddtrace.internal.core import crashtracking
+    from ddtrace.internal.products import manager
+
+    # A preload that raised is not left in sys.modules.
+    assert "ddtrace.bootstrap.preload" in sys.modules
+    assert crashtracking.is_started()
+    assert manager._failed == {"profiler"}
+    assert "tracer" in manager.__products__
+
+
 def test_ddup_forwards_metadata_and_preserves_upload_outcome(monkeypatch):
     from ddtrace.internal.datadog.profiling import ddup
 

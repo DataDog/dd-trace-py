@@ -22,15 +22,19 @@ from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.crashtracker import config as crashtracker_config
 
 
-# datadog-profiling provides the profiling settings. It has no Windows wheels, and an application can install ddtrace
-# without it.
-_PROFILING_INSTALLED = importlib.util.find_spec("_datadog_profiling") is not None
-if _PROFILING_INSTALLED:
+log = get_logger(__name__)
+
+# datadog-profiling provides the profiling settings. It has no Windows wheels, an application can install ddtrace
+# without it, and a broken install must not stop the crashtracker. Without the settings, crash reports carry no
+# profiler_config tag; the profiling product reports why it failed to load.
+try:
     from ddtrace.internal.settings.profiling import config as profiling_config
     from ddtrace.internal.settings.profiling import config_str
-
-
-log = get_logger(__name__)
+except Exception:
+    log.debug("profiling settings unavailable", exc_info=True)
+    _PROFILING_SETTINGS = False
+else:
+    _PROFILING_SETTINGS = True
 
 # Native bindings exist only when this import succeeds. Call sites gate on ``is_available``
 # or return immediately from ``_get_args`` when native is absent (pyright cannot prove that).
@@ -88,8 +92,12 @@ def _get_tags(additional_tags: Optional[dict[str, str]]) -> dict[str, str]:
             if k and v:
                 tags[k] = v
 
-    if _PROFILING_INSTALLED and profiling_config.enabled:
-        tags["profiler_config"] = config_str(profiling_config)
+    if _PROFILING_SETTINGS:
+        try:
+            if profiling_config.enabled:
+                tags["profiler_config"] = config_str(profiling_config)
+        except Exception:
+            log.debug("failed to add the profiler_config tag", exc_info=True)
 
     # Another thing to note is that these tag keys and values can be bytes
     # objects, so we need to ensure that they are converted to strings as
