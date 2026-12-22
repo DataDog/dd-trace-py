@@ -82,6 +82,23 @@ def test_missing_datadog_profiling_keeps_importable_packages():
         ddtrace.profiling.Profiler()
 
 
+@pytest.mark.subprocess(env=dict(DD_PROFILING_ENABLED="true"), err=None)
+def test_missing_datadog_profiling_keeps_tracing():
+    import sys
+
+    # An application can install ddtrace without datadog-profiling, as on Windows.
+    sys.modules["_datadog_profiling"] = None
+    import ddtrace.auto  # noqa: F401
+    from ddtrace.internal.profiling import lifecycle
+    from ddtrace.internal.profiling import product
+    import ddtrace.profiling.auto  # noqa: F401
+
+    # A preload that raised is not left in sys.modules.
+    assert "ddtrace.bootstrap.preload" in sys.modules
+    assert not product.enabled()
+    assert lifecycle.current_profiler() is None
+
+
 def test_ddup_forwards_metadata_and_preserves_upload_outcome(monkeypatch):
     from ddtrace.internal.datadog.profiling import ddup
 

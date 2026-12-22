@@ -22,8 +22,10 @@ from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.crashtracker import config as crashtracker_config
 
 
-# datadog-profiling, which provides the profiling settings, has no Windows wheels.
-if sys.platform != "win32":
+# datadog-profiling provides the profiling settings. It has no Windows wheels, and an application can install ddtrace
+# without it.
+_PROFILING_INSTALLED = importlib.util.find_spec("_datadog_profiling") is not None
+if _PROFILING_INSTALLED:
     from ddtrace.internal.settings.profiling import config as profiling_config
     from ddtrace.internal.settings.profiling import config_str
 
@@ -86,7 +88,7 @@ def _get_tags(additional_tags: Optional[dict[str, str]]) -> dict[str, str]:
             if k and v:
                 tags[k] = v
 
-    if sys.platform != "win32" and profiling_config.enabled:
+    if _PROFILING_INSTALLED and profiling_config.enabled:
         tags["profiler_config"] = config_str(profiling_config)
 
     # Another thing to note is that these tag keys and values can be bytes

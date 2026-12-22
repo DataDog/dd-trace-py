@@ -3,12 +3,12 @@
 import sys
 
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.profiling import DATADOG_PROFILING_INSTALLED
 from ddtrace.internal.profiling import lifecycle
 import ddtrace.profiling as profiling
 
 
-# datadog-profiling, which provides the profiling settings, has no Windows wheels.
-if sys.platform != "win32":
+if DATADOG_PROFILING_INSTALLED:
     from ddtrace.internal.settings.profiling import _is_platform_supported
     from ddtrace.internal.settings.profiling import config as profiling_config
 
@@ -56,6 +56,8 @@ def start_profiler() -> None:
 if sys.platform == "win32":
     # The message _is_platform_supported returns on Windows.
     _platform_unsupported_msg, _platform_is_supported = "profiling is not supported on Windows", False
+elif not DATADOG_PROFILING_INSTALLED:
+    _platform_unsupported_msg, _platform_is_supported = "the datadog-profiling package is not installed", False
 else:
     _platform_unsupported_msg, _platform_is_supported = _is_platform_supported()
 
