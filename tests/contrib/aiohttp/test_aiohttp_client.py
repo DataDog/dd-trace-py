@@ -35,6 +35,11 @@ URL_500 = f"{URL}/status/500"
         ("user:pass@www.netloc.com/foo", "www.netloc.com"),
         ("www.netloc.com:3030/foo", "www.netloc.com"),
         ("user:pass@www.netloc.com:3030/foo", "www.netloc.com"),
+        ("http://[::1]/foo", "::1"),
+        ("http://[2001:db8::1]:3030/foo", "2001:db8::1"),
+        ("http://user:pass@[2001:db8::1]:3030/foo", "2001:db8::1"),
+        ("[2001:db8::1]:3030/foo", "2001:db8::1"),
+        ("2001:db8::1", "2001:db8::1"),
     ],
 )
 def test_extract_from_urlparse(url, netloc, qs, query_res):

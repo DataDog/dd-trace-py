@@ -197,6 +197,16 @@ def set_flattened_tags(
             span.set_tag(tag, v)
 
 
+def host_from_authority(authority: str) -> str:
+    """Return the host of a ``host[:port]`` authority, without the brackets of an IPv6 address."""
+    if authority.startswith("["):
+        return authority[1:].split("]", 1)[0]
+    if authority.count(":") > 1:
+        # A bare IPv6 address, which is what elastic_transport nodes have as their host
+        return authority
+    return authority.split(":", 1)[0]
+
+
 def extract_netloc_and_query_info_from_url(url: str) -> tuple[str, str]:
     parse_result = parse.urlparse(url)
     query = parse_result.query
@@ -206,8 +216,7 @@ def extract_netloc_and_query_info_from_url(url: str) -> tuple[str, str]:
         parse_result = parse.urlparse(f"//{url}")
 
     netloc = parse_result.netloc.split("@", 1)[-1]  # Discard auth info
-    netloc = netloc.split(":", 1)[0]  # Discard port information
-    return netloc, query
+    return host_from_authority(netloc), query
 
 
 class InterruptException(Exception):
