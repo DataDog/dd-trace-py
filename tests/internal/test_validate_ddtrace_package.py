@@ -98,7 +98,7 @@ def test_native_dependency(validator, tmp_path, flavor, requirement, duplicate, 
                 validator.check_native_dependency(wheel, metadata, flavor)
 
 
-_PROFILING = 'datadog-profiling==0.1.0; sys_platform != "win32"'
+_PROFILING = 'datadog-profiling>=0.1.0,<1; sys_platform != "win32"'
 
 
 @pytest.mark.parametrize(
@@ -106,8 +106,9 @@ _PROFILING = 'datadog-profiling==0.1.0; sys_platform != "win32"'
     [
         (_PROFILING, None, None),
         (None, None, "expected a dependency"),
-        ("datadog-profiling==0.1.0", None, "expected a dependency"),
-        ('datadog-profiling>=0.1.0; sys_platform != "win32"', None, "exact pin"),
+        ("datadog-profiling>=0.1.0,<1", None, "expected a dependency"),
+        ('datadog-profiling==0.1.0; sys_platform != "win32"', None, ">=,< range"),
+        ('datadog-profiling>=0.1.0; sys_platform != "win32"', None, ">=,< range"),
         (_PROFILING, "ddtrace/profiling/collector/_lock.cpython-313-x86_64-linux-gnu.so", "contains artifacts"),
         (_PROFILING, "_datadog_profiling/profiler.py", "contains artifacts"),
     ],

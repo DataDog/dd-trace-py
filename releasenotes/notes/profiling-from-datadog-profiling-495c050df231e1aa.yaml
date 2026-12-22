@@ -1,7 +1,7 @@
 ---
 upgrade:
   - |
-    profiling: Installing ``ddtrace`` now installs ``datadog-profiling==0.1.0``, which carries the Python profiler,
-    and requires ``ddtrace-internal==0.6.0``. Include these versions in private package mirrors, offline wheelhouses,
+    profiling: Installing ``ddtrace`` now installs ``datadog-profiling>=0.1.0,<1``, which carries the Python profiler,
+    and requires ``ddtrace-internal==0.6.0``. Include these packages in private package mirrors, offline wheelhouses,
     and dependency constraints. ``datadog-profiling`` is not installed on Windows, where profiling is not supported,
     and ``ddtrace.profiling.Profiler`` raises ``ImportError`` there.

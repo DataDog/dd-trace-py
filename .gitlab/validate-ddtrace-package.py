@@ -186,9 +186,10 @@ def check_profiling_dependency(wheel: ZipFile, metadata: Message) -> None:
     # datadog-profiling has no Windows wheels.
     if len(profiling) != 1 or str(profiling[0].marker) != 'sys_platform != "win32"':
         raise ValueError(f'expected a dependency on datadog-profiling for sys_platform != "win32", found {profiling}')
-    specs = list(profiling[0].specifier)
-    if len(specs) != 1 or specs[0].operator != "==" or specs[0].version.endswith(".*"):
-        raise ValueError(f"expected an exact pin for datadog-profiling, found {profiling}")
+    # ddtrace accepts any datadog-profiling release below the next major, which must not break the bridge.
+    operators = sorted(spec.operator for spec in profiling[0].specifier)
+    if operators != ["<", ">="]:
+        raise ValueError(f"expected a >=,< range for datadog-profiling, found {profiling}")
 
     moved_extensions = (
         "ddtrace/profiling/_threading.",

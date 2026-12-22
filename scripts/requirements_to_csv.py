@@ -22,7 +22,8 @@ def requirements_to_csv():
                 parts = dep.split(";", 1)
                 dep_without_marker = parts[0].strip()
                 marker = parts[1].strip()
-                if "python_version" in marker:
+                # Keep sys_platform markers too, so platform-only dependencies stay marked.
+                if "python_version" in marker or "sys_platform" in marker:
                     python_version_marker = marker
             else:
                 dep_without_marker = dep.strip()
