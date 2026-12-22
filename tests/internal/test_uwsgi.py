@@ -234,11 +234,19 @@ def test_will_fork_without_fork_hooks_worker_id_unavailable(fake_uwsgi, monkeypa
     assert uwsgi.will_fork_without_fork_hooks() is False
 
 
+requires_get_uwsgi = pytest.mark.skipif(
+    not hasattr(uwsgi, "_get_uwsgi"),
+    reason="needs a ddtrace-internal release with DataDog/datadog-apm-python#159",
+)
+
+
+@requires_get_uwsgi
 def test_get_uwsgi_returns_registered_module(fake_uwsgi):
     fake = fake_uwsgi()
     assert uwsgi._get_uwsgi() is fake
 
 
+@requires_get_uwsgi
 def test_get_uwsgi_absent(monkeypatch):
     monkeypatch.delitem(sys.modules, "uwsgi", raising=False)
     assert uwsgi._get_uwsgi() is None
