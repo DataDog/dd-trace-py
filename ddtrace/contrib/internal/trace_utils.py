@@ -216,6 +216,9 @@ def extract_netloc_and_query_info_from_url(url: str) -> tuple[str, str]:
         parse_result = parse.urlparse(f"//{url}")
 
     netloc = parse_result.netloc.split("@", 1)[-1]  # Discard auth info
+    if parse_result.scheme and netloc[:1] != "[" and netloc.count(":") > 2:
+        # elasticsearch<7.10.1 leaves out the brackets of an IPv6 address: http://::1:9200
+        netloc = netloc.rpartition(":")[0]
     return host_from_authority(netloc), query
 
 

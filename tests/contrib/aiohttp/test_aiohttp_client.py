@@ -40,6 +40,9 @@ URL_500 = f"{URL}/status/500"
         ("http://user:pass@[2001:db8::1]:3030/foo", "2001:db8::1"),
         ("[2001:db8::1]:3030/foo", "2001:db8::1"),
         ("2001:db8::1", "2001:db8::1"),
+        # elasticsearch<7.10.1 hosts have no brackets
+        ("http://::1:9200", "::1"),
+        ("https://2001:db8::1:9243", "2001:db8::1"),
     ],
 )
 def test_extract_from_urlparse(url, netloc, qs, query_res):
