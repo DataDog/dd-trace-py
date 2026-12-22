@@ -1256,7 +1256,8 @@ def test_crashtracker_unhandled_exception(run_python_code_in_subprocess):
         error_str = json.dumps(error)
         # The exception is defined in __main__
         assert "__main__.CustomError" in error_str
-        assert "crashtracker_unhandled_test_message" in error_str
+        # The exception message must NOT be reported to avoid leaking sensitive data
+        assert "crashtracker_unhandled_test_message" not in error_str
 
 
 @pytest.mark.subprocess(env={"DD_AGENTLESS_ENABLED": "true", "DD_API_KEY": "foobarkey"})
