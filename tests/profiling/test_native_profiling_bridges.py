@@ -35,7 +35,13 @@ def test_native_profiler_available_on_supported_wheels():
 def test_unavailable_profiler_keeps_importable_packages():
     import sys
 
-    sys.modules["_ddtrace_native.profiling"] = None
+    # Block the compiled extensions, not `_ddtrace_native.profiling` itself.
+    # ddtrace-native 0.3.0 does `from . import profiling` in `_ddtrace_native.__init__`,
+    # so poisoning the parent package breaks loading `_ddtrace_native` (and thus
+    # ddtrace) before the bridge try/except can mark is_available=False.
+    sys.modules["_ddtrace_native.profiling.ddup._ddup"] = None
+    sys.modules["_ddtrace_native.profiling.stack._stack"] = None
+    sys.modules["_ddtrace_native.profiling.gc_pause._gc_pause"] = None
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.internal.datadog.profiling import gc_pause
     from ddtrace.internal.datadog.profiling import stack

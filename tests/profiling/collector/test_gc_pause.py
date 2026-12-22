@@ -96,7 +96,7 @@ def test_module_is_available() -> None:
     assert gc_pause.start is _gc_pause.start
 
 
-def test_start_installs_once_and_stop_removes(tracker: ModuleType) -> None:
+def test_start_installs_once_and_stop_deactivates(tracker: ModuleType) -> None:
     assert _pause_callbacks() == []
 
     tracker.start(None)
@@ -107,8 +107,10 @@ def test_start_installs_once_and_stop_removes(tracker: ModuleType) -> None:
     # The stack sampler's GC frame helpers look for a different callback.
     assert callback not in ddtrace_gc_callbacks(gc)
 
+    # stop() clears installed_ but leaves the callback in place so CPython's
+    # index walk cannot skip a later application callback mid-dispatch.
     tracker.stop()
-    assert _pause_callbacks() == []
+    assert _pause_callbacks() == [callback]
     assert tracker._state()["installed"] == 0
     tracker.stop()
 
@@ -117,7 +119,7 @@ def test_start_installs_once_and_stop_removes(tracker: ModuleType) -> None:
 
 
 def test_stop_leaves_other_gc_callbacks(tracker: ModuleType) -> None:
-    # remove_all matches by identity under one list critical section, so neighbors stay.
+    # stop() must not shift neighbors: CPython invokes callbacks by index.
     def app_callback(phase: str, info: dict[str, Any]) -> None:
         return None
 
@@ -129,9 +131,9 @@ def test_stop_leaves_other_gc_callbacks(tracker: ModuleType) -> None:
         assert pause_callback in gc.callbacks
 
         tracker.stop()
-        assert _pause_callbacks() == []
+        assert _pause_callbacks() == [pause_callback]
         assert app_callback in gc.callbacks
-        assert pause_callback not in gc.callbacks
+        assert tracker._state()["installed"] == 0
     finally:
         while app_callback in gc.callbacks:
             gc.callbacks.remove(app_callback)
@@ -373,13 +375,10 @@ def test_injection_start_fails_without_a_gc_callbacks_list(
     assert _empty(tracker.drain())
 
 
-def test_injection_stop_failure_leaves_the_callback_inert(tracker: ModuleType) -> None:
+def test_stop_leaves_the_callback_inert(tracker: ModuleType) -> None:
     tracker.start(None)
     callback: Callable[..., Any] = _pause_callback()
-    real_callbacks: list[Any] = gc.callbacks
-    with mock.patch.object(gc, "callbacks", tuple(real_callbacks)):
-        with pytest.raises(RuntimeError, match="not a list"):
-            tracker.stop()
+    tracker.stop()
     assert tracker._state()["installed"] == 0
     assert _pause_callbacks() == [callback]
 
@@ -428,47 +427,6 @@ def test_injection_start_fails_when_the_append_fails() -> None:
         assert (installed, appended) == ((1, 1) if started else (0, 0)), failing_allocation
         outcomes.append(started)
     # Some allocation failed, and past the last one start() succeeds.
-    assert not all(outcomes) and outcomes[-1]
-
-
-@pytest.mark.skipif(not _testcapi_has("set_nomemory"), reason="needs _testcapi.set_nomemory")
-@pytest.mark.skipif(sys.version_info >= (3, 13), reason="From 3.13, removing a list item does not allocate")
-@pytest.mark.subprocess()
-def test_injection_failed_removal_leaves_the_callback_inert() -> None:
-    import _testcapi
-    import functools
-    import gc
-    from unittest import mock
-
-    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
-
-    gc.disable()
-    _gc_pause.start(None)
-    callback: object = next(cb for cb in gc.callbacks if getattr(cb, "__name__", None) == "_ddtrace_gc_pause_callback")
-    _gc_pause.stop()
-    # Called through partial(), a C vectorcall, so a stop() that returned with an exception set raises
-    # SystemError.
-    stop: functools.partial[None] = functools.partial(_gc_pause.stop)
-    outcomes: list[bool] = []
-    for failing_allocation in range(200):
-        # Two entries with room for eight, so removing one shrinks the list, which allocates.
-        callbacks: list[object] = [None]
-        callbacks.append(callback)
-        with mock.patch.object(gc, "callbacks", callbacks):
-            _gc_pause.start(None)
-            stopped: bool = True
-            _testcapi.set_nomemory(failing_allocation, failing_allocation + 1)
-            try:
-                stop()
-            except MemoryError:
-                stopped = False
-            finally:
-                _testcapi.remove_mem_hooks()
-        # Either way the tracker stops recording. After a failure the callback stays registered, and inert.
-        assert _gc_pause._state()["installed"] == 0, failing_allocation
-        expected: list[object] = [None] if stopped else [None, callback]
-        assert callbacks == expected, failing_allocation
-        outcomes.append(stopped)
     assert not all(outcomes) and outcomes[-1]
 
 
