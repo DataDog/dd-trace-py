@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from typing import Any
 from typing import Optional
 
 from .api_usage import module_names_for
@@ -150,7 +151,7 @@ def _api_surface_command(args: argparse.Namespace) -> int:
     root, source_paths, import_roots, raw_source_paths = _inventory_inputs(args)
 
     zones = None
-    data: dict = {}
+    data: dict[str, Any] = {}
     # An explicit --zones path must exist; only the default is optional.
     zones_path = Path(args.zones) if args.zones else root / "scripts" / "import-analysis" / "layers.json"
     if args.zones:

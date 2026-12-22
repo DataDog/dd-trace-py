@@ -216,7 +216,11 @@ DISPATCH_ON_LLM_TOOL_CHOICE = "on_llm_tool_choice"
 DISPATCH_ON_TOOL_CALL = "on_tool_call"
 
 DISPATCH_ON_GUARDRAIL_SPAN_START = "on_guardrail_span_start"
+# Marks a guardrail span, so model calls made while validating are never linked as the checked call.
+GUARDRAIL_SPAN_CTX_KEY = "_ml_obs.is_guardrail"
 DISPATCH_ON_LLM_SPAN_FINISH = "on_llm_span_finish"
+# Dispatched once an LLM span's event is built, so not for a span the user span processor dropped.
+DISPATCH_ON_LLM_SPAN_EVENT = "on_llm_span_event"
 DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH = "on_openai_agent_span_finish"
 
 # Tool call arguments are used to lookup the associated tool call info.
@@ -296,6 +300,7 @@ class LLMOBS_STRUCT:
     SAMPLE_RATE: Final = "sample_rate"
     SAMPLING_DECISION: Final = "sampling_decision"
     AB_BASE_MODEL: Final = "ab_base_model"
+    AB_EXPERIMENT_ID: Final = "ab_experiment_id"
     AB_ERROR: Final = "ab_error"
     SPAN_LINKS: Final = "span_links"
     META: Final = "meta"

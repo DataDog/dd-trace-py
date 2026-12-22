@@ -2,6 +2,7 @@ AArch
 adk
 agentic
 agentless
+aio
 aiobotocore
 aiohttp
 aiokafka
@@ -262,6 +263,7 @@ patcher
 perf
 Perfetto
 pid
+pika
 plugin
 posix
 postgres
@@ -362,6 +364,7 @@ timeseries
 Timeseries
 timestamp
 tokenizer
+toolchain
 tracecontext
 tracestate
 tweens

@@ -202,6 +202,7 @@ class SessionManagerMockBuilder:
         mock_manager.workspace_path = self._workspace_path
         mock_manager.retry_handlers = self._retry_handlers
         mock_manager.env_tags = self._env_tags
+        mock_manager.runtime_tags_overrides = {}
 
         mock_manager.itr_skipping_level = self._itr_skipping_level
         mock_manager.session = MagicMock()
@@ -525,7 +526,11 @@ class BackendConnectorMockBuilder:
 
         # Mock methods to prevent real HTTP calls
         def mock_post_json(
-            endpoint: str, data: t.Any, headers: t.Optional[dict[str, str]] = None, telemetry: t.Any = None
+            endpoint: str,
+            data: t.Any,
+            headers: t.Optional[dict[str, str]] = None,
+            telemetry: t.Any = None,
+            deadline: t.Optional[float] = None,
         ) -> BackendResult:
             if endpoint in self._post_json_responses:
                 return BackendResult(response=Mock(status=200), parsed_response=self._post_json_responses[endpoint])

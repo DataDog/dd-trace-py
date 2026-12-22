@@ -4,6 +4,7 @@ The tests patch the OpenAI and LiteLLM integrations and send the model calls of 
 """
 
 import asyncio
+from collections import deque
 import contextlib
 import importlib
 import inspect
@@ -24,6 +25,8 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy import proxy_server
 from litellm.proxy._types import UserAPIKeyAuth
+from litellm.types.utils import ChatCompletionMessageToolCall
+from litellm.types.utils import Message as LiteLLMMessage
 from mcp import ClientSession
 import openai
 import pytest
@@ -381,6 +384,23 @@ async def test_chat_completion_stream(litellm_proxy, openai_stub, evaluations):
     assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
     assert len(openai_stub.requests) == 1
     assert not is_aiguard_context_active()
+
+
+async def test_tool_call_with_function_null(litellm_proxy, openai_stub, evaluations, evaluated_messages):
+    """The guardrail reads a tool call with a null function as a call without a name and arguments."""
+    litellm_proxy()
+    messages = [
+        {"role": "user", "content": PROMPT},
+        {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": None}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Sunny"},
+    ]
+
+    response = await _post("/chat/completions", {"model": MODEL, "messages": messages})
+
+    assert response.status_code == 200, response.text
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    tool_call = {"id": "call_1", "function": {"name": "", "arguments": "{}"}}
+    assert [evaluated[1] for evaluated in evaluated_messages] == [{"role": "assistant", "tool_calls": [tool_call]}] * 2
 
 
 async def test_text_completion(litellm_proxy, openai_stub, evaluations, evaluated_messages):
@@ -1325,6 +1345,26 @@ async def test_sdk_guardrails_keep_the_guardrail(
     assert not is_aiguard_context_active()
 
 
+async def test_sdk_guardrails_evaluate_tool_calls_given_as_objects(sdk_guardrail, openai_stub, evaluations):
+    """An SDK caller can send back the message of an earlier answer, whose tool calls are objects."""
+    # litellm 1.78 passes these objects to the hooks. litellm 1.82 turns them into dicts, except for Gemini models.
+    tool_call = ChatCompletionMessageToolCall(
+        id="call_1", function={"name": "weather", "arguments": '{"city":"Paris"}'}
+    )
+    messages = [
+        {"role": "user", "content": PROMPT},
+        LiteLLMMessage(role="assistant", content=None, tool_calls=[tool_call]),
+        {"role": "tool", "tool_call_id": "call_1", "content": "Sunny"},
+    ]
+
+    assert await litellm.acompletion(messages=messages, **SDK_ARGS)
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    call = {"id": "call_1", "function": {"name": "weather", "arguments": '{"city":"Paris"}'}}
+    assert [checked[1] for checked in sdk_guardrail] == [{"role": "assistant", "tool_calls": [call]}] * 2
+    assert not is_aiguard_context_active()
+
+
 async def test_sdk_guardrails_pre_call_only_leaves_the_answer_to_the_integration(
     sdk_guardrail, openai_stub, evaluations, monkeypatch
 ):
@@ -1524,6 +1564,35 @@ async def test_sdk_guardrails_positional_messages_are_checked_by_the_integration
 
     assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
     assert sdk_guardrail == []
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("make_messages", [deque, iter], ids=["deque", "iterator"])
+async def test_sdk_guardrails_check_iterable_messages(
+    sdk_guardrail, openai_stub, evaluations, evaluated_messages, make_messages
+):
+    """The integration lists the messages in the kwargs that litellm gets, so the guardrail checks what it sends."""
+    assert await litellm.acompletion(messages=make_messages(MESSAGES), **SDK_ARGS)
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert [_target(messages) for messages in sdk_guardrail] == ["prompt", "answer"]
+    assert evaluated_messages[0] == MESSAGES
+    assert openai_stub.requests[0]["messages"] == MESSAGES
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("unclaimed", ["fallbacks", "another-claim"])
+async def test_sdk_guardrails_check_the_iterator_of_an_unclaimed_call(sdk_guardrail, openai_stub, unclaimed):
+    """The integration lists an iterator also in a call that it does not claim, so the guardrail does not empty it."""
+    if unclaimed == "fallbacks":
+        # The guardrail reads the messages before litellm copies them for each attempt; the first one succeeds here.
+        assert await litellm.acompletion(messages=iter(MESSAGES), fallbacks=[SDK_ARGS["model"]], **SDK_ARGS)
+    else:
+        with aiguard_context():
+            assert await litellm.acompletion(messages=iter(MESSAGES), **SDK_ARGS)
+
+    assert sdk_guardrail[0] == MESSAGES
+    assert openai_stub.requests[0]["messages"] == MESSAGES
     assert not is_aiguard_context_active()
 
 

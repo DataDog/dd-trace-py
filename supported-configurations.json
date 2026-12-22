@@ -145,6 +145,23 @@
         ]
       }
     ],
+    "DD_AIO_PIKA_DISTRIBUTED_TRACING": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
+    "DD_AIO_PIKA_SERVICE": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": null,
+        "aliases": [
+          "DD_AIO_PIKA_SERVICE_NAME"
+        ]
+      }
+    ],
     "DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED": [
       {
         "implementation": "A",
@@ -2983,6 +3000,13 @@
         "default": null
       }
     ],
+    "DD_PROFILING_GC_TIME_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
     "DD_PROFILING_HEAP_ENABLED": [
       {
         "implementation": "C",
@@ -3867,6 +3891,13 @@
         "default": "false"
       }
     ],
+    "DD_TEST_OPTIMIZATION_RUNTIME_TAGS": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": null
+      }
+    ],
     "DD_TEST_SESSION_NAME": [
       {
         "implementation": "A",
@@ -4023,6 +4054,13 @@
     "DD_TRACE_AIOPG_ENABLED": [
       {
         "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
+    "DD_TRACE_AIO_PIKA_ENABLED": [
+      {
+        "implementation": "B",
         "type": "boolean",
         "default": "true"
       }
