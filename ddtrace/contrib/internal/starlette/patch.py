@@ -219,7 +219,17 @@ class _RouteMatchCache:
             self.route_refs = []
             self.cacheable = False
             return
-        self.cacheable = self._scan(routes, self.known_matches, getattr(starlette.routing, "Host", None), set())
+        self.cacheable = self._base_matches_is_stock() and self._scan(
+            routes, self.known_matches, getattr(starlette.routing, "Host", None), set()
+        )
+
+    def _base_matches_is_stock(self) -> bool:
+        """Return False if Route.matches was replaced on the class.
+
+        FastAPI's APIRoute.matches calls it, so an APIRoute can depend on a
+        replacement while its own matches() is still the stock one.
+        """
+        return id(starlette.routing.Route.matches) in self.known_matches
 
     def _stock_matches(self, routes: Any) -> list:
         """Return each route's matches() if it is a stock one, else None.
@@ -228,9 +238,9 @@ class _RouteMatchCache:
         the cache must not hold a reference to it.
         """
         known_matches = self.known_matches
-        return [func if func in known_matches else None for func in map(_unbound_matches, routes)]
+        return [func if id(func) in known_matches else None for func in map(_unbound_matches, routes)]
 
-    def _scan(self, routes: Any, known_matches: tuple, host_class: Any, seen: set[int]) -> bool:
+    def _scan(self, routes: Any, known_matches: frozenset[int], host_class: Any, seen: set[int]) -> bool:
         """Return True if every route the matcher can visit matches on cache-key scope values only."""
         if id(routes) in seen:
             return True
@@ -242,7 +252,7 @@ class _RouteMatchCache:
                 continue
             # Check the callable the matcher will actually call: a matches() set on
             # the route instance overrides the one on its class.
-            if _unbound_matches(route) not in known_matches:
+            if id(_unbound_matches(route)) not in known_matches:
                 return False
             if is_host_route:
                 self.uses_host = True
@@ -257,7 +267,7 @@ class _RouteMatchCache:
 
         ``exhausted`` means the walk checked every route, so the route count must match too.
         """
-        if self.stale:
+        if self.stale or not self._base_matches_is_stock():
             return False
         route_ids = self.route_ids
         if exhausted:
@@ -329,8 +339,12 @@ def _capture_starlette_stock_matches() -> None:
         )
 
 
-def _known_route_matches() -> tuple:
-    """matches() implementations whose result depends only on type, method, path, root_path and host."""
+def _known_route_matches() -> frozenset[int]:
+    """Return ids of the matches() functions that only depend on type, method, path, root_path and host.
+
+    They are compared by id because a wrapt wrapper is equal to the function it
+    wraps. The captured tuples keep the functions alive, so an id is never reused.
+    """
     global _fastapi_stock_matches
     # FastAPI-only instrumentation never runs Starlette's patch(), so capture here too.
     _capture_starlette_stock_matches()
@@ -343,7 +357,7 @@ def _known_route_matches() -> tuple:
         api_route = getattr(fastapi_routing, "APIRoute", None)
         if api_route is not None:
             _fastapi_stock_matches = _capture_stock_matches((api_route,), "fastapi.routing")
-    return (_starlette_stock_matches or ()) + (_fastapi_stock_matches or ())
+    return frozenset(map(id, (_starlette_stock_matches or ()) + (_fastapi_stock_matches or ())))
 
 
 def _find_matching_route_path_cached(app: Any, scope: Mapping[str, Any]) -> Optional[tuple[str, bool]]:
