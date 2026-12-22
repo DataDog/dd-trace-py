@@ -922,9 +922,10 @@ import opentelemetry
 
 def test_microvm_identity_refresh_rebuilds_worker_with_new_runtime_id(monkeypatch):
     """MicroVM identity refresh must not leave native telemetry on the old runtime ID."""
+    import _ddtrace_native
+
     from ddtrace.internal import _runtime_id
     from ddtrace.internal import runtime
-    import ddtrace.internal.native as native
     from ddtrace.internal.telemetry.writer import TelemetryWriter
 
     workers = []
@@ -972,7 +973,8 @@ def test_microvm_identity_refresh_rebuilds_worker_with_new_runtime_id(monkeypatc
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", True),
         mock.patch.object(telemetry_config, "DEPENDENCY_COLLECTION", False),
         mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=True),
-        mock.patch.object(native, "TelemetryWorker", FakeTelemetryWorker),
+        # The shared writer imports TelemetryWorker from _ddtrace_native when it builds the worker.
+        mock.patch.object(_ddtrace_native, "TelemetryWorker", FakeTelemetryWorker),
         mock.patch("ddtrace.internal.native_runtime.get_native_runtime", return_value=object()),
     ):
         writer = TelemetryWriter(agentless=False)
@@ -1553,7 +1555,7 @@ def _enabled_root_writer():
 
 def test_enable_builds_worker_with_the_runtime_id_it_records():
     """The worker's runtime and session IDs match the ID enable() records, even if the ID rotates mid-build."""
-    from ddtrace.internal import native
+    import _ddtrace_native
 
     writer = _enabled_root_writer()
     runtime_ids = iter(["recorded-id"])
@@ -1561,7 +1563,8 @@ def test_enable_builds_worker_with_the_runtime_id_it_records():
     with (
         mock.patch("ddtrace.internal.telemetry.writer._bind_metric_recorders"),
         mock.patch("ddtrace.internal.telemetry.writer.endpoint_collection"),
-        mock.patch.object(native, "TelemetryWorker") as worker_cls,
+        # The shared writer imports TelemetryWorker from _ddtrace_native when it builds the worker.
+        mock.patch.object(_ddtrace_native, "TelemetryWorker") as worker_cls,
         mock.patch("ddtrace.internal.native_runtime.get_native_runtime", return_value=object()),
         mock.patch(
             "ddtrace.internal.telemetry.writer.get_runtime_id",
