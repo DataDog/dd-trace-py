@@ -351,6 +351,18 @@ def get_cmake_command() -> Path:
     return Path(system_cmake).resolve()
 
 
+def use_system_cmake() -> bool:
+    # Keep setuptools' version check when the bundled binary takes precedence.
+    if getattr(cmake, "CMAKE_BIN_DIR", None) is not None:
+        return False
+    try:
+        output = subprocess.check_output([str(get_cmake_command()), "--version"], stderr=subprocess.PIPE, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.match(rb"cmake version (\d+)\.(\d+)\.(\d+)(?:\s|$)", output)
+    return match is not None and (3, 24, 2) <= tuple(map(int, match.groups())) < (3, 28)
+
+
 class ExtensionHashes(build_ext):
     def run(self) -> None:
         try:
@@ -1723,7 +1735,7 @@ with _wheel_metadata():
         },
         setup_requires=[
             "cython",
-            "cmake>=3.24.2,<3.28",
+            *([] if use_system_cmake() else ["cmake>=3.24.2,<3.28"]),
             "patchelf>=0.17.0.0; sys_platform == 'linux'",
         ],
         ext_modules=ext_modules + cython_exts,  # type: ignore[arg-type]
