@@ -59,6 +59,7 @@ def test_tracing_subscriber_definitions_do_not_register_listeners() -> None:
         "http_client",
         "messaging",
         "kafka",
+        "rabbitmq",
         "llm",
         "molten",
         "aws_durable",
