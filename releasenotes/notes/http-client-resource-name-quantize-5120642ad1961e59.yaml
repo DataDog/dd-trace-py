@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    tracing: Adds ``DD_TRACE_HTTP_CLIENT_RESOURCE_NAME_QUANTIZE`` (default ``false``). When enabled, the ``aiohttp``,
+    ``httplib``, ``httpx``, ``httpx2``, ``requests`` and ``urllib3`` client spans use ``<METHOD> <path>`` as their
+    resource name, with identifier-like path segments replaced by ``*`` (for example ``GET /users/*``) and the query
+    string and fragment removed. Sampling rules, retention filters and monitors that match the previous resource
+    names of these spans need updating after enabling it. When ``DD_TRACE_OTEL_SEMANTICS_ENABLED`` is enabled, the
+    OpenTelemetry resource name is used instead.

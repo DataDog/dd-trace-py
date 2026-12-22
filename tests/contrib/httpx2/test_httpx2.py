@@ -520,3 +520,33 @@ def test_distributed_tracing_disabled_env():
             assert_request_headers(resp)
 
     asyncio.run(test())
+
+
+@pytest.mark.asyncio
+async def test_resource_quantized_when_enabled(test_spans):
+    url = get_url("/status/200?token=secret#frag")
+    with override_global_config(dict(_http_client_resource_name_quantize=True)):
+        resp = httpx2.get(url, headers=DEFAULT_HEADERS)
+        assert resp.status_code == 200
+        async with httpx2.AsyncClient() as client:
+            resp = await client.get(url, headers=DEFAULT_HEADERS)
+            assert resp.status_code == 200
+
+    spans = test_spans.get_spans()
+    assert len(spans) == 2
+    assert [span.resource for span in spans] == ["GET /status/*", "GET /status/*"]
+
+
+def test_resource_not_quantized_by_default(test_spans):
+    resp = httpx2.get(get_url("/status/200"), headers=DEFAULT_HEADERS)
+    assert resp.status_code == 200
+    span = test_spans.find_span(name="http.request")
+    assert span.resource == "http.request"
+
+
+def test_resource_quantize_with_otel_semantics(test_spans):
+    with override_global_config(dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)):
+        resp = httpx2.get(get_url("/status/200"), headers=DEFAULT_HEADERS)
+    assert resp.status_code == 200
+    span = test_spans.find_span(name="http.request")
+    assert span.resource == "GET"
