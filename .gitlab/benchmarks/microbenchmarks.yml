@@ -20,7 +20,6 @@ variables:
   BENCHMARKING_IMAGE_REGISTRY: 486234852809.dkr.ecr.us-east-1.amazonaws.com
   MICROBENCHMARKS_CI_IMAGE: $BENCHMARKING_IMAGE_REGISTRY/ci/benchmarking-platform:dd-trace-py
   PACKAGE_IMAGE: registry.ddbuild.io/images/mirror/pypa/manylinux2014_x86_64:2025-04-12-5990e2d
-  BENCHMARKING_BRANCH: dd-trace-py
   BENCHMARKING_COMMIT_SHA: b9ebb380492b1955c1ab4d946fc0fcba08a5589b
   # Known flaky benchmarks
   # See https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/7223313012/Flaky+Benchmarks+Monitoring for more details.
@@ -42,8 +41,11 @@ variables:
     then
       git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
     fi
-    git clone --branch "${BENCHMARKING_BRANCH}" https://github.com/DataDog/benchmarking-platform /platform
-    (cd /platform && git reset --hard "${BENCHMARKING_COMMIT_SHA}")
+    # Fetch the pinned SHA directly; benchmarking-platform no longer has the
+    # dd-trace-py branch that the old clone --branch used.
+    mkdir -p /platform && git -C /platform init
+    git -C /platform fetch --depth 1 https://github.com/DataDog/benchmarking-platform "${BENCHMARKING_COMMIT_SHA}"
+    git -C /platform checkout --force FETCH_HEAD
     export PATH="$PATH:/platform/steps"
 
     for SCENARIO in $(echo "$SCENARIOS" | tr -s '[:space:]' ' ');
@@ -216,7 +218,9 @@ benchmarks-pr-comment:
     then
       git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
     fi
-    git clone --branch "${BENCHMARKING_BRANCH}" https://github.com/DataDog/benchmarking-platform /platform
+    mkdir -p /platform && git -C /platform init
+    git -C /platform fetch --depth 1 https://github.com/DataDog/benchmarking-platform "${BENCHMARKING_COMMIT_SHA}"
+    git -C /platform checkout --force FETCH_HEAD
     export PATH="$PATH:/platform/steps"
 
     (for i in {1..2}; do upload-results-to-benchmarking-api.sh && break; done) || :
