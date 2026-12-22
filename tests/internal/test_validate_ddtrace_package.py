@@ -98,34 +98,40 @@ def test_native_dependency(validator, tmp_path, flavor, requirement, duplicate, 
                 validator.check_native_dependency(wheel, metadata, flavor)
 
 
-_PROFILING = 'datadog-profiling>=0.1.0,<1; sys_platform != "win32"'
+_PROFILING = 'datadog-profiling[native]==0.1.0; sys_platform != "win32"'
+_PROFILING_SERVERLESS = 'datadog-profiling[serverless]==0.1.0; sys_platform != "win32"'
 
 
 @pytest.mark.parametrize(
-    "requirement,duplicate,error",
+    "flavor,requirement,duplicate,error",
     [
-        (_PROFILING, None, None),
-        (None, None, "expected a dependency"),
-        ("datadog-profiling>=0.1.0,<1", None, "expected a dependency"),
-        ('datadog-profiling==0.1.0; sys_platform != "win32"', None, ">=,< range"),
-        ('datadog-profiling>=0.1.0; sys_platform != "win32"', None, ">=,< range"),
-        (_PROFILING, "ddtrace/profiling/collector/_lock.cpython-313-x86_64-linux-gnu.so", "contains artifacts"),
-        (_PROFILING, "_datadog_profiling/profiler.py", "contains artifacts"),
+        ("", _PROFILING, None, None),
+        ("_serverless", _PROFILING_SERVERLESS, None, None),
+        ("", None, None, "expected a dependency"),
+        ("", "datadog-profiling[native]==0.1.0", None, "expected a dependency"),
+        ("", 'datadog-profiling==0.1.0; sys_platform != "win32"', None, r"expected datadog-profiling\[native\]"),
+        ("", _PROFILING_SERVERLESS, None, r"expected datadog-profiling\[native\]"),
+        ("_serverless", _PROFILING, None, r"expected datadog-profiling\[serverless\]"),
+        ("", 'datadog-profiling[native]>=0.1.0,<1; sys_platform != "win32"', None, "exact pin"),
+        ("", 'datadog-profiling[native]==0.1.*; sys_platform != "win32"', None, "exact pin"),
+        ("", _PROFILING, "ddtrace/profiling/collector/_lock.cpython-313-x86_64-linux-gnu.so", "contains artifacts"),
+        ("", _PROFILING, "_datadog_profiling/profiler.py", "contains artifacts"),
     ],
 )
-def test_profiling_dependency(validator, tmp_path, requirement, duplicate, error):
+def test_profiling_dependency(validator, tmp_path, flavor, requirement, duplicate, error):
     files = {"ddtrace/profiling/profiler.py": ""}
     if duplicate is not None:
         files[duplicate] = ""
-    wheel_path = _write_fixture_wheel(tmp_path, "ddtrace", "4.0.0", files, requirement)
+    name = f"ddtrace{flavor.replace('_', '-')}"
+    wheel_path = _write_fixture_wheel(tmp_path, name, "4.0.0", files, requirement)
 
     with ZipFile(wheel_path) as wheel:
-        metadata = validator.read_wheel_metadata(wheel, "ddtrace", Version("4.0.0"))
+        metadata = validator.read_wheel_metadata(wheel, name, Version("4.0.0"))
         if error is None:
-            validator.check_profiling_dependency(wheel, metadata)
+            validator.check_profiling_dependency(wheel, metadata, flavor)
         else:
             with pytest.raises(ValueError, match=error):
-                validator.check_profiling_dependency(wheel, metadata)
+                validator.check_profiling_dependency(wheel, metadata, flavor)
 
 
 _CHECK_INSTALLED_FLAVOR = """\
@@ -208,12 +214,13 @@ def test_parse_actual_wheels_validates_metadata(
     platform = "manylinux2014_aarch64.manylinux_2_17_aarch64"
     wheel_path = tmp_path / f"{name}-{version}-cp312-cp312-{platform}.whl"
     native_name = _SERVERLESS[1] if name == "ddtrace_serverless" else _STANDARD[1]
+    profiling = _PROFILING_SERVERLESS if name == "ddtrace_serverless" else _PROFILING
     with ZipFile(wheel_path, "w") as wheel:
         wheel.writestr("ddtrace/__init__.py", "")
         if metadata is not None:
             wheel.writestr(
                 f"{name}-{version}.dist-info/METADATA",
-                f"{metadata}Requires-Dist: {native_name}=={_NATIVE_VERSION}\nRequires-Dist: {_PROFILING}\n",
+                f"{metadata}Requires-Dist: {native_name}=={_NATIVE_VERSION}\nRequires-Dist: {profiling}\n",
             )
 
     actual, errors, valid_count = validator.parse_actual_wheels(str(tmp_path))

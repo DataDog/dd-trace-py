@@ -1636,6 +1636,7 @@ def _wheel_metadata() -> t.Iterator[None]:
     original = pyproject.read_text(encoding="utf-8")
     metadata = original.replace('\nname = "ddtrace"\n', '\nname = "ddtrace-serverless"\n', 1)
     metadata = metadata.replace('"ddtrace-native==', '"ddtrace-native-serverless==')
+    metadata = metadata.replace('"datadog-profiling[native]==', '"datadog-profiling[serverless]==')
     pyproject.write_text(metadata, encoding="utf-8")
     try:
         yield

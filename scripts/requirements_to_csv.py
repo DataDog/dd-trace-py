@@ -28,7 +28,8 @@ def requirements_to_csv():
             else:
                 dep_without_marker = dep.strip()
 
-            match = re.match(r"([^~<>=!\[]+)(.*)", dep_without_marker)
+            # The extras (e.g. datadog-profiling[native]) are not part of the name or the version.
+            match = re.match(r"([^~<>=!\[]+)(?:\[[^\]]*\])?(.*)", dep_without_marker)
             if match:
                 name = match.group(1).strip()
                 version = match.group(2).strip()
