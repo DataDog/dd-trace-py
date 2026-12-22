@@ -1783,6 +1783,12 @@ class OaiSpanAdapter:
         if hasattr(self._raw_oai_span, "span_data") and hasattr(self._raw_oai_span.span_data, "name"):
             name: str = self._raw_oai_span.span_data.name
             return name
+        if self.span_type == "turn":
+            # Turn spans carry no name: name them after the agent and the turn number.
+            agent_name = getattr(self._raw_oai_span.span_data, "agent_name", None)
+            turn = getattr(self._raw_oai_span.span_data, "turn", None)
+            if agent_name and turn is not None:
+                return f"{agent_name} turn {turn}"
         return f"openai_agents.{self.span_type.lower()}"
 
     @property
@@ -1802,8 +1808,16 @@ class OaiSpanAdapter:
             "response": "llm",
             "guardrail": "task",
             "custom": "task",
+            # One Runner run, and one turn of its agent loop (openai-agents >= 0.14).
+            "task": "workflow",
+            "turn": "task",
         }
         return kind_mapping.get(self.span_type)
+
+    @property
+    def is_runner_span(self) -> bool:
+        """Whether this is a task or turn span, which the SDK nests between the trace, agents and model calls."""
+        return self.span_type in ("task", "turn")
 
     @property
     def input(self) -> Union[str, list[Any]]:
@@ -1946,6 +1960,22 @@ class OaiSpanAdapter:
             custom_data = getattr(self._raw_oai_span.span_data, "data", None)
             if custom_data:
                 metadata.update(custom_data)
+
+        if self.is_runner_span:
+            span_data = self._raw_oai_span.span_data
+            if self.span_type == "turn":
+                for field in ("turn", "agent_name"):
+                    value = getattr(span_data, field, None)
+                    if value is not None:
+                        metadata[field] = value
+            # Aggregate token usage of the run or turn. It goes in metadata rather than metrics, since the model
+            # call spans below already report these tokens and metrics on both would count them twice.
+            usage = getattr(span_data, "usage", None)
+            if isinstance(usage, dict) and usage:
+                metadata["usage"] = usage
+            extra_metadata = getattr(span_data, "metadata", None)
+            if isinstance(extra_metadata, dict):
+                metadata.update({key: value for key, value in extra_metadata.items() if key not in metadata})
 
         return metadata if metadata else None
 
