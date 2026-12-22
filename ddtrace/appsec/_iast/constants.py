@@ -23,8 +23,36 @@ HEADER_NAME_VALUE_SEPARATOR = ": "
 # Longer values are redacted without running the value pattern, which bounds its CPU and memory.
 MAX_REDACTION_VALUE_LENGTH = 32_768
 
+MD2_DEF = "md2"
+MD4_DEF = "md4"
 MD5_DEF = "md5"
 SHA1_DEF = "sha1"
+RIPEMD128_DEF = "ripemd128"
+RIPEMD160_DEF = "ripemd160"
+SHA224_DEF = "sha224"
+SHA256_DEF = "sha256"
+SHA512_224_DEF = "sha512_224"
+SHA512_256_DEF = "sha512_256"
+SHA3_224_DEF = "sha3_224"
+SHA3_256_DEF = "sha3_256"
+
+# Other accepted spellings of DD_IAST_WEAK_HASH_ALGORITHMS entries, lowercase, mapped to the canonical name.
+WEAK_HASH_ALGORITHM_ALIASES: dict[str, str] = {
+    "sha": SHA1_DEF,
+    "sha-1": SHA1_DEF,
+    "sha-224": SHA224_DEF,
+    "sha-256": SHA256_DEF,
+    "sha-512/224": SHA512_224_DEF,
+    "sha512-224": SHA512_224_DEF,
+    "sha-512/256": SHA512_256_DEF,
+    "sha512-256": SHA512_256_DEF,
+    "sha3-224": SHA3_224_DEF,
+    "sha3-256": SHA3_256_DEF,
+    "ripemd": RIPEMD160_DEF,
+    "ripemd-160": RIPEMD160_DEF,
+    "rmd160": RIPEMD160_DEF,
+    "ripemd-128": RIPEMD128_DEF,
+}
 
 DES_DEF = "des"
 BLOWFISH_DEF = "blowfish"
@@ -40,7 +68,7 @@ STACKTRACE_EXCEPTION_REGEX = re.compile(
     r"^(?P<exc>[A-Za-z_]\w*(?:Error|Exception|Interrupt|Fault|Warning))(?:\s*:.*)?$"
 )
 
-DEFAULT_WEAK_HASH_ALGORITHMS = {MD5_DEF, SHA1_DEF}
+DEFAULT_WEAK_HASH_ALGORITHMS = {MD2_DEF, MD4_DEF, MD5_DEF, SHA1_DEF}
 
 DEFAULT_WEAK_CIPHER_ALGORITHMS = {DES_DEF, BLOWFISH_DEF, RC2_DEF, RC4_DEF, IDEA_DEF}
 

@@ -138,11 +138,15 @@ def get_hash_object_tracking_len() -> int:
 def get_hash_object_tracking(obj: object) -> bool:
     env = _get_iast_env()
     if env:
-        return env.iast_hash_object_tracking.get(id(obj), False)
+        return env.iast_hash_object_tracking.get(id(obj)) is obj
     return False
 
 
 def set_hash_object_tracking(result: object, value: bool) -> None:
+    # Only usedforsecurity=False objects are kept; holding the object until the request ends
+    # stops a later hash object from reusing its id.
+    if not value:
+        return
     env = _get_iast_env()
     if env:
-        env.iast_hash_object_tracking[id(result)] = value
+        env.iast_hash_object_tracking[id(result)] = result
