@@ -42,6 +42,9 @@
       mkdir -p ${CI_PROJECT_DIR}/system-tests/binaries
       cp ${CI_PROJECT_DIR}/pywheels/*.whl ${CI_PROJECT_DIR}/system-tests/binaries/ || true
       ls -la ${CI_PROJECT_DIR}/system-tests/binaries/
+      if [ -n "${DATADOG_APM_PYTHON_FIND_LINKS:-}" ]; then
+        echo "warning: system-tests installs datadog-apm-python packages from PyPI, not ${DATADOG_APM_PYTHON_FIND_LINKS}"
+      fi
       echo -e "\e[0Ksection_end:`date +%s`:setup_binaries\r\e[0K"
   after_script:
     - |

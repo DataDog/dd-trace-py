@@ -88,6 +88,7 @@ extract_test_artifacts:
       fi
     # Keep repository test helpers importable; library packages resolve from the installed wheel.
     - export PYTHONPATH="$CI_PROJECT_DIR"
+    - source .gitlab/scripts/datadog-apm-python-wheels.sh
     - unset DD_SERVICE
     - unset DD_ENV
     - unset DD_TAGS

@@ -1,0 +1,126 @@
+# dd-trace-py's profiling suites against unreleased datadog-apm-python wheels
+# (datadog-profiling, ddtrace-native, ddtrace-internal).
+#
+# datadog-apm-python reads this file from the dd-trace-py commit under test and
+# runs it as a child pipeline, so the jobs run in that project. Keep it
+# self-contained: a local include would resolve in datadog-apm-python. The
+# parent prepends these variables (so this file has no `variables:` key):
+#   DD_TRACE_PY_SHA        the commit to test. Its ddtrace wheels must be on dd-trace-py-builds,
+#                          unless DDTRACE_VERSION is set.
+#   DDTRACE_VERSION        empty, or the release at DD_TRACE_PY_SHA, to test its wheels from PyPI.
+#   TESTRUNNER_IMAGE       read from that commit's .gitlab/testrunner.yml.
+#   DATADOG_APM_PYTHON_FIND_LINKS, DATADOG_APM_PYTHON_OVERRIDES
+#                          the wheels under test (.gitlab/scripts/datadog-apm-python-wheels.sh).
+stages:
+  - test
+
+.downstream_profiling:
+  stage: test
+  image:
+    name: ${TESTRUNNER_IMAGE}
+    docker:
+      user: bits
+  tags: ["arch:amd64"]
+  timeout: 30m
+  retry: 2
+  variables:
+    GIT_STRATEGY: none
+    PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
+    UV_CACHE_DIR: "${CI_PROJECT_DIR}/.cache/uv"
+  before_script:
+    - |
+      set -euo pipefail
+      ulimit -c unlimited
+      pyenv global 3.12 3.9 3.10 3.11 3.13 3.14 3.15
+      git init -q "${CI_PROJECT_DIR}/dd-trace-py"
+      cd "${CI_PROJECT_DIR}/dd-trace-py"
+      git fetch -q --depth 1 https://github.com/DataDog/dd-trace-py.git "${DD_TRACE_PY_SHA}"
+      git checkout -q FETCH_HEAD
+      git config --global --add safe.directory "${PWD}"
+  script:
+    - |
+      set -euo pipefail
+      cd "${CI_PROJECT_DIR}/dd-trace-py"
+      # Split the suite's environments evenly over the parallel jobs.
+      scripts/run-tests --list --all-suites > suites.json
+      read -ra shard < <(python3 - suites.json <<'PY'
+      import json, math, os, sys
+      suite = os.environ["TEST_SUITE"]
+      venvs = next(s["venvs"] for s in json.load(open(sys.argv[1]))["suites"] if s["name"] == suite)
+      index, total = int(os.environ.get("CI_NODE_INDEX", 1)), int(os.environ.get("CI_NODE_TOTAL", 1))
+      size = math.ceil(len(venvs) / total)
+      print(" ".join(f"{v['hash']}:{v['python_version']}" for v in venvs[(index - 1) * size : index * size]))
+      PY
+      )
+      if [[ ${#shard[@]} -eq 0 ]]; then
+        echo "No test environments for ${TEST_SUITE} in shard ${CI_NODE_INDEX:-1}"
+        exit 0
+      fi
+      # The ddtrace wheels this commit's pipeline uploaded, one per Python, or the release's from PyPI.
+      index_url="https://dd-trace-py-builds.s3.amazonaws.com/${DD_TRACE_PY_SHA}/index-manylinux2014_x86_64.html"
+      [[ -n "${DDTRACE_VERSION:-}" ]] || index="$(curl -fsS --retry 3 "${index_url}")"
+      venv_args=()
+      for entry in "${shard[@]}"; do
+        python_version="${entry#*:}"
+        venv_args+=(--venv "${entry%%:*}")
+        wheel_dir=".cache/ddtrace-test-wheels/${python_version}"
+        mkdir -p "${wheel_dir}"
+        if [[ -n "${DDTRACE_VERSION:-}" ]]; then
+          python3 -m pip download -q --no-deps --only-binary=:all: --python-version "${python_version}" \
+            --platform manylinux2014_x86_64 -d "${wheel_dir}" "ddtrace==${DDTRACE_VERSION}"
+          continue
+        fi
+        tag="cp${python_version/./}"
+        wheel="$(grep -o "ddtrace-[^\"]*-${tag}-${tag}-manylinux[^\"]*\.whl" <<< "${index}" | head -n 1)"
+        if [[ -z "${wheel}" ]]; then
+          echo "error: no ddtrace wheel for Python ${python_version} in ${index_url}" >&2
+          exit 1
+        fi
+        [[ -f "${wheel_dir}/${wheel}" ]] || curl -fsS --retry 3 -o "${wheel_dir}/${wheel}" "${index_url%/*}/${wheel}"
+      done
+      source .gitlab/scripts/datadog-apm-python-wheels.sh
+      # As in .gitlab/tests.yml: import ddtrace from the wheel, test helpers from the checkout.
+      rm -r ddtrace ddtrace_commands
+      export PYTHONPATH="${PWD}"
+      # No --ddtrace: this pipeline must not report test results as dd-trace-py's.
+      scripts/run-tests "${venv_args[@]}"
+  artifacts:
+    when: always
+    reports:
+      junit: dd-trace-py/test-results/junit*.xml
+    expire_in: 1 week
+
+profiling::profile:
+  extends: .downstream_profiling
+  parallel: 7
+  variables:
+    TEST_SUITE: profiling::profile
+
+profiling::profile-stack:
+  extends: .downstream_profiling
+  parallel: 11
+  variables:
+    TEST_SUITE: profiling::profile-stack
+
+profiling::profile-lock:
+  extends: .downstream_profiling
+  variables:
+    TEST_SUITE: profiling::profile-lock
+
+profiling::profile-wsgi:
+  extends: .downstream_profiling
+  parallel: 4
+  variables:
+    TEST_SUITE: profiling::profile-wsgi
+
+profiling::profile-uwsgi:
+  extends: .downstream_profiling
+  parallel: 5
+  variables:
+    TEST_SUITE: profiling::profile-uwsgi
+
+profiling::profile-memalloc:
+  extends: .downstream_profiling
+  parallel: 3
+  variables:
+    TEST_SUITE: profiling::profile-memalloc

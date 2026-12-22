@@ -20,6 +20,11 @@ If the required version is not published yet, put wheels built from the matching
 local wheelhouse and set `PIP_FIND_LINKS` for pip or `UV_FIND_LINKS` for uv. Do not change the dependency pin
 or commit a local wheel path. The `ddtrace-serverless` wheel uses `ddtrace-native-serverless` instead.
 
+In CI, datadog-apm-python runs the profiling suites against its unreleased wheels with
+`.gitlab/downstream/profiling.yml`. Test jobs that get `DATADOG_APM_PYTHON_FIND_LINKS` and
+`DATADOG_APM_PYTHON_OVERRIDES` install those wheels over the pins
+(`.gitlab/scripts/datadog-apm-python-wheels.sh`).
+
 Checks
 ------
 
