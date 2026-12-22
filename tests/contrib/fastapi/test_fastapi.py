@@ -622,6 +622,12 @@ def test_cors_preflight_route_match_not_cached_when_starlette_route_matches_is_r
     from starlette.routing import Route
     import wrapt
 
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    # Record the stock matchers now. If this test is the first to need them, they would
+    # be captured after Route.matches is replaced, and caching would stay off for good.
+    starlette_patch_module._known_route_matches()
+
     stock_matches = Route.matches
 
     def header_matches(self, scope):
