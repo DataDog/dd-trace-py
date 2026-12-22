@@ -15,6 +15,7 @@ import pytest
 
 from ddtrace import config
 from ddtrace._trace.otel.sampling import _random_value
+from ddtrace.constants import ERROR_TYPE
 from ddtrace.constants import MANUAL_DROP_KEY
 from ddtrace.internal.constants import W3C_TRACEPARENT_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_KEY
@@ -445,16 +446,12 @@ class _OuterClass:
 
 
 def test_otel_record_exception_type_formatting(oteltracer):
-    """exception.type uses module.__name__ (no qualname) when semantics disabled,
-    and module.__qualname__ (skipping 'builtins') when semantics enabled.
-
-    The distinction matters for nested exception classes:
-      __name__     = '_NestedError'          (simple name only)
-      __qualname__ = '_OuterClass._NestedError'  (includes outer class)
+    """exception.type uses module.__qualname__ in both modes, so nested exception
+    classes keep their outer class. Only semantics mode skips the 'builtins' prefix.
     """
     nested_exc_cls = _OuterClass._NestedError
 
-    # Scenario 1: semantics disabled — uses __name__, so nested class outer is omitted
+    # Scenario 1: semantics disabled — uses __qualname__, so nested class outer is included
     with patch.object(config, "_otel_trace_semantics_enabled", False):
         with oteltracer.start_span("test-exc-type-compat") as span:
             try:
@@ -462,8 +459,8 @@ def test_otel_record_exception_type_formatting(oteltracer):
             except nested_exc_cls as exc:
                 span.record_exception(exc)
             events = span._ddspan._get_events()
-            # __name__ = '_NestedError', NOT '_OuterClass._NestedError'
-            assert events[0].attributes["exception.type"] == f"{nested_exc_cls.__module__}._NestedError"
+            assert events[0].attributes["exception.type"] == f"{nested_exc_cls.__module__}._OuterClass._NestedError"
+            assert span._ddspan.get_tag(ERROR_TYPE) == f"{nested_exc_cls.__module__}._OuterClass._NestedError"
 
     # Scenario 2: semantics enabled — builtin exception omits 'builtins.' prefix
     with patch.object(config, "_otel_trace_semantics_enabled", True):

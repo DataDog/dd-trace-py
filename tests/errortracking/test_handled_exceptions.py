@@ -185,6 +185,22 @@ class ErrorTestCases(TracerTestCase):
             ],
         )
 
+    @run_in_subprocess(env_overrides=dict(DD_ERROR_TRACKING_HANDLED_ERRORS="all"))
+    def test_nested_exception_class(self):
+        self._run_error_test(
+            "test_nested_exception_f",
+            initial_value=0,
+            expected_value=10,
+            expected_events=[
+                [
+                    {
+                        "exception.type": "tests.errortracking._test_functions._UserClient.Error",
+                        "exception.message": "request failed",
+                    }
+                ]
+            ],
+        )
+
 
 @skipif_errortracking_not_supported
 class UserCodeErrorTestCases(TracerTestCase):
