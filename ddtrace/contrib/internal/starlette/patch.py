@@ -368,11 +368,12 @@ def _find_matching_route_path_cached(app: Any, scope: Mapping[str, Any]) -> Opti
         return entry[0]
 
     result, checked, exhausted = _find_matching_route_path_and_stop(routes, scope)
-    if not cache.is_valid_for(routes, checked, exhausted):
-        # The routes the walk used changed since the cache was built: start over.
-        cache = _route_match_caches[app] = _RouteMatchCache(routes)
-    if cache.cacheable:
+    if cache.is_valid_for(routes, checked, exhausted):
         cache.store(cache.key(scope), (result, checked, exhausted))
+    else:
+        # The routes changed since the cache was built, maybe during this walk: start
+        # over, without storing a result that may come from the old routes.
+        _route_match_caches[app] = _RouteMatchCache(routes)
     return result
 
 

@@ -995,6 +995,36 @@ def test_cors_preflight_route_match_cache_sees_new_routes(tracer, test_spans):
     assert resources == ["OPTIONS /items/1", "OPTIONS /items/{item_id}"]
 
 
+def test_cors_preflight_route_match_not_stored_when_routes_change_during_the_walk(tracer, test_spans):
+    """A route added by another thread while the routes are walked must not leave the old result cached."""
+    from unittest import mock
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/{rest:path}", endpoint=handler)])
+    original_fn = starlette_patch_module._find_matching_route_path_and_stop
+    new_routes = [Route("/items/{item_id}", endpoint=handler)]
+
+    def walk_then_add_route(routes, scope, prefix=""):
+        result = original_fn(routes, scope, prefix)
+        # What another thread can do between the walk and the code that stores its result.
+        if new_routes:
+            app.router.routes.insert(0, new_routes.pop())
+        return result
+
+    with mock.patch.object(starlette_patch_module, "_find_matching_route_path_and_stop", walk_then_add_route):
+        with TestClient(app) as client:
+            _preflight(client, "/items/1")
+            _preflight(client, "/items/1")
+
+    assert not new_routes
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources[-1] == "OPTIONS /items/{item_id}"
+
+
 def test_cors_preflight_route_match_not_cached_for_instance_matches(tracer, test_spans, count_route_walks):
     """A matches() set on a route instance may read any part of the scope, so its results are never cached."""
     from starlette.routing import Match
