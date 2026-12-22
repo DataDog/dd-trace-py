@@ -42,7 +42,7 @@ flowchart TD
 | Lifecycle | `ddtrace/internal/profiling/lifecycle.py` | Holds the profiler that bootstrap or Remote Config started, and the lock that both take before they replace it. |
 | Remote Config | `ddtrace/internal/profiling/remoteconfig.py` | Merges the profiling configurations that target this process (a more specific target wins) and restarts the profiler with the resulting collectors and settings. |
 | Profiler | `ddtrace/profiling/profiler.py` | `Profiler` allows one running instance per process. `_ProfilerInstance` creates the collectors and the scheduler. |
-| Scheduler | `ddtrace/profiling/scheduler.py` | Every `DD_PROFILING_UPLOAD_INTERVAL` (60 s), calls `snapshot()` on each collector, then `ddup.upload()`. On AWS Lambda, `ServerlessScheduler` wakes every second and uploads after 60 wakeups. |
+| Scheduler | `ddtrace/profiling/scheduler.py` | Every `DD_PROFILING_UPLOAD_INTERVAL` (60 s), or the `uploadInterval` from Remote Config (at least 10 s), calls `snapshot()` on each collector, then `ddup.upload()`. On AWS Lambda, `ServerlessScheduler` wakes every second and uploads after 60 wakeups. |
 | Collectors | `ddtrace/profiling/collector/` | See [Collectors](#collectors). |
 | Thread, task and greenlet tracking | `ddtrace/profiling/collector/threading.py`, `ddtrace/profiling/_asyncio.py`, `ddtrace/profiling/_gevent.py`, `ddtrace/profiling/_threading.pyx` | Tell the stack sampler about threads, event loops, links between asyncio tasks, and greenlet switches. |
 | dd_wrapper | `dd_wrapper/` | C++ shared library on top of the libdatadog profiling FFI. Holds the process-global profile. |
