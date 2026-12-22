@@ -206,12 +206,12 @@ def test_gevent_patched_when_ddtrace_run_is_used() -> None:
     # We instead assert on patched function entry points (e.g., `gevent.spawn`,
     # `gevent.wait`, `gevent.iwait`), and behavior is already covered by profiling
     # tests that validate gevent tasks are sampled.
-    assert gevent.spawn.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.spawn_later.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.joinall.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.wait.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.iwait.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.hub.spawn_raw.__module__ == "ddtrace.profiling._gevent"
+    assert gevent.spawn.__module__ == "_datadog_profiling._gevent"
+    assert gevent.spawn_later.__module__ == "_datadog_profiling._gevent"
+    assert gevent.joinall.__module__ == "_datadog_profiling._gevent"
+    assert gevent.wait.__module__ == "_datadog_profiling._gevent"
+    assert gevent.iwait.__module__ == "_datadog_profiling._gevent"
+    assert gevent.hub.spawn_raw.__module__ == "_datadog_profiling._gevent"
 
 
 @pytest.mark.skipif(not TESTING_GEVENT, reason="gevent is not available")
@@ -220,21 +220,21 @@ def test_gevent_patched_when_profiling_auto() -> None:
     import gevent
     import gevent.hub
 
-    assert gevent.spawn.__module__ != "ddtrace.profiling._gevent"
-    assert gevent.spawn_later.__module__ != "ddtrace.profiling._gevent"
-    assert gevent.joinall.__module__ != "ddtrace.profiling._gevent"
-    assert gevent.wait.__module__ != "ddtrace.profiling._gevent"
-    assert gevent.iwait.__module__ != "ddtrace.profiling._gevent"
-    assert gevent.hub.spawn_raw.__module__ != "ddtrace.profiling._gevent"
+    assert gevent.spawn.__module__ != "_datadog_profiling._gevent"
+    assert gevent.spawn_later.__module__ != "_datadog_profiling._gevent"
+    assert gevent.joinall.__module__ != "_datadog_profiling._gevent"
+    assert gevent.wait.__module__ != "_datadog_profiling._gevent"
+    assert gevent.iwait.__module__ != "_datadog_profiling._gevent"
+    assert gevent.hub.spawn_raw.__module__ != "_datadog_profiling._gevent"
 
     import ddtrace.profiling.auto  # noqa: F401
 
-    assert gevent.spawn.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.spawn_later.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.joinall.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.wait.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.iwait.__module__ == "ddtrace.profiling._gevent"
-    assert gevent.hub.spawn_raw.__module__ == "ddtrace.profiling._gevent"
+    assert gevent.spawn.__module__ == "_datadog_profiling._gevent"
+    assert gevent.spawn_later.__module__ == "_datadog_profiling._gevent"
+    assert gevent.joinall.__module__ == "_datadog_profiling._gevent"
+    assert gevent.wait.__module__ == "_datadog_profiling._gevent"
+    assert gevent.iwait.__module__ == "_datadog_profiling._gevent"
+    assert gevent.hub.spawn_raw.__module__ == "_datadog_profiling._gevent"
 
     # (unreachable: _raise_default re-raises SIGTERM with SIG_DFL, killing the process)
 
