@@ -408,6 +408,8 @@ APM, CI Visibility, and LLMObs share context storage through
 with ``Product`` members. Each product selects a separate ContextVar; set returns
 a CPython token and reset restores only that variable.
 Storage is silent; products own span selection and activation notifications.
+CI Visibility owns its ``CIContextProvider`` adapter, which derives from tracing's
+public ``BaseContextProvider`` and uses Core storage and ancestor resolution.
 Integration-local state such as routing, suppression, and request guards retains
 its typed ContextVars in the owning module. The tracing storage API does not
 capture or restore a complete OpenTelemetry Context.

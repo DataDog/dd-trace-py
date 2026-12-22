@@ -6,7 +6,6 @@ from typing import Union
 
 from ddtrace._trace.context import Context
 from ddtrace._trace.span import Span
-from ddtrace.internal.core._execution_context import Product
 from ddtrace.internal.native._native import BaseContextProvider as _NativeBaseContextProvider
 from ddtrace.internal.native._native import DefaultContextProvider as _NativeDefaultContextProvider
 
@@ -20,9 +19,4 @@ class BaseContextProvider(_NativeBaseContextProvider):
     def __call__(self, *args: Any, **kwargs: Any) -> Optional[ActiveTrace]: ...
 
 class DefaultContextProvider(BaseContextProvider, _NativeDefaultContextProvider):
-    def active(self) -> Optional[ActiveTrace]: ...
-
-class ProductContextProvider(BaseContextProvider):
-    def __init__(self, product: Product) -> None: ...
-    def _has_active_context(self) -> bool: ...
     def active(self) -> Optional[ActiveTrace]: ...

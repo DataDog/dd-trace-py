@@ -13,7 +13,6 @@ from urllib import parse
 
 import ddtrace
 from ddtrace import config as ddconfig
-from ddtrace._trace.provider import ProductContextProvider
 from ddtrace.contrib import trace_utils
 from ddtrace.ext import ci
 from ddtrace.ext import test
@@ -49,6 +48,7 @@ from ddtrace.internal.ci_visibility.constants import SUITE
 from ddtrace.internal.ci_visibility.constants import TEST
 from ddtrace.internal.ci_visibility.constants import TRACER_PARTIAL_FLUSH_MIN_SPANS
 from ddtrace.internal.ci_visibility.constants import UNSUPPORTED_PROVIDER
+from ddtrace.internal.ci_visibility.context import CIContextProvider
 from ddtrace.internal.ci_visibility.errors import CIVisibilityAuthenticationException
 from ddtrace.internal.ci_visibility.errors import CIVisibilityError
 from ddtrace.internal.ci_visibility.filters import TraceCiVisibilityFilter
@@ -189,11 +189,11 @@ class CIVisibility(Service, CIVisibilityProtocol):
                 if env_agent_url is not None:
                     log.debug("Using _CI_DD_AGENT_URL for CI Visibility tracer: %s", env_agent_url)
                     self.tracer._span_aggregator.writer.intake_url = env_agent_url  # type: ignore[attr-defined]
-                self.tracer.context_provider = ProductContextProvider(Product.CI_VISIBILITY)
+                self.tracer.context_provider = CIContextProvider()
                 core.set_current_value(Product.CI_VISIBILITY, None)
             elif asbool(env.get("DD_CIVISIBILITY_USE_BETA_WRITER")):
                 self.tracer = CIVisibilityTracer()
-                self.tracer.context_provider = ProductContextProvider(Product.CI_VISIBILITY)
+                self.tracer.context_provider = CIContextProvider()
                 core.set_current_value(Product.CI_VISIBILITY, None)
             else:
                 self.tracer = ddtrace.tracer
