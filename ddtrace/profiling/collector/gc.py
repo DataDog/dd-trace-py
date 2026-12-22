@@ -121,13 +121,10 @@ class GCCollector(collector.Collector):
 
         for gen, pause_ns, end_monotonic_ns, thread_id, native_thread_id in window.events:
             event_handle: ddup.SampleHandle = ddup.SampleHandle()
-            # Timeline-only SampleHandle methods via getattr until stubs ship them.
-            push_gc_generation: Any = getattr(event_handle, "push_gc_generation")
-            push_gc_event: Any = getattr(event_handle, "push_gc_event")
             event_handle.push_gc_time(pause_ns, 1)
             event_handle.push_frame(_GEN_NAMES[gen], _GC_FILE, 0, gen)
-            push_gc_generation(gen)
-            push_gc_event(_GC_EVENT_PAUSE)
+            event_handle.push_gc_generation(gen)
+            event_handle.push_gc_event(_GC_EVENT_PAUSE)
             event_handle.push_monotonic_ns(end_monotonic_ns)
             thread_name: str = _pause_thread_name(thread_id, native_thread_id)
             event_handle.push_threadinfo(thread_id, native_thread_id, _utf8_safe_thread_name(thread_name))
@@ -155,10 +152,8 @@ class GCCollector(collector.Collector):
         config_handle.push_frame(_GC_CONFIG_FRAME, _GC_FILE, 0, 0)
         if window.dropped_pauses:
             # Labels only — window totals above already include these pauses.
-            push_gc_dropped_pauses: Any = getattr(config_handle, "push_gc_dropped_pauses")
-            push_gc_dropped_pause_ns: Any = getattr(config_handle, "push_gc_dropped_pause_ns")
-            push_gc_dropped_pauses(window.dropped_pauses)
-            push_gc_dropped_pause_ns(window.dropped_pause_ns)
+            config_handle.push_gc_dropped_pauses(window.dropped_pauses)
+            config_handle.push_gc_dropped_pause_ns(window.dropped_pause_ns)
         config_handle.push_monotonic_ns(time.monotonic_ns())
         config_handle.flush_sample()
 
