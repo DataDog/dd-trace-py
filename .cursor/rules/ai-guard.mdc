@@ -142,6 +142,12 @@ Keep these invariants when changing it:
 
 `AIGuardClient._evaluate_policies()` evaluates one target against the AI Guard policies, for example an MCP
 server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.
+- The target is a `PolicyTarget` dataclass: `MCPPolicyTarget` for an MCP server. Another type of resource is
+  another subclass, whose `type` is also the name of the request field with its details.
+- `MCPPolicyTarget` is exported from `ddtrace.aiguard`, so that applications do not import it from a private
+  module. Its fields, their order and their defaults must stay compatible, even while the method is protected.
+- `_to_request()` converts the target to the dict that the request and the meta-struct carry, without the
+  fields that are `None`. Never put the dataclass itself in a payload: the JSON encoder writes it as a string.
 - It sends one target to `{endpoint}/policies/evaluate`, with the `meta` of `evaluate()` plus
   `profile: custom_agents` inside it.
 - It decides with the top-level `action` and `is_blocking_enabled` alone: the backend combines the
@@ -154,7 +160,8 @@ server connection. It is protected: no integration calls it yet, and it is not p
   `ai_guard.requests`: `evaluate` or `policy`.
 - Middlewares do not run for it. It shares only `_copy_request_tags()` with `evaluate()`, for the client
   IP and the anomaly-detection tags.
-- It sends the target as it gets it. The integration builds the target from its sanitized `mcp_servers` entry.
+- It sends the values of the target as it gets them. The integration builds the target from its sanitized
+  `mcp_servers` entry.
 
 Provider-managed MCP for Anthropic (the MCP connector: `mcp_servers` of `beta.messages.create`) is
 converted in `_anthropic.py`:
@@ -438,8 +445,13 @@ several prompts LangChain evaluates every reply again. Strands, LiteLLM, BaseLLM
 
 A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.
-Strands keeps the handle on `invocation_state`, keyed by agent because parallel Graph nodes share that dict;
-a LangChain generate keeps it on its `_CallScope`, and a stream on the per-stream state the contrib passes to
+Strands keeps the handle on `invocation_state`, keyed by agent because parallel Graph nodes share that dict.
+Its model-call and tool-call hooks are async and evaluate with `asyncio.to_thread`, off the event loop; the
+claim is taken on the loop first, because a worker thread runs in a copy of the context. On a registry
+without `invoke_callbacks_async` (before strands-agents 1.16), which never awaits a coroutine callback, the
+hook provider registers sync hooks. Before 1.24.0 only the tool events carry `invocation_state`, so the hook
+provider still fails on 1.10 to 1.23.
+A LangChain generate keeps the handle on its `_CallScope`, and a stream on the per-stream state the contrib passes to
 both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
 litellm call made inside another one never releases the outer claim. `on_ended` does not run when
 `on_started` raises, so a blocked prompt releases the claim in `on_started`.
