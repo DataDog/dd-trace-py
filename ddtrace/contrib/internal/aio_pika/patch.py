@@ -167,7 +167,11 @@ def _mark_processing(message: Any) -> Generator[None, None, None]:
         yield
     finally:
         marker.clear()
-        _PROCESSING_MESSAGE.reset(token)
+        try:
+            _PROCESSING_MESSAGE.reset(token)
+        except ValueError:
+            # process() can exit in another task, e.g. when an abandoned async generator is closed.
+            log.debug("aio_pika: processing marker was set in a different context")
 
 
 def _consume_event(

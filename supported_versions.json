@@ -2,7 +2,7 @@
     {
         "libraryName": "aio-pika",
         "integrationName": "aio_pika",
-        "autoInstrumented": false,
+        "autoInstrumented": true,
         "versions": [
             {
                 "testedRuntimes": {

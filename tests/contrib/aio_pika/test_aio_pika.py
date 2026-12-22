@@ -287,6 +287,22 @@ async def test_process_context_is_active_during_cancellation(
 
 
 @pytest.mark.asyncio
+async def test_process_context_can_exit_in_another_task(rabbitmq_connection, test_spans):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
+    incoming = await queue.get(timeout=2)
+    process = incoming.process()
+
+    # An abandoned async generator that yields inside process() is closed this way by the event loop.
+    await asyncio.create_task(process.__aenter__())
+    await asyncio.create_task(process.__aexit__(None, None, None))
+
+    assert incoming.processed
+    assert [span.error for span in test_spans.spans if span.name == "rabbitmq.consume"] == [0]
+
+
+@pytest.mark.asyncio
 async def test_publish_failure_preserves_exception(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     exchange = aio_pika.Exchange(channel, "internal", internal=True)
