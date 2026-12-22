@@ -14,7 +14,7 @@ charset-normalizer==3.4.4
 coverage[toml]==7.11.0
 datadog-profiling==0.1.0
 ddtrace-internal==0.6.0
-ddtrace-native==0.2.1
+ddtrace-native==0.3.0
 docutils==0.17.1
 dulwich==0.24.8
 envier==0.6.1

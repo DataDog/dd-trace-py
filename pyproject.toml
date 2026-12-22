@@ -42,7 +42,7 @@ dependencies = [
     "bytecode>=0.13.0,<1; python_version<'3.11'",
     "datadog-profiling==0.1.0; sys_platform != 'win32'",
     "ddtrace-internal==0.6.0",
-    "ddtrace-native==0.2.1",
+    "ddtrace-native==0.3.0",
     "envier~=0.6.1",
     "opentelemetry-api>=1,<2",
     # TODO: lift the `!=2.2.0` exclusion once wrapt ships a release that
@@ -160,7 +160,7 @@ lint = [
     "envier==0.6.1",
     "datadog-profiling==0.1.0",
     "ddtrace-internal==0.6.0",
-    "ddtrace-native==0.2.1",
+    "ddtrace-native==0.3.0",
     # ddtrace-internal depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x
     # ships type information that mypy flags across contrib code (fix tracked in #21989).
     "wrapt==1.17.3",
