@@ -237,8 +237,7 @@ def _unhandled_exception_reporter(
                 exception_type = f"{module}.{qualname}"
             else:
                 exception_type = qualname
-            exception_message = str(exc_value) if exc_value is not None else None
-            crashtracker_report_unhandled_exception(exception_type, exception_message, frames)
+            crashtracker_report_unhandled_exception(exception_type, None, frames)
     except Exception:
         log.debug("Failed to report unhandled exception to crashtracker", exc_info=True)
 
