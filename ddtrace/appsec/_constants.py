@@ -5,7 +5,6 @@ from typing import Literal  # noqa:F401
 
 from ddtrace.internal.constants import REQUEST_PATH_PARAMS
 from ddtrace.internal.constants import RESPONSE_HEADERS
-from ddtrace.internal.constants import STATUS_403_TYPE_AUTO
 from ddtrace.internal.constants import Constant_Class  # noqa:F401
 from ddtrace.internal.security._constants import ENABLED_ORIGIN
 from ddtrace.internal.security._constants import LOGIN_EVENTS_MODE as LOGIN_EVENTS_MODE
@@ -202,21 +201,10 @@ class API_SECURITY(metaclass=Constant_Class):
 class WAF_ACTIONS(metaclass=Constant_Class):
     """string identifier for actions returned by the waf"""
 
-    BLOCK: Literal["block"] = "block"
-    PARAMETERS: Literal["parameters"] = "parameters"
     TYPE: Literal["type"] = "type"
-    ID: Literal["id"] = "id"
-    DEFAULT_PARAMETERS = STATUS_403_TYPE_AUTO
     BLOCK_ACTION: Literal["block_request"] = "block_request"
     REDIRECT_ACTION: Literal["redirect_request"] = "redirect_request"
     STACK_ACTION: Literal["generate_stack"] = "generate_stack"
-    DEFAULT_ACTIONS = {
-        BLOCK: {
-            ID: BLOCK,
-            TYPE: BLOCK_ACTION,
-            PARAMETERS: DEFAULT_PARAMETERS,
-        }
-    }
 
 
 class DEFAULT(metaclass=Constant_Class):
