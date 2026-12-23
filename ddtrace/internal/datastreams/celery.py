@@ -1,26 +1,18 @@
 from __future__ import annotations
 
-from contextvars import ContextVar
 from typing import Any
 from typing import Optional
-import weakref
 
 from kombu.transport import get_transport_cls
 
+from ddtrace.contrib.internal.celery.utils import is_app_patched
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
-from ddtrace.internal import forksafe
-from ddtrace.internal.datastreams.kombu import register_celery_state
+from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
+from ddtrace.internal.datastreams.utils import PRODUCE_CHECKPOINT_KEY
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 
-
-_patched_apps: weakref.WeakSet[Any] = weakref.WeakSet()
-_patched_apps_lock = forksafe.Lock()
-_MAX_IN_FLIGHT_PUBLISHES = 16
-_in_flight_publishes: ContextVar[tuple[tuple[dict[str, Any], int], ...]] = ContextVar(
-    "dsm_celery_in_flight_publishes", default=()
-)
 
 _BROKER_TYPES = {
     "amqp": "rabbitmq",
@@ -99,50 +91,11 @@ def _body_size(body: Any) -> int:
     return _calculate_byte_size(body)
 
 
-def _is_patched(app: Any) -> bool:
-    return bool(getattr(app, "__datadog_patch", False)) or any(
-        base.__dict__.get("__datadog_patch", False) for base in type(app).__mro__
-    )
-
-
-def _remember_app(app: Any) -> None:
-    if app in _patched_apps:
-        return
-    with _patched_apps_lock:
-        _patched_apps.add(app)
-
-
-def instrumented() -> bool:
-    with _patched_apps_lock:
-        apps = list(_patched_apps)
-    return any(_is_patched(app) for app in apps)
-
-
-def checkpointed_publish_hash(headers: Any) -> Optional[int]:
-    for published_headers, pathway_hash in reversed(_in_flight_publishes.get()):
-        if published_headers is headers:
-            return pathway_hash
-    return None
-
-
-def dsm_celery_task_published(signal_kwargs: dict[str, Any]) -> None:
-    headers = signal_kwargs.get("headers")
-    in_flight = _in_flight_publishes.get()
-    for index in range(len(in_flight) - 1, -1, -1):
-        if in_flight[index][0] is headers:
-            _in_flight_publishes.set(in_flight[:index] + in_flight[index + 1 :])
-            return
-
-
-def dsm_celery_app_patched(app: Any) -> None:
-    _remember_app(app)
-
-
 def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optional[Any]) -> None:
     resolve_app = getattr(app, "_get_current_object", None)
     if resolve_app is not None:
         app = resolve_app()
-    if not _is_patched(app):
+    if not is_app_patched(app):
         return
     headers = signal_kwargs.get("headers")
     if not isinstance(headers, dict):
@@ -154,13 +107,12 @@ def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optio
     p = _datastreams.data_streams_processor()
     if p is None:
         return
-    _remember_app(app)
 
     tags = _edge_tags("out", exchange, _routing_key(signal_kwargs.get("routing_key")), broker_type)
-    payload_size = _body_size(signal_kwargs.get("body")) + _calculate_byte_size(headers)
+    payload_size = _body_size(signal_kwargs.get("body"))
     ctx = p.set_checkpoint(tags, payload_size=payload_size, span=span)
     DsmPathwayCodec.encode(ctx, headers)
-    _in_flight_publishes.set((_in_flight_publishes.get() + ((headers, ctx.hash),))[-_MAX_IN_FLIGHT_PUBLISHES:])
+    core.set_item(PRODUCE_CHECKPOINT_KEY, (headers.get(PROPAGATION_KEY_BASE_64), ctx.hash))
 
 
 def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
@@ -175,20 +127,19 @@ def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
     p = _datastreams.data_streams_processor()
     if p is None:
         return
-    _remember_app(task.app)
 
     carrier = vars(request)
     message_headers = carrier.get("headers")
     if not isinstance(message_headers, dict):
         message_headers = {}
     tags = _edge_tags("in", exchange, _routing_key(delivery_info.get("routing_key")), broker_type)
-    payload_size = _calculate_byte_size(message_headers) + _arguments_size(carrier.get("args"), carrier.get("kwargs"))
-    ctx = DsmPathwayCodec.decode({**message_headers, **carrier}, p)
+    carrier = {**message_headers, **carrier}
+    payload_size = _arguments_size(carrier.get("args"), carrier.get("kwargs"))
+    if PROPAGATION_KEY_BASE_64 in carrier:
+        payload_size += _calculate_byte_size({PROPAGATION_KEY_BASE_64: carrier[PROPAGATION_KEY_BASE_64]})
+    ctx = DsmPathwayCodec.decode(carrier, p)
     ctx.set_checkpoint(tags, payload_size=payload_size, span=span)
 
 
-register_celery_state(instrumented, checkpointed_publish_hash)
-core.on("celery.app.patched", dsm_celery_app_patched)
 core.on("celery.task.publish.pre", dsm_celery_task_publish)
-core.on("celery.task.publish.post", dsm_celery_task_published)
 core.on("celery.task.prerun", dsm_celery_task_prerun)

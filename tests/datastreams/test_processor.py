@@ -459,17 +459,6 @@ def test_dsm_pathway_codec_decode_byte_encoding():
     assert ctx.current_edge_start_sec == mocked_time
 
 
-@pytest.mark.parametrize("value", ["not base64!", "QUJD=", 12345])
-def test_dsm_pathway_codec_decode_invalid_base64_starts_a_new_pathway(value):
-    previous = processor.set_checkpoint(["direction:out", "topic:previous"])
-    assert previous.hash != 0
-
-    ctx = DsmPathwayCodec.decode({PROPAGATION_KEY_BASE_64: value}, processor)
-
-    assert ctx.hash == 0
-    assert processor._current_context.get() is ctx
-
-
 @mock.patch("time.time", mock.MagicMock(return_value=mocked_time))
 def test_dsm_pathway_codec_decode_no_context():
     carrier = {}

@@ -12,6 +12,7 @@ from ddtrace.contrib.internal.celery import constants as c
 from ddtrace.contrib.internal.celery.utils import attach_span
 from ddtrace.contrib.internal.celery.utils import attach_span_context
 from ddtrace.contrib.internal.celery.utils import detach_span
+from ddtrace.contrib.internal.celery.utils import is_app_patched
 from ddtrace.contrib.internal.celery.utils import retrieve_span
 from ddtrace.contrib.internal.celery.utils import retrieve_span_context
 from ddtrace.contrib.internal.celery.utils import retrieve_task_id
@@ -42,10 +43,7 @@ def trace_prerun(*args, **kwargs):
         log.debug("unable to extract the Task and the task_id. This version of Celery may not be supported.")
         return
 
-    # App or subclass markers can shadow a patched base class.
-    if not getattr(task.app, "__datadog_patch", False) and not any(
-        base.__dict__.get("__datadog_patch", False) for base in type(task.app).__mro__
-    ):
+    if not is_app_patched(task.app):
         return
 
     request_headers = task.request.get("headers", {})
@@ -174,7 +172,6 @@ def _inject_distributed_headers(context: Context, kwargs: dict):
 
 
 def trace_after_publish(*args, **kwargs):
-    core.dispatch("celery.task.publish.post", (kwargs,))
     task_name = kwargs.get("sender")
     task = registry.tasks.get(task_name)
     task_id = retrieve_task_id(kwargs)

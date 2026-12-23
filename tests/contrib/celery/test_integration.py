@@ -16,6 +16,7 @@ import pytest
 from ddtrace.constants import ERROR_MSG
 from ddtrace.contrib.internal.celery.patch import patch
 from ddtrace.contrib.internal.celery.patch import unpatch
+from ddtrace.contrib.internal.celery.utils import retrieve_span
 import ddtrace.internal.forksafe as forksafe
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import Context
@@ -505,6 +506,47 @@ class CeleryIntegrationTask(CeleryBaseTestCase):
             assert "ValueError" in traces[0][0].get_tag("error.stack")
             # apply_async runs into an internal error (ValueError) so nothing is returned to t
             assert t is None
+
+    @mock.patch("kombu.messaging.Producer.publish", mock.Mock(side_effect=ValueError))
+    def test_send_task_soft_exception(self):
+        @self.app.task(name="send_task_soft_exception")
+        def fn_task():
+            return 42
+
+        with pytest.raises(ValueError):
+            self.app.send_task("send_task_soft_exception")
+
+        traces = self.pop_traces()
+        assert 1 == len(traces)
+        assert traces[0][0].name == "celery.apply"
+        assert traces[0][0].resource == "send_task_soft_exception"
+        assert traces[0][0].error == 1
+        assert traces[0][0].get_tag("error.type") == "builtins.ValueError"
+
+    def test_nested_publish_does_not_finish_the_outer_span(self):
+        @self.app.task(name="nested_publish_outer")
+        def outer():
+            return 42
+
+        @self.app.task(name="nested_publish_inner")
+        def inner():
+            return 42
+
+        outer_finished = []
+
+        def publish_inner(sender=None, headers=None, **kwargs):
+            if sender == "nested_publish_outer":
+                outer_span = retrieve_span(outer, headers["id"], is_publish=True)
+                inner.apply_async()
+                outer_finished.append(outer_span.finished)
+
+        celery.signals.before_task_publish.connect(publish_inner)
+        try:
+            outer.apply_async()
+        finally:
+            celery.signals.before_task_publish.disconnect(publish_inner)
+
+        assert outer_finished == [False]
 
     def test_shared_task(self):
         # Ensure Django Shared Task are supported

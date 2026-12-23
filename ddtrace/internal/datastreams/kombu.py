@@ -1,7 +1,4 @@
-import sys
 from typing import Any
-from typing import Callable
-from typing import Optional
 
 from ddtrace.contrib.internal.kombu.utils import HEADER_POS
 from ddtrace.contrib.internal.kombu.utils import PUBLISH_BODY_IDX
@@ -9,7 +6,9 @@ from ddtrace.contrib.internal.kombu.utils import get_exchange_from_args
 from ddtrace.contrib.internal.kombu.utils import get_routing_key_from_args
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
+from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
+from ddtrace.internal.datastreams.utils import PRODUCE_CHECKPOINT_KEY
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
 
@@ -17,36 +16,7 @@ from ddtrace.internal.logger import get_logger
 log = get_logger(__name__)
 
 
-def _no_celery_apps_instrumented() -> bool:
-    return False
-
-
-def _no_celery_publish_hash(headers: Any) -> Optional[int]:
-    return None
-
-
-_celery_apps_instrumented: Callable[[], bool] = _no_celery_apps_instrumented
-_celery_publish_hash: Callable[[Any], Optional[int]] = _no_celery_publish_hash
-
-
-def register_celery_state(apps_instrumented: Callable[[], bool], publish_hash: Callable[[Any], Optional[int]]) -> None:
-    global _celery_apps_instrumented, _celery_publish_hash
-    _celery_apps_instrumented = apps_instrumented
-    _celery_publish_hash = publish_hash
-
-
-def _celery_instrumented() -> bool:
-    if _celery_apps_instrumented():
-        return True
-    celery = sys.modules.get("celery")
-    return bool(getattr(getattr(celery, "Celery", None), "__datadog_patch", False))
-
-
-def _skip_celery_internal_exchange(exchange: Any) -> bool:
-    return is_celery_internal_exchange(exchange) and _celery_instrumented()
-
-
-def is_celery_internal_exchange(exchange: Any) -> bool:
+def _is_control_exchange(exchange: Any) -> bool:
     return isinstance(exchange, str) and (exchange == "celeryev" or exchange.endswith(".pidbox"))
 
 
@@ -55,14 +25,14 @@ def handle_kombu_produce(args, kwargs, span):
     if p is None:
         return
 
-    celery_hash = _celery_publish_hash(args[HEADER_POS])
-    if celery_hash is not None:
+    pathway, pathway_hash = core.find_item(PRODUCE_CHECKPOINT_KEY, default=(None, None))
+    if pathway is not None and args[HEADER_POS].get(PROPAGATION_KEY_BASE_64) == pathway:
         if span is not None:
-            span._set_attribute("pathway.hash", str(celery_hash))
+            span._set_attribute("pathway.hash", str(pathway_hash))
         return
     routing_key = get_routing_key_from_args(args)
     exchange = get_exchange_from_args(args)
-    if _skip_celery_internal_exchange(exchange):
+    if _is_control_exchange(exchange):
         return
     payload_size = 0
     payload_size += _calculate_byte_size(args[HEADER_POS])
@@ -93,7 +63,7 @@ def handle_kombu_consume(instance, message, span):
     if p is None:
         return
 
-    if _skip_celery_internal_exchange((message.delivery_info or {}).get("exchange")):
+    if _is_control_exchange((message.delivery_info or {}).get("exchange")):
         return
     payload_size = 0
     payload_size += _calculate_byte_size(message.body)
