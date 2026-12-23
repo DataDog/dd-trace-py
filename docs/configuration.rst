@@ -279,6 +279,17 @@ Traces
         error status and the ``error.type`` attribute. With ``DD_TRACE_OTEL_SEMANTICS_ENABLED`` enabled and this
         setting not set, status codes from 400 to 499 is an error.
 
+   DD_TRACE_HTTP_CLIENT_RESOURCE_NAME_QUANTIZE:
+     type: Boolean
+     default: False
+     description: |
+         Add the request path to the resource name of HTTP client spans, replacing path segments that
+         contain digits or special characters with ``*``. For example, a request to ``/users/123?page=2``
+         gets the resource ``GET /users/*``. API version segments such as ``v2`` are kept.
+         OpenTelemetry HTTP semantics take precedence when ``DD_TRACE_OTEL_SEMANTICS_ENABLED`` is set.
+     version_added:
+         v4.20.0:
+
    DD_TRACE_HTTP_CLIENT_TAG_QUERY_STRING:
      type: Boolean
      default: True
