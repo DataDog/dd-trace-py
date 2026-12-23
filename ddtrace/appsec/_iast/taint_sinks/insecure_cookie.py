@@ -17,6 +17,7 @@ from ddtrace.appsec._iast.sampling.vulnerability_detection import should_process
 from ddtrace.appsec._iast.taint_sinks._base import VulnerabilityBase
 from ddtrace.internal.security._patch_utils import get_caller_frame_info
 from ddtrace.internal.settings.asm import config as asm_config
+from ddtrace.internal.utils import get_argument_value
 
 
 if TYPE_CHECKING:
@@ -150,14 +151,18 @@ def _iast_response_cookies(
 
         if cookie_value and isinstance(cookie_key, (str, bytes, bytearray)) and cookie_key:
             if is_iast_request_enabled() and CookiesVulnerability.has_quota():
+                # Django, Flask (Werkzeug) and Starlette accept these flags positionally after
+                # (key, value, max_age, expires, path, domain); aiohttp only accepts them by keyword.
+                secure = get_argument_value(args, kwargs, 6, "secure", optional=True)
+                httponly = get_argument_value(args, kwargs, 7, "httponly", optional=True)
+                samesite = get_argument_value(args, kwargs, 8, "samesite", optional=True)
                 report_samesite = False
-                samesite = kwargs.get("samesite", "")
                 if isinstance(samesite, str) and samesite:
                     samesite = samesite.lower()
                     report_samesite = not samesite.startswith("strict") and not samesite.startswith("lax")
 
                 CookiesVulnerability.report_cookies(
-                    cookie_key, kwargs.get("secure") is not True, kwargs.get("httponly") is not True, report_samesite
+                    cookie_key, secure is not True, httponly is not True, report_samesite
                 )
     except Exception as e:
         iast_error("propagation::sink_point::Error in _iast_response_cookies", exc=e)
