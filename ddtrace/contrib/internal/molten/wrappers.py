@@ -1,3 +1,7 @@
+from typing import Any
+from typing import Callable
+from typing import cast
+
 import molten
 import wrapt
 
@@ -14,7 +18,7 @@ from ddtrace.internal.utils.importlib import func_name
 MOLTEN_REQUEST_CONTEXT_KEY = "molten.request.context"
 
 
-def trace_wrapped(resource, wrapped, *args, **kwargs):
+def trace_wrapped(resource: str, wrapped: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     if not getattr(molten, "_datadog_patch", False) or not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
@@ -33,16 +37,18 @@ def trace_wrapped(resource, wrapped, *args, **kwargs):
         return wrapped(*args, **kwargs)
 
 
-def trace_func(resource):
-    @wrapt.function_wrapper
-    def _trace_func(wrapped, instance, args, kwargs):
+_RouteDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
+
+
+def trace_func(resource: str) -> _RouteDecorator:
+    def _trace_func(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         return trace_wrapped(resource, wrapped, *args, **kwargs)
 
-    return _trace_func
+    return cast(_RouteDecorator, wrapt.function_wrapper(_trace_func))
 
 
 class WrapperComponent(wrapt.ObjectProxy):
-    def can_handle_parameter(self, *args, **kwargs):
+    def can_handle_parameter(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.can_handle_parameter
         cname = func_name(self.__wrapped__)
         resource = f"{cname}.{func.__name__}"
@@ -50,7 +56,7 @@ class WrapperComponent(wrapt.ObjectProxy):
 
 
 class WrapperRenderer(wrapt.ObjectProxy):
-    def render(self, *args, **kwargs):
+    def render(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.render
         cname = func_name(self.__wrapped__)
         resource = f"{cname}.{func.__name__}"
@@ -58,14 +64,14 @@ class WrapperRenderer(wrapt.ObjectProxy):
 
 
 class WrapperMiddleware(wrapt.ObjectProxy):
-    def __call__(self, *args, **kwargs):
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.__call__
         resource = func_name(self.__wrapped__)
         return trace_wrapped(resource, func, *args, **kwargs)
 
 
 class WrapperRouter(wrapt.ObjectProxy):
-    def match(self, *args, **kwargs):
+    def match(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.match
         route_and_params = func(*args, **kwargs)
 
