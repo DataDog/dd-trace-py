@@ -286,6 +286,17 @@ def test_zone_of_longest_prefix_wins():
     assert zone_of("ddtrace.contrib.foo", zones) == "foundation"
 
 
+def test_zone_of_module_zones_win_over_prefixes():
+    zones = {
+        "ddtrace.internal": "internal-core",
+        "ddtrace.internal.core.events": "contracts",
+    }
+    module_zones = {"ddtrace.internal.core.events": "internal-core"}
+    assert zone_of("ddtrace.internal.core.events", zones, module_zones) == "internal-core"
+    assert zone_of("ddtrace.internal.core.events.database", zones, module_zones) == "contracts"
+    assert zone_of("ddtrace.internal.core.events", zones) == "contracts"
+
+
 def test_multi_zone_owner_reports_shared_surface(tmp_path):
     build_repo(
         tmp_path,

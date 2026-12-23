@@ -46,13 +46,13 @@ the AST. Regex is for non-Python data. Comments can be matched in ast-grep with
 
 - `scripts/lint style` → ruff format check + `ruff check` (selected: `A D E F G I W UP PLW0244`)
 - `scripts/lint typing` → mypy (`mypy.ini`)
+- `scripts/lint ty` → ty (`[tool.ty]` in `pyproject.toml`; existing diagnostics in `ty-baseline.json`)
 - `scripts/lint spelling` → codespell (`docs/spelling_wordlist.txt`)
 - `scripts/lint security` → bandit
 - `scripts/lint sg` / `sg-test` → ast-grep (`sgconfig.yml`; rules in `.sg/rules`)
 - `scripts/lint error-log-check`, `supported-config-check`, `suitespec-check`,
-  `slo-ownership`, `profiling-native-check`, `type-comments-check`
-- Diff-scoped CI scripts: `scripts/check_no_new_aidev_anchors.py`, `check_type_comments.py`,
-  `check_added_file_size.py`, `check_constant_log_message.py`, `check_lockfile_cooldown.py`,
+  `slo-ownership`, `type-comments-check`
+- Diff-scoped CI scripts: `scripts/check_no_new_aidev_anchors.py`, `check_added_file_size.py`, `check_constant_log_message.py`, `check_lockfile_cooldown.py`,
   `check_libdatadog_pins.py`, `check-releasenotes`
 - Datadog static analysis ruleset config: `static-analysis.datadog.yml`
 

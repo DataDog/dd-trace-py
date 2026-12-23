@@ -1,16 +1,37 @@
 import base64
 from collections.abc import Mapping
-from collections.abc import MutableMapping
 from http.cookies import SimpleCookie
 import json
+from typing import Any
 from typing import Optional
 from urllib.parse import parse_qs
 
-from ddtrace.appsec._ddwaf.ddwaf_types import DDWafInputType
 from ddtrace.internal.utils import http as http_utils
 from ddtrace.internal.utils.http import MediaType
 from ddtrace.internal.utils.http import classify_media_type
-import ddtrace.vendor.xmltodict as xmltodict
+
+
+def get_content_type(headers: object) -> Optional[str]:
+    """Return the Content-Type value of a header container, matching the name case-insensitively.
+
+    Like http.client, this accepts any object with an items() method, such as a dict or an
+    HTTPMessage. Header names and values may be str or bytes; a bytes value is decoded as
+    latin-1. Returns None when headers has no items(), the header is missing, or its value is
+    neither str nor bytes.
+    """
+    items = getattr(headers, "items", None)
+    if not callable(items):
+        return None
+    for key, value in items():
+        if (isinstance(key, str) and key.lower() == "content-type") or (
+            isinstance(key, bytes) and key.lower() == b"content-type"
+        ):
+            if isinstance(value, str):
+                return value
+            if isinstance(value, bytes):
+                return value.decode("latin-1")
+            return None
+    return None
 
 
 def normalize_headers(
@@ -31,7 +52,7 @@ def parse_http_body(
     normalized_headers: dict[str, str],
     body: Optional[str],
     is_body_base64: bool,
-) -> DDWafInputType:
+) -> Any:
     """Parse a request body based on the content-type header."""
     if body is None:
         return None
@@ -44,11 +65,14 @@ def parse_http_body(
     try:
         category = classify_media_type(normalized_headers.get("content-type"))
         if category is MediaType.JSON:
-            return json.loads(body)  # type: ignore[no-any-return]
+            return json.loads(body)
         elif category is MediaType.FORM_URLENCODED:
             return parse_qs(body)
         elif category is MediaType.XML:
-            return xmltodict.parse(body)  # type: ignore[no-any-return]
+            # Loaded lazily so importing this module with AppSec patches does not pull in xmltodict/pyexpat.
+            import ddtrace.vendor.xmltodict as xmltodict
+
+            return xmltodict.parse(body)
         elif category is MediaType.MULTIPART:
             return http_utils.parse_form_multipart(body, normalized_headers)
         else:
@@ -58,17 +82,16 @@ def parse_http_body(
         return None
 
 
-def extract_cookies_from_headers(
-    normalized_headers: MutableMapping[str, str],
-) -> Optional[dict[str, str]]:
-    """Extract cookies from the WAF headers."""
-    cookie_names = {"cookie", "set-cookie"}
-    for name in cookie_names:
+def parse_cookies_from_headers(normalized_headers: Mapping[str, Optional[str]]) -> Optional[dict[str, str]]:
+    """Parse the cookie header of normalized request headers, or set-cookie of response headers.
+
+    The headers are left untouched: cookies are stripped from the WAF header addresses when those
+    are serialized for the WAF.
+    """
+    for name in ("cookie", "set-cookie"):
         if name in normalized_headers:
-            cookie = SimpleCookie()
-            header = normalized_headers[name]
-            del normalized_headers[name]
-            if header:
+            cookie: SimpleCookie = SimpleCookie()
+            if header := normalized_headers[name]:
                 cookie.load(header)
             return {k: v.value for k, v in cookie.items()}
     return None

@@ -422,11 +422,13 @@ def test_client_library_services_wait_in_the_client_environment(gen_gitlab_confi
     ) in command
 
 
-def test_prechecks_job_runs_checks_in_parallel(gen_gitlab_config_mod, monkeypatch, tmp_path):
+@pytest.mark.parametrize("is_merge_queue", [False, True])
+def test_prechecks_job_runs_checks_in_parallel(gen_gitlab_config_mod, monkeypatch, tmp_path, is_merge_queue):
     """The prechecks job must feed every selected check to the parallel runner."""
     # Stub needs_testrun: its real module needs uv-script dependencies (lxml,
     # vcrpy, ...) that are not installed in the test environment.
     fake_needs_testrun = types.ModuleType("needs_testrun")
+    fake_needs_testrun.is_merge_queue = lambda: is_merge_queue
     fake_needs_testrun.pr_matches_patterns = lambda patterns: True
     monkeypatch.setitem(sys.modules, "needs_testrun", fake_needs_testrun)
 
@@ -446,6 +448,8 @@ def test_prechecks_job_runs_checks_in_parallel(gen_gitlab_config_mod, monkeypatc
     ):
         expected = json.dumps({"name": name, "command": command})
         assert f"      {expected}\n" in out
+    ty_check = json.dumps({"name": "Typing: ty", "command": "scripts/lint ty"})
+    assert (f"      {ty_check}\n" in out) == (not is_merge_queue)
     # Checks must not be emitted as sequential script steps anymore.
     assert "section_0" not in out
 

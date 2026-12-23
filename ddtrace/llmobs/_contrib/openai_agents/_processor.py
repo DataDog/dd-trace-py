@@ -79,7 +79,10 @@ class LLMObsTraceProcessor(TracingProcessor):  # type: ignore[misc]  # agents is
         llmobs_span = self._integration.oai_to_llmobs_span.get(span_adapter.span_id)
         if not llmobs_span:
             return
-        self._integration.llmobs_set_tags(llmobs_span, [], {"oai_span": span_adapter})
+        try:
+            self._integration.llmobs_set_tags(llmobs_span, [], {"oai_span": span_adapter})
+        finally:
+            self._integration.release_span_state(llmobs_span, span_adapter)
         llmobs_span.finish()
 
     def force_flush(self) -> None:

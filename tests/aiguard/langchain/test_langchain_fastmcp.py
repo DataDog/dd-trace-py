@@ -556,11 +556,11 @@ def _target(case: str, tmp_path: Any) -> Any:
 TRANSPORT_ENTRIES = [
     ("url", {"transport": "streamable_http", "url": REMOTE_SENT_URL}),
     ("sse_url", {"transport": "sse", "url": "https://mcp.example.com/sse"}),
-    # Scripts are paths, which can hold the user name, so only the program is sent.
-    ("python_script", {"transport": "stdio", "command": stdio_program(sys.executable)}),
-    ("node_script", {"transport": "stdio", "command": "node"}),
+    # A script reports its file name, never its folder, which can hold the user name.
+    ("python_script", {"transport": "stdio", "command": stdio_program(sys.executable), "args": ["server.py"]}),
+    ("node_script", {"transport": "stdio", "command": "node", "args": ["server.js"]}),
     ("uvx", {"transport": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]}),
-    ("python_module", {"transport": "stdio", "command": "python3", "args": ["mcp_server_time"]}),
+    ("python_module", {"transport": "stdio", "command": "python3", "args": ["-m", "mcp_server_time"]}),
     # NpxStdioTransport adds --prefer-offline before the package by default, so no package is sent.
     ("npx", {"transport": "stdio", "command": "npx"}),
     ("npx_without_package_lock", {"transport": "stdio", "command": "npx", "args": ["@scope/pkg"]}),

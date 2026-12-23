@@ -14,6 +14,7 @@ model in its own code, the override no longer matches and stops applying.
 
 import functools
 import importlib.util
+import re
 from typing import Any
 from typing import NamedTuple
 from typing import Optional
@@ -54,6 +55,12 @@ class Assignment(NamedTuple):
     def is_control(self) -> bool:
         """True when the variant deliberately keeps the original model."""
         return self.model == self.original_model
+
+    @property
+    def experiment_id(self) -> Optional[str]:
+        """Managed model experiments use experiment-<uuid>; other allocations can share the flag."""
+        match = re.fullmatch(r"experiment-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", self.allocation or "")
+        return match[1] if match else None
 
 
 def flag_key_for_ml_app(ml_app: Optional[str]) -> Optional[str]:

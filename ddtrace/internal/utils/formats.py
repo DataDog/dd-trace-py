@@ -3,7 +3,9 @@ import logging
 from typing import Any
 from typing import Optional
 from typing import TypeVar
-from typing import Union
+
+# Extracted to ddtrace-internal; re-exported for this module's importers.
+from _ddtrace_internal.utils.formats import asbool as asbool
 
 from ddtrace.internal.constants import MAX_UINT_64BITS
 from ddtrace.internal.logger import logger_name
@@ -62,20 +64,6 @@ def deep_getattr(obj: Any, attr_string: str, default: Optional[Any] = None) -> O
             return default
 
     return obj
-
-
-def asbool(value: Union[str, bool, None]) -> bool:
-    """Convert the given String to a boolean object.
-
-    Accepted values are `True` and `1`.
-    """
-    if value is None:
-        return False
-
-    if isinstance(value, bool):
-        return value
-
-    return value.lower() in ("true", "1")
 
 
 def parse_tags_str(tags_str: Optional[str], sep: Optional[str] = None) -> dict[str, str]:
@@ -166,6 +154,11 @@ def stringify_cache_args(args: list[Any], value_max_len: int = VALUE_MAX_LEN, cm
 def format_trace_id(trace_id: int) -> str:
     """Translate a trace ID to a string format supported by the backend."""
     return f"{trace_id:032x}" if trace_id > MAX_UINT_64BITS else str(trace_id)
+
+
+def format_exception_type(exc_type: type) -> str:
+    """Return the exception class as module.qualname, e.g. myapp.clients.UserClient.Error."""
+    return f"{exc_type.__module__}.{exc_type.__qualname__}"
 
 
 def _unserializable_default_repr(obj: Any) -> Any:

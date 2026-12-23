@@ -19,17 +19,6 @@ from ddtrace.llmobs._utils import get_llmobs_ml_app
 
 log = get_logger(__name__)
 
-# The model the application itself asked for, written on every span whose call is eligible for model
-# A/B, whether or not an experiment is running. The UI reads it to tell which ML apps can run one.
-TAG_BASE_MODEL = "_dd.ab_base_model"
-
-# Why the assigned model could not be used and the call fell back to the original one.
-TAG_ERROR = "_dd.ab_error"
-
-# Every tag this module writes. Tests assert against this tuple rather than string literals, so a
-# rename cannot leave a negative assertion silently matching nothing.
-MODEL_AB_TAGS = (TAG_BASE_MODEL, TAG_ERROR)
-
 # Per-trace assignment cache, held on the LLMObs root span so it lives exactly as long as the trace.
 _ASSIGNMENTS_CTX_KEY = "_ml_obs.model_ab.assignments"
 
@@ -37,8 +26,8 @@ _ASSIGNMENTS_CTX_KEY = "_ml_obs.model_ab.assignments"
 def apply_assignment(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) -> Optional[Assignment]:
     """Swap ``kwargs["model"]`` for the assigned variant.
 
-    Tags an eligible LLM span with the model the application asked for, so the UI can offer the
-    one-click experience. Only the LLM span is tagged, as model_name and model_provider are.
+    Records the original model on every eligible LLM span and the experiment ID on
+    both control and treatment spans when the allocation identifies an experiment.
 
     Mutates ``kwargs`` in place; the caller passes that same dict to the provider. Returns the
     assignment that was applied, or None if the request was left untouched.
@@ -52,10 +41,12 @@ def apply_assignment(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) -
         if not result.eligible:
             log.debug("model A/B: call is not eligible: %s", result.reason)
             return None
-        _annotate_llmobs_span_data(span, tags={TAG_BASE_MODEL: kwargs["model"]})
+        _annotate_llmobs_span_data(span, dd_ab_base_model=kwargs["model"])
         assignment = _assignment_for_trace(span, kwargs["model"])
         if assignment is None:
             return None
+        if (experiment_id := assignment.experiment_id) is not None:
+            _annotate_llmobs_span_data(span, dd_ab_experiment_id=experiment_id)
         kwargs["model"] = assignment.model
         return assignment
     except Exception:
@@ -118,6 +109,6 @@ def _assignment_for_trace(span: _LLMObsSpan, model: str) -> Optional[Assignment]
         return entry.by_subject[subject_.value]
 
 
-def tag_assignment_error(span: _LLMObsSpan, reason: str) -> None:
+def record_assignment_error(span: _LLMObsSpan, reason: str) -> None:
     """Record that the assigned model could not be used, so the call fell back to the original one."""
-    _annotate_llmobs_span_data(span, tags={TAG_ERROR: reason})
+    _annotate_llmobs_span_data(span, dd_ab_error=reason)

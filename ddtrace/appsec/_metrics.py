@@ -1,13 +1,12 @@
 import functools
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
 from typing import Literal
 from typing import Optional
 
 from ddtrace.appsec import _constants
-from ddtrace.appsec._utils import DDWaf_info
 from ddtrace.appsec._utils import Telemetry_result
-from ddtrace.appsec._utils import _observator
 from ddtrace.internal import telemetry
 from ddtrace.internal.constants import Constant_Class
 import ddtrace.internal.logger as ddlogger
@@ -15,6 +14,12 @@ from ddtrace.internal.security._deduplications import deduplication
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_LOG_LEVEL
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+
+if TYPE_CHECKING:
+    # Avoid eagerly loading libddwaf at startup when AppSec is disabled.
+    from ddtrace.appsec._ddwaf import DDWaf_info
+    from ddtrace.appsec._ddwaf import _observator
 
 
 UNKNOWN_VERSION: str = "unknown"
@@ -93,7 +98,7 @@ def report_error(msg: str, version: str, action: str, error_level: bool = True) 
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:updates")
-def set_waf_updates_metric(info: DDWaf_info, success: bool) -> None:
+def set_waf_updates_metric(info: "DDWaf_info", success: bool) -> None:
     tags: tuple[tuple[str, str], ...] = (
         ("event_rules_version", info.version or UNKNOWN_VERSION),
         ("waf_version", asm_config._ddwaf_version),
@@ -105,7 +110,7 @@ def set_waf_updates_metric(info: DDWaf_info, success: bool) -> None:
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:init")
-def set_waf_init_metric(info: DDWaf_info, success: bool) -> None:
+def set_waf_init_metric(info: "DDWaf_info", success: bool) -> None:
     tags: tuple[tuple[str, str], ...] = (
         ("event_rules_version", info.version or UNKNOWN_VERSION),
         ("waf_version", asm_config._ddwaf_version),
@@ -136,7 +141,7 @@ TAGS_CONTAINER_DEPTH: tuple[tuple[str, str], ...] = (("truncation_reason", "4"),
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:truncations")
-def report_waf_truncation(observator: _observator) -> None:
+def report_waf_truncation(observator: "_observator") -> None:
     bitfield = 0
     if observator.string_length is not None:
         bitfield |= 1
@@ -225,10 +230,12 @@ def report_api_security(route: bool, schemas: int, framework: str = "") -> None:
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:rasp_rule_skipped")
-def report_rasp_skipped(rule_type: str, import_error: bool = False, reason: Optional[str] = None) -> None:
+def report_rasp_skipped(
+    rule_type: str, import_error: bool = False, reason: Optional[str] = None, count: int = 1
+) -> None:
     skip_reason = reason if reason is not None else ("app-startup" if import_error else "out-of-request")
     tags = _TYPES_AND_TAGS.get(rule_type, ()) + (("reason", skip_reason),)
-    telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.APPSEC, "rasp.rule.skipped", 1, tags=tags)
+    telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.APPSEC, "rasp.rule.skipped", count, tags=tags)
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:sdk.event")

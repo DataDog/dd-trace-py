@@ -654,6 +654,7 @@ def gen_build_docs() -> None:
 
 def gen_pre_checks() -> None:
     """Generate the list of pre-checks that need to be run."""
+    from needs_testrun import is_merge_queue
     from needs_testrun import pr_matches_patterns
 
     checks: list[tuple[str, str]] = []
@@ -672,6 +673,13 @@ def gen_pre_checks() -> None:
         command="scripts/lint typing",
         paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "mypy.ini", "scripts/lint"},
     )
+    # Queue candidates use the required, commit-scoped job in .gitlab-ci.yml.
+    if not is_merge_queue():
+        check(
+            name="Typing: ty",
+            command="scripts/lint ty",
+            paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "ty-baseline.json", "scripts/lint"},
+        )
     check(
         name="Spelling",
         command="scripts/lint spelling",
@@ -726,19 +734,6 @@ def gen_pre_checks() -> None:
         name="Check regex linearity",
         command="scripts/lint regex-linearity",
         paths={"ddtrace/*", "scripts/check_regex_linearity.py", "scripts/lint"},
-    )
-    check(
-        name="Check profiling native coverage",
-        command="scripts/lint profiling-native-check",
-        paths={
-            ".gitlab-ci.yml",
-            "ddtrace/internal/datadog/profiling/*",
-            "ddtrace/profiling/*",
-            "scripts/check_profiling_native_coverage.py",
-            "scripts/gen_gitlab_config.py",
-            "scripts/lint",
-            "src/native/*",
-        },
     )
     check(
         name="Check project dependencies",
