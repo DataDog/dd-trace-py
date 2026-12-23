@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 
-def _setup(cmake, system_path, version):
+def _setup(cmake, system_path, version, platform="linux"):
     # Evaluate the actual setup_requires argument without configuring native extensions.
     path = Path(__file__).resolve().parents[2] / "setup.py"
     tree = ast.parse(path.read_text())
@@ -25,6 +25,7 @@ def _setup(cmake, system_path, version):
     probe = Mock(side_effect=[version])
     namespace = {
         "Path": Path,
+        "sys": SimpleNamespace(platform=platform),
         "cmake": cmake,
         "re": re,
         "shutil": SimpleNamespace(which=lambda name: system_path),
@@ -36,7 +37,16 @@ def _setup(cmake, system_path, version):
 
 
 @pytest.mark.parametrize("cmake", [None, SimpleNamespace()], ids=["absent", "namespace"])
-@pytest.mark.parametrize("version", [b"cmake version 3.24.2\n", b"cmake version 3.27.9\n\nCMake suite"])
+@pytest.mark.parametrize(
+    "version",
+    [
+        b"cmake version 3.24.2\n",
+        b"cmake version 3.27.9\n\nCMake suite",
+        b"cmake version 3.28.0",
+        b"cmake version 3.28.3",
+        b"cmake version 3.31.7",
+    ],
+)
 def test_system_cmake(cmake, version, tmp_path):
     system = tmp_path / "cmake"
     command, requirements, probe = _setup(cmake, str(system), version)
@@ -49,7 +59,7 @@ def test_system_cmake(cmake, version, tmp_path):
     "version",
     [
         b"cmake version 3.24.1",
-        b"cmake version 3.28.0",
+        b"cmake version 4.0.0",
         b"invalid",
         OSError(),
         subprocess.CalledProcessError(1, "cmake"),
@@ -74,3 +84,9 @@ def test_bundled_cmake(tmp_path):
     assert command() == (tmp_path / "cmake").resolve()
     assert "cmake>=3.24.2,<3.28" in requirements
     probe.assert_not_called()
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_non_linux_keeps_cmake_cap(platform):
+    _, requirements, _ = _setup(None, "/usr/bin/cmake", b"cmake version 3.28.3", platform)
+    assert "cmake>=3.24.2,<3.28" in requirements

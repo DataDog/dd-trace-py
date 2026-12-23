@@ -360,7 +360,9 @@ def use_system_cmake() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     match = re.match(rb"cmake version (\d+)\.(\d+)\.(\d+)(?:\s|$)", output)
-    return match is not None and (3, 24, 2) <= tuple(map(int, match.groups())) < (3, 28)
+    # Keep the macOS hang workaround from #7961. Linux distro builds can use newer system CMake 3.x.
+    upper_bound = (4, 0) if sys.platform == "linux" else (3, 28)
+    return match is not None and (3, 24, 2) <= tuple(map(int, match.groups())) < upper_bound
 
 
 class ExtensionHashes(build_ext):
