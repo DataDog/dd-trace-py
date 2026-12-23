@@ -359,40 +359,40 @@ ddtrace/internal/settings/openfeature.py  @DataDog/feature-flagging-and-experime
 tests/openfeature/                        @DataDog/feature-flagging-and-experimentation-sdk
 
 # API SDK
-ddtrace/trace/                                     @DataDog/apm-sdk-capabilities
-ddtrace/_trace/                                    @DataDog/apm-sdk-capabilities
+ddtrace/trace/                                     @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/_trace/                                    @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 # Tracing subscribers
 ddtrace/_trace/subscribers/                        @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/_trace/span.py                             @DataDog/apm-sdk-capabilities @DataDog/apm-core-python
 # File commonly updated for integrations, widen ownership to help with PR review
 ddtrace/_trace/trace_handlers.py                   @DataDog/apm-sdk-capabilities @DataDog/apm-python-guild @DataDog/apm-idm-python
-ddtrace/opentelemetry/                             @DataDog/apm-sdk-capabilities
-ddtrace/internal/opentelemetry                     @DataDog/apm-sdk-capabilities
+ddtrace/opentelemetry/                             @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/opentelemetry                     @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 ddtrace/internal/opentelemetry/thread_context.py   @DataDog/apm-sdk-capabilities @DataDog/k9-appsec-python @DataDog/profiling-python
-ddtrace/propagation/                               @DataDog/apm-sdk-capabilities
-ddtrace/internal/settings/_opentelemetry.py        @DataDog/apm-sdk-capabilities
+ddtrace/propagation/                               @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/settings/_opentelemetry.py        @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 
-ddtrace/internal/sampling.py                       @DataDog/apm-sdk-capabilities
-ddtrace/internal/tracemethods.py                   @DataDog/apm-sdk-capabilities
-ddtrace/internal/metrics.py                        @DataDog/apm-sdk-capabilities
-ddtrace/internal/rate_limiter.py                   @DataDog/apm-sdk-capabilities
-ddtrace/runtime/                                   @DataDog/apm-sdk-capabilities
-ddtrace/internal/runtime/                          @DataDog/apm-sdk-capabilities
+ddtrace/internal/sampling.py                       @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/tracemethods.py                   @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/metrics.py                        @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/rate_limiter.py                   @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/runtime/                                   @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/runtime/                          @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 ddtrace/internal/runtime/gc_monitor.py             @DataDog/profiling-python @DataDog/apm-sdk-capabilities
-ddtrace/internal/container.py                      @DataDog/apm-sdk-capabilities
-ddtrace/internal/settings/_otel_remapper.py        @DataDog/apm-sdk-capabilities
-ddtrace/internal/settings/env.py                   @DataDog/apm-sdk-capabilities
-scripts/supported_configurations.py               @DataDog/apm-sdk-capabilities
-.github/workflows/config-registry.yml             @DataDog/apm-sdk-capabilities
-.gitlab/config-registry.yml                       @DataDog/apm-sdk-capabilities
-tests/integration/test_priority_sampling.py        @DataDog/apm-sdk-capabilities
-tests/integration/test_propagation.py              @DataDog/apm-sdk-capabilities
-tests/internal/test_env.py                         @DataDog/apm-sdk-capabilities
-tests/runtime/                                     @DataDog/apm-sdk-capabilities
-tests/test_sampling.py                             @DataDog/apm-sdk-capabilities
-tests/test_tracemethods.py                         @DataDog/apm-sdk-capabilities
-tests/opentelemetry/                               @DataDog/apm-sdk-capabilities
-tests/tracer/                                      @DataDog/apm-sdk-capabilities
+ddtrace/internal/container.py                      @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/settings/_otel_remapper.py        @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+ddtrace/internal/settings/env.py                   @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+scripts/supported_configurations.py               @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+.github/workflows/config-registry.yml             @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+.gitlab/config-registry.yml                       @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/integration/test_priority_sampling.py        @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/integration/test_propagation.py              @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/internal/test_env.py                         @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/runtime/                                     @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/test_sampling.py                             @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/test_tracemethods.py                         @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/opentelemetry/                               @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
+tests/tracer/                                      @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 tests/tracer/runtime/test_gc_monitor.py            @DataDog/profiling-python @DataDog/apm-sdk-capabilities
 # This file covers both core subscriber machinery and tracing subscriber behavior.
 tests/internal/test_subscribers.py                 @DataDog/apm-core-python @DataDog/apm-python-guild @DataDog/apm-idm-python
