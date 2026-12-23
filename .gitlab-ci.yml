@@ -21,7 +21,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Keep the system-tests source and runner image pins in sync with scripts/update-system-tests-version.py.
-  SYSTEM_TESTS_REF: "a8b7c2bb064c07eef9a54ad0d41d9c63aa068161"
+  SYSTEM_TESTS_REF: "e752efc809a1f182008ed913b830ec8bf98909c6"
   SYSTEM_TESTS_CI_IMAGE: "registry.ddbuild.io/system-tests/ci-runner:ab333436f5c1"
 
   # Repository URL for CI Visibility
