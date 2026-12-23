@@ -1,5 +1,6 @@
 from urllib.parse import urlparse
 
+import celery
 from celery import current_app
 from celery import registry
 
@@ -30,6 +31,12 @@ from ddtrace.trace import tracer
 
 log = get_logger(__name__)
 propagator = HTTPPropagator
+
+# Celery 5.3+ builds task.request.headers from the custom headers of a message, so trace headers
+# can be published next to the application's own headers. Older releases only expose a nested
+# "headers" entry (https://github.com/celery/celery/issues/4875); on 5.3+ that nested entry would
+# replace the custom headers instead.
+_CELERY_DERIVES_REQUEST_HEADERS = celery.VERSION >= (5, 3)
 
 
 def trace_prerun(*args, **kwargs):
@@ -161,13 +168,16 @@ def _inject_distributed_headers(context: Context, kwargs: dict):
         trace_headers = {}
         propagator.inject(context, trace_headers)
 
-        kwargs.setdefault("headers", {})
-
-        # This is a hack for other versions, such as https://github.com/celery/celery/issues/4875
-        # We always uses the double ["headers"]["headers"] because it works both before and
-        # after the changes made in celery
-        kwargs["headers"].setdefault("headers", {})
-        kwargs["headers"]["headers"].update(trace_headers)
+        headers = kwargs.setdefault("headers", {})
+        if _CELERY_DERIVES_REQUEST_HEADERS:
+            headers.update(trace_headers)
+            # A nested "headers" entry added by the caller or another library still takes precedence
+            # over the custom headers on the worker, so the trace headers must be visible there too.
+            nested = headers.get("headers")
+            if isinstance(nested, dict):
+                nested.update(trace_headers)
+        else:
+            headers.setdefault("headers", {}).update(trace_headers)
 
 
 def trace_after_publish(*args, **kwargs):
