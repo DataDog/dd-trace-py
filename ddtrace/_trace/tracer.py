@@ -67,6 +67,8 @@ from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.settings.peer_service import _ps_config
 from ddtrace.internal.settings.standalone import standalone_config
+from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+from ddtrace.internal.telemetry.metrics import get_metric_recorder
 from ddtrace.internal.threads import Lock
 from ddtrace.internal.utils import _get_metas_to_propagate
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
@@ -88,6 +90,14 @@ def _function_has_class_scope(f: Callable) -> bool:
     """Return True if ``f`` is a method defined directly on a class (not a nested local function)."""
     qualname_parts = f.__qualname__.split(".")
     return len(qualname_parts) > 1 and qualname_parts[-2] != "<locals>"
+
+
+_SEGMENT_NEW = get_metric_recorder(
+    TELEMETRY_NAMESPACE.TRACERS, "trace_segments_created", tags=(("new_continued", "new"),)
+)
+_SEGMENT_CONTINUED = get_metric_recorder(
+    TELEMETRY_NAMESPACE.TRACERS, "trace_segments_created", tags=(("new_continued", "continued"),)
+)
 
 
 def _wrap_span_name_with_class(f: Callable) -> str:
@@ -747,6 +757,8 @@ class Tracer:
                 return span
 
         if not span._parent:
+            # Local root: continued when the parent is an extracted remote context, new otherwise.
+            (_SEGMENT_CONTINUED if trace_id else _SEGMENT_NEW).add()
             span._set_attribute("runtime-id", runtime_id or get_runtime_id())
             span._set_attribute(PID, self._pid)
 

@@ -184,6 +184,17 @@ _BAGGAGE_MALFORMED = get_metric_recorder(
 )
 
 
+# Styles whose missing, malformed and mismatch outcomes are reported (b3 and baggage are not).
+_EXTRACT_OUTCOME_STYLES = (PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT)
+
+
+def _has_style_header(style: str, headers: dict[str, str]) -> bool:
+    """Whether the header that carries the trace id of ``style`` is present (valid or not)."""
+    if style == PROPAGATION_STYLE_DATADOG:
+        return any(h in headers for h in POSSIBLE_HTTP_HEADER_TRACE_IDS)
+    return any(h in headers for h in _POSSIBLE_HTTP_HEADER_TRACEPARENT)
+
+
 class _DatadogMultiHeader:
     """Helper class for injecting/extract Datadog multi header format
 
@@ -1173,6 +1184,10 @@ class HTTPPropagator:
                         return [context], [prop_style]
                     contexts.append(context)
                     styles_w_ctx.append(prop_style)
+                elif prop_style in _EXTRACT_OUTCOME_STYLES:
+                    # No context: either the style's header is absent or it is present but invalid.
+                    outcome = "malformed" if _has_style_header(prop_style, normalized_headers) else "missing"
+                    _record_http_telemetry(f"context_header_style.{outcome}", prop_style)
         return contexts, styles_w_ctx
 
     @staticmethod
@@ -1202,6 +1217,9 @@ class HTTPPropagator:
             style_w_ctx = styles_w_ctx[i]
             # encoding expects at least trace_id and span_id
             if context.trace_id and context.trace_id != primary_context.trace_id:
+                if style_w_ctx in _EXTRACT_OUTCOME_STYLES:
+                    # This style's context is dropped in favour of the first one extracted.
+                    _record_http_telemetry("context_header_style.mismatch", style_w_ctx)
                 link = HTTPPropagator._context_to_span_link(
                     context,
                     style_w_ctx,

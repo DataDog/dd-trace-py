@@ -3826,6 +3826,7 @@ def test_extract_first_falls_back_and_misses(monkeypatch):
     assert ctx_fallback._span_links == []
     assert ctx_fallback.get_baggage_item("foo") == "bar"
     assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.malformed", PROPAGATION_STYLE_DATADOG),
         mock.call("context_header_style.extracted", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
     ]
 
@@ -3837,7 +3838,72 @@ def test_extract_first_falls_back_and_misses(monkeypatch):
 
     assert isinstance(ctx_miss, Context)
     assert ctx_miss == Context()
-    assert mock_telemetry.call_args_list == []
+    assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.missing", PROPAGATION_STYLE_DATADOG),
+        mock.call("context_header_style.missing", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
+    ]
+
+
+def test_extract_outcome_telemetry(tracer):
+    """Each extraction call records one outcome per datadog/tracecontext style, and segments new vs continued."""
+    styles = [PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT, PROPAGATION_STYLE_B3_MULTI]
+    dd, tc = PROPAGATION_STYLE_DATADOG, _PROPAGATION_STYLE_W3C_TRACECONTEXT
+    prefix = "context_header_style."
+
+    def extract(headers):
+        with (
+            override_global_config(dict(_propagation_style_extract=styles)),
+            mock.patch("ddtrace.propagation.http._record_http_telemetry") as mock_telemetry,
+        ):
+            context = HTTPPropagator.extract(headers)
+        return context, mock_telemetry.call_args_list
+
+    # Datadog extracted, tracecontext absent (b3 is never reported).
+    _, calls = extract(DATADOG_HEADERS_VALID)
+    assert calls == [mock.call(prefix + "extracted", dd), mock.call(prefix + "missing", tc)]
+
+    # Datadog header present but invalid, tracecontext traceparent present but invalid.
+    _, calls = extract({HTTP_HEADER_TRACE_ID: "not-a-number", _HTTP_HEADER_TRACEPARENT: "garbage"})
+    assert calls == [mock.call(prefix + "malformed", dd), mock.call(prefix + "malformed", tc)]
+
+    # Both styles carry the same trace id: both extracted, no mismatch.
+    _, calls = extract(
+        {
+            HTTP_HEADER_TRACE_ID: "1",
+            HTTP_HEADER_PARENT_ID: "5678",
+            _HTTP_HEADER_TRACEPARENT: "00-" + "0" * 31 + "1-00f067aa0ba902b7-01",
+        }
+    )
+    assert calls == [mock.call(prefix + "extracted", dd), mock.call(prefix + "extracted", tc)]
+
+    # Different trace ids: the first context is kept, the dropped style is tagged.
+    context, calls = extract({**DATADOG_HEADERS_VALID, **TRACECONTEXT_HEADERS_VALID})
+    assert context._span_links[0].attributes["reason"] == "terminated_context"
+    assert calls == [
+        mock.call(prefix + "extracted", dd),
+        mock.call(prefix + "extracted", tc),
+        mock.call(prefix + "mismatch", tc),
+    ]
+
+    # Nothing to extract.
+    _, calls = extract({"x-unrelated": "value"})
+    assert calls == [mock.call(prefix + "missing", dd), mock.call(prefix + "missing", tc)]
+
+    # Segments: continued for a remote parent, new for a root or a baggage-only context.
+    with (
+        mock.patch("ddtrace._trace.tracer._SEGMENT_NEW") as new,
+        mock.patch("ddtrace._trace.tracer._SEGMENT_CONTINUED") as continued,
+    ):
+        tracer.start_span("root")
+        assert (new.add.call_count, continued.add.call_count) == (1, 0)
+        tracer.start_span("baggage_only", child_of=Context(baggage={"k": "v"}))
+        assert (new.add.call_count, continued.add.call_count) == (2, 0)
+        remote = HTTPPropagator.extract(DATADOG_HEADERS_VALID)
+        tracer.start_span("continued", child_of=remote)
+        assert (new.add.call_count, continued.add.call_count) == (2, 1)
+        with tracer.trace("parent") as parent:
+            tracer.start_span("child", child_of=parent)
+        assert (new.add.call_count, continued.add.call_count) == (3, 1)
 
 
 def test_extract_first_baggage_first_style(monkeypatch):
@@ -3855,6 +3921,7 @@ def test_extract_first_baggage_first_style(monkeypatch):
     assert ctx_both.get_all_baggage_items() == {"user.id": "42"}
     assert ctx_both._meta.get("baggage.user.id") == "42"
     assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.missing", PROPAGATION_STYLE_DATADOG),
         mock.call("context_header_style.extracted", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
         mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
     ]
@@ -3870,6 +3937,8 @@ def test_extract_first_baggage_first_style(monkeypatch):
     assert ctx_baggage_only.span_id is None
     assert ctx_baggage_only.get_all_baggage_items() == {"user.id": "99"}
     assert mock_telemetry.call_args_list == [
+        mock.call("context_header_style.missing", PROPAGATION_STYLE_DATADOG),
+        mock.call("context_header_style.missing", _PROPAGATION_STYLE_W3C_TRACECONTEXT),
         mock.call("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE),
     ]
 
