@@ -1,0 +1,6 @@
+fixes:
+  - |
+    CI visibility: Fixes an issue where Test Optimization settings requests fail on
+    detached CI checkouts when the checkout path, workspace path, or commit SHA
+    differs from CI provider values for the same repository, and skips settings
+    requests with a warning when no branch or tag is available.
