@@ -51,7 +51,7 @@ if _HAS_ENSURE_AWAITABLE:
     from aio_pika.tools import ensure_awaitable
 
 
-config._add(  # type: ignore[no-untyped-call]
+config._add(
     "aio_pika",
     {
         "distributed_tracing_enabled": asbool(env.get("DD_AIO_PIKA_DISTRIBUTED_TRACING", False)),

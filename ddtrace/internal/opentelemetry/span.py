@@ -26,6 +26,7 @@ from ddtrace.internal.compat import ensure_text
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import Context
 from ddtrace.internal.utils.formats import flatten_key_value
+from ddtrace.internal.utils.formats import format_exception_type
 from ddtrace.internal.utils.formats import is_sequence
 
 
@@ -316,7 +317,7 @@ class Span(OtelSpan):  # type: ignore[misc]
             qualname = type(exception).__qualname__
             exception_type = f"{module}.{qualname}" if module and module != "builtins" else qualname
         else:
-            exception_type = "%s.%s" % (exception.__class__.__module__, exception.__class__.__name__)
+            exception_type = format_exception_type(exception.__class__)
         attrs = {
             "exception.type": exception_type,
             "exception.message": str(exception),

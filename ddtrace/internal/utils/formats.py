@@ -104,6 +104,11 @@ def format_trace_id(trace_id: int) -> str:
     return f"{trace_id:032x}" if trace_id > MAX_UINT_64BITS else str(trace_id)
 
 
+def format_exception_type(exc_type: type) -> str:
+    """Return the exception class as module.qualname, e.g. myapp.clients.UserClient.Error."""
+    return f"{exc_type.__module__}.{exc_type.__qualname__}"
+
+
 def _unserializable_default_repr(obj: Any) -> Any:
     try:
         # Pydantic v2

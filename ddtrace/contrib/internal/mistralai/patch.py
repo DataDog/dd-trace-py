@@ -23,7 +23,7 @@ from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.streaming import make_traced_stream
 
 
-config._add("mistralai", {})  # type: ignore[no-untyped-call]
+config._add("mistralai", {})
 
 # LLMObs subscribes to shared lifecycle events for this component; see ddtrace/llmobs/_contrib/mistralai.
 COMPONENT = "mistralai"
