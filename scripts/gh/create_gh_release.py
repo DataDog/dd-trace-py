@@ -277,11 +277,17 @@ DOGFOOD_SMOKE_SERVICES: tuple[str, ...] = (
 # Release Management bake windows (staging after to-staging / integrate; prod after propagate).
 DOGFOOD_STAGING_BAKE: timedelta = timedelta(hours=24)
 DOGFOOD_PROD_BAKE: timedelta = timedelta(days=3)
-# Releaser board (created for 4.19.0rc1 dogfood; update note widgets per RC).
+# Releaser checklist board (created for 4.19.0rc1 dogfood; update note widgets per RC).
+# Checklist-only — not a health/signal dash; see DOGFOOD_HEALTH_* below for those.
 DOGFOOD_DASHBOARD_URL: str = "https://app.datadoghq.com/dashboard/eq6-7xy-cpu/dd-trace-py-rc-dogfood-419"
+# Canonical dogfood health dashes (do not invent new ones).
+DOGFOOD_HEALTH_STAGING_URL: str = "https://ddstaging.datadoghq.com/dashboard/w9w-zhj-3y7"
+DOGFOOD_HEALTH_PROD_URL: str = "https://app.datadoghq.com/dashboard/68h-qxm-ai6/dd-trace-py-dogfooding-production"
+DOGFOOD_HEALTH_CUSIM_URL: str = "https://ddstaging.datadoghq.com/dashboard/h8c-888-v2e/python-reliability-env-dashboard"
 # Title patterns seen on real dogfood PRs (Kowalski internal + PyPI Release Management path).
 DOGFOOD_DD_SOURCE_TITLE_TMPL: str = "chore(deps): dogfood ddtrace {ver}"
 # Matches Kowalski dogweb titles: [requirements] Use ddtrace `4.19.0rc1+…`
+# Bare PyPI pin uses the same template with `{ver}` only (no +sha / .dev).
 DOGFOOD_DOGWEB_TITLE_TMPL: str = "[requirements] Use ddtrace `{ver}`"
 DOGFOOD_DOGWEB_TITLE_ALT_TMPL: str = "[apm] update ddtrace package to {ver}"
 BACKPORT_LABEL_RE: re.Pattern[str] = re.compile(r"^backport\s+(\d+\.\d+)$")
@@ -3170,21 +3176,36 @@ def _mq_label_status(labels: Sequence[str]) -> str:
     return ""
 
 
+def _dogfood_title_looks_internal(title: str) -> bool:
+    """True when a pin title names an internal/.dev/+local dogfood build."""
+    t: str = title or ""
+    # Local/internal builds use PEP 440 local version (+sha / +internal...) or .dev.
+    return "+" in t or ".dev" in t or "dogfooding" in t.lower()
+
+
 def classify_dogfood_pr_role(repo: str, title: str, version: str) -> str:
-    """Classify a dogfood PR as pypi_pin, internal_dogfood, dogweb_pin, or other."""
+    """Classify a dogfood PR as pypi_pin, internal_dogfood, or other.
+
+    dd-source and dogweb both use the same roles: ``pypi_pin`` is the Release
+    Management path (bare published version); ``internal_dogfood`` is Kowalski
+    internal builds (``.dev`` / ``+`` / ``dogfooding`` in the title).
+    """
     ver: str = normalize_version_str(version)
     t: str = title or ""
     is_dogweb: bool = repo.rstrip("/").endswith("dogweb")
     if is_dogweb and ver in t:
-        return "dogweb_pin"
+        if _dogfood_title_looks_internal(t):
+            return "internal_dogfood"
+        return "pypi_pin"
     if DOGFOOD_DD_SOURCE_TITLE_TMPL.format(ver=ver) in t:
         return "pypi_pin"
     if "[requirements] Use ddtrace" in t and ver in t:
-        # Local/internal builds use PEP 440 local version (+sha / +internal...).
-        if "+" in t or ".dev" in t or "dogfooding" in t.lower():
+        if _dogfood_title_looks_internal(t):
             return "internal_dogfood"
         return "pypi_pin"
     if "dogfood" in t.lower() and ver in t:
+        if _dogfood_title_looks_internal(t):
+            return "internal_dogfood"
         return "pypi_pin"
     return "other"
 
@@ -3406,20 +3427,28 @@ def print_dogfood_status_board(
     """Print tracked PR URLs + merge/MQ/to-staging/bake board for releasers."""
     ver: str = normalize_version_str(version)
     print(f"\n=== Dogfood status board ({ver}) ===")
-    print(f"  dashboard: {DOGFOOD_DASHBOARD_URL}")
+    print(f"  checklist board: {DOGFOOD_DASHBOARD_URL}")
+    print(
+        f"  health: staging={DOGFOOD_HEALTH_STAGING_URL} | "
+        f"prod={DOGFOOD_HEALTH_PROD_URL} | CuSim={DOGFOOD_HEALTH_CUSIM_URL}"
+    )
     print(f"  bake: staging={DOGFOOD_STAGING_BAKE} prod={DOGFOOD_PROD_BAKE}")
     print("  dd-source:")
     if dd_source_prs:
         for pr in dd_source_prs:
             print(f"    - {format_dogfood_pr_board_line(pr)}")
+        if not any(p.get("role") == "pypi_pin" for p in dd_source_prs):
+            print("    note: no open PyPI pin — internal dogfood ≠ Release Management path")
     else:
         print("    (none open matching title)")
     print("  dogweb:")
     if dogweb_prs:
         for pr in dogweb_prs:
             print(f"    - {format_dogfood_pr_board_line(pr)}")
+        if not any(p.get("role") == "pypi_pin" for p in dogweb_prs):
+            print("    note: no open PyPI pin — internal dogfood ≠ Release Management path")
     else:
-        print("    (none open matching title)")
+        print("    (none open matching title; PyPI pin still required after internal merges)")
     urls: list[str] = [str(p.get("url")) for p in list(dd_source_prs) + list(dogweb_prs) if p.get("url")]
     if urls:
         print("  tracked_pr_urls:")
@@ -3444,17 +3473,23 @@ def format_dd_source_dogfood_scaffold(version: str) -> str:
 
 
 def format_dogweb_dogfood_scaffold(version: str) -> str:
-    """Printable dogweb pin steps (does not compile requirements or open the PR)."""
+    """Printable dogweb PyPI pin steps (does not compile requirements or open the PR)."""
     ver: str = normalize_version_str(version)
     title: str = DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)
     alt: str = DOGFOOD_DOGWEB_TITLE_ALT_TMPL.format(ver=ver)
     return (
-        f"dogweb pin scaffolding for ddtrace=={ver} ({DOGFOOD_DOGWEB_REPO}):\n"
-        f"  1. On a clean checkout: set `ddtrace=={ver}` in requirements.in\n"
-        "  2. `rake python:compile_requirements`\n"
-        f'  3. Open/update a PR titled "{title}" '
-        f'(alternate seen in docs: "{alt}")\n'
-        "  4. WAITING ON: human `/to-staging` (do not run /to-staging unattended)"
+        f"dogweb PyPI pin scaffolding for ddtrace=={ver} ({DOGFOOD_DOGWEB_REPO}):\n"
+        f"  1. On a clean checkout of `prod`: set `ddtrace=={ver}` in requirements.in "
+        "(and align `requirements3_itr_test.txt`)\n"
+        "  2. `rake python:compile_requirements` "
+        "(may drop transitive `ddtrace-native` for the published wheel)\n"
+        f'  3. Open/update a PR to `prod` titled "{title}" '
+        f"(PyPI pin; distinct from internal `+internal.dogfooding` / `.dev` builds; "
+        f'alternate seen in docs: "{alt}")\n'
+        "  4. WAITING ON: human `/to-staging` (do not run /to-staging unattended)\n"
+        f"  health: staging {DOGFOOD_HEALTH_STAGING_URL} | "
+        f"prod {DOGFOOD_HEALTH_PROD_URL} | CuSim {DOGFOOD_HEALTH_CUSIM_URL} "
+        f"(checklist board {DOGFOOD_DASHBOARD_URL} is not a health dash)"
     )
 
 
@@ -3467,12 +3502,13 @@ def format_dogfood_waiting_on(
     """Human gates that remain after dogfood scaffolding / status poll."""
     ver: str = normalize_version_str(version)
     parts: list[str] = []
-    pypi_pins: list[dict[str, Any]] = [p for p in dd_source_prs if p.get("role") in ("pypi_pin", "other")]
-    if not pypi_pins and dd_source_prs:
-        pypi_pins = list(dd_source_prs)
+    # Prefer explicit pypi_pin; fall back to other/unknown — never treat internal as PyPI.
+    dd_pypi_pins: list[dict[str, Any]] = [p for p in dd_source_prs if p.get("role") == "pypi_pin"]
+    if not dd_pypi_pins:
+        dd_pypi_pins = [p for p in dd_source_prs if p.get("role") not in ("internal_dogfood",)]
 
-    if pypi_pins:
-        for pr in pypi_pins:
+    if dd_pypi_pins:
+        for pr in dd_pypi_pins:
             url: str = str(pr.get("url") or "")
             if pr.get("state") == "MERGED" or pr.get("mergedAt"):
                 parts.append(f"dd-source merged ({url}); WAITING ON human /propagate + prod {DOGFOOD_PROD_BAKE} bake")
@@ -3490,28 +3526,33 @@ def format_dogfood_waiting_on(
             f"`{DOGFOOD_DD_SOURCE_TITLE_TMPL.format(ver=ver)}`, then #python + stamp + /propagate"
         )
 
-    if dogweb_prs:
-        for pr in dogweb_prs:
+    dogweb_pypi_pins: list[dict[str, Any]] = [p for p in dogweb_prs if p.get("role") == "pypi_pin"]
+    if dogweb_pypi_pins:
+        for pr in dogweb_pypi_pins:
             url = str(pr.get("url") or "")
             if pr.get("to_staging_landed") or pr.get("to_staging_ok_at") or pr.get("staging_label"):
                 if pr.get("staging_bake_done"):
                     parts.append(f"dogweb staging bake done ({url}); WAITING ON merge/prod + {DOGFOOD_PROD_BAKE} bake")
                 elif pr.get("staging_bake_remaining") is not None:
-                    rem = format_bake_remaining(pr.get("staging_bake_remaining"))
+                    rem: str = format_bake_remaining(pr.get("staging_bake_remaining"))
                     parts.append(f"dogweb staging bake remaining {rem} ({url})")
                 else:
                     parts.append(f"dogweb to-staging landed ({url}); confirm 24h staging bake clock")
             elif pr.get("to_staging_disabled"):
                 parts.append(f"dogweb/shared to-staging disabled — use service /integrate ({url})")
             else:
-                parts.append(f"human /to-staging on dogweb ({url})")
+                parts.append(f"human /to-staging on dogweb PyPI pin ({url})")
     else:
+        missing_note: str = ""
+        if any(p.get("role") == "internal_dogfood" for p in dogweb_prs):
+            missing_note = " (open/merged dogweb PRs are internal-only — PyPI pin still required)"
         parts.append(
-            f'open/update dogweb PR titled "{DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)}", then human /to-staging'
+            f'open/update dogweb PyPI pin PR titled "{DOGFOOD_DOGWEB_TITLE_TMPL.format(ver=ver)}"'
+            f"{missing_note}, then human /to-staging"
         )
 
     parts.append("smoke after propagate: " + " && ".join(dogfood_smoke_commands()))
-    parts.append(f"board {DOGFOOD_DASHBOARD_URL}")
+    parts.append(f"checklist board {DOGFOOD_DASHBOARD_URL}")
     return "; ".join(parts)
 
 
@@ -3628,7 +3669,10 @@ def run_dogfood_phase(
         for pr in dogweb_prs:
             draft = " (draft)" if pr.get("isDraft") else ""
             print(f"  open: {pr.get('title')}{draft} — {pr.get('url')} [{pr.get('role')}]")
-        print("  (reuse if the pin covers this version; else open/update a pin PR)")
+        print("  (reuse a PyPI pin PR if the pin covers this version; do not treat internal as PyPI)")
+        if not any(p.get("role") == "pypi_pin" for p in dogweb_prs):
+            print("  note: no PyPI pin PR yet — internal dogfood ≠ Release Management path")
+            print(format_dogweb_dogfood_scaffold(ver))
     else:
         print(format_dogweb_dogfood_scaffold(ver))
 

@@ -1774,8 +1774,8 @@ class DogfoodPhaseTests(unittest.TestCase):
             ],
             dogweb_prs=[
                 {
-                    "url": "https://github.com/ddoghq/dogweb/pull/14151",
-                    "role": "dogweb_pin",
+                    "url": "https://github.com/ddoghq/dogweb/pull/14380",
+                    "role": "pypi_pin",
                     "to_staging_landed": True,
                     "staging_bake_remaining": timedelta(hours=10, minutes=5),
                     "staging_bake_done": False,
@@ -1785,7 +1785,7 @@ class DogfoodPhaseTests(unittest.TestCase):
         self.assertIn("MQ in progress", msg)
         self.assertIn("staging bake remaining 10h 5m", msg)
         self.assertIn("250158", msg)
-        self.assertIn("14151", msg)
+        self.assertIn("14380", msg)
 
     def test_classify_dogfood_pr_role(self) -> None:
         from create_gh_release import classify_dogfood_pr_role
@@ -1812,8 +1812,52 @@ class DogfoodPhaseTests(unittest.TestCase):
                 "[requirements] Use ddtrace `4.19.0rc1+d705fd14aa27`",
                 "4.19.0rc1",
             ),
-            "dogweb_pin",
+            "internal_dogfood",
         )
+        self.assertEqual(
+            classify_dogfood_pr_role(
+                "ddoghq/dogweb",
+                "[requirements] Use ddtrace `4.19.0rc1`",
+                "4.19.0rc1",
+            ),
+            "pypi_pin",
+        )
+        self.assertEqual(
+            classify_dogfood_pr_role(
+                "ddoghq/dogweb",
+                "[requirements] Use ddtrace 4.19.0rc1",
+                "4.19.0rc1",
+            ),
+            "pypi_pin",
+        )
+
+    def test_waiting_on_requires_dogweb_pypi_when_only_internal(self) -> None:
+        from create_gh_release import DOGFOOD_DOGWEB_TITLE_TMPL
+        from create_gh_release import format_dogfood_waiting_on
+
+        msg: str = format_dogfood_waiting_on(
+            "4.19.0rc1",
+            dd_source_prs=[
+                {
+                    "url": "https://github.com/ddoghq/dd-source/pull/250158",
+                    "role": "pypi_pin",
+                    "state": "MERGED",
+                    "mergedAt": "2026-12-23T12:00:00Z",
+                }
+            ],
+            dogweb_prs=[
+                {
+                    "url": "https://github.com/ddoghq/dogweb/pull/14151",
+                    "role": "internal_dogfood",
+                    "to_staging_landed": True,
+                    "staging_bake_done": True,
+                }
+            ],
+        )
+        self.assertIn("/propagate", msg)
+        self.assertIn("internal-only", msg)
+        self.assertIn(DOGFOOD_DOGWEB_TITLE_TMPL.format(ver="4.19.0rc1"), msg)
+        self.assertNotIn("14151", msg)
 
     def test_summarize_to_staging_success_from_comments(self) -> None:
         from create_gh_release import summarize_dogfood_pr_comments
