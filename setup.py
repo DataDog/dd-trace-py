@@ -2,6 +2,8 @@ import atexit
 import contextlib
 from dataclasses import dataclass
 import hashlib
+import importlib
+from importlib.machinery import PathFinder
 import io
 from itertools import chain
 import json
@@ -19,13 +21,6 @@ import tempfile
 import time
 import typing as t
 import warnings
-
-try:
-    import cmake
-except ImportError:
-    # Fall back to a cmake binary provided by the system (see
-    # get_cmake_command) when the cmake PyPI distribution is not installed.
-    cmake = None
 
 
 from setuptools import Extension, find_packages, setup  # isort: skip
@@ -335,28 +330,43 @@ def is_64_bit_python() -> bool:
     return sys.maxsize > (1 << 32)
 
 
+def _bundled_cmake() -> t.Optional[Path]:
+    # setuptools can activate the wheel after setup_requires, shadowing the repo's cmake/ namespace.
+    spec = PathFinder.find_spec("cmake")
+    if spec is None or spec.loader is None:
+        return None
+    cached = sys.modules.get("cmake")
+    if cached is not None and getattr(cached, "__file__", None) != spec.origin:
+        del sys.modules["cmake"]
+    module = importlib.import_module("cmake")
+    bin_dir = getattr(module, "CMAKE_BIN_DIR", None)
+    return (Path(bin_dir) / "cmake").resolve() if bin_dir is not None else None
+
+
 def get_cmake_command() -> Path:
     """Return the cmake executable to use.
 
     Prefer the binary shipped by the cmake PyPI distribution; fall back to a
     system-provided cmake when the distribution is not installed.
     """
-    # The repository's cmake/ directory is importable as a namespace package.
-    cmake_bin_dir = getattr(cmake, "CMAKE_BIN_DIR", None)
-    if cmake_bin_dir is not None:
-        return (Path(cmake_bin_dir) / "cmake").resolve()
+    bundled = _bundled_cmake()
+    if bundled is not None:
+        return bundled
     system_cmake = shutil.which("cmake")
     if system_cmake is None:
-        raise EnvironmentError("cmake not found: install the cmake PyPI distribution or a system-wide cmake")
+        raise OSError("cmake not found: install the cmake PyPI distribution or a system-wide cmake")
     return Path(system_cmake).resolve()
 
 
 def use_system_cmake() -> bool:
     # Keep setuptools' version check when the bundled binary takes precedence.
-    if getattr(cmake, "CMAKE_BIN_DIR", None) is not None:
+    if _bundled_cmake() is not None:
+        return False
+    system_cmake = shutil.which("cmake")
+    if system_cmake is None:
         return False
     try:
-        output = subprocess.check_output([str(get_cmake_command()), "--version"], stderr=subprocess.PIPE, timeout=5)
+        output = subprocess.check_output([system_cmake, "--version"], stderr=subprocess.PIPE, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return False
     match = re.match(rb"cmake version (\d+)\.(\d+)\.(\d+)(?:\s|$)", output)
