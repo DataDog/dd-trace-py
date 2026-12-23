@@ -7,6 +7,7 @@ from urllib import parse
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.http_client_resource import quantized_client_resource
 from ddtrace._trace.otel.http.tags import otel_client_url
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -99,6 +100,13 @@ def _finish_span(instance, exc_info=None):
     delattr(instance, "_datadog_span")
 
 
+def _set_quantized_resource(span, method, args, kwargs):
+    # tracer.trace() has already run span-start processors: keep a resource one of them set, and the
+    # resource _wrap_request set when request() calls putrequest().
+    if span.resource == span.name:
+        span.resource = quantized_client_resource(method, get_argument_value(args, kwargs, 1, "url"))
+
+
 def _wrap_request(func, instance, args, kwargs):
     if should_skip_request(instance):
         return func(*args, **kwargs)
@@ -123,6 +131,9 @@ def _wrap_request(func, instance, args, kwargs):
             if isinstance(method, str):
                 set_method_tag(span, method)
                 set_otel_resource_for_method(span, method)
+        elif config._http_client_resource_name_quantize:
+            # Before injection, for the same reason as above.
+            _set_quantized_resource(span, get_argument_value(args, kwargs, 0, "method"), args, kwargs)
 
         # propagate distributed tracing headers
         if cfg.get("distributed_tracing"):
@@ -164,6 +175,8 @@ def _wrap_putrequest(func, instance, args, kwargs):
             instance._datadog_span = span
 
         method, path = args[:2]
+        if config._http_client_resource_name_quantize and not config._otel_trace_semantics_enabled:
+            _set_quantized_resource(span, method, args, kwargs)
         scheme = "https" if isinstance(instance, httplib.HTTPSConnection) else "http"
         port = f":{instance.port}"
 
