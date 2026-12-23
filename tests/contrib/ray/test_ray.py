@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+from unittest.mock import Mock
 
 import pytest
 import ray
@@ -15,6 +17,7 @@ from ddtrace.contrib.internal.ray.constants import DD_RAY_TRACE_CTX
 from ddtrace.internal.utils.version import parse_version
 from tests.utils import TracerTestCase
 from tests.utils import override_config
+from tests.utils import terminate_process_group
 
 
 RAY_SNAPSHOT_IGNORES = [
@@ -450,7 +453,8 @@ def ray_cli_auth(monkeypatch, tmp_path):
 @contextmanager
 def _ray_cli_cluster(env_vars=None, ddtrace_run=False):
     """Run a Ray cluster with optional environment variables."""
-    env = os.environ.copy()
+    # Ray's tmux debug options can launch daemons outside the test's process group.
+    env = {key: value for key, value in os.environ.items() if not (key.startswith("RAY_") and key.endswith("_TMUX"))}
     base_env = {
         "DD_PATCH_MODULES": "ray:true,aiohttp:false,grpc:false,requests:false",
         # Keep partial ray.job flushes beyond the 30s job timeout so snapshots only see final spans.
@@ -469,9 +473,12 @@ def _ray_cli_cluster(env_vars=None, ddtrace_run=False):
             "ray",
             "start",
             "--head",
+            "--block",
+            "--port=0",
             "--num-cpus=1",
             "--num-gpus=0",
             "--object-store-memory=100000000",
+            "--include-dashboard=true",
             "--dashboard-host=127.0.0.1",
             "--dashboard-port=8265",
         ]
@@ -480,58 +487,90 @@ def _ray_cli_cluster(env_vars=None, ddtrace_run=False):
         cmd.append("--tracing-startup-hook=ddtrace.contrib.ray:setup_tracing")
 
     # Ray daemons can inherit these streams when RAY_LOG_TO_STDERR=1.
-    # Files let subprocess.run return as soon as the startup CLI exits.
     with TemporaryDirectory() as output_dir:
+        # Keep Ray's address file and session state separate from other clusters.
+        cmd.append(f"--temp-dir={output_dir}")
         stdout_path = Path(output_dir) / "stdout"
         stderr_path = Path(output_dir) / "stderr"
+        with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+            process = subprocess.Popen(cmd, env=env, stdout=stdout, stderr=stderr, start_new_session=True)
+        ready = False
         try:
-            with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-                result = subprocess.run(cmd, env=env, stdout=stdout, stderr=stderr)
-            if result.returncode != 0:
-                stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
-                stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
-                raise RuntimeError(
-                    f"{cmd!r} failed with return code {result.returncode}. "
-                    f"Stdout:\n{stdout_text}\nStderr:\n{stderr_text}"
-                )
-            # Wait for dashboard to be ready
-            time.sleep(2)
-            yield "http://127.0.0.1:8265"
+            deadline = time.monotonic() + 30
+            while process.poll() is None and time.monotonic() < deadline:
+                # --block keeps the head alive. Ray publishes the address after startup.
+                if (Path(output_dir) / "ray_current_cluster").is_file():
+                    # Keep the existing dashboard readiness delay before job submission.
+                    time.sleep(2)
+                    if process.poll() is None:
+                        ready = True
+                        yield "http://127.0.0.1:8265"
+                        return
+                    break
+                time.sleep(0.1)
+            stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
+            stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
+            failure = "timed out during startup" if process.returncode is None else f"exited with {process.returncode}"
+            raise RuntimeError(f"{cmd!r} {failure}. Stdout:\n{stdout_text}\nStderr:\n{stderr_text}")
         finally:
-            _stop_ray_cluster()
+            _stop_ray_cli_cluster(process, ready)
 
 
-def _stop_ray_cluster():
-    """Stop the Ray cluster, ignoring any errors."""
-    try:
-        subprocess.run(
-            ["ray", "stop"],
-            check=False,
-            capture_output=True,
-        )
-    except Exception:
-        pass  # ignore cleanup errors
+def _stop_ray_cli_cluster(process, ready):
+    if ready:
+        # Let the head shut down its node before terminating the group. Older Ray
+        # versions keep the watchdog for detached job entrypoints in this group.
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+        # The head can exit before the dashboard workers and job watchdog.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+    terminate_process_group(process)
 
 
 def _submit_and_wait_for_job(dashboard_url, job_script_name, metadata={"foo": "bar"}, timeout=30):
     """Submit a Ray job and wait for completion."""
     job_script = os.path.join(os.path.dirname(__file__), "jobs", job_script_name)
-    result = subprocess.run(
-        [
-            "ray",
-            "job",
-            "submit",
-            f"--metadata-json={json.dumps(metadata)}",
-            "--address",
-            str(dashboard_url),
-            "--",
-            "python",
-            job_script,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    submission_id = f"ddtrace-test-{secrets.token_hex(16)}"
+    try:
+        result = subprocess.run(
+            [
+                "ray",
+                "job",
+                "submit",
+                f"--submission-id={submission_id}",
+                f"--metadata-json={json.dumps(metadata)}",
+                "--address",
+                str(dashboard_url),
+                "--",
+                "python",
+                job_script,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        # Killing the submit client does not cancel the detached Ray job.
+        try:
+            subprocess.run(
+                ["ray", "job", "stop", "--address", str(dashboard_url), submission_id],
+                capture_output=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # Preserve the submission timeout. The cluster is still torn down.
+        raise
 
     assert result.returncode == 0, (
         f"Job failed with return code {result.returncode}. Stdout:\n{result.stdout}\nStderr:\n{result.stderr}"
@@ -540,20 +579,48 @@ def _submit_and_wait_for_job(dashboard_url, job_script_name, metadata={"foo": "b
 
 
 def test_ray_cli_cluster_cleans_up_and_reports_start_failure(monkeypatch):
-    commands = []
+    process = Mock(returncode=1)
+    process.poll.return_value = 1
+    stop = Mock()
 
-    def run(cmd, **kwargs):
-        commands.append(cmd[:2])
-        if cmd[1] == "start":
-            kwargs["stdout"].write(b"startup stdout")
-            kwargs["stderr"].write(b"startup stderr")
-            return subprocess.CompletedProcess(cmd, 1)
-        return subprocess.CompletedProcess(cmd, 0)
+    def popen(cmd, *, stdout, stderr, start_new_session, **kwargs):
+        assert cmd[:2] == ["ray", "start"]
+        assert "--block" in cmd
+        assert start_new_session
+        stdout.write(b"startup stdout")
+        stderr.write(b"startup stderr")
+        return process
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(f"{__name__}.terminate_process_group", stop)
     with pytest.raises(RuntimeError, match=r"(?s)startup stdout.*startup stderr"), _ray_cli_cluster():
         pytest.fail("Ray startup should have failed")
-    assert commands == [["ray", "start"], ["ray", "stop"]]
+    stop.assert_called_once_with(process)
+
+
+@pytest.mark.usefixtures("ray_cli_auth")
+def test_ray_cli_cluster_leaves_occupied_port_listener_running(monkeypatch):
+    # Exercise a real Ray startup failure without allowing global teardown to run.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        address = listener.getsockname()
+        original_popen = subprocess.Popen
+
+        def popen(cmd, *args, **kwargs):
+            if cmd[:2] != ["ray", "start"]:
+                pytest.fail(f"Unexpected command on startup failure: {cmd!r}")
+            cmd = [f"--dashboard-port={address[1]}" if arg.startswith("--dashboard-port=") else arg for arg in cmd]
+            # Ray otherwise treats a dashboard bind failure as optional.
+            if "--include-dashboard=true" not in cmd:
+                cmd.append("--include-dashboard=true")
+            return original_popen(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", popen)
+        with pytest.raises(RuntimeError, match="already occupied"), _ray_cli_cluster():
+            pytest.fail("Ray should not start on an occupied port")
+        with socket.create_connection(address, timeout=1):
+            pass
 
 
 class TestRayWithoutInit(TracerTestCase):
