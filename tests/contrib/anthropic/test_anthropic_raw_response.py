@@ -291,3 +291,34 @@ async def test_async_with_streaming_response_stream_records_output(anthropic, an
         stream = await raw.parse()
         assert _text_of([e async for e in stream]) == "hi there"
     _assert_recorded(test_spans)
+
+
+def _assert_finished(test_spans):
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    assert len(spans) == 1
+    assert spans[0].duration is not None
+
+
+@pytest.mark.parametrize("read", [None, "iter_bytes", "next_parse"])
+def test_with_streaming_response_stream_finishes_span_on_close(anthropic, anthropic_llmobs, test_spans, read):
+    with _sync_sse_client(anthropic).messages.with_streaming_response.create(stream=True, **CREATE_KWARGS) as raw:
+        if read == "iter_bytes":
+            assert b"".join(raw.iter_bytes()) == _SSE_BODY
+        elif read == "next_parse":
+            events = iter(raw.parse())
+            assert next(events).type == "message_start"
+    _assert_finished(test_spans)
+
+
+@pytest.mark.parametrize("read", [None, "iter_bytes", "next_parse"])
+async def test_async_with_streaming_response_stream_finishes_span_on_close(
+    anthropic, anthropic_llmobs, test_spans, read
+):
+    client = _async_sse_client(anthropic)
+    async with client.messages.with_streaming_response.create(stream=True, **CREATE_KWARGS) as raw:
+        if read == "iter_bytes":
+            assert b"".join([chunk async for chunk in raw.iter_bytes()]) == _SSE_BODY
+        elif read == "next_parse":
+            events = (await raw.parse()).__aiter__()
+            assert (await events.__anext__()).type == "message_start"
+    _assert_finished(test_spans)

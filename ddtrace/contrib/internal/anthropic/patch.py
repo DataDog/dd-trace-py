@@ -145,6 +145,37 @@ def _replace_parsed_stream(resp: Any, stream: Any, traced_stream: Any) -> None:
             resp._parsed = traced_stream
     except Exception:
         log.debug("Failed to replace the parsed anthropic stream", exc_info=True)
+    _finish_span_on_close(resp, traced_stream)
+
+
+def _finish_span_on_close(resp: Any, traced_stream: Any) -> None:
+    """Finish the span when the wrapper closes, even if the caller never iterates parse().
+
+    with_streaming_response closes the wrapper on context exit. A caller that reads
+    iter_bytes() or nothing at all never reaches the traced stream, whose span would
+    stay open and parent later spans. close_stream is a no-op once iteration finished it.
+    """
+    close = getattr(resp, "close", None)
+    handler = getattr(traced_stream, "handler", None)
+    if close is None or handler is None:
+        return
+
+    def traced_close(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return close(*args, **kwargs)
+        finally:
+            handler.close_stream()
+
+    async def traced_async_close(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await close(*args, **kwargs)
+        finally:
+            handler.close_stream()
+
+    try:
+        resp.close = traced_async_close if inspect.iscoroutinefunction(close) else traced_close
+    except Exception:
+        log.debug("Failed to wrap the anthropic response close", exc_info=True)
 
 
 def _request_event(func: Callable[..., Any], instance: Any, kwargs: Any) -> LlmRequestEvent:
