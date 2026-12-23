@@ -1,6 +1,10 @@
+from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
+import secrets
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 
 import pytest
@@ -430,8 +434,22 @@ class TestRayIntegration(TracerTestCase):
             assert current_value == 3, f"Unexpected result: {current_value}"
 
 
-def _start_ray_cluster(env_vars=None, ddtrace_run=False):
-    """Start a Ray cluster with optional environment variables."""
+@pytest.fixture
+def ray_cli_auth(monkeypatch, tmp_path):
+    # ray start requires a token on newer Ray versions and does not create one like ray.init().
+    # Both the head and ray job submit must use the same token, independent of the user's Ray config.
+    token_path = tmp_path / "ray_auth_token"
+    token_path.touch(mode=0o600)
+    token_path.write_text(secrets.token_hex(32), encoding="ascii")
+    for variable in ("RAY_AUTH_TOKEN", "RAY_JOB_HEADERS", "RAY_ADDRESS", "RAY_API_SERVER_ADDRESS"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("RAY_AUTH_TOKEN_PATH", str(token_path))
+    monkeypatch.setenv("RAY_AUTH_MODE", "token")
+
+
+@contextmanager
+def _ray_cli_cluster(env_vars=None, ddtrace_run=False):
+    """Run a Ray cluster with optional environment variables."""
     env = os.environ.copy()
     base_env = {
         "DD_PATCH_MODULES": "ray:true,aiohttp:false,grpc:false,requests:false",
@@ -461,14 +479,26 @@ def _start_ray_cluster(env_vars=None, ddtrace_run=False):
     if not ddtrace_run:
         cmd.append("--tracing-startup-hook=ddtrace.contrib.ray:setup_tracing")
 
-    subprocess.run(
-        cmd,
-        env=env,
-        check=True,
-    )
-    # Wait for dashboard to be ready
-    time.sleep(2)
-    return "http://127.0.0.1:8265"
+    # Ray daemons can inherit these streams when RAY_LOG_TO_STDERR=1.
+    # Files let subprocess.run return as soon as the startup CLI exits.
+    with TemporaryDirectory() as output_dir:
+        stdout_path = Path(output_dir) / "stdout"
+        stderr_path = Path(output_dir) / "stderr"
+        try:
+            with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+                result = subprocess.run(cmd, env=env, stdout=stdout, stderr=stderr)
+            if result.returncode != 0:
+                stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
+                stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
+                raise RuntimeError(
+                    f"{cmd!r} failed with return code {result.returncode}. "
+                    f"Stdout:\n{stdout_text}\nStderr:\n{stderr_text}"
+                )
+            # Wait for dashboard to be ready
+            time.sleep(2)
+            yield "http://127.0.0.1:8265"
+        finally:
+            _stop_ray_cluster()
 
 
 def _stop_ray_cluster():
@@ -509,6 +539,23 @@ def _submit_and_wait_for_job(dashboard_url, job_script_name, metadata={"foo": "b
     return result.stdout, result.stderr
 
 
+def test_ray_cli_cluster_cleans_up_and_reports_start_failure(monkeypatch):
+    commands = []
+
+    def run(cmd, **kwargs):
+        commands.append(cmd[:2])
+        if cmd[1] == "start":
+            kwargs["stdout"].write(b"startup stdout")
+            kwargs["stderr"].write(b"startup stderr")
+            return subprocess.CompletedProcess(cmd, 1)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match=r"(?s)startup stdout.*startup stderr"), _ray_cli_cluster():
+        pytest.fail("Ray startup should have failed")
+    assert commands == [["ray", "start"], ["ray", "stop"]]
+
+
 class TestRayWithoutInit(TracerTestCase):
     """This test Class is used for two purposes:
     - Show a lack of observability when relying on automatic ray.init()
@@ -520,12 +567,9 @@ class TestRayWithoutInit(TracerTestCase):
     dashboard_url = None
 
     @pytest.fixture(autouse=True)
-    def ray_cluster(self, snapshot):
-        try:
-            self.dashboard_url = _start_ray_cluster()
+    def ray_cluster(self, snapshot, ray_cli_auth):
+        with _ray_cli_cluster() as self.dashboard_url:
             yield
-        finally:
-            _stop_ray_cluster()
 
     @pytest.mark.snapshot(ignores=RAY_SNAPSHOT_IGNORES)
     def test_task_without_init(self):
@@ -552,29 +596,23 @@ class TestRayWithoutInit(TracerTestCase):
         _submit_and_wait_for_job(self.dashboard_url, "service.py", metadata={"job_name": "my_model"})
 
 
+@pytest.mark.usefixtures("ray_cli_auth")
 @pytest.mark.snapshot(ignores=RAY_SNAPSHOT_IGNORES, wait_for_num_spans=6)
 def test_service_name():
     """Test that DD_SERVICE environment variable is used as service name."""
-    dashboard_url = _start_ray_cluster(env_vars={"DD_SERVICE": "test"}, ddtrace_run=True)
-
-    try:
+    with _ray_cli_cluster(env_vars={"DD_SERVICE": "test"}, ddtrace_run=True) as dashboard_url:
         _submit_and_wait_for_job(dashboard_url, "service.py")
-    finally:
-        _stop_ray_cluster()
 
 
+@pytest.mark.usefixtures("ray_cli_auth")
 @pytest.mark.snapshot(ignores=RAY_SNAPSHOT_IGNORES, wait_for_num_spans=6)
 def test_use_entrypoint_service_name():
     """Test that entrypoint can be used as service name when configured."""
-    dashboard_url = _start_ray_cluster(
+    with _ray_cli_cluster(
         env_vars={
             "DD_SERVICE": "test",
             "DD_TRACE_RAY_USE_ENTRYPOINT_AS_SERVICE_NAME": "True",
         },
         ddtrace_run=True,
-    )
-
-    try:
+    ) as dashboard_url:
         _submit_and_wait_for_job(dashboard_url, "service.py")
-    finally:
-        _stop_ray_cluster()
