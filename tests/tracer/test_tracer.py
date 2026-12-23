@@ -15,6 +15,7 @@ from unittest.case import SkipTest
 import pytest
 
 import ddtrace
+from ddtrace._trace.processor import SpanProcessor
 from ddtrace.constants import _HOSTNAME_KEY
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
@@ -31,6 +32,7 @@ from ddtrace.contrib.internal.trace_utils import set_user
 from ddtrace.ext import user
 from ddtrace.internal.constants import _SERVICE_SOURCE
 from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
@@ -42,6 +44,52 @@ from tests.utils import TracerTestCase
 from tests.utils import override_global_config
 
 from ..utils import override_env
+
+
+def test_start_span_creation_attributes(tracer):
+    attributes = {"customer.tier": "premium", "attempts": 2, "sample.rate": 0.5}
+    with tracer.start_span("operation", attributes=attributes) as span:
+        assert span.get_tag("customer.tier") == "premium"
+        assert span.get_metric("attempts") == 2
+        assert span.get_metric("sample.rate") == 0.5
+    assert attributes == {"customer.tier": "premium", "attempts": 2, "sample.rate": 0.5}
+
+
+@pytest.mark.parametrize("key, priority", [(MANUAL_KEEP_KEY, USER_KEEP), (MANUAL_DROP_KEY, USER_REJECT)])
+@pytest.mark.parametrize("value", ["", False, True, 0, 1.5])
+def test_start_span_creation_attributes_sampling(tracer, key, priority, value):
+    with tracer.start_span("operation", attributes={key: value}) as span:
+        assert span.context.sampling_priority == priority
+        assert span.get_tag(key) is None
+        assert span.get_metric(key) is None
+
+
+@pytest.mark.parametrize("initial_service", [None, "other"])
+@pytest.mark.parametrize("service", ["parent", "child"])
+def test_start_span_creation_attributes_service_entry(tracer, initial_service, service):
+    with tracer.start_span("parent", service="parent") as parent:
+        observed = []
+        processor = mock.Mock(spec=SpanProcessor)
+        processor.on_span_start.side_effect = lambda span: observed.append(span._service_entry_span)
+        with mock.patch.object(SpanProcessor, "__processors__", [processor]):
+            with tracer.start_span(
+                "child", child_of=parent, service=initial_service, attributes={"service.name": service}
+            ) as child:
+                entry = parent if service == parent.service else child
+                assert child._service_entry_span is entry
+                assert observed == [entry]
+                assert child._parent is parent
+                assert child._local_root is parent
+                with tracer.start_span("grandchild", child_of=child) as grandchild:
+                    assert grandchild._service_entry_span is entry
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_start_span_creation_attributes_positional(tracer, shutdown):
+    if shutdown:
+        tracer.shutdown()
+    with tracer.start_span("request", None, None, None, None, False, SPAN_API_DATADOG, {"initial": "ready"}) as span:
+        assert span.get_tag("initial") == "ready"
 
 
 class TracerTestCases(TracerTestCase):

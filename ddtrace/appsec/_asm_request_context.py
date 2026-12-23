@@ -27,7 +27,6 @@ from ddtrace.appsec._metrics import report_waf_truncation
 from ddtrace.appsec._metrics import set_waf_request_metrics
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import Telemetry_result
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.appsec._utils import is_parsable_response
 from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name
 from ddtrace.internal import core
@@ -42,14 +41,16 @@ from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._context import _ASM_CONTEXT
 from ddtrace.internal.security._context import get_entry_span as get_entry_span
 from ddtrace.internal.security._taint_sources import iast_suppress_context
+from ddtrace.internal.security.stack_traces import flush_stack_traces
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 
 
 if TYPE_CHECKING:
-    from ddtrace.appsec._utils import DDWaf_info
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import WafEvent
+    # Avoid eagerly loading libddwaf at startup when AppSec is disabled.
+    from ddtrace.appsec._ddwaf import DDWaf_info
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import WafEvent
 
 logger = ddlogger.get_logger(__name__)
 
@@ -340,8 +341,13 @@ def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]
         if holder is not None:
             if holder.subctx is None:
                 holder.subctx = ddwaf.new_subcontext(ctx)
+                if holder.subctx is None:
+                    logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
             return holder.subctx
-    return ddwaf.new_subcontext(ctx)
+    subctx = ddwaf.new_subcontext(ctx)
+    if subctx is None:
+        logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
+    return subctx
 
 
 def get_framework() -> str:
@@ -455,11 +461,7 @@ def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> 
 def flush_waf_triggers(env: ASM_Environment) -> None:
     entry_span = env.entry_span
     if env.waf_triggers:
-        report_list = get_triggers(entry_span)
-        if report_list is not None:
-            report_list.extend(env.waf_triggers)
-        else:
-            report_list = env.waf_triggers
+        report_list = env.waf_triggers
         if asm_config._use_metastruct_for_triggers:
             entry_span._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
         else:
@@ -531,6 +533,10 @@ def finalize_asm_env(env: ASM_Environment) -> None:
         report_rasp_skipped(EXPLOIT_PREVENTION.TYPE.SQLI, reason="duplicate", count=env.sqli_skips)
     entry_span = env.entry_span
     if entry_span:
+        try:
+            flush_stack_traces(entry_span)
+        except Exception:
+            logger.debug("asm_context::finalize_asm_env::flush_stack_traces", extra=log_extra, exc_info=True)
         if env.waf_info:
             info = env.waf_info()
             try:
@@ -798,13 +804,19 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
             ),
         )
         headers_case_sensitive = core.get_item("headers_case_sensitive")
-        if headers_case_sensitive is None:
+        headers = core.get_item("headers")
+        if headers_case_sensitive is None or headers is None:
+            # Only read the event when needed: data-only contexts (ASGI, WSGI) raise on .event.
             event = getattr(getattr(core, "current"), "event", None)
-            headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers_case_sensitive is None:
+                headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers is None:
+                # Events-based web framework instrumentation stores request headers on the event.
+                headers = getattr(event, "request_headers", None)
 
         asm_request_context_set(
             core.get_item("remote_addr"),
-            core.get_item("headers"),
+            headers,
             headers_case_sensitive,
             core.get_item("block_request_callable"),
         )

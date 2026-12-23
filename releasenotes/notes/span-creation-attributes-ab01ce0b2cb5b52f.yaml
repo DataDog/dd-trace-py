@@ -1,0 +1,4 @@
+features:
+  - |
+    tracing: Adds an ``attributes`` argument to ``Tracer.start_span()`` to set tags
+    when creating a span.

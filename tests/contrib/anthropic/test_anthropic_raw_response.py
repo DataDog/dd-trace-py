@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from tests.contrib.anthropic.utils import httpx
 
@@ -108,6 +109,22 @@ def _failing_body_response(body):
     return handler
 
 
+def _body_read_timeout_type(anthropic):
+    """Return the error type that a caller sees when the transport times out reading a successful body.
+
+    anthropic 2.18 wraps the body of a successful response and raises its own APITimeoutError, with the
+    transport error as its cause. Earlier SDKs let the transport error through.
+    """
+    if parse_version(anthropic.__version__) >= (2, 18):
+        return anthropic.APITimeoutError
+    return httpx.ReadTimeout
+
+
+def _assert_read_timeout_cause(anthropic, exc):
+    if parse_version(anthropic.__version__) >= (2, 18):
+        assert isinstance(exc.__cause__, httpx.ReadTimeout)
+
+
 def _assert_errored(test_spans, exc_type):
     spans = [s for trace in test_spans.pop_traces() for s in trace]
     assert len(spans) == 1
@@ -122,10 +139,32 @@ def test_with_streaming_response_body_read_error_propagates(anthropic, anthropic
         http_client=httpx.Client(transport=httpx.MockTransport(_failing_body_response(body))),
         max_retries=0,
     )
-    with pytest.raises(httpx.ReadTimeout):
+    expected = _body_read_timeout_type(anthropic)
+    with pytest.raises(expected) as exc_info:
         with client.messages.with_streaming_response.create(**CREATE_KWARGS) as raw:
             raw.parse()
-    _assert_errored(test_spans, httpx.ReadTimeout)
+    _assert_read_timeout_cause(anthropic, exc_info.value)
+    _assert_errored(test_spans, expected)
+    assert body.closed
+
+
+async def test_async_with_streaming_response_body_read_error_propagates(anthropic, anthropic_llmobs, test_spans):
+    body = _FailingBody(httpx.ReadTimeout("body read timed out"))
+
+    async def handler(request):
+        return _failing_body_response(body)(request)
+
+    client = anthropic.AsyncAnthropic(
+        api_key="<not-a-real-key>",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    expected = _body_read_timeout_type(anthropic)
+    with pytest.raises(expected) as exc_info:
+        async with client.messages.with_streaming_response.create(**CREATE_KWARGS) as raw:
+            await raw.parse()
+    _assert_read_timeout_cause(anthropic, exc_info.value)
+    _assert_errored(test_spans, expected)
     assert body.closed
 
 

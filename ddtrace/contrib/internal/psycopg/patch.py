@@ -71,14 +71,14 @@ def get_version() -> str:
     return ""
 
 
-PATCHED_VERSIONS = {}
+PATCHED_VERSIONS: dict[str, str] = {}
 
 
 def _supported_versions() -> dict[str, str]:
     return {"psycopg": ">=3.0.0", "psycopg2": ">=2.9.10"}
 
 
-def get_versions() -> list[str]:
+def get_versions() -> dict[str, str]:
     return PATCHED_VERSIONS
 
 

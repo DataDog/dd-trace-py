@@ -37,11 +37,13 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._msgpack import packb
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings._config import config
+from ddtrace.internal.utils.formats import format_exception_type
 from ddtrace.internal.utils.time import Time
 
 
 log = get_logger(__name__)
 _RUNTIME_IDENTITY_GENERATION_KEY = "_ddtrace_runtime_identity_generation"
+_EXCLUDED_CONTEXT_TAG_PREFIXES = "trace.excluded_context_tag_prefixes"
 _struct_tag_drop_logged = False
 
 
@@ -148,12 +150,22 @@ class Span(SpanData):
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
         self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
 
+    def _exclude_context_tags(self, prefixes: tuple[str, ...]) -> None:
+        self._set_ctx_item(_EXCLUDED_CONTEXT_TAG_PREFIXES, prefixes)
+        for key in self.get_tags():
+            if key.startswith(prefixes):
+                self.remove_tag(key)
+
     def _update_tags_from_context(self) -> None:
         ctx = self.context
         with ctx:
             # traceparent and tracestate are propagation state, not DD-native
             # span metadata. Copy both context dictionaries while filtering them.
-            self._set_default_context_attributes(ctx._meta, ctx._metrics)
+            meta = ctx._meta
+            prefixes = self._get_ctx_item(_EXCLUDED_CONTEXT_TAG_PREFIXES)
+            if prefixes:
+                meta = {k: v for k, v in meta.items() if not (isinstance(k, str) and k.startswith(prefixes))}
+            self._set_default_context_attributes(meta, ctx._metrics)
 
     def _ignore_exception(self, exc: type[BaseException]) -> None:
         if self._ignored_exceptions is None:
@@ -422,9 +434,7 @@ class Span(SpanData):
         self.error = 1
         tb = self._get_traceback(exc_type, exc_val, exc_tb, limit=limit)
 
-        # readable version of type (e.g. exceptions.ZeroDivisionError)
-        exc_type_str = "%s.%s" % (exc_type.__module__, exc_type.__name__)
-        self._set_attribute(ERROR_TYPE, exc_type_str)
+        self._set_attribute(ERROR_TYPE, format_exception_type(exc_type))
 
         try:
             self._set_attribute(ERROR_MSG, str(exc_val))
@@ -459,7 +469,7 @@ class Span(SpanData):
         tb = self._get_traceback(type(exception), exception, exception.__traceback__)
 
         attrs: dict[str, _AttributeValueType] = {
-            "exception.type": "%s.%s" % (exception.__class__.__module__, exception.__class__.__name__),
+            "exception.type": format_exception_type(exception.__class__),
             "exception.message": str(exception),
             "exception.stacktrace": tb,
         }

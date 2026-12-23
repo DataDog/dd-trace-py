@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where the AI Guard check of a tool call, made right before the tool runs, blocked the
+    asyncio event loop in async LangChain ``AgentExecutor`` runs and async LangGraph ``ToolNode`` runs, stalling other
+    tasks on that loop until the check finished.

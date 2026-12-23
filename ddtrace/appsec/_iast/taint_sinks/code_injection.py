@@ -28,7 +28,7 @@ _IS_PATCHED = False
 _MAX_FRAMES_TO_INSPECT = 8
 
 
-def patch():
+def patch() -> None:
     global _IS_PATCHED
     if _IS_PATCHED and not asm_config._iast_is_testing:
         return

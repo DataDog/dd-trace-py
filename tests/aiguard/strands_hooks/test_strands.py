@@ -1,3 +1,5 @@
+import asyncio
+import inspect
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -16,7 +18,6 @@ from ddtrace.aiguard import Function
 from ddtrace.aiguard import Message
 from ddtrace.aiguard import ToolCall
 from ddtrace.aiguard._context import is_aiguard_context_active
-from ddtrace.aiguard.integrations.strands import _INVOCATION_CTX_KEY
 from ddtrace.aiguard.integrations.strands import AIGuardStrandsHookProvider
 from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
 from ddtrace.aiguard.integrations.strands import _convert_strands_messages
@@ -694,50 +695,93 @@ class TestAfterToolCall:
 
 
 class TestInvocationLifecycle:
-    """The contextvar that gates provider-level integrations (OpenAI) is owned
-    by the invocation-level hooks, not the per-model hooks. This guarantees
-    OpenAI consistently skips while Strands owns the agent invocation.
+    """The claim that makes the provider integrations (OpenAI) skip is taken by the
+    first model call of an invocation and released by after-invocation.
     """
 
-    def test_before_invocation_marks_context_active(self, ai_guard_strands_hook):
+    def test_before_invocation_does_not_claim(self, ai_guard_strands_hook):
         invocation_state = {}
-        event = before_invocation_event(invocation_state=invocation_state)
 
-        assert is_aiguard_context_active() is False
-        ai_guard_strands_hook._on_before_invocation_base(event)
-        try:
-            assert is_aiguard_context_active() is True
-            assert _INVOCATION_CTX_KEY in invocation_state
-        finally:
-            ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state=invocation_state))
-
-    def test_after_invocation_resets_context(self, ai_guard_strands_hook):
-        invocation_state = {}
         ai_guard_strands_hook._on_before_invocation_base(before_invocation_event(invocation_state=invocation_state))
-        assert is_aiguard_context_active() is True
-
-        ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state=invocation_state))
 
         assert is_aiguard_context_active() is False
-        assert _INVOCATION_CTX_KEY not in invocation_state
+        assert invocation_state == {}
 
-    def test_after_invocation_without_before_is_noop(self, ai_guard_strands_hook):
-        # Should not raise even if BeforeInvocation never ran.
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_after_invocation_releases_the_model_call_claim(self, mock_execute_request, ai_guard_strands_hook):
+        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+        invocation_state = {}
+        model_call = before_model_event(
+            messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+        )
+        ai_guard_strands_hook._on_before_model_call_base(model_call)
+        assert is_aiguard_context_active() is True
+        assert len(invocation_state) == 1
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
+
+        assert is_aiguard_context_active() is False
+        assert invocation_state == {}
+
+    def test_after_invocation_without_model_call_is_noop(self, ai_guard_strands_hook):
+        # Should not raise when no model call took a claim.
         ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state={}))
         assert is_aiguard_context_active() is False
 
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-    def test_model_call_hooks_do_not_touch_context(self, mock_execute_request, ai_guard_strands_hook):
-        """The per-model hooks must not set or reset the AI Guard context."""
+    def test_later_model_calls_keep_the_first_claim(self, mock_execute_request, ai_guard_strands_hook):
+        """One claim per invocation: a second model call must not replace the handle and leak the first claim."""
         mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+        invocation_state = {}
+        model_call = before_model_event(
+            messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+        )
 
-        before_event = before_model_event(messages=[{"role": "user", "content": [{"text": "Hi"}]}])
-        ai_guard_strands_hook._on_before_model_call_base(before_event)
+        ai_guard_strands_hook._on_before_model_call_base(model_call)
+        held = dict(invocation_state)
+        ai_guard_strands_hook._on_after_model_call_base(
+            after_model_event(response_message={"role": "assistant", "content": [{"text": "Hello"}]})
+        )
+        ai_guard_strands_hook._on_before_model_call_base(
+            before_model_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
+        assert invocation_state == held
+        assert is_aiguard_context_active() is True
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
         assert is_aiguard_context_active() is False
 
-        after_event = after_model_event(response_message={"role": "assistant", "content": [{"text": "Hello"}]})
-        ai_guard_strands_hook._on_after_model_call_base(after_event)
+    @pytest.mark.parametrize("finishing_first", [0, 1], ids=["first_agent", "second_agent"])
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_agents_sharing_invocation_state_release_only_their_own_claim(
+        self, mock_execute_request, ai_guard_strands_hook, finishing_first
+    ):
+        """Parallel Graph nodes share one invocation_state: each node's agent holds and releases its own claim."""
+        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+        invocation_state = {}
+        model_calls = [
+            before_model_event(
+                messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+            )
+            for _ in range(2)
+        ]
+        for model_call in model_calls:
+            ai_guard_strands_hook._on_before_model_call_base(model_call)
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_calls[finishing_first].agent)
+        )
+        assert is_aiguard_context_active() is True
+
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_calls[1 - finishing_first].agent)
+        )
         assert is_aiguard_context_active() is False
+        assert invocation_state == {}
 
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
     def test_context_stays_active_when_model_call_blocks(self, mock_execute_request, ai_guard_strands_hook):
@@ -745,41 +789,47 @@ class TestInvocationLifecycle:
         AfterInvocation resets it (Strands fires AfterInvocation in `finally`).
         """
         invocation_state = {}
-        ai_guard_strands_hook._on_before_invocation_base(before_invocation_event(invocation_state=invocation_state))
+        model_call = before_model_event(
+            messages=[{"role": "user", "content": [{"text": "bad"}]}], invocation_state=invocation_state
+        )
 
         mock_execute_request.return_value = mock_evaluate_response("DENY")
         with pytest.raises(AIGuardAbortError):
-            ai_guard_strands_hook._on_before_model_call_base(
-                before_model_event(messages=[{"role": "user", "content": [{"text": "bad"}]}])
-            )
+            ai_guard_strands_hook._on_before_model_call_base(model_call)
 
         assert is_aiguard_context_active() is True
 
-        ai_guard_strands_hook._on_after_invocation_base(after_invocation_event(invocation_state=invocation_state))
+        ai_guard_strands_hook._on_after_invocation_base(
+            after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
+        )
         assert is_aiguard_context_active() is False
 
-    def test_after_invocation_from_another_task_releases_claim(self, ai_guard_strands_hook):
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_after_invocation_from_another_task_releases_claim(self, mock_execute_request, ai_guard_strands_hook):
         """The real hooks, with after-invocation running in a task that predates the claim.
 
         That task's Context never saw the claim; releasing by the handle kept on
         invocation_state must still clear it where later provider calls run.
         """
-        import asyncio
+        mock_execute_request.return_value = mock_evaluate_response("ALLOW")
 
         async def _scenario():
             invocation_state = {}
+            model_call = before_model_event(
+                messages=[{"role": "user", "content": [{"text": "Hi"}]}], invocation_state=invocation_state
+            )
             release = asyncio.Event()
 
             async def _finalizer():
                 await release.wait()
                 ai_guard_strands_hook._on_after_invocation_base(
-                    after_invocation_event(invocation_state=invocation_state)
+                    after_invocation_event(invocation_state=invocation_state, agent=model_call.agent)
                 )
 
             finalizer = asyncio.create_task(_finalizer())
             await asyncio.sleep(0)  # let the finalizer copy the Context before the claim
 
-            ai_guard_strands_hook._on_before_invocation_base(before_invocation_event(invocation_state=invocation_state))
+            ai_guard_strands_hook._on_before_model_call_base(model_call)
             assert is_aiguard_context_active() is True
 
             release.set()
@@ -827,8 +877,27 @@ class TestRegisterHooks:
             )
         )
 
+    def test_registers_sync_callbacks_on_registries_that_never_await(self, ai_guard_strands_hook):
+        """strands-agents < 1.16 never awaits a coroutine callback, which would evaluate nothing."""
+        registry = _InlineRegistry()
+
+        ai_guard_strands_hook.register_hooks(registry)
+
+        assert len(registry.callbacks) == 6
+        assert not any(inspect.iscoroutinefunction(callback) for callback in registry.callbacks.values())
+
     def test_has_register_hooks_method(self):
         assert hasattr(AIGuardStrandsHookProvider, "register_hooks")
+
+
+class _InlineRegistry:
+    """The registry of strands-agents < 1.16: no invoke_callbacks_async, every callback runs inline."""
+
+    def __init__(self):
+        self.callbacks = {}
+
+    def add_callback(self, event_type, callback):
+        self.callbacks[event_type] = callback
 
 
 # ---------------------------------------------------------------------------
@@ -873,7 +942,7 @@ class TestPluginHookDiscovery:
             messages=[{"role": "user", "content": [{"text": "Hello"}]}],
         )
 
-        ai_guard_strands_plugin.on_before_model_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_model_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -884,7 +953,7 @@ class TestPluginHookDiscovery:
             response_message={"role": "assistant", "content": [{"text": "Answer"}]},
         )
 
-        ai_guard_strands_plugin.on_after_model_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_after_model_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -896,7 +965,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_before_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_tool_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -909,7 +978,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_after_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_after_tool_call(event))
 
         mock_execute_request.assert_called_once()
 
@@ -922,7 +991,7 @@ class TestPluginHookDiscovery:
         )
 
         with pytest.raises(AIGuardAbortError):
-            ai_guard_strands_plugin.on_before_model_call(event)
+            asyncio.run(ai_guard_strands_plugin.on_before_model_call(event))
 
     @pytest.mark.parametrize("decision", ["DENY", "ABORT"], ids=["deny", "abort"])
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
@@ -933,7 +1002,7 @@ class TestPluginHookDiscovery:
             messages=[],
         )
 
-        ai_guard_strands_plugin.on_before_tool_call(event)
+        asyncio.run(ai_guard_strands_plugin.on_before_tool_call(event))
 
         assert event.cancel_tool == "[DATADOG AI GUARD] 'shell_exec' has been canceled for security reasons"
 
@@ -947,7 +1016,7 @@ class TestPluginHookDiscovery:
         )
 
         with pytest.raises(AIGuardAbortError):
-            plugin.on_before_tool_call(event)
+            asyncio.run(plugin.on_before_tool_call(event))
 
 
 # ---------------------------------------------------------------------------
@@ -956,7 +1025,7 @@ class TestPluginHookDiscovery:
 
 
 class TestPluginEndToEndDispatch:
-    """APMSP-3088 regression: drive ``HookRegistry.invoke_callbacks`` to catch class-identity drift."""
+    """APMSP-3088 regression: drive HookRegistry.invoke_callbacks_async to catch class-identity drift."""
 
     HOOKS_TO_EVENTS = (
         ("on_before_invocation", BeforeInvocationEvent),
@@ -1017,7 +1086,7 @@ class TestPluginEndToEndDispatch:
         mock_execute_request.return_value = mock_evaluate_response("ALLOW")
         registry = self._register_plugin_hooks(ai_guard_strands_plugin)
 
-        registry.invoke_callbacks(event_factory())
+        asyncio.run(registry.invoke_callbacks_async(event_factory()))
 
         mock_execute_request.assert_called_once()
 
@@ -1028,7 +1097,7 @@ class TestPluginEndToEndDispatch:
         event = before_model_event(messages=[{"role": "user", "content": [{"text": "bad"}]}])
 
         with pytest.raises(AIGuardAbortError):
-            registry.invoke_callbacks(event)
+            asyncio.run(registry.invoke_callbacks_async(event))
 
 
 # ---------------------------------------------------------------------------
