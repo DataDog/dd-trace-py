@@ -1,0 +1,160 @@
+id: contrib-no-tracing-subscriber-imports
+snapshots:
+  ? |
+    def patch():
+        from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
+  : labels:
+    - source: from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
+      style: primary
+      start: 17
+      end: 96
+    - source: ddtrace._trace.subscribers.http_client
+      style: secondary
+      start: 22
+      end: 60
+  from ddtrace._trace import context, _registration:
+    labels:
+    - source: from ddtrace._trace import context, _registration
+      style: primary
+      start: 0
+      end: 49
+    - source: ddtrace._trace
+      style: secondary
+      start: 5
+      end: 19
+    - source: _registration
+      style: secondary
+      start: 36
+      end: 49
+  from ddtrace._trace import product:
+    labels:
+    - source: from ddtrace._trace import product
+      style: primary
+      start: 0
+      end: 34
+    - source: ddtrace._trace
+      style: secondary
+      start: 5
+      end: 19
+    - source: product
+      style: secondary
+      start: 27
+      end: 34
+  from ddtrace._trace import subscribers:
+    labels:
+    - source: from ddtrace._trace import subscribers
+      style: primary
+      start: 0
+      end: 38
+    - source: ddtrace._trace
+      style: secondary
+      start: 5
+      end: 19
+    - source: subscribers
+      style: secondary
+      start: 27
+      end: 38
+  from ddtrace._trace import subscribers as subs:
+    labels:
+    - source: from ddtrace._trace import subscribers as subs
+      style: primary
+      start: 0
+      end: 46
+    - source: ddtrace._trace
+      style: secondary
+      start: 5
+      end: 19
+    - source: subscribers
+      style: secondary
+      start: 27
+      end: 38
+  from ddtrace._trace._registration import register_subscribers:
+    labels:
+    - source: from ddtrace._trace._registration import register_subscribers
+      style: primary
+      start: 0
+      end: 61
+    - source: ddtrace._trace._registration
+      style: secondary
+      start: 5
+      end: 33
+  from ddtrace._trace.product import start:
+    labels:
+    - source: from ddtrace._trace.product import start
+      style: primary
+      start: 0
+      end: 40
+    - source: ddtrace._trace.product
+      style: secondary
+      start: 5
+      end: 27
+  from ddtrace._trace.subscribers import web_framework:
+    labels:
+    - source: from ddtrace._trace.subscribers import web_framework
+      style: primary
+      start: 0
+      end: 52
+    - source: ddtrace._trace.subscribers
+      style: secondary
+      start: 5
+      end: 31
+  from ddtrace._trace.subscribers.http_client import HttpClientTracingSubscriber as Sub:
+    labels:
+    - source: from ddtrace._trace.subscribers.http_client import HttpClientTracingSubscriber as Sub
+      style: primary
+      start: 0
+      end: 85
+    - source: ddtrace._trace.subscribers.http_client
+      style: secondary
+      start: 5
+      end: 43
+  from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed:
+    labels:
+    - source: from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
+      style: primary
+      start: 0
+      end: 79
+    - source: ddtrace._trace.subscribers.http_client
+      style: secondary
+      start: 5
+      end: 43
+  import ddtrace._trace.subscribers:
+    labels:
+    - source: import ddtrace._trace.subscribers
+      style: primary
+      start: 0
+      end: 33
+    - source: ddtrace._trace.subscribers
+      style: secondary
+      start: 7
+      end: 33
+  import ddtrace._trace.subscribers as subs:
+    labels:
+    - source: import ddtrace._trace.subscribers as subs
+      style: primary
+      start: 0
+      end: 41
+    - source: ddtrace._trace.subscribers
+      style: secondary
+      start: 7
+      end: 33
+  import ddtrace._trace.subscribers.kafka:
+    labels:
+    - source: import ddtrace._trace.subscribers.kafka
+      style: primary
+      start: 0
+      end: 39
+    - source: ddtrace._trace.subscribers.kafka
+      style: secondary
+      start: 7
+      end: 39
+  import os, ddtrace._trace._registration:
+    labels:
+    - source: import os, ddtrace._trace._registration
+      style: primary
+      start: 0
+      end: 39
+    - source: ddtrace._trace._registration
+      style: secondary
+      start: 11
+      end: 39
