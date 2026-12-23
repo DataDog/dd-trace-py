@@ -507,22 +507,6 @@ class CeleryIntegrationTask(CeleryBaseTestCase):
             # apply_async runs into an internal error (ValueError) so nothing is returned to t
             assert t is None
 
-    @mock.patch("kombu.messaging.Producer.publish", mock.Mock(side_effect=ValueError))
-    def test_send_task_soft_exception(self):
-        @self.app.task(name="send_task_soft_exception")
-        def fn_task():
-            return 42
-
-        with pytest.raises(ValueError):
-            self.app.send_task("send_task_soft_exception")
-
-        traces = self.pop_traces()
-        assert 1 == len(traces)
-        assert traces[0][0].name == "celery.apply"
-        assert traces[0][0].resource == "send_task_soft_exception"
-        assert traces[0][0].error == 1
-        assert traces[0][0].get_tag("error.type") == "builtins.ValueError"
-
     def test_nested_publish_does_not_finish_the_outer_span(self):
         @self.app.task(name="nested_publish_outer")
         def outer():
@@ -1078,6 +1062,34 @@ def test_worker_custom_service_name_schematized():
     spans = tracer._span_aggregator.writer.pop()
     assert len(spans) == 1, spans
     assert spans[0].service == expected, (spans[0].service, expected)
+
+
+@pytest.mark.snapshot(
+    ignores=[
+        "meta.tracestate",
+        "meta.celery.id",
+        "meta.celery.correlation_id",
+        "meta.celery.hostname",
+        "meta.celery.reply_to",
+        "meta.error.stack",
+    ]
+)
+@pytest.mark.subprocess(ddtrace_run=True, err=None)
+def test_send_task_publish_error():
+    from unittest import mock
+
+    import celery
+    import pytest
+
+    app = celery.Celery("test_app", broker="memory://")
+
+    @app.task(name="send_task_publish_error", shared=False)
+    def fn_task():
+        return 42
+
+    with mock.patch("kombu.messaging.Producer.publish", side_effect=ValueError("publish failed")):
+        with pytest.raises(ValueError):
+            app.send_task("send_task_publish_error")
 
 
 @pytest.mark.parametrize("distributed_tracing_enabled", [True, False])

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 from typing import Optional
 
@@ -23,6 +24,7 @@ _BROKER_TYPES = {
     "rediss": "redis",
     "sentinel": "redis",
 }
+_DELAYED_DELIVERY_PREFIX = re.compile(r"^(?:[01]\.){28}")
 
 
 def _broker_type(app: Any, side_url_setting: str) -> Optional[str]:
@@ -30,7 +32,7 @@ def _broker_type(app: Any, side_url_setting: str) -> Optional[str]:
     url = getattr(conf, side_url_setting, None) or conf.broker_url
     if isinstance(url, (list, tuple)):
         url = url[0] if url else None
-    url_text = str(url) if url else ""
+    url_text = str(url).split(";", 1)[0] if url else ""
     transport = _transport_name(_transport(conf.get("broker_transport"), url_text))
     if not isinstance(transport, str):
         return None
@@ -59,6 +61,8 @@ def _transport(configured: Any, url_text: str) -> Any:
 
 def _edge_tags(direction: str, exchange: Optional[str], routing_key: Optional[str], broker_type: str) -> list[str]:
     if routing_key:
+        if broker_type == "rabbitmq":
+            routing_key = _DELAYED_DELIVERY_PREFIX.sub("", routing_key, count=1)
         return [f"direction:{direction}", f"topic:{routing_key}", f"type:{broker_type}"]
     tags = [f"direction:{direction}"]
     if exchange:

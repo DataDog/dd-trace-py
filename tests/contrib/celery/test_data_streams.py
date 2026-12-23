@@ -280,6 +280,7 @@ def test_no_checkpoints_without_data_streams():
         ({"broker_url": "sentinel://s1:26379;sentinel://s2:26379"}, "redis"),
         ({"broker_url": "redis-host", "broker_transport": "redis"}, "redis"),
         ({"broker_url": "rabbit-host"}, "rabbitmq"),
+        ({"broker_url": "rabbit-primary;amqp://rabbit-secondary//"}, "rabbitmq"),
         ({"broker_url": "sqs://"}, None),
         ({"broker_url": "memory://"}, None),
         ({"broker_url": None}, "rabbitmq"),
@@ -378,6 +379,49 @@ def test_edge_tags():
         "type:rabbitmq",
     ]
     assert _edge_tags("in", None, None, "redis") == ["direction:in", "type:redis"]
+
+
+@pytest.mark.parametrize("delay_bits", ["0000000000000000000000000101", "0000000000000000000000011110"])
+def test_edge_tags_ignore_the_native_delayed_delivery_prefix(delay_bits):
+    from ddtrace.internal.datastreams.celery import _edge_tags
+
+    routing_key = ".".join(delay_bits) + ".orders.created"
+
+    assert _edge_tags("out", "celery_delayed_27", routing_key, "rabbitmq") == [
+        "direction:out",
+        "topic:orders.created",
+        "type:rabbitmq",
+    ]
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None, parametrize={"DSM_TEST_REGISTERED": ["true", "false"]})
+def test_broker_type_comes_from_the_publishing_app():
+    import os
+    from unittest import mock
+
+    from celery import Celery
+
+    from ddtrace.contrib.internal.celery.patch import patch
+    from tests.contrib.celery.dsm_helpers import checkpoints
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
+
+    stub_agent_upload()
+    patch()
+    current = Celery("dsm_current", broker="amqp://guest@localhost//")
+    current.set_current()
+    publisher = Celery("dsm_publisher", broker="redis://localhost:6379/0", set_as_current=False)
+
+    if os.environ["DSM_TEST_REGISTERED"] == "true":
+
+        @current.task(name="dsm_celery.elsewhere", shared=False)
+        def elsewhere():
+            return 1
+
+    with mock.patch("kombu.messaging.Producer.publish"):
+        publisher.send_task("dsm_celery.elsewhere")
+
+    outs = checkpoints("out")
+    assert [c[0] for c in outs] == ["direction:out,topic:celery,type:redis"], outs
 
 
 @pytest.mark.subprocess(env=DSM_ENV, err=None)
