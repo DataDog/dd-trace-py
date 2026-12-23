@@ -79,7 +79,7 @@ def dispatch_received_records(ctx, params: dict[str, Any], result: dict[str, Any
                 ctx,
                 params,
                 time_estimate,
-                data_obj.get("_datadog") if data_obj else None,
+                data_obj.get("_datadog") if isinstance(data_obj, dict) else None,
                 record,
                 result,
                 propagate,
