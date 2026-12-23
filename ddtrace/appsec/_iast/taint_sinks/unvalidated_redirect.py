@@ -1,6 +1,5 @@
+from typing import Any
 from typing import Callable
-from typing import Iterable
-from typing import Protocol
 from typing import TypeVar
 
 from ddtrace.appsec._iast._constants import IAST
@@ -24,15 +23,6 @@ from ddtrace.internal.utils import get_argument_value
 log = get_logger(__name__)
 
 _Result = TypeVar("_Result")
-
-
-class _LocationHeaders(Protocol):
-    def getall(self, key: str, default: tuple[str, ...], /) -> Iterable[str]: ...
-
-
-class _ResponseWithHeaders(Protocol):
-    @property
-    def headers(self) -> _LocationHeaders: ...
 
 
 UNVALIDATED_REDIRECT_ORIGIN_EXCLUSIONS = {
@@ -119,11 +109,12 @@ def _unvalidated_redirect_for_aiohttp(
 
 
 def _unvalidated_redirect_for_aiohttp_headers(
-    wrapped: Callable[..., _Result], instance: _ResponseWithHeaders, args: tuple[object, ...], kwargs: dict[str, object]
+    wrapped: Callable[..., _Result], instance: Any, args: tuple[object, ...], kwargs: dict[str, object]
 ) -> _Result:
     result = wrapped(*args, **kwargs)
     if is_iast_request_enabled():
         try:
+            # wrapt supplies the receiver of the optional aiohttp StreamResponse constructor.
             for location in instance.headers.getall("Location", ()):
                 _iast_report_unvalidated_redirect(location)
         except Exception as e:
