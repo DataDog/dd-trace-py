@@ -38,21 +38,21 @@ def _supported_versions() -> dict[str, str]:
     return {"requests": ">=2.25.1"}
 
 
-def patch():
+def patch() -> None:
     """Activate http calls tracing"""
     if getattr(requests, "__datadog_patch", False):
         return
-    requests.__datadog_patch = True
+    setattr(requests, "__datadog_patch", True)
 
     _w("requests", "Session.send", _wrap_send)
     integration_hooks.on_patch("requests")
 
 
-def unpatch():
+def unpatch() -> None:
     """Disable traced sessions"""
     if not getattr(requests, "__datadog_patch", False):
         return
-    requests.__datadog_patch = False
+    setattr(requests, "__datadog_patch", False)
 
     integration_hooks.on_unpatch("requests")
     try:

@@ -71,7 +71,12 @@ _SETTINGS: dict[str, tuple[str, type]] = {
     # Changing the max stack depth will only affect new Samples.
     "maxStackDepth": ("max_frames", int),
     "pythonMemoryMemDomain": ("memory.mem_domain_enabled", bool),
+    # In seconds.
+    "uploadInterval": ("upload_interval", int),
 }
+
+# The lowest values remote config can set. Lower values are raised to them. They don't apply to the environment.
+_SETTING_MINIMUMS: dict[str, float] = {"uploadInterval": 10.0}
 
 # The settings of the schema that only apply to the tracers of other languages.
 _OTHER_LANGUAGE_SETTINGS: frozenset[str] = frozenset(("rubySignalWorkaround",))
@@ -127,6 +132,9 @@ def _parse_setting(key: str, value: t.Any) -> t.Any:
     parsed = variable.parser(str(value)) if variable.parser is not None else variable.type(value)
     if variable.validator is not None:
         variable.validator(parsed)
+
+    if key in _SETTING_MINIMUMS:
+        parsed = max(parsed, _SETTING_MINIMUMS[key])
 
     return parsed
 

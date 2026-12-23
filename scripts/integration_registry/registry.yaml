@@ -1,4 +1,14 @@
 integrations:
+- integration_name: aio_pika
+  is_external_package: true
+  is_tested: true
+  dependency_names:
+  - aio-pika
+  tested_versions_by_dependency:
+    aio-pika:
+      min: 9.0.0
+      max: 10.2.3
+
 - integration_name: aiobotocore
   is_external_package: true
   is_tested: true
@@ -85,7 +95,7 @@ integrations:
   tested_versions_by_dependency:
     anthropic:
       min: 0.28.1
-      max: 2.17.0
+      max: 2.23.0
 
 - integration_name: anyio
   is_external_package: true
@@ -429,7 +439,7 @@ integrations:
   tested_versions_by_dependency:
     fastapi:
       min: 0.64.0
-      max: 0.165.1
+      max: 0.168.3
 
 - integration_name: flask
   is_external_package: true
@@ -477,7 +487,7 @@ integrations:
   tested_versions_by_dependency:
     google-adk:
       min: 1.0.0
-      max: 2.12.0
+      max: 2.17.1
 
 - integration_name: google_cloud_pubsub
   is_external_package: true
@@ -497,7 +507,7 @@ integrations:
   tested_versions_by_dependency:
     google-genai:
       min: 1.21.1
-      max: 3.2.0
+      max: 3.12.0
 
 - integration_name: graphql
   is_external_package: true
@@ -691,7 +701,7 @@ integrations:
   tested_versions_by_dependency:
     mcp:
       min: 1.10.1
-      max: 2.3.0
+      max: 2.4.0
 
 - integration_name: mistralai
   is_external_package: true
@@ -1102,7 +1112,7 @@ integrations:
   tested_versions_by_dependency:
     google-cloud-aiplatform:
       min: 1.71.1
-      max: 2.7.0
+      max: 2.13.0
     vertexai:
       min: 1.71.1
       max: 1.71.1
