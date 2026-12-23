@@ -85,6 +85,28 @@ async def test_500_request(snapshot_context):
 
 
 @pytest.mark.asyncio
+async def test_resource_quantize(test_spans):
+    with override_global_config(dict(_http_client_resource_name_quantize=True)):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(URL_200 + "?token=secret") as resp:
+                assert resp.status == 200
+
+    span = test_spans.find_span(name="aiohttp.request")
+    assert span.resource == "GET /status/*"
+
+
+@pytest.mark.asyncio
+async def test_resource_quantize_otel_semantics_take_precedence(test_spans):
+    with override_global_config(dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(URL_200) as resp:
+                assert resp.status == 200
+
+    span = test_spans.find_span(name="aiohttp.request")
+    assert span.resource == "GET"
+
+
+@pytest.mark.asyncio
 async def test_resource_with_otel_semantics(test_spans):
     with override_global_config(dict(_otel_trace_semantics_enabled=True)):
         async with aiohttp.ClientSession() as session:

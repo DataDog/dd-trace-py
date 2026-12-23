@@ -7,6 +7,7 @@ from urllib import parse
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.http_client_resource import client_resource_name
 from ddtrace._trace.otel.http.tags import otel_client_url
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -26,6 +27,7 @@ from ddtrace.internal.settings import env
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.propagation.http import HTTPPropagator
+from ddtrace.trace import Span
 from ddtrace.trace import tracer
 
 
@@ -99,6 +101,15 @@ def _finish_span(instance, exc_info=None):
     delattr(instance, "_datadog_span")
 
 
+def _set_quantized_resource(span: Span, method: Any, target: Any) -> None:
+    # Keep a resource that a span-start callback already replaced.
+    if span.resource != span.name:
+        return
+    resource = client_resource_name(method, target)
+    if resource:
+        span.resource = resource
+
+
 def _wrap_request(func, instance, args, kwargs):
     if should_skip_request(instance):
         return func(*args, **kwargs)
@@ -123,6 +134,10 @@ def _wrap_request(func, instance, args, kwargs):
             if isinstance(method, str):
                 set_method_tag(span, method)
                 set_otel_resource_for_method(span, method)
+        elif config._http_client_resource_name_quantize:
+            # Name the span before injection, as above.
+            method = get_argument_value(args, kwargs, 0, "method")
+            _set_quantized_resource(span, method, get_argument_value(args, kwargs, 1, "url"))
 
         # propagate distributed tracing headers
         if cfg.get("distributed_tracing"):
@@ -162,6 +177,10 @@ def _wrap_putrequest(func, instance, args, kwargs):
             span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
 
             instance._datadog_span = span
+
+            # A span reused from _wrap_request was already named there.
+            if config._http_client_resource_name_quantize and not config._otel_trace_semantics_enabled:
+                _set_quantized_resource(span, args[0], args[1])
 
         method, path = args[:2]
         scheme = "https" if isinstance(instance, httplib.HTTPSConnection) else "http"

@@ -15,6 +15,7 @@ from ddtrace import config
 from ddtrace.contrib.internal.httplib.patch import patch
 from ddtrace.contrib.internal.httplib.patch import unpatch
 from ddtrace.ext import http
+from ddtrace.internal import core
 from ddtrace.internal.constants import _HTTPLIB_NO_TRACE_REQUEST
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from tests.utils import TracerTestCase
@@ -251,6 +252,59 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
     def test_httplib_request_get_request_qs(self):
         with self.override_http_config("httplib", dict(trace_query_string=True)):
             return self.test_httplib_request_get_request("foo=bar")
+
+    def test_resource_quantize(self):
+        conn = self.get_http_connection(SOCKET)
+        with self.override_global_config(dict(_http_client_resource_name_quantize=True)), contextlib.closing(conn):
+            conn.request("GET", "/status/200?token=secret")
+            conn.getresponse().read()
+
+        spans = self.pop_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].resource, "GET /status/*")
+
+    def test_resource_quantize_putrequest(self):
+        conn = self.get_http_connection(SOCKET)
+        with self.override_global_config(dict(_http_client_resource_name_quantize=True)), contextlib.closing(conn):
+            conn.putrequest("GET", "/status/200")
+            conn.endheaders()
+            conn.getresponse().read()
+
+        spans = self.pop_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].resource, "GET /status/*")
+
+    def test_resource_quantize_keeps_resource_set_at_span_start(self):
+        def rename(span):
+            span.resource = "custom resource"
+
+        conn = self.get_http_connection(SOCKET)
+        core.on("trace.span_start", rename)
+        try:
+            with self.override_global_config(dict(_http_client_resource_name_quantize=True)), contextlib.closing(conn):
+                conn.request("GET", "/status/200")
+                conn.getresponse().read()
+        finally:
+            core.reset_listeners("trace.span_start", rename)
+
+        spans = self.pop_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].resource, "custom resource")
+
+    def test_resource_quantize_otel_semantics_take_precedence(self):
+        conn = self.get_http_connection(SOCKET)
+        with (
+            self.override_global_config(
+                dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)
+            ),
+            contextlib.closing(conn),
+        ):
+            conn.request("GET", "/status/200")
+            conn.getresponse().read()
+
+        spans = self.pop_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].resource, "GET")
 
     def test_resource_with_otel_semantics(self):
         conn = self.get_http_connection(SOCKET)

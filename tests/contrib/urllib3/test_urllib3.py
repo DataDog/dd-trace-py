@@ -84,6 +84,26 @@ class TestUrllib3(BaseUrllib3TestCase):
         assert s.get_tag("span.kind") == "client"
         assert s.get_tag("out.host") == HOST
 
+    def test_resource_quantize(self):
+        with self.override_global_config(dict(_http_client_resource_name_quantize=True)):
+            resp = self.http.request("GET", URL_200 + "?token=secret")
+
+        assert resp.status == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "GET /status/*"
+
+    def test_resource_quantize_otel_semantics_take_precedence(self):
+        with self.override_global_config(
+            dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)
+        ):
+            resp = self.http.request("GET", URL_200)
+
+        assert resp.status == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "GET"
+
     def test_resource_with_otel_semantics(self):
         with self.override_global_config(dict(_otel_trace_semantics_enabled=True)):
             resp = self.http.request("GET", URL_200)
