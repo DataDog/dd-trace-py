@@ -41,6 +41,8 @@
       echo -e "\e[0Ksection_start:`date +%s`:setup_binaries\r\e[0KCopying ddtrace wheels to binaries/"
       mkdir -p ${CI_PROJECT_DIR}/system-tests/binaries
       cp ${CI_PROJECT_DIR}/pywheels/*.whl ${CI_PROJECT_DIR}/system-tests/binaries/ || true
+      # The weblog image build cannot use the prerelease index: install_ddtrace.sh takes these wheels from binaries/.
+      ${CI_PROJECT_DIR}/.gitlab/scripts/download-dev-dependency-wheels.sh ${CI_PROJECT_DIR}/system-tests/binaries manylinux2014_x86_64
       ls -la ${CI_PROJECT_DIR}/system-tests/binaries/
       echo -e "\e[0Ksection_end:`date +%s`:setup_binaries\r\e[0K"
   after_script:
