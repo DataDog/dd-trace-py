@@ -1737,6 +1737,11 @@ class DogfoodPhaseTests(unittest.TestCase):
     def test_waiting_on_encodes_human_gates(self) -> None:
         from create_gh_release import DOGFOOD_DASHBOARD_URL
         from create_gh_release import DOGFOOD_DOGWEB_TITLE_TMPL
+        from create_gh_release import DOGFOOD_HEALTH_COMPANION_URLS
+        from create_gh_release import DOGFOOD_HEALTH_CUSIM_URL
+        from create_gh_release import DOGFOOD_HEALTH_PROD_URL
+        from create_gh_release import DOGFOOD_HEALTH_STAGING_URL
+        from create_gh_release import DOGFOOD_HEALTH_TRACER_URL
         from create_gh_release import format_dogfood_waiting_on
 
         msg: str = format_dogfood_waiting_on(
@@ -1756,6 +1761,19 @@ class DogfoodPhaseTests(unittest.TestCase):
         self.assertIn("https://github.com/ddoghq/dd-source/pull/1", msg)
         self.assertIn(DOGFOOD_DOGWEB_TITLE_TMPL.format(ver="4.19.0rc1"), msg)
         self.assertIn(DOGFOOD_DASHBOARD_URL, msg)
+        hub_at: int = msg.index(DOGFOOD_DASHBOARD_URL)
+        for companion in DOGFOOD_HEALTH_COMPANION_URLS:
+            self.assertIn(companion, msg)
+            self.assertGreater(msg.index(companion), hub_at)
+        self.assertEqual(
+            DOGFOOD_HEALTH_COMPANION_URLS,
+            (
+                DOGFOOD_HEALTH_STAGING_URL,
+                DOGFOOD_HEALTH_PROD_URL,
+                DOGFOOD_HEALTH_CUSIM_URL,
+                DOGFOOD_HEALTH_TRACER_URL,
+            ),
+        )
 
     def test_waiting_on_mq_and_staging_bake(self) -> None:
         from datetime import timedelta
@@ -1786,6 +1804,80 @@ class DogfoodPhaseTests(unittest.TestCase):
         self.assertIn("staging bake remaining 10h 5m", msg)
         self.assertIn("250158", msg)
         self.assertIn("14380", msg)
+
+    def test_dogfood_hub_and_companion_constants(self) -> None:
+        from create_gh_release import DOGFOOD_DASHBOARD_URL
+        from create_gh_release import DOGFOOD_HEALTH_COMPANION_URLS
+        from create_gh_release import DOGFOOD_HEALTH_CUSIM_URL
+        from create_gh_release import DOGFOOD_HEALTH_PROD_URL
+        from create_gh_release import DOGFOOD_HEALTH_STAGING_URL
+        from create_gh_release import DOGFOOD_HEALTH_TRACER_URL
+
+        self.assertIn("/dashboard/eq6-7xy-cpu/", DOGFOOD_DASHBOARD_URL)
+        self.assertTrue(DOGFOOD_DASHBOARD_URL.endswith("/dd-trace-py-rc-dogfood"))
+        self.assertEqual(
+            DOGFOOD_HEALTH_STAGING_URL,
+            "https://ddstaging.datadoghq.com/dashboard/w9w-zhj-3y7",
+        )
+        self.assertEqual(
+            DOGFOOD_HEALTH_PROD_URL,
+            "https://app.datadoghq.com/dashboard/68h-qxm-ai6/dd-trace-py-dogfooding-production",
+        )
+        self.assertEqual(
+            DOGFOOD_HEALTH_CUSIM_URL,
+            "https://ddstaging.datadoghq.com/dashboard/h8c-888-v2e/python-reliability-env-dashboard",
+        )
+        self.assertEqual(
+            DOGFOOD_HEALTH_TRACER_URL,
+            "https://app.datadoghq.com/dashboard/qjh-vdj-7xy/apm-python-tracer-health",
+        )
+        self.assertEqual(len(DOGFOOD_HEALTH_COMPANION_URLS), 4)
+        self.assertEqual(
+            set(DOGFOOD_HEALTH_COMPANION_URLS),
+            {
+                DOGFOOD_HEALTH_STAGING_URL,
+                DOGFOOD_HEALTH_PROD_URL,
+                DOGFOOD_HEALTH_CUSIM_URL,
+                DOGFOOD_HEALTH_TRACER_URL,
+            },
+        )
+
+    def test_print_dogfood_status_board_hub_first_then_companions(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+
+        from create_gh_release import DOGFOOD_DASHBOARD_URL
+        from create_gh_release import DOGFOOD_HEALTH_COMPANION_URLS
+        from create_gh_release import print_dogfood_status_board
+
+        buf: io.StringIO = io.StringIO()
+        with redirect_stdout(buf):
+            print_dogfood_status_board("4.19.0rc1", dd_source_prs=[], dogweb_prs=[])
+        out: str = buf.getvalue()
+        hub_line: str = f"  hub: {DOGFOOD_DASHBOARD_URL}"
+        self.assertIn(hub_line, out)
+        hub_at: int = out.index(hub_line)
+        companions_at: int = out.index("  companions:")
+        self.assertGreater(companions_at, hub_at)
+        for companion in DOGFOOD_HEALTH_COMPANION_URLS:
+            self.assertIn(companion, out)
+            self.assertGreater(out.index(companion), companions_at)
+
+    def test_print_dogfood_checklist_mentions_hub_and_companions(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+
+        from create_gh_release import DOGFOOD_DASHBOARD_URL
+        from create_gh_release import print_dogfood_checklist
+
+        buf: io.StringIO = io.StringIO()
+        with redirect_stdout(buf):
+            print_dogfood_checklist("4.19.0rc1")
+        out: str = buf.getvalue()
+        self.assertIn(DOGFOOD_DASHBOARD_URL, out)
+        self.assertIn("companions:", out)
+        self.assertIn("Tracer Health", out)
+        self.assertIn("see hub", out)
 
     def test_classify_dogfood_pr_role(self) -> None:
         from create_gh_release import classify_dogfood_pr_role

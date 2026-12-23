@@ -277,13 +277,20 @@ DOGFOOD_SMOKE_SERVICES: tuple[str, ...] = (
 # Release Management bake windows (staging after to-staging / integrate; prod after propagate).
 DOGFOOD_STAGING_BAKE: timedelta = timedelta(hours=24)
 DOGFOOD_PROD_BAKE: timedelta = timedelta(days=3)
-# Releaser checklist board (created for 4.19.0rc1 dogfood; update note widgets per RC).
-# Checklist-only — not a health/signal dash; see DOGFOOD_HEALTH_* below for those.
-DOGFOOD_DASHBOARD_URL: str = "https://app.datadoghq.com/dashboard/eq6-7xy-cpu/dd-trace-py-rc-dogfood-419"
-# Canonical dogfood health dashes (do not invent new ones).
+# Standing RC dogfood hub (checklist + links). Keep dashboard id eq6-7xy-cpu.
+# Not a health/signal dash by itself — companions live in DOGFOOD_HEALTH_* below.
+DOGFOOD_DASHBOARD_URL: str = "https://app.datadoghq.com/dashboard/eq6-7xy-cpu/dd-trace-py-rc-dogfood"
+# Companion health dashes linked from the hub (full set; do not invent new ones).
 DOGFOOD_HEALTH_STAGING_URL: str = "https://ddstaging.datadoghq.com/dashboard/w9w-zhj-3y7"
 DOGFOOD_HEALTH_PROD_URL: str = "https://app.datadoghq.com/dashboard/68h-qxm-ai6/dd-trace-py-dogfooding-production"
 DOGFOOD_HEALTH_CUSIM_URL: str = "https://ddstaging.datadoghq.com/dashboard/h8c-888-v2e/python-reliability-env-dashboard"
+DOGFOOD_HEALTH_TRACER_URL: str = "https://app.datadoghq.com/dashboard/qjh-vdj-7xy/apm-python-tracer-health"
+DOGFOOD_HEALTH_COMPANION_URLS: tuple[str, ...] = (
+    DOGFOOD_HEALTH_STAGING_URL,
+    DOGFOOD_HEALTH_PROD_URL,
+    DOGFOOD_HEALTH_CUSIM_URL,
+    DOGFOOD_HEALTH_TRACER_URL,
+)
 # Title patterns seen on real dogfood PRs (Kowalski internal + PyPI Release Management path).
 DOGFOOD_DD_SOURCE_TITLE_TMPL: str = "chore(deps): dogfood ddtrace {ver}"
 # Matches Kowalski dogweb titles: [requirements] Use ddtrace `4.19.0rc1+…`
@@ -3053,7 +3060,8 @@ def print_dogfood_checklist(version: str) -> None:
         f'open PR titled "{dogweb_title}"; leave /to-staging to a human\n'
         "  3. Smoke: `rapid td create -s rapid_python_http_smoke_test` and "
         "`rapid td create -s rapid_python_grpc_smoke_test`\n"
-        f"  4. Staging 24h bake → prod 3d bake; board: {DOGFOOD_DASHBOARD_URL}\n"
+        f"  4. Staging 24h bake → prod 3d bake; hub: {DOGFOOD_DASHBOARD_URL} "
+        "(companions: staging / prod dogfood / CuSim / Tracer Health — see hub)\n"
         f"  5. Or: `scripts/gh/create_gh_release.py dogfood v{ver}`"
     )
 
@@ -3418,6 +3426,16 @@ def format_dogfood_pr_board_line(pr: dict[str, Any]) -> str:
     return " | ".join(bits)
 
 
+def format_dogfood_companion_health_line() -> str:
+    """One-line companion health URLs (staging, prod, CuSim, Tracer Health)."""
+    return (
+        f"staging={DOGFOOD_HEALTH_STAGING_URL} | "
+        f"prod={DOGFOOD_HEALTH_PROD_URL} | "
+        f"CuSim={DOGFOOD_HEALTH_CUSIM_URL} | "
+        f"Tracer Health={DOGFOOD_HEALTH_TRACER_URL}"
+    )
+
+
 def print_dogfood_status_board(
     version: str,
     *,
@@ -3427,11 +3445,8 @@ def print_dogfood_status_board(
     """Print tracked PR URLs + merge/MQ/to-staging/bake board for releasers."""
     ver: str = normalize_version_str(version)
     print(f"\n=== Dogfood status board ({ver}) ===")
-    print(f"  checklist board: {DOGFOOD_DASHBOARD_URL}")
-    print(
-        f"  health: staging={DOGFOOD_HEALTH_STAGING_URL} | "
-        f"prod={DOGFOOD_HEALTH_PROD_URL} | CuSim={DOGFOOD_HEALTH_CUSIM_URL}"
-    )
+    print(f"  hub: {DOGFOOD_DASHBOARD_URL}")
+    print(f"  companions: {format_dogfood_companion_health_line()}")
     print(f"  bake: staging={DOGFOOD_STAGING_BAKE} prod={DOGFOOD_PROD_BAKE}")
     print("  dd-source:")
     if dd_source_prs:
@@ -3487,9 +3502,9 @@ def format_dogweb_dogfood_scaffold(version: str) -> str:
         f"(PyPI pin; distinct from internal `+internal.dogfooding` / `.dev` builds; "
         f'alternate seen in docs: "{alt}")\n'
         "  4. WAITING ON: human `/to-staging` (do not run /to-staging unattended)\n"
-        f"  health: staging {DOGFOOD_HEALTH_STAGING_URL} | "
-        f"prod {DOGFOOD_HEALTH_PROD_URL} | CuSim {DOGFOOD_HEALTH_CUSIM_URL} "
-        f"(checklist board {DOGFOOD_DASHBOARD_URL} is not a health dash)"
+        f"  hub: {DOGFOOD_DASHBOARD_URL}\n"
+        f"  companions: {format_dogfood_companion_health_line()} "
+        "(hub is the checklist; companions are the health dashes)"
     )
 
 
@@ -3552,7 +3567,9 @@ def format_dogfood_waiting_on(
         )
 
     parts.append("smoke after propagate: " + " && ".join(dogfood_smoke_commands()))
-    parts.append(f"checklist board {DOGFOOD_DASHBOARD_URL}")
+    # Hub first, then the full companion set (same order as the status board).
+    parts.append(f"hub {DOGFOOD_DASHBOARD_URL}")
+    parts.append(f"companions {format_dogfood_companion_health_line()}")
     return "; ".join(parts)
 
 
