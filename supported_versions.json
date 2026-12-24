@@ -3258,6 +3258,49 @@
         ]
     },
     {
+        "libraryName": "pika",
+        "integrationName": "pika",
+        "autoInstrumented": true,
+        "versions": [
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.9"
+                    ]
+                },
+                "supportedRange": ">=1.0.0",
+                "tested": [
+                    "1.0.1"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.10"
+                    ]
+                },
+                "supportedRange": ">=1.0.0",
+                "tested": [
+                    "1.2.1"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.11",
+                        "3.12",
+                        "3.13",
+                        "3.14"
+                    ]
+                },
+                "supportedRange": ">=1.0.0",
+                "tested": [
+                    "1.5.2"
+                ]
+            }
+        ]
+    },
+    {
         "libraryName": "protobuf",
         "integrationName": "protobuf",
         "autoInstrumented": false,
