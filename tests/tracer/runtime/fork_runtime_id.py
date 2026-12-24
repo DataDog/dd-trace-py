@@ -33,7 +33,7 @@ def emitted_runtime_ids(worker):
     )
 
 
-with mock.patch("socket.socket") as sock:
+with mock.patch("ddtrace.vendor.dogstatsd.base.socket.socket") as sock:
     sock.return_value.getsockopt.return_value = 0
 
     # Parent: runtime metrics enabled before the fork by the ddtrace.auto bootstrap
