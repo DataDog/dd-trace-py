@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where a rejected batch of experiment evaluation metrics
+    prevented later metrics in the same experiment run from being submitted. Metrics that intake
+    still rejects are dropped and reported in a warning log.

@@ -16,6 +16,7 @@ import os
 import re
 import tempfile
 import time
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock
 import urllib.parse
@@ -50,6 +51,7 @@ from ddtrace.llmobs._experiment import RemoteEvaluatorError
 from ddtrace.llmobs._experiment import SyncExperiment
 from ddtrace.llmobs._experiment import _ExperimentRunInfo
 from ddtrace.llmobs._experiment import _parse_experiment_result
+from ddtrace.llmobs._writer import LLMObsExperimentsClient
 from tests.utils import override_global_config
 
 
@@ -6651,3 +6653,119 @@ class TestListExperiments:
             patch.setattr(llmobs, "enabled", False)
             with pytest.raises(ValueError, match="LLMObs is not enabled"):
                 llmobs.list_experiments()
+
+
+class _EvalPostClient:
+    """Stub HTTP client that uses the real experiment_eval_post and answers each request via ``status_for``."""
+
+    experiment_eval_post = LLMObsExperimentsClient.experiment_eval_post
+
+    def __init__(self, status_for):
+        self.status_for = status_for
+        self.posts: list[tuple[list[int], Optional[int]]] = []
+
+    def request(self, method, path, *, body):
+        rows = [m["row"] for m in body["data"]["attributes"]["metrics"]]
+        status = self.status_for(rows)
+        if status is None:
+            self.posts.append((rows, None))
+            raise ConnectionError("mock connection error")
+        self.posts.append((rows, status))
+        return SimpleNamespace(status=status, get_json=lambda: {"error": "mock rejection"})
+
+
+class _EvalPostExperiment:
+    """Stub experiment that runs the real _run_tasks_with_evaluators over rows 1..n, one metric per row."""
+
+    _run_tasks_with_evaluators = Experiment._run_tasks_with_evaluators
+    _post_eval_metrics = Experiment._post_eval_metrics
+    _post_eval_metrics_split = Experiment._post_eval_metrics_split
+    _id = "local-test"
+    _tags: dict = {}
+
+    def __init__(self, client, rows=(1, 2, 3)):
+        self._rows = list(rows)
+        self._llmobs_instance = SimpleNamespace(enabled=True, _dne_client=client, flush=lambda: None)
+
+    def _get_subset_dataset(self, sample_size):
+        return self._rows
+
+    async def _process_record(self, indexed_row, *args, **kwargs):
+        return indexed_row[1]
+
+    async def _evaluate_record(self, row, *args, **kwargs):
+        return {"row": row}
+
+    def _generate_metrics_for_record(self, task_result, evaluation):
+        return [evaluation]
+
+    def _check_task_result_error(self, *args):
+        pass
+
+
+def _run_eval_post_experiment(status_for, jobs=1, rows=(1, 2, 3)):
+    client = _EvalPostClient(status_for)
+    with mock.patch("ddtrace.llmobs._experiment.logger") as mock_logger:
+        _, evaluations = asyncio.run(
+            _EvalPostExperiment(client, rows)._run_tasks_with_evaluators(jobs=jobs, run=None, raise_errors=True)
+        )
+    assert len(evaluations) == len(rows)
+    warnings = [call.args[0] % call.args[1:] for call in mock_logger.warning.call_args_list]
+    return client.posts, warnings
+
+
+def _dropped(count, reason):
+    return f"Dropped {count} experiment evaluation metric(s) for experiment local-test: {reason}"
+
+
+def test_eval_post_all_accepted_posts_each_batch_once():
+    posts, warnings = _run_eval_post_experiment(lambda rows: 202)
+    assert posts == [([1], 202), ([2], 202), ([3], 202)]
+    assert warnings == []
+
+
+def test_eval_post_413_does_not_block_later_rows():
+    posts, warnings = _run_eval_post_experiment(lambda rows: 413 if 1 in rows else 202)
+    assert posts == [([1], 413), ([2], 202), ([3], 202)]
+    assert warnings == [_dropped(1, "intake returned status 413")]
+
+
+def test_eval_post_413_batch_is_split_and_only_bad_metric_dropped():
+    posts, warnings = _run_eval_post_experiment(lambda rows: 413 if 3 in rows else 202, jobs=4, rows=(1, 2, 3, 4))
+    assert posts == [
+        ([1, 2, 3, 4], 413),
+        ([1, 2], 202),
+        ([3, 4], 413),
+        ([3], 413),
+        ([4], 202),
+    ]
+    assert warnings == [_dropped(1, "intake returned status 413")]
+
+
+def test_eval_post_other_4xx_drops_batch_without_splitting():
+    posts, warnings = _run_eval_post_experiment(lambda rows: 400 if 1 in rows else 202, jobs=2, rows=(1, 2, 3, 4))
+    assert posts == [([1, 2], 400), ([3, 4], 202)]
+    assert warnings == [_dropped(2, "intake returned status 400")]
+
+
+@pytest.mark.parametrize("status", [503, 429, None], ids=["5xx", "429", "connection-error"])
+def test_eval_post_transient_failure_does_not_drop_later_rows(status):
+    attempts = {"row_1": 0}
+
+    def status_for(rows):
+        if 1 in rows:
+            attempts["row_1"] += 1
+            if attempts["row_1"] == 1:
+                return status
+        return 202
+
+    posts, warnings = _run_eval_post_experiment(status_for)
+    # Row 1 is resent once, with the final flush, after rows 2 and 3 went through.
+    assert posts == [([1], status), ([2], 202), ([3], 202), ([1], 202)]
+    assert warnings == []
+
+
+def test_eval_post_persistent_transient_failure_is_retried_once_then_dropped():
+    posts, warnings = _run_eval_post_experiment(lambda rows: 503 if 1 in rows else 202)
+    assert posts == [([1], 503), ([2], 202), ([3], 202), ([1], 503)]
+    assert warnings == [_dropped(1, "intake returned status 503")]
