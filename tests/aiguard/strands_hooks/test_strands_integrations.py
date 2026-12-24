@@ -32,6 +32,7 @@ from tests.aiguard.strands_hooks.conftest import before_model_event
 from tests.aiguard.strands_hooks.conftest import before_tool_event
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
+from tests.aiguard.strands_hooks.conftest import requires_plugin_api
 from tests.aiguard.utils import mock_evaluate_response
 from tests.aiguard.utils import override_ai_guard_config
 
@@ -98,6 +99,7 @@ class TestNormalPromptLifecycle:
         # 4 evaluate calls: BeforeModel + BeforeTool + AfterTool + AfterModel
         assert mock_req.call_count == 4
 
+    @requires_plugin_api
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
     def test_full_lifecycle_passes_plugin(self, mock_req, ai_guard_strands_plugin):
         """Same lifecycle test using the Plugin API."""
@@ -822,6 +824,7 @@ class TestDetailedError:
 
         assert exc_info.value.reason == "data_exfiltration"
 
+    @requires_plugin_api
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
     def test_plugin_before_tool_detailed_error(self, mock_req):
         """Plugin: with detailed_error=True, reason is appended to cancel message."""
@@ -909,6 +912,7 @@ class TestBlockConfigDisabled:
         assert event.result["content"] == original_content
         mock_req.assert_called_once()
 
+    @requires_plugin_api
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
     def test_full_lifecycle_block_disabled_plugin(self, mock_req, ai_guard_strands_plugin):
         """Full lifecycle with Plugin API: all hooks pass through when blocking is disabled,

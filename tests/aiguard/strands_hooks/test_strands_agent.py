@@ -28,6 +28,7 @@ from ddtrace.aiguard.integrations.strands import _CLAIM_KEY_PREFIX
 from ddtrace.internal import core
 from tests.aiguard.strands_hooks.conftest import make_hook
 from tests.aiguard.strands_hooks.conftest import make_plugin
+from tests.aiguard.strands_hooks.conftest import requires_plugin_api
 from tests.aiguard.utils import mock_evaluate_response
 
 
@@ -115,7 +116,7 @@ class _ToolThenAnswerModel(_OpenAIBackedModel):
         yield {"messageStop": {"stopReason": "tool_use"}}
 
 
-@pytest.fixture(params=["plugin", "hook_provider"])
+@pytest.fixture(params=[pytest.param("plugin", marks=requires_plugin_api), "hook_provider"])
 def make_agent(request):
     def _make(model, tools=None, tool_executor=None, **options):
         kwargs = dict(model=model, tools=tools, tool_executor=tool_executor, callback_handler=None)
@@ -435,6 +436,7 @@ def _plugin_with_overrides(overrides):
     return make_plugin(plugin_class=_OverridingPlugin)
 
 
+@requires_plugin_api
 @pytest.mark.parametrize("stream", [False, True], ids=["invoke_async", "stream_async"])
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_subclass_overrides_that_await_super_evaluate(mock_execute_request, stream):
@@ -462,6 +464,7 @@ def test_subclass_overrides_that_await_super_evaluate(mock_execute_request, stre
     assert mock_execute_request.call_count == 5
 
 
+@requires_plugin_api
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_subclass_model_call_override_that_awaits_super_blocks(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("DENY")
@@ -474,6 +477,7 @@ def test_subclass_model_call_override_that_awaits_super_blocks(mock_execute_requ
     assert model.calls == 0
 
 
+@requires_plugin_api
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_subclass_tool_call_override_that_awaits_super_cancels_the_tool(mock_execute_request):
     mock_execute_request.side_effect = _deny_tool_call(mock_execute_request)
@@ -522,6 +526,7 @@ def test_nested_agent_sharing_invocation_state_leaves_no_claim(mock_execute_requ
     assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
 
 
+@requires_plugin_api
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_plugin_and_hook_provider_on_one_agent_leave_no_claim(mock_execute_request):
     """Both entry points on one agent: the request is claimed, and no claim outlives the invocation."""
@@ -540,6 +545,27 @@ def test_plugin_and_hook_provider_on_one_agent_leave_no_claim(mock_execute_reque
     assert claimed == [True]
     assert claimed_after is False
     assert not [key for key in invocation_state if key.startswith(_CLAIM_KEY_PREFIX)]
+
+
+@pytest.mark.skipif(
+    _STRANDS_VERSION != (1, 28), reason="only strands-agents 1.28 takes Agent(plugins=...) without the hook decorator"
+)
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_plugin_stub_lets_the_agent_run_on_strands_1_28(mock_execute_request):
+    """The 1.28 plugin registry reads name and calls init_agent: the stub must allow both and register nothing."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    with patch("ddtrace.aiguard.integrations.strands.logger") as mock_logger:
+        plugin = make_plugin()
+    calls = []
+    agent = Agent(model=_ToolThenAnswerModel(), tools=[_add_tool(calls)], plugins=[plugin], callback_handler=None)
+
+    asyncio.run(agent.invoke_async("Add 2 and 2"))
+
+    assert calls == [(2, 2)]
+    # No Strands hook claims the calls, so only the OpenAI listener evaluates: once per model request.
+    assert mock_execute_request.call_count == 2
+    mock_logger.warning.assert_called_once()
+    assert "strands-agents>=1.29.0" in mock_logger.warning.call_args.args[0]
 
 
 def _record_claims(claimed):
