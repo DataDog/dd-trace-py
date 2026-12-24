@@ -89,7 +89,7 @@ jobs:
         run: |
           wheel_path=$(find ./artifacts -name "ddtrace-*cp313*manylinux*.whl" | head -n 1)
           # TEMPORARY(datadog-profiling 0.1.0): remove before merge. The layer's pip install needs the unreleased datadog-profiling wheels.
-          sed -i '/^RUN pip install --no-cache-dir \. /i ENV PIP_FIND_LINKS=https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/663e6ef07aecf8814fbd2d73c24b7671d2fc5994/index-datadog-profiling.html' Dockerfile
+          sed -i '/^RUN .* --no-cache-dir \. -t /i ENV PIP_FIND_LINKS=https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/663e6ef07aecf8814fbd2d73c24b7671d2fc5994/index-datadog-profiling.html' Dockerfile
           grep -q "^ENV PIP_FIND_LINKS=" Dockerfile
           ARCH=amd64 PYTHON_VERSION=3.13 DD_TRACE_WHEEL=$wheel_path ./scripts/build_layers.sh
 
