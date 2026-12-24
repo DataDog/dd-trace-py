@@ -1050,6 +1050,68 @@ class TestLLMObsAnthropic:
         assert all("image_parts" not in m for m in msgs)
         assert len(json.dumps(msgs)) < DEFAULT_EVP_EVENT_SIZE_LIMIT
 
+    def test_extract_input_message_omits_base64_document_payload(self):
+        """Binary document data is redacted while nearby prompt text stays in the span."""
+        from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
+
+        integration = AnthropicIntegration(mock.MagicMock())
+        data = "A" * (5 * 1024 * 1024)
+        msgs = integration._extract_input_message(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Summarize this file."},
+                        {
+                            "type": "document",
+                            "source": {"type": "base64", "media_type": "application/pdf", "data": data},
+                        },
+                    ],
+                }
+            ]
+        )
+
+        assert [m["content"] for m in msgs] == [
+            "Summarize this file.",
+            "[document omitted: application/pdf]",
+        ]
+        assert data not in json.dumps(msgs)
+        assert len(json.dumps(msgs)) < DEFAULT_EVP_EVENT_SIZE_LIMIT
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            {"type": "text", "media_type": "text/plain", "data": "x" * 5000},
+            {"type": "content", "content": "x" * 5000},
+        ],
+    )
+    def test_extract_input_message_truncates_text_document(self, source):
+        """Plain-text documents are useful span context but must have a bounded size."""
+        from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
+
+        integration = AnthropicIntegration(mock.MagicMock())
+        msgs = integration._extract_input_message(
+            [{"role": "user", "content": [{"type": "document", "source": source}]}]
+        )
+
+        assert len(msgs[0]["content"]) == 4096
+        assert msgs[0]["content"] == "x" * 4096
+
+    def test_document_metadata_shares_text_limit(self):
+        from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
+
+        integration = AnthropicIntegration(mock.MagicMock())
+        block = {
+            "type": "document",
+            "title": "Report",
+            "context": "Use the final figures",
+            "source": {"type": "text", "data": "x" * 4096},
+        }
+        messages = integration._extract_input_message([{"role": "user", "content": [block]}])
+
+        prefix = "Title: Report\nContext: Use the final figures\n"
+        assert messages == [{"content": prefix + "x" * (4096 - len(prefix)), "role": "user"}]
+
     def test_extract_input_message_cumulative_images_known_gap(self):
         """KNOWN GAP: the guard is per-image, so images that each fit are all captured even when their sum
         blows the per-event limit -- and the writer then drops the whole span I/O. Asserts the oversize

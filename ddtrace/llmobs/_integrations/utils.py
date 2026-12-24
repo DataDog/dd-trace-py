@@ -343,6 +343,73 @@ def get_content_from_langchain_message(message: Any) -> Union[str, tuple[str, st
 
 # Fetched page text is replayed on every later turn; an oversized span event drops all input and output.
 _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS = 4096
+# Captures the scheme and host of a URL, without the userinfo between them.
+_URL_SCHEME_AND_HOST = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^/?#]*@)?([^/?#]*)")
+
+
+def format_anthropic_document_block(block: Any) -> str:
+    """Keep document metadata and text within one limit, without recording binary data."""
+    limit = _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS
+    fields = []
+    for key in ("title", "context"):
+        value = _get_attr(block, key, None)
+        if isinstance(value, str) and value:
+            fields.append(f"{key.title()}: {value[:limit]}")
+    header = "\n".join(fields)[:limit]
+
+    source = _get_attr(block, "source", {})
+    remaining = max(0, limit - len(header) - 1) if header else limit
+    text = _anthropic_document_text(source, remaining)
+    if text is None:
+        label = _anthropic_document_label(source)
+        if not label or len(label) > limit - len("[document omitted: ]"):
+            label = "unknown"
+        text = f"[document omitted: {label}]"
+        header = header[: max(0, limit - len(text) - 1)]
+    return "\n".join(part for part in (header, text) if part)
+
+
+def _anthropic_document_label(source: Any) -> Optional[str]:
+    """Identify a document whose contents are not recorded: its URL origin, file ID or media type."""
+    source_type = _get_attr(source, "type", "")
+    if source_type == "url":
+        url = _get_attr(source, "url", None)
+        if not isinstance(url, str) or len(url) > _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS:
+            return None
+        # The URL parser caches its input process-wide, so never pass it the parts that can hold credentials.
+        match = _URL_SCHEME_AND_HOST.match(url)
+        return url_origin("".join(match.groups())) if match else None
+    label = _get_attr(source, "file_id" if source_type == "file" else "media_type", None)
+    return label if isinstance(label, str) else None
+
+
+def _anthropic_document_text(source: Any, remaining: int) -> Optional[str]:
+    source_type = _get_attr(source, "type", "")
+    if source_type == "text":
+        data = _get_attr(source, "data", "")
+        if isinstance(data, str):
+            return data[:remaining]
+    elif source_type == "content":
+        content = _get_attr(source, "content", [])
+        if isinstance(content, str):
+            return content[:remaining]
+        # Do not read one-shot iterables: they belong to the application, which may still need their items.
+        if isinstance(content, (list, tuple)):
+            parts = []
+            for item in content:
+                if _get_attr(item, "type", "") != "text":
+                    continue
+                text = _get_attr(item, "text", "")
+                if not isinstance(text, str) or not text:
+                    continue
+                parts.append(text[:remaining])
+                remaining -= len(parts[-1])
+                if not remaining:
+                    break
+            if parts:
+                return "".join(parts)
+
+    return None
 
 
 def _summarize_web_fetch(content: dict[str, Any]) -> dict[str, Any]:

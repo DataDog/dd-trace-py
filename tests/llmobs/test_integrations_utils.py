@@ -2,11 +2,13 @@ import base64
 import json
 import time
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.evp_proxy.constants import DEFAULT_EVP_EVENT_SIZE_LIMIT
+from ddtrace.internal.utils.http import url_origin
 from ddtrace.internal.utils.openai import openai_construct_message_from_streamed_chunks
 from ddtrace.internal.utils.openai import openai_construct_tool_call_from_streamed_chunk
 from ddtrace.llmobs._constants import IMAGE_FALLBACK_MARKER
@@ -2070,6 +2072,139 @@ class TestBedrockInvokeModelInputMessages:
         prompt = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
 
         assert extract(prompt) == [{"content": "hi", "role": "user"}]
+
+    def test_document_blocks_preserve_string_content(self, extract):
+        source = {"type": "content", "content": "Quarterly report"}
+        prompt = [{"role": "user", "content": [{"type": "document", "source": source}]}]
+
+        assert extract(prompt) == [{"content": "Quarterly report", "role": "user"}]
+
+    @pytest.mark.parametrize(
+        "title,context,expected",
+        [
+            ("Report", None, "Title: Report\nSummary"),
+            ("", "Final", "Context: Final\nSummary"),
+            ({"ignored": 1}, b"ignored", "Summary"),
+        ],
+    )
+    def test_document_optional_metadata(self, extract, title, context, expected):
+        source = {"type": "content", "content": "Summary"}
+        block = {"type": "document", "title": title, "context": context, "source": source}
+        assert extract([{"role": "user", "content": [block]}]) == [{"content": expected, "role": "user"}]
+
+    def test_document_metadata_leaves_room_for_binary_marker(self, extract):
+        source = {"type": "base64", "media_type": "application/pdf", "data": "omitted payload"}
+        block = {"type": "document", "title": "Report", "context": "x" * 5000, "source": source}
+        content = extract([{"role": "user", "content": [block]}])[0]["content"]
+
+        assert len(content) == 4096
+        assert content.startswith("Title: Report\nContext: x")
+        assert content.endswith("\n[document omitted: application/pdf]")
+        assert source["data"] not in content
+
+    @pytest.mark.parametrize(
+        "source,label",
+        [
+            ({"type": "url", "url": "https://example.com/report.pdf"}, "https://example.com"),
+            (
+                {"type": "url", "url": "https://user:pass@example.com:8443/token/report.pdf?signature=secret#page=2"},
+                "https://example.com:8443",
+            ),
+            ({"type": "url", "url": "data:application/pdf;base64,QUJD"}, "unknown"),
+            ({"type": "url", "url": "https://example.com/" + "x" * 5000}, "unknown"),
+            ({"type": "url", "url": None}, "unknown"),
+            ({"type": "file", "file_id": "file_011abc"}, "file_011abc"),
+            ({"type": "file"}, "unknown"),
+            ({"type": "base64", "media_type": "x" * 5000, "data": "QUJD"}, "unknown"),
+            ({"type": "base64", "media_type": 1, "data": "QUJD"}, "unknown"),
+            ({"type": "content", "content": [{"type": "image", "source": {"data": "QUJD"}}]}, "unknown"),
+        ],
+    )
+    def test_document_marker_identifies_source(self, extract, source, label):
+        prompt = [{"role": "user", "content": [{"type": "document", "source": source}]}]
+
+        assert extract(prompt) == [{"content": f"[document omitted: {label}]", "role": "user"}]
+
+    def test_document_metadata_leaves_room_for_non_text_content_marker(self, extract):
+        source = {"type": "content", "content": [{"type": "image", "source": {"data": "QUJD"}}]}
+        block = {"type": "document", "context": "x" * 5000, "source": source}
+        content = extract([{"role": "user", "content": [block]}])[0]["content"]
+
+        assert len(content) == 4096
+        assert content.endswith("\n[document omitted: unknown]")
+
+    def test_document_blocks_limit_mixed_content(self, extract):
+        blocks = [
+            {"type": "text", "text": "a" * 4095},
+            {"type": "image", "source": {"type": "base64", "data": "omitted"}},
+            {"type": "text", "text": "bc"},
+            {"type": "text", "text": "beyond the limit"},
+        ]
+        source = {"type": "content", "content": blocks}
+        prompt = [{"role": "user", "content": [{"type": "document", "source": source}]}]
+
+        assert extract(prompt) == [{"content": "a" * 4095 + "b", "role": "user"}]
+
+    def test_document_blocks_leave_iterators_unread(self, extract):
+        """The application may reuse the request, for example after a blocked call."""
+        block = {"type": "text", "text": "hi"}
+        content = (item for item in [block])
+        prompt = [
+            {"role": "user", "content": [{"type": "document", "source": {"type": "content", "content": content}}]}
+        ]
+
+        assert extract(prompt) == [{"content": "[document omitted: unknown]", "role": "user"}]
+        assert list(content) == [block]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://user:pass@example.com:8443/token/report.pdf?signature=secret#page=2",
+            "https://user:p@ss@example.com:8443?signature=secret",
+            "https://example.com:8443#secret@host",
+        ],
+    )
+    def test_document_url_credentials_are_not_parsed(self, extract, url):
+        """The URL parser's process-wide cache would keep the credentials in memory."""
+        prompt = [{"role": "user", "content": [{"type": "document", "source": {"type": "url", "url": url}}]}]
+
+        with mock.patch("ddtrace.llmobs._integrations.utils.url_origin", wraps=url_origin) as parse:
+            assert extract(prompt) == [{"content": "[document omitted: https://example.com:8443]", "role": "user"}]
+        parse.assert_called_once_with("https://example.com:8443")
+
+    @pytest.mark.parametrize("prefix", ["https://example.com/", "data:application/pdf;base64,"])
+    def test_document_oversized_url_is_not_parsed(self, extract, prefix):
+        """The URL parser's process-wide cache would keep the whole URL alive."""
+        prompt = [
+            {"role": "user", "content": [{"type": "document", "source": {"type": "url", "url": prefix + "A" * 5000}}]}
+        ]
+
+        with mock.patch("ddtrace.llmobs._integrations.utils.url_origin") as parse:
+            assert extract(prompt) == [{"content": "[document omitted: unknown]", "role": "user"}]
+        parse.assert_not_called()
+
+    def test_document_blocks_omit_binary_payload(self, extract):
+        payload = "A" * 5_000_000
+        prompt = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "document",
+                        "source": {"type": "base64", "media_type": "application/pdf", "data": payload},
+                    },
+                    {"type": "text", "text": "Summarize this file."},
+                ],
+            }
+        ]
+
+        messages = extract(prompt)
+
+        assert messages == [
+            {"content": "[document omitted: application/pdf]", "role": "user"},
+            {"content": "Summarize this file.", "role": "user"},
+        ]
+        assert payload not in json.dumps(messages)
 
     def test_tool_use_block_is_captured(self, extract):
         prompt = [
