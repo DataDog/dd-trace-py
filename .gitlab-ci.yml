@@ -54,8 +54,8 @@ variables:
   UV_INDEX_STRATEGY: "unsafe-best-match"
   # TEMPORARY(datadog-profiling 0.1.0): remove before merge. The datadog-profiling wheels of an
   # unreleased datadog-apm-python commit, which the pins in pyproject.toml select.
-  PIP_FIND_LINKS: "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/663e6ef07aecf8814fbd2d73c24b7671d2fc5994/index-datadog-profiling.html"
-  UV_FIND_LINKS: "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/663e6ef07aecf8814fbd2d73c24b7671d2fc5994/index-datadog-profiling.html"
+  PIP_FIND_LINKS: "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/6fbbaca97f959b31264dc0d70bbbbf7a4810b58c/index-datadog-profiling.html"
+  UV_FIND_LINKS: "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/6fbbaca97f959b31264dc0d70bbbbf7a4810b58c/index-datadog-profiling.html"
 
   # Speedlab checkout ref — must match the include ref below.
   SPEEDLAB_REF: 'main'

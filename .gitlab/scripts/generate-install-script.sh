@@ -62,7 +62,7 @@ python3 -m pip download --no-index --no-deps \
 
 echo "Installing ddtrace==VERSION_PLACEHOLDER"
 # TEMPORARY(datadog-profiling 0.1.0): remove before merge. The unreleased datadog-profiling wheels.
-python3 -m pip install --find-links https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/663e6ef07aecf8814fbd2d73c24b7671d2fc5994/index-datadog-profiling.html "${TMP_DIR}"/ddtrace-*.whl
+python3 -m pip install --find-links https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/6fbbaca97f959b31264dc0d70bbbbf7a4810b58c/index-datadog-profiling.html "${TMP_DIR}"/ddtrace-*.whl
 
 echo "Successfully installed ddtrace==VERSION_PLACEHOLDER"
 INSTALL_SCRIPT_EOF

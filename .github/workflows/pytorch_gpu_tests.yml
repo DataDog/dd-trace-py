@@ -56,7 +56,7 @@ jobs:
           DD_PROFILING_ENABLED: "true"
           DD_PROFILING_PYTORCH_ENABLED: "true"
           # TEMPORARY(datadog-profiling 0.1.0): remove before merge. The unreleased datadog-profiling wheels that the pins select.
-          UV_FIND_LINKS: "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/663e6ef07aecf8814fbd2d73c24b7671d2fc5994/index-datadog-profiling.html"
+          UV_FIND_LINKS: "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/6fbbaca97f959b31264dc0d70bbbbf7a4810b58c/index-datadog-profiling.html"
         run: |
           set -euo pipefail
 
