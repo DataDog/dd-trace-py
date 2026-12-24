@@ -27,7 +27,7 @@ from ddtrace.internal.datastreams import aiokafka as aiokafka_dsm
 from ddtrace.internal.datastreams import botocore as botocore_dsm
 from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.datastreams import google_cloud_pubsub as pubsub_dsm
-from ddtrace.internal.datastreams import kombu as kombu_dsm
+from ddtrace.internal.datastreams import rabbitmq as rabbitmq_dsm
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DataStreamsCtx
 from ddtrace.internal.datastreams.product import APMCapabilities
@@ -808,19 +808,6 @@ SQS_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/123456789012/rc-queue"
 FakeTopicPartition = namedtuple("FakeTopicPartition", ["topic", "partition"])
 
 
-class FakeKombuQueue:
-    name = "rc-queue"
-
-
-class FakeKombuConsumer:
-    queues = [FakeKombuQueue()]
-
-
-class FakeKombuMessage:
-    body = b"payload"
-    headers: dict = {}
-
-
 class FakePubsubMessage:
     data = b"payload"
     attributes: dict = {}
@@ -895,14 +882,13 @@ def _kinesis_receive():
     botocore_dsm.handle_kinesis_receive(None, {"StreamName": "rc-stream"}, time.time(), None, {"Data": b"payload"})
 
 
-def _kombu_produce():
-    # Positional _publish args: body, headers and routing key at their kombu indexes.
-    args = [b"payload", None, None, None, {}, None, "rc-queue", None, None, ""]
-    return _mutate(kombu_dsm.handle_kombu_produce, args, args, {}, None)
+def _rabbitmq_publish():
+    headers = {}
+    return _mutate(rabbitmq_dsm.handle_rabbitmq_publish, headers, "", "rc-queue", headers, b"payload", _span_context())
 
 
-def _kombu_consume():
-    kombu_dsm.handle_kombu_consume(FakeKombuConsumer(), FakeKombuMessage(), None)
+def _rabbitmq_receive():
+    rabbitmq_dsm.handle_rabbitmq_receive("rc-queue", {}, b"payload", _span_context())
 
 
 def _pubsub_send():
@@ -967,8 +953,8 @@ HOOK_CASES = {
     "botocore-sqs-prepare": (_sqs_prepare, False),
     "botocore-sqs-receive": (_sqs_receive, True),
     "botocore-kinesis-receive": (_kinesis_receive, True),
-    "kombu-produce": (_kombu_produce, True),
-    "kombu-consume": (_kombu_consume, True),
+    "rabbitmq-publish": (_rabbitmq_publish, True),
+    "rabbitmq-receive": (_rabbitmq_receive, True),
     "pubsub-send": (_pubsub_send, True),
     "pubsub-receive": (_pubsub_receive, True),
     "aiokafka-send-start": (_aiokafka_send_start, True),
