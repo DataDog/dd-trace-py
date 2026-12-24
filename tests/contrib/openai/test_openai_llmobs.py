@@ -972,6 +972,57 @@ class TestLLMObsOpenaiV1:
         )
 
     @pytest.mark.skipif(
+        parse_version(openai_module.version.VERSION) < (1, 26), reason="Stream options only available openai >= 1.26"
+    )
+    def test_chat_completion_stream_explicit_no_tokens_message_object(self, openai, openai_llmobs, test_spans):
+        """Token estimation reads SDK message objects as well as message dicts.
+
+        A conversation often carries an earlier response's message object. Estimating its tokens must not raise,
+        because that loses the span's kind, model and messages along with the metrics.
+        """
+        with get_openai_vcr(subdirectory_name="v1").use_cassette("chat_completion_streamed.yaml"):
+            with mock.patch("ddtrace.llmobs._integrations.utils._est_tokens") as mock_est:
+                mock_est.return_value = 8
+                model = "gpt-3.5-turbo"
+                resp_model = model
+                input_messages = [
+                    {"role": "user", "content": "Who won the world series in 2020?"},
+                    openai.types.chat.ChatCompletionMessage(role="assistant", content="The Los Angeles Dodgers."),
+                    {"role": "user", "content": "Who did they play against?"},
+                ]
+                expected_completion = "The Los Angeles Dodgers won the World Series in 2020."
+                client = openai.OpenAI()
+                resp = client.chat.completions.create(
+                    model=model,
+                    messages=input_messages,
+                    stream=True,
+                    user="ddtrace-test",
+                    stream_options={"include_usage": False},
+                )
+                for chunk in resp:
+                    resp_model = chunk.model
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            span_kind="llm",
+            name="OpenAI.createChatCompletion",
+            model_name=resp_model,
+            model_provider="openai",
+            input_messages=[
+                {"role": "user", "content": "Who won the world series in 2020?"},
+                {"role": "assistant", "content": "The Los Angeles Dodgers."},
+                {"role": "user", "content": "Who did they play against?"},
+            ],
+            output_messages=[{"content": expected_completion, "role": "assistant"}],
+            metadata={"stream": True, "stream_options": {"include_usage": False}, "user": "ddtrace-test"},
+            metrics={"input_tokens": 24, "output_tokens": 8, "total_tokens": 32},
+            tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.openai", "integration": "openai"},
+        )
+        # The estimate read the content of the message object.
+        mock_est.assert_any_call("The Los Angeles Dodgers.")
+
+    @pytest.mark.skipif(
         parse_version(openai_module.version.VERSION) < (1, 26, 0), reason="Streamed tokens available in 1.26.0+"
     )
     def test_chat_completion_stream_tokens(self, openai, openai_llmobs, test_spans):

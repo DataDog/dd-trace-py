@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where a streamed OpenAI chat completion produced no LLM Observability span
+    when the stream ended without token usage (for example when it was closed early, or with
+    ``stream_options={"include_usage": False}``) and ``messages`` contained an OpenAI SDK message object, such as
+    the message of an earlier response.
