@@ -240,3 +240,124 @@ def test_non_wrapper_passes_through(resp):
     from ddtrace.contrib.internal.anthropic.patch import _parse_wrapped_response
 
     assert _parse_wrapped_response(resp) is resp
+
+
+_SSE_EVENTS = [
+    (
+        "message_start",
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_raw",
+                "type": "message",
+                "role": "assistant",
+                "model": MODEL,
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 7, "output_tokens": 1},
+            },
+        },
+    ),
+    ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+    ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}}),
+    (
+        "content_block_delta",
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " there"}},
+    ),
+    ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+    (
+        "message_delta",
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 3},
+        },
+    ),
+    ("message_stop", {"type": "message_stop"}),
+]
+_SSE_BODY = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in _SSE_EVENTS).encode()
+
+
+def _sse_response(request):
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_SSE_BODY)
+
+
+async def _async_sse_response(request):
+    return _sse_response(request)
+
+
+def _sync_sse_client(anthropic):
+    return anthropic.Anthropic(
+        api_key="<not-a-real-key>", http_client=httpx.Client(transport=httpx.MockTransport(_sse_response))
+    )
+
+
+def _async_sse_client(anthropic):
+    return anthropic.AsyncAnthropic(
+        api_key="<not-a-real-key>", http_client=httpx.AsyncClient(transport=httpx.MockTransport(_async_sse_response))
+    )
+
+
+def _text_of(events):
+    return "".join(e.delta.text for e in events if e.type == "content_block_delta")
+
+
+def test_with_raw_response_stream_records_output(anthropic, anthropic_llmobs, test_spans):
+    raw = _sync_sse_client(anthropic).messages.with_raw_response.create(stream=True, **CREATE_KWARGS)
+    assert _text_of(raw.parse()) == "hi there"
+    _assert_recorded(test_spans)
+
+
+def test_with_streaming_response_stream_records_output(anthropic, anthropic_llmobs, test_spans):
+    with _sync_sse_client(anthropic).messages.with_streaming_response.create(stream=True, **CREATE_KWARGS) as raw:
+        assert _text_of(raw.parse()) == "hi there"
+    _assert_recorded(test_spans)
+
+
+async def test_async_with_raw_response_stream_records_output(anthropic, anthropic_llmobs, test_spans):
+    raw = await _async_sse_client(anthropic).messages.with_raw_response.create(stream=True, **CREATE_KWARGS)
+    stream = raw.parse()
+    if hasattr(stream, "__await__"):
+        stream = await stream
+    assert _text_of([e async for e in stream]) == "hi there"
+    _assert_recorded(test_spans)
+
+
+async def test_async_with_streaming_response_stream_records_output(anthropic, anthropic_llmobs, test_spans):
+    client = _async_sse_client(anthropic)
+    async with client.messages.with_streaming_response.create(stream=True, **CREATE_KWARGS) as raw:
+        stream = await raw.parse()
+        assert _text_of([e async for e in stream]) == "hi there"
+    _assert_recorded(test_spans)
+
+
+def _assert_finished(test_spans):
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    assert len(spans) == 1
+    assert spans[0].duration is not None
+
+
+@pytest.mark.parametrize("read", [None, "iter_bytes", "next_parse"])
+def test_with_streaming_response_stream_finishes_span_on_close(anthropic, anthropic_llmobs, test_spans, read):
+    with _sync_sse_client(anthropic).messages.with_streaming_response.create(stream=True, **CREATE_KWARGS) as raw:
+        if read == "iter_bytes":
+            assert b"".join(raw.iter_bytes()) == _SSE_BODY
+        elif read == "next_parse":
+            events = iter(raw.parse())
+            assert next(events).type == "message_start"
+    _assert_finished(test_spans)
+
+
+@pytest.mark.parametrize("read", [None, "iter_bytes", "next_parse"])
+async def test_async_with_streaming_response_stream_finishes_span_on_close(
+    anthropic, anthropic_llmobs, test_spans, read
+):
+    client = _async_sse_client(anthropic)
+    async with client.messages.with_streaming_response.create(stream=True, **CREATE_KWARGS) as raw:
+        if read == "iter_bytes":
+            assert b"".join([chunk async for chunk in raw.iter_bytes()]) == _SSE_BODY
+        elif read == "next_parse":
+            events = (await raw.parse()).__aiter__()
+            assert (await events.__anext__()).type == "message_start"
+    _assert_finished(test_spans)
