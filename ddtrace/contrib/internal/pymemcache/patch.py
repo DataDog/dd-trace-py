@@ -18,7 +18,7 @@ def _supported_versions() -> dict[str, str]:
     return {"pymemcache": ">=3.4"}
 
 
-def patch():
+def patch() -> None:
     if getattr(pymemcache, "_datadog_patch", False):
         return
 
@@ -28,7 +28,7 @@ def patch():
     pymemcache.client.hash.HashClient = WrappedHashClient
 
 
-def unpatch():
+def unpatch() -> None:
     """Remove pymemcache tracing"""
     if not getattr(pymemcache, "_datadog_patch", False):
         return
