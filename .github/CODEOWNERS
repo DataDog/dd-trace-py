@@ -393,7 +393,7 @@ tests/test_sampling.py                             @DataDog/apm-python-guild @Da
 tests/test_tracemethods.py                         @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 tests/opentelemetry/                               @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 tests/tracer/                                      @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
-tests/tracer/runtime/test_gc_monitor.py            @DataDog/profiling-python @DataDog/apm-sdk-capabilities
+tests/tracer/runtime/test_gc_monitor.py            @DataDog/apm-python-guild @DataDog/profiling-python @DataDog/apm-sdk-capabilities
 # This file covers both core subscriber machinery and tracing subscriber behavior.
 tests/internal/test_subscribers.py                 @DataDog/apm-core-python @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/tracer/test_otel_thread_context.py            @DataDog/apm-sdk-capabilities @DataDog/apm-core-python @DataDog/k9-appsec-python
