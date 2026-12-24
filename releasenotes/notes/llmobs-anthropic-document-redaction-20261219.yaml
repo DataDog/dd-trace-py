@@ -1,4 +1,6 @@
 ---
 fixes:
   - |
-    LLM Observability: Fixes spans that could include an entire base64-encoded document payload, preserving bounded text while replacing binary documents with a concise marker.
+    LLM Observability: Fixes an issue where Anthropic and Amazon Bedrock spans could contain a full base64-encoded
+    document, or lose their input and output because of its size, when a prompt includes a document. Document text is
+    now truncated to 4,096 characters, and other documents are replaced with a marker that identifies them.

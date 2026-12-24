@@ -7,6 +7,7 @@ import re
 from typing import Any
 from typing import Optional
 from typing import Union
+from urllib.parse import urlsplit
 
 from ddtrace import config
 from ddtrace.internal import core
@@ -359,12 +360,24 @@ def format_anthropic_document_block(block: Any) -> str:
     remaining = max(0, limit - len(header) - 1) if header else limit
     text = _anthropic_document_text(source, remaining)
     if text is None:
-        media_type = _get_attr(source, "media_type", None)
-        if not isinstance(media_type, str) or not media_type or len(media_type) > limit - len("[document omitted: ]"):
-            media_type = "unknown"
-        text = f"[document omitted: {media_type}]"
+        label = _anthropic_document_label(source)
+        if not label or len(label) > limit - len("[document omitted: ]"):
+            label = "unknown"
+        text = f"[document omitted: {label}]"
         header = header[: max(0, limit - len(text) - 1)]
     return "\n".join(part for part in (header, text) if part)
+
+
+def _anthropic_document_label(source: Any) -> Optional[str]:
+    """Identify a document whose contents are not recorded: its URL, file ID or media type."""
+    source_type = _get_attr(source, "type", "")
+    if source_type == "url":
+        url = _get_attr(source, "url", None)
+        origin = url_origin(url) if isinstance(url, str) else None
+        # Userinfo, query and fragment can hold credentials, such as the signature of a presigned URL.
+        return f"{origin}{urlsplit(url).path}" if origin else None
+    label = _get_attr(source, "file_id" if source_type == "file" else "media_type", None)
+    return label if isinstance(label, str) else None
 
 
 def _anthropic_document_text(source: Any, remaining: int) -> Optional[str]:
@@ -378,8 +391,6 @@ def _anthropic_document_text(source: Any, remaining: int) -> Optional[str]:
         if isinstance(content, str):
             return content[:remaining]
         if isinstance(content, Iterable) and not isinstance(content, (bytes, dict)):
-            if not remaining:
-                return ""
             parts = []
             for item in content:
                 if _get_attr(item, "type", "") != "text":

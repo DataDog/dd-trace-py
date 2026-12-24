@@ -2100,6 +2100,37 @@ class TestBedrockInvokeModelInputMessages:
         assert content.endswith("\n[document omitted: application/pdf]")
         assert source["data"] not in content
 
+    @pytest.mark.parametrize(
+        "source,label",
+        [
+            ({"type": "url", "url": "https://example.com/report.pdf"}, "https://example.com/report.pdf"),
+            (
+                {"type": "url", "url": "https://user:pass@example.com:8443/report.pdf?X-Amz-Signature=secret#page=2"},
+                "https://example.com:8443/report.pdf",
+            ),
+            ({"type": "url", "url": "data:application/pdf;base64,QUJD"}, "unknown"),
+            ({"type": "url", "url": "https://example.com/" + "x" * 5000}, "unknown"),
+            ({"type": "url", "url": None}, "unknown"),
+            ({"type": "file", "file_id": "file_011abc"}, "file_011abc"),
+            ({"type": "file"}, "unknown"),
+            ({"type": "base64", "media_type": "x" * 5000, "data": "QUJD"}, "unknown"),
+            ({"type": "base64", "media_type": 1, "data": "QUJD"}, "unknown"),
+            ({"type": "content", "content": [{"type": "image", "source": {"data": "QUJD"}}]}, "unknown"),
+        ],
+    )
+    def test_document_marker_identifies_source(self, extract, source, label):
+        prompt = [{"role": "user", "content": [{"type": "document", "source": source}]}]
+
+        assert extract(prompt) == [{"content": f"[document omitted: {label}]", "role": "user"}]
+
+    def test_document_metadata_leaves_room_for_non_text_content_marker(self, extract):
+        source = {"type": "content", "content": [{"type": "image", "source": {"data": "QUJD"}}]}
+        block = {"type": "document", "context": "x" * 5000, "source": source}
+        content = extract([{"role": "user", "content": [block]}])[0]["content"]
+
+        assert len(content) == 4096
+        assert content.endswith("\n[document omitted: unknown]")
+
     def test_document_blocks_limit_mixed_content(self, extract):
         def blocks():
             yield {"type": "text", "text": "a" * 4095}
