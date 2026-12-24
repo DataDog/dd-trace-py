@@ -403,7 +403,8 @@ def _use_html(headers: Mapping[str, str]) -> bool:
             continue
         # The weight may follow other media type parameters, with optional whitespace around ";"
         media_range, sep, rest = ct.partition(";")
-        media_range = media_range.strip()
+        # Media types are case-insensitive (RFC 9110).
+        media_range = media_range.strip().lower()
         if media_range not in _ACCEPT_MEDIA_RANGES:
             continue
         weight: Optional[float] = None
