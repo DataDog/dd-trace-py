@@ -5,6 +5,7 @@ rather than assuming the send already happened.
 """
 
 import contextlib
+import json
 import socket
 import threading
 import time
@@ -14,6 +15,7 @@ import msgpack
 import pytest
 
 from ddtrace._trace.processor import SpanAggregator
+from ddtrace.internal.native import TraceBufferV1
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._config import config
@@ -53,6 +55,29 @@ class _CaptureHandler(_BaseHTTPRequestHandler):
         self._capture()
 
 
+class _V1AgentHandler(_CaptureHandler):
+    """Answer /info like an agent that supports v1, and record the path of every request.
+
+    The exporter fetches /info in the background and negotiates from the advertised endpoints, so
+    a test can tell the negotiated v1 send from the v0.4 fallback apart only by the request path.
+    """
+
+    def _capture(self):
+        self.server.paths.append(self.path)
+        super()._capture()
+
+    def do_GET(self):
+        if self.path == "/info":
+            body = json.dumps({"endpoints": ["/v1.0/traces"]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self._capture()
+
+
 def _start_capture_server(handler=_CaptureHandler):
     """Start a capture server on a free port.
 
@@ -61,6 +86,7 @@ def _start_capture_server(handler=_CaptureHandler):
     """
     server, thread = _make_server(handler)
     server.payloads = []
+    server.paths = []
     server.port = server.server_address[1]
     return server, thread
 
@@ -163,6 +189,16 @@ def test_flag_on_selects_the_native_trace_buffer():
     assert isinstance(tracer._span_aggregator.writer, NativeTraceBuffer)
 
 
+@pytest.mark.subprocess(env={"_DD_TRACE_NATIVE_BUFFER_ENABLED": "true", "_DD_TRACE_NATIVE_BUFFER_V1_SPANS": "true"})
+def test_v1_spans_env_flag_reaches_the_buffer():
+    from ddtrace.internal.writer import NativeTraceBuffer
+    from ddtrace.trace import tracer
+
+    writer = tracer._span_aggregator.writer
+    assert isinstance(writer, NativeTraceBuffer)
+    assert writer._v1_spans is True
+
+
 def test_write_then_flush_reaches_the_agent():
     # The end-to-end smoke test: a span written through the buffer arrives as a decodable v0.4
     # payload carrying the span's name.
@@ -176,6 +212,121 @@ def test_write_then_flush_reaches_the_agent():
     decoded = msgpack.unpackb(body, raw=False, strict_map_key=False)
     names = [span["name"] for chunk in decoded for span in chunk]
     assert "smoke" in names
+
+
+def test_v1_spans_downgrade_to_v04_when_the_agent_lacks_v1():
+    # The capture server never answers /info with the v1 endpoint, so a buffer built with v1 spans
+    # must fall back.
+    with capture_server() as handler:
+        with buffer_writer(handler.port, v1_spans=True) as writer:
+            writer.write([_finished_span(name="downgraded")])
+            writer.flush_queue()
+            body = _wait_for_payload(handler)
+
+    assert body, "the buffer never delivered a payload"
+    decoded = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    names = [span["name"] for chunk in decoded for span in chunk]
+    assert "downgraded" in names
+
+
+def test_v1_chunk_fields_round_trip_through_the_v04_downgrade(agent):
+    # The v1 chunk carries the trace id, the origin, the sampling priority and the decision maker
+    # instead of stamping them on every span. The v0.4 downgrade writes them back onto the root
+    # span, so an agent without v1 support sees the same tags as the v0.4 wire span. The promoted
+    # span tags move to dedicated v1 fields and come back the same way.
+    span = _finished_span(name="promoted")
+    span.context.dd_origin = "synthetics"
+    span._set_attribute("_sampling_priority_v1", 1)
+    span._set_attribute("_dd.p.dm", "-4")
+    span._set_attribute("span.kind", "server")
+    span._set_attribute("env", "staging")
+    span._set_attribute("version", "1.2.3")
+    span._set_attribute("component", "web")
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([span])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    decoded = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    root = decoded[0][0]
+    assert root["meta"]["_dd.origin"] == "synthetics"
+    assert root["metrics"]["_sampling_priority_v1"] == 1
+    assert root["meta"]["_dd.p.dm"] == "-4"
+    assert root["meta"]["span.kind"] == "server"
+    assert root["meta"]["env"] == "staging"
+    assert root["meta"]["version"] == "1.2.3"
+    assert root["meta"]["component"] == "web"
+
+
+@pytest.mark.subprocess()
+def test_v1_spans_send_to_the_negotiated_v1_endpoint():
+    # Wait until the v1.0 support of the agent is detected and traces are sent as v1.0.
+    # A subprocess keeps the process-wide /info cache out of this test process.
+    import time
+
+    from tests.tracer.test_native_trace_buffer import _finished_span
+    from tests.tracer.test_native_trace_buffer import _V1AgentHandler
+    from tests.tracer.test_native_trace_buffer import buffer_writer
+    from tests.tracer.test_native_trace_buffer import capture_server
+
+    with capture_server(_V1AgentHandler) as server:
+        with buffer_writer(server.port, v1_spans=True) as writer:
+            deadline = time.monotonic() + 10.0
+            while "/v1.0/traces" not in server.paths and time.monotonic() < deadline:
+                writer.write([_finished_span(name="negotiated")])
+                writer.flush_queue()
+                time.sleep(0.05)
+
+    assert "/v1.0/traces" in server.paths, server.paths
+    assert server.payloads, "the v1 endpoint received an empty payload"
+
+
+def test_v1_first_origin_tag_wins(agent):
+    # The chunk lifts the first _dd.origin tag it meets; later ones are dropped, and only the
+    # root span carries the origin on the v0.4 wire.
+    root = _finished_span(name="first", trace_id=1, span_id=1)
+    root._set_attribute("_dd.origin", "first-origin")
+    child = Span(name="second", trace_id=1, span_id=2, parent_id=1)
+    child._set_attribute("_dd.origin", "second-origin")
+    child.finish()
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([root, child])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    decoded = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    spans = {span["name"]: span for chunk in decoded for span in chunk}
+    assert spans["first"]["meta"]["_dd.origin"] == "first-origin"
+    assert "_dd.origin" not in spans["second"]["meta"]
+
+
+def test_v1_struct_tag_wins_over_a_tag_with_the_same_key(agent):
+    # v1 merges tags and meta_struct into one map; on a same-key collision the struct value wins.
+    span = _finished_span(name="collision")
+    span._set_attribute("appsec", "plain")
+    span._set_struct_tag("appsec", {"v": "structured"})
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        writer.write([span])
+        writer.flush_queue()
+        body = _wait_for_payload(agent)
+
+    assert body, "the buffer never delivered a payload"
+    root = msgpack.unpackb(body, raw=False, strict_map_key=False)[0][0]
+    assert "appsec" not in root["meta"]
+    assert root["meta_struct"]["appsec"] == msgpack.packb({"v": "structured"})
+
+
+def test_v1_spans_survive_a_rebuild(agent):
+    # recreate() rebuilds the writer on remote-config updates; a v1 writer must stay v1.
+    with buffer_writer(agent.port, v1_spans=True) as writer:
+        replacement = writer.recreate()
+    try:
+        assert replacement._v1_spans is True
+        assert isinstance(replacement._buffer, TraceBufferV1)
+    finally:
+        replacement.stop(3.0)
 
 
 def test_write_stamps_the_client_keep_rate(agent):
