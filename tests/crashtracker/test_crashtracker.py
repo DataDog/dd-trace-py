@@ -460,10 +460,10 @@ def test_crashtracker_start_failure_reinstalls_segv_handler() -> None:
     PanicException.__module__ = "pyo3_runtime"
 
     calls: list[str] = []
-    stack_mod = types.ModuleType("ddtrace.internal.datadog.profiling.stack")
+    stack_mod = types.ModuleType("_datadog_profiling.internal.stack")
     stack_mod.uninstall_segv_handler = lambda: calls.append("uninstall")  # type: ignore[attr-defined]
     stack_mod.reinstall_segv_handler = lambda: calls.append("reinstall")  # type: ignore[attr-defined]
-    sys.modules["ddtrace.internal.datadog.profiling.stack"] = stack_mod
+    sys.modules["_datadog_profiling.internal.stack"] = stack_mod
 
     for exc_type in (RuntimeError, PanicException):
 

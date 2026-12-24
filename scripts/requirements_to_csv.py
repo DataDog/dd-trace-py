@@ -22,12 +22,14 @@ def requirements_to_csv():
                 parts = dep.split(";", 1)
                 dep_without_marker = parts[0].strip()
                 marker = parts[1].strip()
-                if "python_version" in marker:
+                # Keep sys_platform markers too, so platform-only dependencies stay marked.
+                if "python_version" in marker or "sys_platform" in marker:
                     python_version_marker = marker
             else:
                 dep_without_marker = dep.strip()
 
-            match = re.match(r"([^~<>=!\[]+)(.*)", dep_without_marker)
+            # The extras (e.g. datadog-profiling[native]) are not part of the name or the version.
+            match = re.match(r"([^~<>=!\[]+)(?:\[[^\]]*\])?(.*)", dep_without_marker)
             if match:
                 name = match.group(1).strip()
                 version = match.group(2).strip()

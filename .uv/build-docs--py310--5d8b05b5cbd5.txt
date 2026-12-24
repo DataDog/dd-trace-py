@@ -12,6 +12,8 @@ bytecode==0.17.0
 certifi==2026.10.19
 charset-normalizer==3.4.4
 coverage[toml]==7.11.0
+# TEMPORARY(datadog-profiling 0.1.0): remove before merge. Unreleased datadog-profiling build; restore ==0.1.0.
+datadog-profiling==0.0.1a1
 ddtrace-internal==0.6.0
 ddtrace-native==0.4.0
 docutils==0.17.1

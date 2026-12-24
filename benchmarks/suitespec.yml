@@ -383,11 +383,7 @@ suites:
       - ddtrace/internal/monitoring.py
       - ddtrace/internal/datadog/profiling/ddup/*
       - pyproject.toml
-      - ddtrace/profiling/collector/_exception.pyx
-      - ddtrace/profiling/collector/_exception.pyi
-      - ddtrace/profiling/collector/_fast_sampling.*
-      - ddtrace/profiling/collector/_sampling_gap.h
-      - ddtrace/profiling/collector/exception.py
+      - ddtrace/profiling/collector/__init__.py
       - benchmarks/exception_profiler_monitoring/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1

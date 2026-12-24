@@ -100,6 +100,8 @@ standard_blocklist = [
     "ddtrace.internal.datadog.profiling.libdd_wrapper",
     "ddtrace.internal.datadog.profiling.ddup._ddup",
     "ddtrace.internal.datadog.profiling.stack._stack",
+    "_datadog_profiling.internal.ddup._ddup",
+    "_datadog_profiling.internal.stack._stack",
     "ddtrace.internal._file_queue",
     "secrets",
 ]

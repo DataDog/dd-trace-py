@@ -40,6 +40,8 @@ dependencies = [
     "bytecode>=0.15.1,<1; python_version~='3.12.0'",
     "bytecode>=0.14.0,<1; python_version~='3.11.0'",
     "bytecode>=0.13.0,<1; python_version<'3.11'",
+    # TEMPORARY(datadog-profiling 0.1.0): remove before merge. Unreleased datadog-profiling build; restore ==0.1.0.
+    "datadog-profiling[native]==0.0.1a1; sys_platform != 'win32'",
     "ddtrace-internal==0.6.0",
     "ddtrace-native==0.4.0",
     "envier~=0.6.1",
@@ -126,6 +128,17 @@ openfeature = "ddtrace.internal.openfeature._feature_flags"
 [project.entry-points.'ddtrace_internal.library']
 ddtrace = "ddtrace._error_attribution"
 
+# The tracer-owned modules datadog-profiling reads (_datadog_profiling._inputs).
+[project.entry-points.'datadog_profiling.inputs']
+code_provenance = "ddtrace.internal.datadog.profiling.code_provenance"
+gitmetadata = "ddtrace.internal.gitmetadata"
+heap_gotter = "ddtrace.internal.datadog.profiling.heap_gotter"
+monitoring = "ddtrace.internal.monitoring"
+process_tags = "ddtrace.internal.process_tags"
+runtime_id = "ddtrace.internal._runtime_id"
+version = "ddtrace.version"
+wrapping = "ddtrace.internal.wrapping"
+
 [project.urls]
 "Bug Tracker" = "https://github.com/DataDog/dd-trace-py/issues"
 Changelog = "https://github.com/DataDog/dd-trace-py/releases"
@@ -147,6 +160,8 @@ lint = [
     "ty==1.4.0",
     "coverage==7.3.0",
     "envier==0.6.1",
+    # TEMPORARY(datadog-profiling 0.1.0): remove before merge. Unreleased datadog-profiling build; restore ==0.1.0.
+    "datadog-profiling[native]==0.0.1a1; sys_platform != 'win32'",
     "ddtrace-internal==0.6.0",
     "ddtrace-native==0.4.0",
     # ddtrace-internal depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x

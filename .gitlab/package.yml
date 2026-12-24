@@ -334,6 +334,9 @@ variables:
     - job: "package version"
   variables:
     UPLOAD_SUFFIX: "manylinux2014"
+  # TEMPORARY(datadog-profiling 0.1.0): remove before merge. Downstream benchmarks install from this S3 index.
+  before_script:
+    - .gitlab/scripts/download-dev-dependency-wheels.sh pywheels manylinux2014
 
 # Only the limited artifacts needed by downstream serverless jobs
 "upload serverless":
@@ -354,6 +357,9 @@ variables:
     - job: "package version"
   variables:
     UPLOAD_SUFFIX: "serverless"
+  # TEMPORARY(datadog-profiling 0.1.0): remove before merge. Downstream serverless jobs install from this S3 index.
+  before_script:
+    - .gitlab/scripts/download-dev-dependency-wheels.sh pywheels linux
   script:
     - !reference [.upload_wheels_base, script]
     - |

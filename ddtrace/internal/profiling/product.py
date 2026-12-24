@@ -2,10 +2,16 @@
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import RemoteConfigProduct
-from ddtrace.internal.profiling import remoteconfig
+from ddtrace.internal.profiling import DATADOG_PROFILING_INSTALLED
 from ddtrace.internal.settings._config import config as global_config
-from ddtrace.internal.settings.profiling import _should_arm
-from ddtrace.internal.settings.profiling import config as profiling_config
+
+
+# Without datadog-profiling, which provides the profiler and its settings, the product is never enabled, so it does not
+# subscribe to Remote Config, and post_preload does nothing.
+if DATADOG_PROFILING_INSTALLED:
+    from ddtrace.internal.profiling import remoteconfig
+    from ddtrace.internal.settings.profiling import _should_arm
+    from ddtrace.internal.settings.profiling import config as profiling_config
 
 
 log = get_logger(__name__)
@@ -17,6 +23,8 @@ requires: list[str] = ["remote-configuration"]
 
 
 def _remote_config_enabled() -> bool:
+    if not DATADOG_PROFILING_INSTALLED:
+        return False
     return bool(global_config._remote_config_enabled) and bool(profiling_config.remote_config_experiment)
 
 
@@ -27,6 +35,8 @@ def post_preload() -> None:
 
     # Outside of the armed mode, the hooks are installed only so that Remote Config can start the profiler. Remote
     # Config can be disabled after the profiling configuration is loaded, e.g. in AWS Lambda, so check it here.
+    if not DATADOG_PROFILING_INSTALLED:
+        return
     if not _should_arm(profiling_config.source) and not _remote_config_enabled():
         profiling_config.install = False
 
@@ -52,6 +62,8 @@ def post_preload() -> None:
 
 
 def enabled() -> bool:
+    if not DATADOG_PROFILING_INSTALLED:
+        return False
     return bool(profiling_config.install) or bool(profiling_config.enabled) or _remote_config_enabled()
 
 
@@ -77,6 +89,8 @@ def start() -> None:
 def activated() -> bool:
     # The product manager calls this after start, before post_preload starts the profiler. The configuration is
     # already disabled when the platform or the native extensions are not supported, and in armed mode.
+    if not DATADOG_PROFILING_INSTALLED:
+        return False
     return bool(profiling_config.enabled)
 
 
