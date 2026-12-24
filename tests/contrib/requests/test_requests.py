@@ -439,6 +439,17 @@ class TestRequests(BaseRequestTestCase, TracerTestCase):
             assert s.get_tag("out.host") == SOCKET
             assert s.service == HOST_AND_PORT
 
+    def test_ipv6_host(self):
+        # the request fails before it needs a network, the span still has the host
+        with self.override_config("requests", dict(split_by_domain=True)):
+            with mock.patch("requests.adapters.HTTPAdapter.send", side_effect=requests.ConnectionError):
+                with pytest.raises(requests.ConnectionError):
+                    self.session.get("http://[2001:db8::1]:8080/path")
+
+        (s,) = self.pop_spans()
+        assert s.get_tag("out.host") == "2001:db8::1"
+        assert s.service == "[2001:db8::1]:8080"
+
     @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_REQUESTS_SERVICE="override"))
     def test_global_config_service_env(self):
         out = self.session.get(URL_200)
@@ -560,6 +571,8 @@ session.get("http://httpbin.org/status/200")
     "uri,hostname,path",
     [
         ("http://localhost:8080", "localhost:8080", ""),
+        ("http://[::1]/path", "[::1]", "/path"),
+        ("http://[2001:db8::1]:8080/path", "[2001:db8::1]:8080", "/path"),
         ("http://localhost:8080/", "localhost:8080", "/"),
         ("http://localhost", "localhost", ""),
         ("http://localhost/", "localhost", "/"),

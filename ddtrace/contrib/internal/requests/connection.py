@@ -11,6 +11,7 @@ from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
 from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.contrib.internal.trace_utils import _sanitized_url
 from ddtrace.contrib.internal.trace_utils import ext_service
+from ddtrace.contrib.internal.trace_utils import host_from_authority
 from ddtrace.internal import core
 from ddtrace.internal.constants import OTLP_HTTP_EXPORT_HEADER
 from ddtrace.internal.constants import OTLP_HTTP_EXPORT_HEADER_VALUE
@@ -30,6 +31,8 @@ def is_otlp_export(request: requests.PreparedRequest) -> bool:
 def _extract_hostname_and_path(uri: str) -> tuple[Optional[str], str]:
     parsed_uri = parse.urlparse(uri)
     hostname = parsed_uri.hostname
+    if hostname and ":" in hostname:
+        hostname = f"[{hostname}]"  # urlparse drops the brackets of an IPv6 address
     try:
         if parsed_uri.port is not None:
             hostname = "%s:%s" % (hostname, str(parsed_uri.port))
@@ -82,7 +85,7 @@ def _wrap_send(
     if request.method is not None:
         method = request.method.upper()
     hostname, path = _extract_hostname_and_path(url)
-    host_without_port = hostname.split(":")[0] if hostname is not None else None
+    host_without_port = host_from_authority(hostname) if hostname is not None else None
 
     with core.context_with_event(
         HttpClientRequestEvent(
