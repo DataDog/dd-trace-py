@@ -489,7 +489,7 @@ class Config:
 
     def __init__(self) -> None:
         # Must validate Otel configurations before creating the config object.
-        validate_otel_envs()
+        validate_otel_envs()  # type: ignore[no-untyped-call]
 
         # Must come before _integration_configs due to __setattr__
         self._from_endpoint = ENDPOINT_FETCHED_CONFIG
@@ -636,7 +636,7 @@ class Config:
         otel_metrics_enabled = _get_config("DD_METRICS_OTEL_ENABLED", False, asbool, "OTEL_SDK_DISABLED")
         otel_metrics_exporter_enabled = (
             runtime_metrics_enabled or otel_metrics_enabled
-        ) and validate_and_report_otel_metrics_exporter_enabled()
+        ) and validate_and_report_otel_metrics_exporter_enabled()  # type: ignore[no-untyped-call]
         # An explicit OTEL_METRICS_EXPORTER=none also disables runtime metrics.
         self._runtime_metrics_enabled = runtime_metrics_enabled and otel_metrics_exporter_enabled
         self._runtime_metrics_runtime_id_enabled = _get_config(

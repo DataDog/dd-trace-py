@@ -6,13 +6,17 @@ LOADED_MODULES = frozenset(sys.modules.keys())
 
 # Ensure we capture references to unpatched modules as early as possible
 import ddtrace.internal._unpatched  # noqa
+from .internal.telemetry import initialize as _initialize_telemetry  # noqa: E402
+
+# Keep the telemetry writer and excepthook active during tracer initialization.
+_initialize_telemetry()
+del _initialize_telemetry
+
 from .internal.logger.setup import configure_ddtrace_logger  # noqa: E402
+
 
 # configure ddtrace logger before other modules log
 configure_ddtrace_logger()  # noqa: E402
-
-# Enable telemetry writer and excepthook as early as possible to ensure we capture any exceptions from initialization
-import ddtrace.internal.telemetry  # noqa: E402, F401
 
 from ._monkey import patch  # noqa: E402
 from ._monkey import patch_all  # noqa: E402

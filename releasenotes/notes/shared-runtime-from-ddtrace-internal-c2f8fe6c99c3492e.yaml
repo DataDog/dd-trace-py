@@ -1,0 +1,5 @@
+---
+upgrade:
+  - |
+    internal: Installing ``ddtrace`` now requires ``ddtrace-internal==0.6.0``.
+    Include this version in private package mirrors, offline wheelhouses, and dependency constraints.

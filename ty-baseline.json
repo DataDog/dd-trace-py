@@ -4507,32 +4507,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/forksafe.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 11,
-        "endColumn": 31,
-        "lineCount": 1
-      },
-      {
-        "rule": "unresolved-reference",
-        "startColumn": 14,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 49,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 50,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/gitmetadata.py": [
       {
         "rule": "invalid-argument-type",
@@ -4771,14 +4745,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/packages.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 8,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/remoteconfig/client.py": [
       {
         "rule": "invalid-explicit-return",
@@ -4917,148 +4883,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/settings/_agent.py": [
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 14,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 14,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 43,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 49,
-        "endColumn": 82,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 48,
-        "endColumn": 80,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 38,
-        "endColumn": 55,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 36,
-        "endColumn": 53,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 10,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 10,
-        "endColumn": 42,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/settings/_agentless.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 45,
-        "endColumn": 54,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 58,
-        "endColumn": 72,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 86,
-        "endColumn": 100,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 47,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 60,
-        "endColumn": 76,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 90,
-        "endColumn": 106,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 24,
-        "endColumn": 40,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 60,
-        "endColumn": 69,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 74,
-        "endColumn": 83,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 97,
-        "endColumn": 106,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 50,
-        "endColumn": 59,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 63,
-        "endColumn": 76,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 80,
-        "endColumn": 95,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 99,
-        "endColumn": 107,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/settings/_config.py": [
       {
         "rule": "invalid-explicit-return",
@@ -5082,26 +4906,6 @@
         "rule": "no-matching-overload",
         "startColumn": 12,
         "endColumn": 87,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/settings/_core.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 25,
-        "endColumn": 43,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 15,
-        "endColumn": 24,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 23,
-        "endColumn": 34,
         "lineCount": 1
       }
     ],
@@ -5646,104 +5450,6 @@
         "rule": "missing-attribute",
         "startColumn": 19,
         "endColumn": 48,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/telemetry/__init__.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 11,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 19,
-        "endColumn": 30,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/telemetry/logging.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 57,
-        "endColumn": 72,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/telemetry/metrics.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 31,
-        "endColumn": 44,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/telemetry/writer.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 80,
-        "endColumn": 105,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 38,
-        "endColumn": 52,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 54,
-        "endColumn": 68,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 70,
-        "endColumn": 80,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 61,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 79,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 37,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 40,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 44,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 44,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 31,
-        "endColumn": 47,
         "lineCount": 1
       }
     ],
