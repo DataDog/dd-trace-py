@@ -7,6 +7,7 @@ import wrapt
 
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
+from ddtrace.contrib.internal.claude_agent_sdk.utils import CLI_SESSION_EVENT
 from ddtrace.contrib.internal.claude_agent_sdk.utils import _extract_model_from_response
 from ddtrace.contrib.internal.claude_agent_sdk.utils import _retrieve_context
 from ddtrace.contrib.internal.claude_agent_sdk.utils import extract_partial_message_usage
@@ -57,6 +58,15 @@ def _start_span_context(
         return ctx
 
 
+def _cli_session_id_of(chunk: Any) -> Optional[str]:
+    """Return the CLI session id a stream message carries: SystemMessages in their data, newer messages directly."""
+    session_id = getattr(chunk, "session_id", None)
+    if not session_id:
+        data = getattr(chunk, "data", None)
+        session_id = data.get("session_id") if isinstance(data, dict) else None
+    return session_id if isinstance(session_id, str) and session_id else None
+
+
 @dataclass
 class _MergedAssistantMessage:
     """A synthetic AssistantMessage that merges several chunks sharing a message_id. This prevents
@@ -70,6 +80,7 @@ class _MergedAssistantMessage:
     usage: Optional[dict]
     error: Any
     message_id: Optional[str]
+    stop_reason: Optional[str] = None
 
 
 class CapturingAsyncIterable(wrapt.ObjectProxy):
@@ -207,6 +218,8 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
         self._last_llm_span_ref: Optional[_SpanRef] = None
         self._last_step_span_ref: Optional[_SpanRef] = None
         self._step_tool_span_refs: list[_SpanRef] = []
+        # The CLI's session id, from the first message that carries it (the init SystemMessage).
+        self._cli_session_id: Optional[str] = None
         self._create_step_span()
 
     def _is_forced_partial_noise(self, chunk) -> bool:
@@ -248,6 +261,10 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
             return
 
         self.chunks.append(chunk)
+        if self._cli_session_id is None:
+            self._cli_session_id = _cli_session_id_of(chunk)
+            if self._cli_session_id is not None:
+                core.dispatch(CLI_SESSION_EVENT, (span_from_context(self.ctx), self._cli_session_id))
 
         if chunk_type == "ResultMessage":
             if self.instance and self.context is None:
@@ -365,6 +382,7 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
         self.current_llm_ctx = None
 
         ctx.event.request_kwargs.update(self._input_kwargs(list(self._history)))
+        ctx.event.request_kwargs["cli_session_id"] = self._cli_session_id
         ctx.event.response = chunk
         self._last_llm_span_ref = self._snapshot(span_from_context(ctx))
         _end_span_context(ctx, exception)
@@ -388,6 +406,7 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
         self._step_history_snapshot = None
 
         ctx.event.request_kwargs.update(self._input_kwargs(history))
+        ctx.event.request_kwargs["cli_session_id"] = self._cli_session_id
         ctx.event.response = chunk
         self._last_step_span_ref = self._snapshot(span_from_context(ctx))
         _end_span_context(ctx, exception)
@@ -406,6 +425,8 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
                 "tool_input": tool_data["tool_input"],
                 "tool_output": tool_output,
                 "tool_id": tool_data.get("tool_id", ""),
+                "tool_name": tool_data.get("tool_name", ""),
+                "cli_session_id": self._cli_session_id,
             }
         )
         self._step_tool_span_refs.append(self._snapshot(tool_span))
@@ -532,6 +553,7 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
         error: Any = None
         model = ""
         message_id: Optional[str] = None
+        stop_reason: Optional[str] = None
         for c in chunks:
             merged_content.extend(getattr(c, "content", []) or [])
             # All chunks of one message repeat the same message-level usage; keep a copy of
@@ -545,8 +567,15 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
                 model = getattr(c, "model", "") or ""
             if message_id is None:
                 message_id = getattr(c, "message_id", None)
+            # The SDK (>= 0.2) reports why the turn ended on the chunk that ends it.
+            stop_reason = getattr(c, "stop_reason", None) or stop_reason
         return _MergedAssistantMessage(
-            content=merged_content, model=model, usage=usage, error=error, message_id=message_id
+            content=merged_content,
+            model=model,
+            usage=usage,
+            error=error,
+            message_id=message_id,
+            stop_reason=stop_reason,
         )
 
     def _handle_user_message(self, chunk: Any, content: Any) -> None:
@@ -590,6 +619,7 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
             "tool_ctx": tool_ctx,
             "tool_input": tool_input,
             "tool_id": tool_id,
+            "tool_name": tool_name,
         }
 
     def _handle_tool_result_block(self, block: Any) -> None:
