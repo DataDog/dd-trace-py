@@ -314,6 +314,11 @@ class _AgentsRealtimeState(_RealtimeState):
         if entry is None or self._preparing_response is entry:
             return
         if not force and self.sideband:
+            # The shared finalizer can retain this turn while a transcript resolves.
+            # Entries still own sideband playback/retrieval after the transcript wait ends.
+            with self._state_lock:
+                if turn in self._awaiting:
+                    self._awaiting.remove(turn)
             self._check(entry)
             return
         if not force and self._park_for_playback(turn):
@@ -438,8 +443,8 @@ class _AgentsRealtimeState(_RealtimeState):
                 output_value=turn.transcript or turn.text or None,
             )
 
-    def _session_metadata(self) -> dict[str, Any]:
-        metadata = super()._session_metadata()
+    def _session_metadata(self, turn: Optional[_ResponseTurn] = None) -> dict[str, Any]:
+        metadata = super()._session_metadata(turn)
         entry = getattr(self, "_emitting", None)
         if entry and entry.derived:
             metadata["agent_speech_timing"] = "audio_duration"
@@ -498,8 +503,8 @@ class _AgentsRealtimeState(_RealtimeState):
             self.items[item_id] = item
         return item
 
-    def _update_session_config(self, session: Any) -> None:
-        super()._update_session_config(session)
+    def _update_session_config(self, session: Any, *, client: bool = False, initial: bool = False) -> None:
+        super()._update_session_config(session, client=client, initial=initial)
         audio = _get_attr(session, "audio", None)
         speed = _get_attr(_get_attr(audio, "output", None), "speed", _MISSING)
         if speed is not _MISSING and speed is not None:

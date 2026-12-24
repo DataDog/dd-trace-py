@@ -1,0 +1,4 @@
+full-playback:
+  interrupted: false
+first-interruption:
+  interrupted: true
