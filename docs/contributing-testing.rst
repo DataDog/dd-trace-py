@@ -341,6 +341,13 @@ the readiness command's exit status. The legacy Bash evaluator can turn status 7
 which would prevent the service-failure retry rule from matching.
 
 
+How does CI type-check a merge queue candidate?
+-----------------------------------------------
+
+Each merge queue candidate runs ``scripts/lint ty`` against its own checkout.
+If the base changes and the queue creates a new candidate commit, the new commit
+must pass the check before it can merge.
+
 How does CI handle a slow Test Impact Analysis lookup?
 ------------------------------------------------------
 

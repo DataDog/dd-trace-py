@@ -1,6 +1,7 @@
 import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator
+from collections.abc import Mapping
 from contextvars import ContextVar
 import json
 import sys
@@ -54,6 +55,7 @@ from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._types import MCPTransport
 from ddtrace.aiguard.integrations._anthropic import _connector_mcp_servers
 from ddtrace.aiguard.integrations._anthropic import _connector_payload
+from ddtrace.aiguard.integrations._anthropic import _report_converter_error
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_messages
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_response
 from ddtrace.aiguard.integrations._mcp import client_mcp_server
@@ -260,8 +262,11 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         fc_counter = 0
 
         for msg in messages:
-            role = msg.get("role", "user")
-            content = msg.get("content")
+            # SDK callers can send back message objects; anything else is not a message.
+            if not isinstance(msg, Mapping) and not hasattr(msg, "role"):
+                raise TypeError("not a chat message: %s" % type(msg).__name__)
+            role = _get(msg, "role", "user")
+            content = _get(msg, "content")
 
             api_msg = Message(role=role)
             if isinstance(content, list):
@@ -283,7 +288,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 api_msg["content"] = content if isinstance(content, str) else str(content)
 
             if role == "tool":
-                tool_call_id = msg.get("tool_call_id")
+                tool_call_id = _get(msg, "tool_call_id")
                 if tool_call_id:
                     api_msg["tool_call_id"] = str(tool_call_id)
             elif role == "function":
@@ -293,22 +298,24 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 api_msg["tool_call_id"] = pending_fc_ids.popleft() if pending_fc_ids else ""
             elif role == "assistant":
                 api_tool_calls = []
-                tool_calls = msg.get("tool_calls")
+                tool_calls = _get(msg, "tool_calls")
                 if tool_calls and isinstance(tool_calls, list):
                     for tc in tool_calls:
-                        if isinstance(tc, dict):
-                            function_info = tc.get("function", {})
-                            api_tool_calls.append(
-                                ToolCall(
-                                    id=tc.get("id") or "",
-                                    function=Function(
-                                        name=function_info.get("name") or "",
-                                        arguments=function_info.get("arguments") or "{}",
-                                    ),
-                                )
+                        # SDK calls can send back the tool call objects of an earlier answer.
+                        if not isinstance(tc, Mapping) and not hasattr(tc, "function"):
+                            continue
+                        function_info = _get(tc, "function") or {}
+                        api_tool_calls.append(
+                            ToolCall(
+                                id=_get(tc, "id") or "",
+                                function=Function(
+                                    name=_get(function_info, "name") or "",
+                                    arguments=_get(function_info, "arguments") or "{}",
+                                ),
                             )
-                function_call = msg.get("function_call")
-                if function_call and isinstance(function_call, dict):
+                        )
+                function_call = _get(msg, "function_call")
+                if function_call and (isinstance(function_call, Mapping) or hasattr(function_call, "name")):
                     synthetic_id = f"fc_{fc_counter}"
                     fc_counter += 1
                     pending_fc_ids.append(synthetic_id)
@@ -316,8 +323,8 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                         ToolCall(
                             id=synthetic_id,
                             function=Function(
-                                name=function_call.get("name") or "",
-                                arguments=function_call.get("arguments") or "{}",
+                                name=_get(function_call, "name") or "",
+                                arguments=_get(function_call, "arguments") or "{}",
                             ),
                         )
                     )
@@ -522,7 +529,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 request_messages = self.get_guardrails_messages_for_call_type(call_type=request_call_type, data=data)
                 if not request_messages and call_type in ("text_completion", "atext_completion"):
                     request_messages = self._convert_text_prompt(data.get("prompt"))
-                messages = self._convert_request_messages(request_messages) if request_messages else None
+                messages = self._chat_prompt(request_messages) if request_messages else None
         if not messages:
             verbose_proxy_logger.debug("Datadog AI Guard: not running guardrail. No messages found in request")
             return data
@@ -630,7 +637,16 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             return self._anthropic_prompt(data, mcp_servers)
         if route == "aresponses":
             return self._responses_prompt(data, mcp_servers)
-        return self._convert_request_messages(data.get("messages") or self._convert_text_prompt(data.get("prompt")))
+        return self._chat_prompt(data.get("messages") or self._convert_text_prompt(data.get("prompt")))
+
+    def _chat_prompt(self, messages: Any) -> Optional[list[Message]]:
+        """Convert chat messages, or return None if any of them cannot be read: no part of them is evaluated."""
+        try:
+            return self._convert_request_messages(messages)
+        except Exception as e:
+            verbose_proxy_logger.debug("Datadog AI Guard: cannot convert the chat request", exc_info=True)
+            _report_converter_error("AI Guard litellm: chat request not evaluated, cannot convert it", e)
+            return None
 
     def _responses_prompt(
         self, data: dict[str, Any], mcp_servers: Optional[dict[str, MCPServer]] = None

@@ -1,10 +1,13 @@
+from typing import Any
+from typing import Optional
+
 # project
 from ddtrace.contrib.internal.pylibmc.addrs import parse_addresses
 from ddtrace.contrib.internal.redis_utils import _extract_conn_tags as extract_redis_tags
 from ddtrace.ext import net
 
 
-def _resource_from_cache_prefix(resource, cache):
+def _resource_from_cache_prefix(resource: str, cache: Any) -> str:
     """
     Combine the resource name with the cache prefix (if any)
     """
@@ -17,7 +20,7 @@ def _resource_from_cache_prefix(resource, cache):
     return name.lower()
 
 
-def _extract_client(cache):
+def _extract_client(cache: Any) -> Optional[Any]:
     """
     Get the client from the cache instance according to the current operation
     """
@@ -33,11 +36,11 @@ def _extract_client(cache):
     return client
 
 
-def _extract_conn_tags(client):
+def _extract_conn_tags(client: Any) -> dict[str, Any]:
     """
     For the given client extracts connection tags
     """
-    tags = {}
+    tags: dict[str, Any] = {}
 
     if hasattr(client, "servers"):
         # Memcached backend supports an address pool

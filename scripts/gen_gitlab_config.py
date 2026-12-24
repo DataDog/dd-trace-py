@@ -654,6 +654,7 @@ def gen_build_docs() -> None:
 
 def gen_pre_checks() -> None:
     """Generate the list of pre-checks that need to be run."""
+    from needs_testrun import is_merge_queue
     from needs_testrun import pr_matches_patterns
 
     checks: list[tuple[str, str]] = []
@@ -672,11 +673,13 @@ def gen_pre_checks() -> None:
         command="scripts/lint typing",
         paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "mypy.ini", "scripts/lint"},
     )
-    check(
-        name="Typing: ty",
-        command="scripts/lint ty",
-        paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "ty-baseline.json", "scripts/lint"},
-    )
+    # Queue candidates use the required, commit-scoped job in .gitlab-ci.yml.
+    if not is_merge_queue():
+        check(
+            name="Typing: ty",
+            command="scripts/lint ty",
+            paths={"docker*", "*.py", "*.pyi", "pyproject.toml", "ty-baseline.json", "scripts/lint"},
+        )
     check(
         name="Spelling",
         command="scripts/lint spelling",

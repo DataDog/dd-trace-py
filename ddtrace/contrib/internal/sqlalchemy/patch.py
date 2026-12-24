@@ -15,7 +15,7 @@ def _supported_versions() -> dict[str, str]:
     return {"sqlalchemy": ">=1.3"}
 
 
-def patch():
+def patch() -> None:
     if getattr(sqlalchemy.engine, "__datadog_patch", False):
         return
     sqlalchemy.engine.__datadog_patch = True
@@ -27,7 +27,7 @@ def patch():
     core.dispatch("sql.patch", ())
 
 
-def unpatch():
+def unpatch() -> None:
     # unpatch sqlalchemy
     if getattr(sqlalchemy.engine, "__datadog_patch", False):
         sqlalchemy.engine.__datadog_patch = False

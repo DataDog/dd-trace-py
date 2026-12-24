@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    aio-pika: Adds instrumentation support for ``aio-pika>=9.0.0``
+    (enabled by default; disable with ``DD_TRACE_AIO_PIKA_ENABLED=false``). See the
+    `aio-pika <https://ddtrace.readthedocs.io/en/stable/integrations.html#aio-pika>`_
+    documentation for more information.
+  - |
+    data streams monitoring: Adds Data Streams Monitoring support for ``aio-pika``.
+fixes:
+  - |
+    kafka, aiokafka: Fixes an issue where consumer spans that use span links lose the link to the
+    producer when ``DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT=restart`` is set.

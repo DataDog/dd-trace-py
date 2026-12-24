@@ -18,6 +18,7 @@ ddtrace/internal/core/events/              @DataDog/apm-python-guild @DataDog/ap
 ddtrace/internal/core/events/__init__.py   @DataDog/apm-core-python
 /templates/integration/             @DataDog/apm-idm-python
 ddtrace/internal/schema/            @DataDog/apm-python-guild @DataDog/apm-idm-python
+ddtrace/internal/settings/_inferred_base_service.py @DataDog/apm-idm-python
 ddtrace/_monkey.py                  @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/contrib/                      @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/internal/peer_service         @DataDog/apm-python-guild @DataDog/apm-idm-python

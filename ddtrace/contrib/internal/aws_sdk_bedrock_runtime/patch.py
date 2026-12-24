@@ -17,7 +17,7 @@ from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
-config._add("aws_sdk_bedrock_runtime", {})  # type: ignore[no-untyped-call]  # Shared config registration is untyped.
+config._add("aws_sdk_bedrock_runtime", {})
 
 
 def get_version() -> str:

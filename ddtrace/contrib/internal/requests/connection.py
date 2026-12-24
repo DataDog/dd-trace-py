@@ -1,3 +1,5 @@
+from typing import Any
+from typing import Callable
 from typing import Optional
 from urllib import parse
 
@@ -20,7 +22,7 @@ from ddtrace.internal.utils import get_argument_value
 log = get_logger(__name__)
 
 
-def is_otlp_export(request: requests.models.Request) -> bool:
+def is_otlp_export(request: requests.PreparedRequest) -> bool:
     """Determine if a request is submitting data to the OpenTelemetry OTLP exporter."""
     return request.headers.get(OTLP_HTTP_EXPORT_HEADER, "").lower() == OTLP_HTTP_EXPORT_HEADER_VALUE
 
@@ -53,14 +55,19 @@ def _extract_query_string(uri: str) -> Optional[str]:
     return uri[start:end]
 
 
-def _get_service_name(request, hostname) -> Optional[str]:
+def _get_service_name(request: requests.PreparedRequest, hostname: Optional[str]) -> Optional[str]:
     if config.requests["split_by_domain"] and hostname:
         return hostname
 
     return ext_service(None, config.requests)
 
 
-def _wrap_send(func, instance, args, kwargs):
+def _wrap_send(
+    func: Callable[..., requests.Response],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Optional[requests.Response]:
     """Trace the `Session.send` instance method"""
     # skip if tracing is not enabled
     if not tracer.enabled and not standalone_config.apm_opt_out:
@@ -99,8 +106,15 @@ def _wrap_send(func, instance, args, kwargs):
             if response is not None:
                 ctx.event.set_response(response)
 
+    return None
 
-def _wrap_adapter_send(func, instance, args, kwargs):
+
+def _wrap_adapter_send(
+    func: Callable[..., requests.Response],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> requests.Response:
     # Scoped to the per-hop HTTPAdapter.send (not Session.send, which recurses on
     # redirects) so redirected requests.request spans aren't also suppressed.
     token = _http_propagation_suppressed.set(True)

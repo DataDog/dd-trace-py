@@ -9,6 +9,10 @@ from . import BaseFlaskTestCase
 EXPECTED_METADATA = {"component": "flask", "_dd.base_service": "tests.contrib.flask", "_dd.svc_src": "flask"}
 
 
+class FlaskTestException(Exception):
+    pass
+
+
 class FlaskErrorhandlerTestCase(BaseFlaskTestCase):
     def test_default_404_handler(self):
         """
@@ -182,9 +186,6 @@ class FlaskErrorhandlerTestCase(BaseFlaskTestCase):
                 We create the expected spans
         """
 
-        class FlaskTestException(Exception):
-            pass
-
         @self.app.route("/error")
         def endpoint_error():
             raise FlaskTestException("custom error message")
@@ -243,9 +244,6 @@ class FlaskErrorhandlerTestCase(BaseFlaskTestCase):
             And a user defined error handler is defined
                 We create the expected spans
         """
-
-        class FlaskTestException(Exception):
-            pass
 
         @self.app.errorhandler(FlaskTestException)
         def handle_error(e):
