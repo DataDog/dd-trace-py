@@ -203,6 +203,33 @@ class TestJSONEvaluator:
         assert result.value is False
         assert result.assessment == "fail"
 
+    @pytest.mark.parametrize(
+        "output_data",
+        [
+            "[]",
+            '[{"name": "John", "age": 30}]',
+            '"name age"',
+            "42",
+            "null",
+            "true",
+            [{"name": "John", "age": 30}],
+        ],
+    )
+    def test_required_keys_non_object_json(self, output_data):
+        evaluator = JSONEvaluator(required_keys=["name", "age"])
+        ctx = EvaluatorContext(input_data={}, output_data=output_data)
+        result = evaluator.evaluate(ctx)
+        assert result.value is False
+        assert result.assessment == "fail"
+
+    @pytest.mark.parametrize("output_data", ["[]", "42", "null", [1, 2]])
+    def test_non_object_json_without_required_keys(self, output_data):
+        evaluator = JSONEvaluator()
+        ctx = EvaluatorContext(input_data={}, output_data=output_data)
+        result = evaluator.evaluate(ctx)
+        assert result.value is True
+        assert result.assessment == "pass"
+
     def test_none_handling(self):
         evaluator = JSONEvaluator()
         ctx = EvaluatorContext(input_data={}, output_data=None)

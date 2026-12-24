@@ -138,7 +138,7 @@ class JSONEvaluator(BaseEvaluator):
         # Validate required keys
         evaluator = JSONEvaluator(required_keys=["name", "age"])
         result = evaluator.evaluate(context)
-        # Returns: True if valid JSON with all required keys, False otherwise
+        # Returns: True if a JSON object with all required keys, False otherwise
 
         # Validate JSON in extracted field
         evaluator = JSONEvaluator(
@@ -147,7 +147,8 @@ class JSONEvaluator(BaseEvaluator):
         )
         # Validates the "response" field as JSON
 
-    :param required_keys: Optional list of keys that must be present in the JSON object
+    :param required_keys: Optional list of keys that must be present in the JSON object. When set,
+                          output that is not a JSON object (an array, string, number or null) fails.
     :param output_extractor: Optional function to extract/transform output_data before validation.
                              Must return a str, dict, list, or None. (default: None)
     :param name: Optional custom name for the evaluator
@@ -197,7 +198,10 @@ class JSONEvaluator(BaseEvaluator):
             except (json.JSONDecodeError, ValueError, TypeError):
                 return EvaluatorResult(value=False, assessment="fail")
 
-        if self.required_keys and isinstance(parsed_data, dict):
+        if self.required_keys:
+            # Only a JSON object has keys, so an array, string, number or null cannot satisfy them.
+            if not isinstance(parsed_data, dict):
+                return EvaluatorResult(value=False, assessment="fail")
             for key in self.required_keys:
                 if key not in parsed_data:
                     return EvaluatorResult(value=False, assessment="fail")
