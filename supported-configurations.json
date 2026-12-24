@@ -2693,6 +2693,13 @@
         "default": null
       }
     ],
+    "DD_MCP_CAPTURE_USER": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_MCP_DISTRIBUTED_TRACING": [
       {
         "implementation": "A",
@@ -2705,6 +2712,13 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true"
+      }
+    ],
+    "DD_MCP_HASH_USER_ID": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
       }
     ],
     "DD_MCP_SERVICE": [

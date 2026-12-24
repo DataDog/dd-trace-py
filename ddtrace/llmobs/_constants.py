@@ -34,6 +34,8 @@ CACHED_LLMOBS_TRACE_ID_CTX_KEY = "_llmobs.trace_id"
 SESSION_ID = "_ml_obs.session_id"
 # Span tag the backend turns into the Subject (@usr.id) of evaluations, so they join to experiment exposures.
 SUBJECT_IDENTIFIER_TAG = "subject_identifier"
+# The user of one span, set by integrations that know it. It is sent as the span's user when no usr.id was set.
+LLMOBS_USER_ID = "_ml_obs.user_id"
 CAPTURED_USER = "_ml_obs.captured_user"
 LLMOBS_PROPAGATION_TAG_PREFIXES = ("_dd.p.llmobs_", "_ml_obs.")
 ML_APP = "_ml_obs.meta.ml_app"
