@@ -56,7 +56,8 @@ TESTING_GEVENT = os.getenv("DD_PROFILE_TEST_GEVENT", False)
 # unchanged since uWSGI 0.9.5, so it does not need gating on the uWSGI version.
 UWSGI_END_CODE = 30
 THREADS_MSG = (
-    b"uWSGIConfigError: enable-threads option must be set to true, or a positive number of threads must be set"
+    b"ddtrace.internal.uwsgi.uWSGIConfigError: enable-threads option must be set to true, or a positive "
+    b"number of threads must be set"
 )
 
 uwsgi_app = os.path.join(os.path.dirname(__file__), "uwsgi-app.py")
@@ -244,7 +245,7 @@ def test_uwsgi_threads_processes_no_primary(uwsgi: Callable[..., subprocess.Pope
     proc = uwsgi("--enable-threads", "--processes", "2")
     stdout, _ = proc.communicate()
     assert (
-        b"uWSGIConfigError: master option must be enabled when multiple processes "
+        b"ddtrace.internal.uwsgi.uWSGIConfigError: master option must be enabled when multiple processes "
         b"are used, unless the py-call-uwsgi-fork-hooks option is also enabled" in stdout
     )
 
@@ -627,7 +628,7 @@ def test_uwsgi_require_skip_atexit_when_lazy_with_master(
 
     This test is skipped on uwsgi>=2.0.30 where the bug is fixed.
     """
-    expected_warning = b"uWSGIConfigDeprecationWarning: skip-atexit option must be set"
+    expected_warning = b"ddtrace.internal.uwsgi.uWSGIConfigDeprecationWarning: skip-atexit option must be set"
 
     proc = uwsgi("--enable-threads", "--master", "--processes", "2", lazy_flag)
     seen = _wait_for_stdout_bytes(proc, expected_warning, timeout=15.0)
@@ -658,7 +659,7 @@ def test_uwsgi_require_skip_atexit_when_lazy_without_master(
 
     This test is skipped on uwsgi>=2.0.30 where the bug is fixed.
     """
-    expected_warning = b"uWSGIConfigDeprecationWarning: skip-atexit option must be set"
+    expected_warning = b"ddtrace.internal.uwsgi.uWSGIConfigDeprecationWarning: skip-atexit option must be set"
     num_workers = 2
     proc = uwsgi("--enable-threads", "--processes", str(num_workers), lazy_flag)
 

@@ -17,9 +17,11 @@ allowed-tools:
 
 # Dependency direction
 
-`scripts/import-analysis/layers.json` is the authority for zones, foundation modules, and
-intentional exceptions. `internal-core`/`contrib` imports into products and imports between
-products are restricted; the configured contrib-to-tracing exception is intentional.
+`scripts/import-analysis/layers.json` is the authority for zones, foundation modules, product
+dependencies, and intentional exceptions. `internal-core`/`contrib` imports into products and imports between
+products are restricted; the configured contrib-to-tracing exception is intentional. A product
+listed in `product_dependencies` may import the public modules of the product it builds on;
+importing that product's private modules is a `private-surface` violation (LA-9).
 Explicitly listed foundation modules are exempt from these dependency-direction rules.
 
 ```bash
@@ -34,7 +36,9 @@ The result lists `violations` and `uncovered` top-level modules. Read the detect
 comparison rules when diagnosing CI; severity scores prioritize investigation, not correctness.
 
 For each violation, `from`/`to` identify the importing/imported modules and `from_zone`/`to_zone`
-show their classified owners. `in_tangle` means the target participates in a circular-import
+show their classified owners. `rule` is `direction` for a forbidden dependency direction (LA-1) or
+`private-surface` for a private import along a declared product dependency (LA-9); fix the latter
+by importing the public module, or by asking the owners to expose what is missing. `in_tangle` means the target participates in a circular-import
 component; it does not by itself prove this particular edge creates the cycle.
 
 `score` combines the rule's weight, how many modules depend on the target, and a cycle bonus.
@@ -66,8 +70,9 @@ violation scores. The comparison also distinguishes new edges from worsened exis
   the corresponding zone mapping rather than falling into generic internal-core.
 - Do not move code into an unclassified module merely to evade the check. Do not hide violations
   using deferred imports. Use `circular-import-analysis` for cycles.
-- Propose a zone exception only for a deliberate, durable dependency, with the architectural
-  reason explicit in the PR for human review. Do not decide unilaterally that an exception is
+- Propose a product dependency (a product built on another) or a zone exception only for a
+  deliberate, durable dependency, with the architectural reason explicit in the PR for human
+  review. Prefer a product dependency between products: an exception stops all checks on the edge. Do not decide unilaterally that an exception is
   acceptable merely to make the check pass.
 
 Rerun both analysis and base comparison to confirm that the intended violation is resolved and

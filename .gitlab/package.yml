@@ -236,6 +236,9 @@ variables:
     - job: "package version"
   variables:
     UPLOAD_SUFFIX: "manylinux2014_x86_64"
+  # The GitHub system-tests workflow installs from this S3 index and cannot use the prerelease index.
+  before_script:
+    - .gitlab/scripts/download-dev-dependency-wheels.sh pywheels manylinux2014_x86_64
   artifacts:
     paths:
       - "pywheels/*.whl"

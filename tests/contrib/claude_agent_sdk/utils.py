@@ -8,6 +8,7 @@ from claude_agent_sdk import AssistantMessage
 from claude_agent_sdk import ResultMessage
 from claude_agent_sdk import SystemMessage
 from claude_agent_sdk import TextBlock
+from claude_agent_sdk import ThinkingBlock
 from claude_agent_sdk import ToolResultBlock
 from claude_agent_sdk import ToolUseBlock
 from claude_agent_sdk import UserMessage
@@ -613,6 +614,9 @@ EXPECTED_QUERY_USAGE = {
     "output_tokens": EXPECTED_OUTPUT_TOKENS,
     "total_tokens": EXPECTED_TOTAL_TOKENS,
     "cache_write_input_tokens": EXPECTED_CACHE_WRITE_INPUT_TOKENS,
+    # The captured usage has no cache_creation TTL breakdown, so every cache write counts as a 5m TTL write.
+    "ephemeral_1h_input_tokens": 0,
+    "ephemeral_5m_input_tokens": EXPECTED_CACHE_WRITE_INPUT_TOKENS,
     "cache_read_input_tokens": EXPECTED_CACHE_READ_INPUT_TOKENS,
 }
 
@@ -681,6 +685,51 @@ MOCK_CLIENT_RAW_MESSAGES_WITH_PARTIAL_NOISE = [
             "output_tokens": 5,
         },
     },
+]
+
+
+# Follows the message order a current Claude Code CLI produces. After init, the CLI sends more
+# SystemMessages: a caller-visible status and a thinking_tokens frame. The model's thinking text is
+# omitted (display "omitted"), so its ThinkingBlock is empty. ResultMessage.result repeats the final
+# assistant text. Usage carries the cache-write TTL breakdown and the thinking tokens, and
+# model_usage reports the model's context window.
+MOCK_CLI_ORDER_INIT_DATA = {
+    **EXPECTED_SYSTEM_MESSAGE_DATA,
+    "tools": ["Read", "mcp__weather__get_forecast"],
+    "mcp_servers": [{"name": "weather", "status": "connected"}],
+}
+MOCK_CLI_ORDER_FINAL_TEXT = "It is sunny in Denver."
+MOCK_CLI_ORDER_CACHE_WRITE_1H = 2344
+MOCK_CLI_ORDER_CACHE_WRITE_5M = 100
+MOCK_CLI_ORDER_THINKING_TOKENS = 259
+MOCK_CLI_ORDER_CONTEXT_WINDOW = 1_000_000
+MOCK_CLI_ORDER_USAGE = {
+    "input_tokens": 6,
+    "cache_creation_input_tokens": MOCK_CLI_ORDER_CACHE_WRITE_1H + MOCK_CLI_ORDER_CACHE_WRITE_5M,
+    "cache_read_input_tokens": 1000,
+    "output_tokens": 300,
+    "cache_creation": {
+        "ephemeral_1h_input_tokens": MOCK_CLI_ORDER_CACHE_WRITE_1H,
+        "ephemeral_5m_input_tokens": MOCK_CLI_ORDER_CACHE_WRITE_5M,
+    },
+    "output_tokens_details": {"thinking_tokens": MOCK_CLI_ORDER_THINKING_TOKENS},
+}
+MOCK_CLI_ORDER_ASSISTANT = AssistantMessage(
+    content=[ThinkingBlock(thinking="", signature="sig"), TextBlock(text=MOCK_CLI_ORDER_FINAL_TEXT)],
+    model=MOCK_MODEL,
+)
+MOCK_CLI_ORDER_RESULT = create_mock_result_message(result=MOCK_CLI_ORDER_FINAL_TEXT, usage=MOCK_CLI_ORDER_USAGE)
+# model_usage was added in newer claude-agent-sdk versions; set it after construction for older ones.
+MOCK_CLI_ORDER_RESULT.model_usage = {MOCK_MODEL: {"contextWindow": MOCK_CLI_ORDER_CONTEXT_WINDOW}}
+MOCK_CLI_ORDER_SEQUENCE = [
+    SystemMessage(subtype="init", data=MOCK_CLI_ORDER_INIT_DATA),
+    create_mock_status_message(status=MOCK_COMPACTION_STATUS_VALUE),
+    SystemMessage(
+        subtype="thinking_tokens",
+        data={"type": "system", "subtype": "thinking_tokens", "session_id": "test-session-id"},
+    ),
+    MOCK_CLI_ORDER_ASSISTANT,
+    MOCK_CLI_ORDER_RESULT,
 ]
 
 

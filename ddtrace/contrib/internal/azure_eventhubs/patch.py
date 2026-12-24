@@ -1,3 +1,8 @@
+from types import ModuleType
+from typing import Any
+from typing import Awaitable
+from typing import Callable
+
 import azure.eventhub as azure_eventhub
 import azure.eventhub.aio as azure_eventhub_aio
 from wrapt import wrap_function_wrapper as _w
@@ -7,7 +12,7 @@ from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.ext import azure_eventhubs as azure_eventhubsx
 from ddtrace.internal.schema import schematize_service_name
-from ddtrace.internal.settings._config import _get_config
+from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 
@@ -33,19 +38,19 @@ def _supported_versions() -> dict[str, str]:
     return {"azure.eventhub": ">=5.12.0"}
 
 
-def patch():
+def patch() -> None:
     for azure_eventhubs_module in (azure_eventhub, azure_eventhub_aio):
         _patch(azure_eventhubs_module)
 
 
-def _patch(azure_eventhubs_module):
+def _patch(azure_eventhubs_module: ModuleType) -> None:
     """
     Patch `azure.eventhub` modules for tracing
     """
     # Check to see if we have patched module yet or not
     if getattr(azure_eventhubs_module, "_datadog_patch", False):
         return
-    azure_eventhubs_module._datadog_patch = True
+    setattr(azure_eventhubs_module, "_datadog_patch", True)
 
     if azure_eventhubs_module.__name__ == "azure.eventhub.aio":
         _w("azure.eventhub.aio", "EventHubProducerClient.__init__", _patched_producer_init)
@@ -64,7 +69,12 @@ def _patch(azure_eventhubs_module):
         _w("azure.eventhub", "EventHubProducerClient._buffered_send_batch", _patched_send_batch)
 
 
-def _patched_producer_init(wrapped, instance, args, kwargs):
+def _patched_producer_init(
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
@@ -73,7 +83,12 @@ def _patched_producer_init(wrapped, instance, args, kwargs):
     return wrapped(*args, **kwargs)
 
 
-def _patched_create_batch(wrapped, instance, args, kwargs):
+def _patched_create_batch(
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if not is_tracing_enabled() or not config.azure_eventhubs.batch_links:
         return wrapped(*args, **kwargs)
 
@@ -85,7 +100,12 @@ def _patched_create_batch(wrapped, instance, args, kwargs):
     return batch
 
 
-async def _patched_create_batch_async(wrapped, instance, args, kwargs):
+async def _patched_create_batch_async(
+    wrapped: Callable[..., Awaitable[Any]],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if not is_tracing_enabled() or not config.azure_eventhubs.batch_links:
         return await wrapped(*args, **kwargs)
 
@@ -97,7 +117,12 @@ async def _patched_create_batch_async(wrapped, instance, args, kwargs):
     return batch
 
 
-def _patched_add(wrapped, instance, args, kwargs):
+def _patched_add(
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if (
         not is_tracing_enabled()
         or not config.azure_eventhubs.batch_links
@@ -122,7 +147,12 @@ def _patched_add(wrapped, instance, args, kwargs):
         return wrapped(*args, **kwargs)
 
 
-def _patched_send_event(wrapped, instance, args, kwargs):
+def _patched_send_event(
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
@@ -139,7 +169,12 @@ def _patched_send_event(wrapped, instance, args, kwargs):
         return wrapped(*args, **kwargs)
 
 
-async def _patched_send_event_async(wrapped, instance, args, kwargs):
+async def _patched_send_event_async(
+    wrapped: Callable[..., Awaitable[Any]],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if not is_tracing_enabled():
         return await wrapped(*args, **kwargs)
 
@@ -156,7 +191,12 @@ async def _patched_send_event_async(wrapped, instance, args, kwargs):
         return await wrapped(*args, **kwargs)
 
 
-def _patched_send_batch(wrapped, instance, args, kwargs):
+def _patched_send_batch(
+    wrapped: Callable[..., Any],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
@@ -173,7 +213,12 @@ def _patched_send_batch(wrapped, instance, args, kwargs):
         return wrapped(*args, **kwargs)
 
 
-async def _patched_send_batch_async(wrapped, instance, args, kwargs):
+async def _patched_send_batch_async(
+    wrapped: Callable[..., Awaitable[Any]],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     if not is_tracing_enabled():
         return await wrapped(*args, **kwargs)
 
@@ -190,15 +235,15 @@ async def _patched_send_batch_async(wrapped, instance, args, kwargs):
         return await wrapped(*args, **kwargs)
 
 
-def unpatch():
+def unpatch() -> None:
     for azure_eventhubs_module in (azure_eventhub, azure_eventhub_aio):
         _unpatch(azure_eventhubs_module)
 
 
-def _unpatch(azure_eventhubs_module):
+def _unpatch(azure_eventhubs_module: ModuleType) -> None:
     if not getattr(azure_eventhubs_module, "_datadog_patch", False):
         return
-    azure_eventhubs_module._datadog_patch = False
+    setattr(azure_eventhubs_module, "_datadog_patch", False)
 
     _u(azure_eventhubs_module.EventHubProducerClient, "__init__")
     _u(azure_eventhubs_module.EventHubProducerClient, "create_batch")

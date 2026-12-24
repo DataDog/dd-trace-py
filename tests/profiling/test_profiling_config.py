@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 
@@ -42,6 +46,16 @@ def test_always_excluded_modules_cannot_be_overridden() -> None:
         assert not isinstance(internal_lock, _ProfiledLock), (
             "Stdlib-internal lock must remain native even when DD_PROFILING_LOCK_EXCLUDE_MODULES is empty"
         )
+
+
+def test_gc_time_registry_is_opt_in() -> None:
+    # A new key, so implementation A. Python is opt-in, so the default is false.
+    registry_path: Path = Path(__file__).resolve().parents[2] / "supported-configurations.json"
+    registry: dict[str, Any] = json.loads(registry_path.read_text())
+    entry: dict[str, Any] = registry["supportedConfigurations"]["DD_PROFILING_GC_TIME_ENABLED"][0]
+    assert entry["implementation"] == "A"
+    assert entry["default"] == "false"
+    assert entry["type"] == "boolean"
 
 
 class TestNativeHeapActivator:

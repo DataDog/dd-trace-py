@@ -44,7 +44,13 @@ for lock in (_ for _ in gc.get_objects() if isinstance(_, LockClass)):
     modules_with_global_lock.update(modules)
 
 
-modules_with_global_lock = {_ for _ in modules_with_global_lock if not _.__name__.startswith("ddtrace")} - {
+def is_ddtrace_module(module):
+    # The shared runtime that ddtrace consumes lives in _ddtrace_internal.
+    name = module.__name__
+    return name.startswith("ddtrace") or name.split(".")[0] == "_ddtrace_internal"
+
+
+modules_with_global_lock = {_ for _ in modules_with_global_lock if not is_ddtrace_module(_)} - {
     sys.modules.get(_) for _ in SAFE_MODULES
 }
 if modules_with_global_lock:

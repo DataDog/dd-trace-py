@@ -18,4 +18,10 @@ if TYPE_CHECKING:
     from _ddtrace_internal.uwsgi import uWSGIMasterProcess as uWSGIMasterProcess
     from _ddtrace_internal.uwsgi import will_fork_without_fork_hooks as will_fork_without_fork_hooks
 else:
-    sys.modules[__name__] = import_module("_ddtrace_internal.uwsgi")
+    _uwsgi = import_module("_ddtrace_internal.uwsgi")
+    # uWSGI startup errors print these classes with their module path, so keep the one users know.
+    # ddtrace-internal cannot name ddtrace, so the shim sets it. ``import ddtrace`` imports this
+    # module, so this runs before any ddtrace code can raise them.
+    for _cls in (_uwsgi.uWSGIConfigError, _uwsgi.uWSGIConfigDeprecationWarning, _uwsgi.uWSGIMasterProcess):
+        _cls.__module__ = __name__
+    sys.modules[__name__] = _uwsgi

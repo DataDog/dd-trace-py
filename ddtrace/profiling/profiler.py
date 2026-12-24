@@ -52,6 +52,7 @@ class _ProfilerInstance(_profiler._ProfilerInstance):
         _exception_profiling_enabled: Optional[bool] = None,
         enable_code_provenance: Optional[bool] = None,
         endpoint_collection_enabled: Optional[bool] = None,
+        _gc_collector_enabled: Optional[bool] = None,
     ) -> None:
         # Set before the base constructor, which creates the collectors.
         self.tracer: Any = tracer
@@ -68,5 +69,6 @@ class _ProfilerInstance(_profiler._ProfilerInstance):
             _exception_profiling_enabled=_exception_profiling_enabled,
             enable_code_provenance=enable_code_provenance,
             endpoint_collection_enabled=endpoint_collection_enabled,
+            _gc_collector_enabled=_gc_collector_enabled,
             **profiler_hooks(tracer),
         )

@@ -21,11 +21,12 @@ from ddtrace.aiguard._types import ContentPart
 from ddtrace.aiguard._types import Evaluation
 from ddtrace.aiguard._types import Function
 from ddtrace.aiguard._types import ImageURL
+from ddtrace.aiguard._types import MCPPolicyTarget
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import Message
 from ddtrace.aiguard._types import Policy
 from ddtrace.aiguard._types import PolicyEvaluation
-from ddtrace.aiguard._types import ResourceTarget
+from ddtrace.aiguard._types import PolicyTarget
 from ddtrace.aiguard._types import ToolCall
 from ddtrace.aiguard.middleware import _MIDDLEWARES
 from ddtrace.aiguard.middleware import AIGuardContext
@@ -71,7 +72,17 @@ if TYPE_CHECKING:
     import threading
 
 
-__all__ = ["ToolCall", "Message", "Function", "ContentPart", "ImageURL", "Evaluation", "MCP", "MCPServer"]
+__all__ = [
+    "ToolCall",
+    "Message",
+    "Function",
+    "ContentPart",
+    "ImageURL",
+    "Evaluation",
+    "MCP",
+    "MCPPolicyTarget",
+    "MCPServer",
+]
 
 
 logger = ddlogger.get_logger(__name__)
@@ -777,6 +788,13 @@ class AIGuardClient:
                             f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
                             status=response.status,
                         )
+                    if not isinstance(blocking_enabled, bool):
+                        # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
+                        error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                        raise AIGuardClientError(
+                            "AI Guard service returned a non-boolean is_blocking_enabled value",
+                            status=response.status,
+                        )
 
                     span.set_tag(AI_GUARD.ACTION_TAG, action)
                     redacted_messages = messages
@@ -815,7 +833,8 @@ class AIGuardClient:
                     raise AIGuardClientError(
                         message=self._transport.describe_bad_status(sent),
                         status=response.status,
-                        errors=result["errors"] if "errors" in result else None,
+                        # A gateway can answer with any JSON value, such as a string or a list.
+                        errors=result.get("errors") if isinstance(result, dict) else None,
                     )
 
                 should_block = self._is_blocking_enabled(options, blocking_enabled) and action != ALLOW
@@ -888,7 +907,7 @@ class AIGuardClient:
 
     def _evaluate_policies(
         self,
-        target: ResourceTarget,
+        target: PolicyTarget,
         options: Optional[Options] = None,
         source: str = AI_GUARD.SOURCE_SDK,
         integration: str = AI_GUARD.INTEGRATION_NONE,
@@ -896,7 +915,7 @@ class AIGuardClient:
         """Evaluate one target, for example an MCP server connection, against the AI Guard policies.
 
         Raises AIGuardAbortError if the decision must block, and AIGuardClientError if the evaluation fails.
-        The caller builds the target from sanitized metadata: the method sends and reports it as it is.
+        The caller builds the target from sanitized metadata: the method sends and reports its values as they are.
         """
         tracer = core.root.get_item("tracer")
         if tracer is None:
@@ -910,12 +929,13 @@ class AIGuardClient:
 
         with tracer.trace(AI_GUARD.RESOURCE_TYPE) as span:
             try:
-                span.set_tag(AI_GUARD.TARGET_TAG, target["type"])
+                span.set_tag(AI_GUARD.TARGET_TAG, target.type)
                 span.set_tag(AI_GUARD.REQUESTS_TYPE, AI_GUARD.REQUEST_TYPE_POLICY)
                 span.set_tag(AI_GUARD.SOURCE_TAG, clamped_source)
                 span.set_tag(AI_GUARD.INTEGRATION_TAG, clamped_integration)
+                targets = [target._to_request()]
                 attributes = {
-                    "targets": [target],
+                    "targets": targets,
                     # The profile selects the policy set, so it goes in meta with the other scope fields.
                     "meta": {**self._meta, "profile": AI_GUARD.POLICY_PROFILE_CUSTOM_AGENTS},
                 }
@@ -999,8 +1019,8 @@ class AIGuardClient:
                 policy_versions = ",".join(policy.version for policy in policies if policy.version is not None)
                 if policy_versions:
                     span.set_tag(AI_GUARD.POLICY_VERSION_TAG, policy_versions)
-                # A copy, so that a later change to the target cannot change what the span reports.
-                span._set_struct_tag(AI_GUARD.STRUCT, {"targets": [deepcopy(target)]})
+                # The dict as sent, so that a later change to the target cannot change what the span reports.
+                span._set_struct_tag(AI_GUARD.STRUCT, {"targets": targets})
 
                 should_block = self._is_blocking_enabled(options, blocking_enabled) and action != ALLOW
                 self._add_request_to_telemetry(
