@@ -3580,6 +3580,13 @@
         "default": null
       }
     ],
+    "DD_SDK_MODE": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": "datadog"
+      }
+    ],
     "DD_SELENIUM_SERVICE": [
       {
         "implementation": "A",
