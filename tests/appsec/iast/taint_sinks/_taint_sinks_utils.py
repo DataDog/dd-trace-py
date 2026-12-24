@@ -1,4 +1,5 @@
 import copy
+import itertools
 import json
 import os
 
@@ -52,28 +53,38 @@ def get_parametrize(vuln_type, ignore_list=None):
                 vulnerabilities_expected = element["expected"]["vulnerabilities"][0]
                 parameters = element.get("parameters", [])
                 if parameters:
-                    for replace, values in parameters.items():
-                        for value in values:
-                            idx += 1
-                            if ignore_list and idx in ignore_list:
-                                continue
+                    if evidence_parameters:
+                        combos = [[(replace, value)] for replace, values in parameters.items() for value in values]
+                    else:
+                        keys = list(parameters.keys())
+                        combos = [list(zip(keys, values)) for values in itertools.product(*parameters.values())]
+                    for replacements in combos:
+                        idx += 1
+                        if ignore_list and idx in ignore_list:
+                            continue
 
-                            evidence_input_copy = {}
-                            if evidence_input:
-                                evidence_input_copy = copy.deepcopy(evidence_input[0])
+                        evidence_input_copy = {}
+                        if evidence_input:
+                            evidence_input_copy = copy.deepcopy(evidence_input[0])
+                            for replace, value in replacements:
                                 evidence_input_copy["value"] = evidence_input_copy["value"].replace(replace, value)
-                            vulnerabilities_expected_copy = copy.deepcopy(vulnerabilities_expected)
-                            for value_part in vulnerabilities_expected_copy["evidence"]["valueParts"]:
-                                if value_part.get("value"):
+                                if evidence_input_copy.get("dialect"):
+                                    evidence_input_copy["dialect"] = evidence_input_copy["dialect"].replace(
+                                        replace, value
+                                    )
+                        vulnerabilities_expected_copy = copy.deepcopy(vulnerabilities_expected)
+                        for value_part in vulnerabilities_expected_copy["evidence"]["valueParts"]:
+                            if value_part.get("value"):
+                                for replace, value in replacements:
                                     value_part["value"] = value_part["value"].replace(replace, value)
 
-                            if all(
-                                [
-                                    bool(input_ranges["iinfo"].get("parameterName", {}))
-                                    for input_ranges in evidence_input_copy.get("ranges", {})
-                                ]
-                            ):
-                                yield evidence_input_copy, sources_expected, vulnerabilities_expected_copy, element
+                        if all(
+                            [
+                                bool(input_ranges["iinfo"].get("parameterName", {}))
+                                for input_ranges in evidence_input_copy.get("ranges", {})
+                            ]
+                        ):
+                            yield evidence_input_copy, sources_expected, vulnerabilities_expected_copy, element
                 else:
                     idx += 1
                     if ignore_list and idx in ignore_list:
