@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import Literal
 from typing import Optional
 from typing import Union
@@ -11,12 +13,16 @@ from ddtrace.internal import core
 from ddtrace.internal import process_tags
 from ddtrace.internal.constants import PROPAGATED_HASH
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.database import DatabaseQueryAdapter
+from ddtrace.internal.database import prepend_query_comment
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.peer_service import _ps_config
 from ddtrace.internal.span_bus import find_span_on_context
+from ddtrace.vendor.sqlcommenter import _generate_comment_from_metadata
 from ddtrace.vendor.sqlcommenter import generate_sql_comment as _generate_sql_comment
 
 from ..internal import compat
+from ..internal.settings._database_monitoring import DBM_INJECTION_MODES
 from ..internal.settings._database_monitoring import dbm_config
 from ..internal.utils import get_argument_value
 from ..internal.utils import set_argument_value
@@ -37,7 +43,6 @@ DBM_SERVICE_HASH: Literal["ddsh"] = "ddsh"
 DBM_TRACE_PARENT_KEY: Literal["traceparent"] = "traceparent"
 DBM_TRACE_INJECTED_TAG: Literal["_dd.dbm_trace_injected"] = "_dd.dbm_trace_injected"
 DBM_PROPAGATION_MODE_DYNAMIC_SERVICE: Literal["dynamic_service"] = "dynamic_service"
-_DBM_INJECTION_MODES = ("full", "service", DBM_PROPAGATION_MODE_DYNAMIC_SERVICE)
 
 log = get_logger(__name__)
 
@@ -50,9 +55,7 @@ def _should_inject_sql_basehash() -> bool:
 
 def default_sql_injector(dbm_comment: str, sql_statement: Union[str, bytes]) -> Union[str, bytes]:
     try:
-        if isinstance(sql_statement, bytes):
-            return dbm_comment.encode("utf-8", errors="strict") + sql_statement
-        return dbm_comment + sql_statement
+        return prepend_query_comment(dbm_comment, sql_statement)
     except (TypeError, ValueError):
         log.warning(
             "Linking Database Monitoring profiles to spans is not supported for the following query type: %s. "
@@ -68,7 +71,7 @@ class _DBM_Propagator:
         self,
         sql_pos,
         sql_kw,
-        comment_injector=default_sql_injector,
+        comment_injector: Callable[[str, Any], Any] = default_sql_injector,
         comment_generator=_generate_sql_comment,
         peer_hostname_tag="out.host",
         peer_db_name_tag="db.name",
@@ -96,12 +99,16 @@ class _DBM_Propagator:
         if _should_inject_sql_basehash() and (base_hash := process_tags.base_hash):
             dbspan._set_attribute(PROPAGATED_HASH, str(base_hash))
 
-        original_sql_statement = get_argument_value(args, kwargs, self.sql_pos, self.sql_kw)
-        # add dbm comment to original_sql_statement
-        sql_with_dbm_tags = self.comment_injector(dbm_comment, original_sql_statement)
-        # replace the original query or procedure with sql_with_dbm_tags
-        args, kwargs = set_argument_value(args, kwargs, self.sql_pos, self.sql_kw, sql_with_dbm_tags)
-        return args, kwargs
+        try:
+            original_sql_statement = get_argument_value(args, kwargs, self.sql_pos, self.sql_kw)
+            # add dbm comment to original_sql_statement
+            sql_with_dbm_tags = self.comment_injector(dbm_comment, original_sql_statement)
+            # replace the original query or procedure with sql_with_dbm_tags
+            return set_argument_value(args, kwargs, self.sql_pos, self.sql_kw, sql_with_dbm_tags)
+        except (TypeError, ValueError):
+            # Driver injectors may reject a query type; leave the query unchanged.
+            log.warning("Unable to apply Database Monitoring query comment")
+            return args, kwargs
 
     def _get_dbm_comment(self, db_span: Span) -> Optional[str]:
         """Generate DBM trace injection comment and updates span tags
@@ -157,9 +164,12 @@ class _DBM_Propagator:
 
 
 def handle_dbm_injection(int_config, span, args, kwargs):
-    dbm_propagator = getattr(int_config, "_dbm_propagator", None)
-    if dbm_propagator:
-        args, kwargs = dbm_propagator.inject(span, args, kwargs)
+    # Checked per query, before injection samples the trace, so the listeners can stay registered across mode changes.
+    if dbm_config.propagation_mode not in DBM_INJECTION_MODES:
+        return span, args, kwargs
+    adapter = int_config.get("_query_adapter")
+    if adapter is not None:
+        args, kwargs = _propagator_for(adapter).inject(span, args, kwargs)
 
     return span, args, kwargs
 
@@ -174,15 +184,33 @@ def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
     event.args, event.kwargs = args, kwargs
 
 
-def listen():
-    if dbm_config.propagation_mode in _DBM_INJECTION_MODES:
+# Propagators built from integration adapters, owned here rather than stored on the integration config. Adapters are
+# frozen, and equal adapters share one stateless propagator.
+_propagators: dict[DatabaseQueryAdapter, _DBM_Propagator] = {}
+
+
+def _propagator_for(adapter: DatabaseQueryAdapter) -> _DBM_Propagator:
+    propagator = _propagators.get(adapter)
+    if propagator is None:
+        generator = _generate_comment_from_metadata if adapter.comment_format == "metadata" else _generate_sql_comment
+        propagator = _propagators[adapter] = _DBM_Propagator(
+            adapter.position,
+            adapter.keyword,
+            adapter.inject,
+            generator,
+        )
+    return propagator
+
+
+class DatabaseMonitoringSubscriber:
+    """DBM's query listeners, activated once by tracing for every database integration."""
+
+    @classmethod
+    def register(cls) -> None:
         core.on(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
         core.on("pymongo.execute", handle_dbm_injection, "result")
 
-
-def unlisten():
-    core.reset_listeners(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
-    core.reset_listeners("pymongo.execute", handle_dbm_injection)
-
-
-listen()
+    @classmethod
+    def unregister(cls) -> None:
+        core.reset_listeners(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
+        core.reset_listeners("pymongo.execute", handle_dbm_injection)

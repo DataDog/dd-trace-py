@@ -16,11 +16,11 @@ from ddtrace.internal import core
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.core.events.database import DbQueryEvent
+from ddtrace.internal.database import DatabaseQueryAdapter
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils.wrappers import unwrap
-from ddtrace.propagation._database_monitoring import _DBM_Propagator
 
 
 log = get_logger(__name__)
@@ -30,7 +30,7 @@ config._add(
     "aiomysql",
     dict(
         _default_service=schematize_service_name("mysql"),
-        _dbm_propagator=_DBM_Propagator(0, "query"),
+        _query_adapter=DatabaseQueryAdapter(0, "query"),
     ),
 )
 
