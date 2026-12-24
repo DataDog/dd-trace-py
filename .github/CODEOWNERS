@@ -368,7 +368,7 @@ ddtrace/_trace/span.py                             @DataDog/apm-sdk-capabilities
 ddtrace/_trace/trace_handlers.py                   @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/opentelemetry/                             @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 ddtrace/internal/opentelemetry                     @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
-ddtrace/internal/opentelemetry/thread_context.py   @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities @DataDog/k9-appsec-python @DataDog/profiling-python
+ddtrace/internal/opentelemetry/thread_context.py   @DataDog/apm-sdk-capabilities @DataDog/k9-appsec-python @DataDog/profiling-python
 ddtrace/propagation/                               @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 ddtrace/internal/settings/_opentelemetry.py        @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 
