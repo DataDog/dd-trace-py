@@ -10,7 +10,6 @@ from ddtrace.appsec._iast._taint_tracking import VulnerabilityType
 from ddtrace.appsec._iast.constants import VULN_CMDI
 
 from .._logs import iast_error
-from ._base import TEXT_TYPES
 from ._base import VulnerabilityBase
 
 
@@ -28,7 +27,7 @@ def _iast_report_cmdi(func_name: str, *args: object, **kwargs: object) -> None:
         _set_metric_iast_instrumented_sink(VULN_CMDI)
         IS_REPORTED_INTRUMENTED_SINK_METRIC = True
 
-    report_cmdi: TEXT_TYPES = ""
+    report_cmdi: object = ""
     if len(args) == 0:
         shell_args = kwargs.get("args", [])
     elif isinstance(args[0], (list, tuple)):

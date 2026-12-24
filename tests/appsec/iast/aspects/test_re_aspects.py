@@ -61,6 +61,19 @@ def test_re_findall_aspect_not_tainted():
         assert not is_pyobject_tainted(i)
 
 
+def test_re_findall_aspect_propagates_through_module_wrapper():
+    text = "/alpha/bravo"
+    tainted = taint_pyobject(text, "path", text, OriginType.PARAMETER)
+
+    def wrapped_findall(pattern, value):
+        return tuple(re.findall(pattern, value))
+
+    result = re_findall_aspect(wrapped_findall, 1, re, r"[a-z]+", tainted)
+
+    assert result == ("alpha", "bravo")
+    assert all(is_pyobject_tainted(item) for item in result)
+
+
 def test_re_sub_aspect_tainted_string():
     tainted_foobarbaz = taint_pyobject(
         pyobject="/foo/bar/baz.jpg",
@@ -692,6 +705,22 @@ def test_re_finditer_aspect_is_lazy():
     # Only the first match should have been pulled from the underlying iterator so far.
     assert len(consumed) == 1
     assert is_pyobject_tainted(first)
+
+
+def test_re_finditer_aspect_propagates_through_module_wrapper():
+    text = "/alpha/bravo"
+    tainted = taint_pyobject(text, "path", text, OriginType.PARAMETER)
+
+    def wrapped_finditer(pattern, value):
+        return list(re.finditer(pattern, value))
+
+    result = re_finditer_aspect(wrapped_finditer, 1, re, r"[a-z]+", tainted)
+    first = next(result)
+    second = next(result)
+
+    assert (first.group(), second.group()) == ("alpha", "bravo")
+    assert is_pyobject_tainted(first)
+    assert is_pyobject_tainted(second)
 
 
 def test_re_match_getitem_aspect_tainted_string_re_object():
