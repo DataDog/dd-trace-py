@@ -25,4 +25,7 @@ jobs:
       - uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
 
       - name: Verify registry is complete and generated module is in sync
+        env:
+          # TEMPORARY(datadog-profiling 0.1.0): remove before merge. The unreleased datadog-profiling wheels that the pins select.
+          UV_FIND_LINKS: "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/663e6ef07aecf8814fbd2d73c24b7671d2fc5994/index-datadog-profiling.html"
         run: scripts/lint supported-config-check
