@@ -7,6 +7,48 @@ Imagine you're making a change to the library.
 
 If your change touches Python code, it should probably include at least one test.
 
+Validating split-package API changes
+------------------------------------
+
+Given an ``api-diff.json`` report from a provider package, run these commands
+from the ``dd-trace-py`` checkout to find the consumers of changed symbols:
+
+.. code-block:: bash
+
+    scripts/package-split api-migration --changes /path/to/api-diff.json > sdk-migration.json
+    scripts/package-split api-migration --changes /path/to/api-diff.json \
+        --consumer-root ../package-producer \
+        --source-path packages/ddtrace-testing/src \
+        --source-path packages/ddtrace-coverage/src > sibling-migration.json
+
+Each report includes the provider's before/after signatures, source locations
+for consumer imports and expressions, and enclosing scopes and callee names
+for resolved calls. Use clean checkouts so the recorded HEADs identify the
+scanned source. Re-exports and simple aliases are tracked when their defining
+files are scanned. Wildcard imports are reported as possible uses. Unparsed
+files are listed; dynamic calls and uses through untracked aliases may be
+missing. The report
+flags newly required keyword-only arguments when the call has no ``**kwargs``
+and the old and new APIs have no overloads. Other changes, including return
+annotations, need type checking or manual review.
+
+To check types, prepare two clean virtual environments with the same Python and
+dependencies. Install the old provider wheel by file path in one and the exact
+candidate wheel by file path in the other. Check that the wheels contain
+``py.typed`` and the expected inline annotations or native ``.pyi`` files, and
+that neither environment contains an editable copy of the provider. For native,
+check standard and serverless wheels separately; they share an import name.
+Run the same checker on the same consumer files twice, for example:
+
+.. code-block:: bash
+
+    scripts/lint ty --python /path/to/baseline-env/bin/python ddtrace/testing
+    scripts/lint ty --python /path/to/candidate-env/bin/python ddtrace/testing
+
+Compare diagnostics, including whether the provider imports resolved to typed
+modules. A type-check pass does not prove that return values or other runtime
+behavior stayed compatible. Add consumer tests for those assumptions.
+
 What kind of tests should I write?
 ----------------------------------
 
