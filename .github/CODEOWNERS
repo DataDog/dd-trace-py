@@ -471,7 +471,7 @@ scripts/integration_registry/registry.yaml      @DataDog/apm-python-guild @DataD
 # team via CODEOWNERS (last match wins, overriding the .gitlab/benchmarks
 # default above). scripts/lint slo-ownership checks this stays consistent.
 .gitlab/benchmarks/slos/apm-core-python.yml              @DataDog/apm-core-python
-.gitlab/benchmarks/slos/apm-sdk-capabilities.yml @DataDog/apm-sdk-capabilities
+.gitlab/benchmarks/slos/apm-sdk-capabilities.yml @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 .gitlab/benchmarks/slos/k9-appsec-python.yml                  @DataDog/k9-appsec-python
 .gitlab/benchmarks/slos/apm-python.yml                   @DataDog/apm-python
 .gitlab/benchmarks/slos/apm-idm-python.yml               @DataDog/apm-idm-python
