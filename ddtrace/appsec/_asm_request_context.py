@@ -180,6 +180,9 @@ class ASM_Environment:
         self.response_body_chunks: Optional[bytearray] = None
         self.response_body_size: int = 0
         self.api_security_turned_away: bool = False
+        # Shared web framework adapters inspecting this request. Only the outermost one submits
+        # response addresses, because its response is the one the transport sends.
+        self.web_framework_adapter_depth: int = 0
         self.rasp_budget: Optional[_TimeBudget] = (
             _TimeBudget(asm_config._rasp_timeout)
             if waf_callable is not None and asm_config._ep_enabled and asm_config._rasp_timeout > 0

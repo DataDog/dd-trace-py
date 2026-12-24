@@ -22,7 +22,11 @@ import pytest
         (
             "ddtrace.contrib._events.web_framework",
             "ddtrace._trace.web_framework",
-            ("WebFrameworkEvents", "WebFrameworkRequestEvent"),
+            (
+                "WebFrameworkEvents",
+                "WebFrameworkRequestEvent",
+                "WebFrameworkResponseStartedEvent",
+            ),
         ),
     ],
 )
