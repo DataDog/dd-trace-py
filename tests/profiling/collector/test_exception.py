@@ -758,6 +758,47 @@ def test_multithreaded_exception_profiling(tmp_path: Path) -> None:
     assert len(thread_names) > 1, f"Expected multiple thread names, got: {thread_names}"
 
 
+def test_exception_in_unknown_thread_registers_no_dummy_thread(tmp_path: Path) -> None:
+    """Exceptions in a thread unknown to threading are profiled without registering a _DummyThread for it.
+
+    The RAISE callback can run while gevent is monkey-patching threading, and a _DummyThread registered for the
+    main thread then breaks gevent's fork hooks (#22120).
+    """
+    output_filename = _setup_profiler(tmp_path, "test_unknown_thread")
+    result: dict[str, Any] = {}
+    done = threading.Event()
+
+    def target() -> None:
+        try:
+            result["thread_id"] = _thread.get_ident()
+            for _ in range(5):
+                _handle_value_error()
+            result["registered"] = result["thread_id"] in threading._active  # type: ignore[attr-defined]
+        finally:
+            done.set()
+
+    with exception.ExceptionCollector(sampling_interval=1):
+        _thread.start_new_thread(target, ())
+        assert done.wait(10)
+
+    assert result["registered"] is False
+
+    ddup.upload()
+
+    profile: pprof_pb2.Profile = pprof_utils.parse_newest_profile(output_filename)
+    samples: list[pprof_pb2.Sample] = pprof_utils.get_samples_with_value_type(profile, "exception-samples")
+    pprof_utils.assert_profile_has_sample(
+        profile,
+        samples=samples,
+        expected_sample=pprof_utils.StackEvent(
+            thread_id=result["thread_id"],
+            thread_name=str(result["thread_id"]),
+            exception_type="builtins\\.ValueError",
+        ),
+        print_samples_on_failure=True,
+    )
+
+
 def test_exception_with_tracer(tmp_path: Path, tracer: Tracer) -> None:
     """Test exception profiling captures samples during active tracer spans."""
     from ddtrace import ext
@@ -1293,18 +1334,10 @@ def test_first_sampling_gap_is_random(tmp_path: Path) -> None:
     assert sampled_value_errors >= 10, f"Only {sampled_value_errors} of 80 collectors sampled their first exception"
 
 
-@pytest.mark.xfail(
-    sys.version_info < (3, 13),
-    strict=True,
-    raises=(),
-    reason="_exception.pyx calls threading.current_thread(), which adds a _DummyThread to threading._active for a "
-    "thread not started by threading, and CPython before 3.13 never removes it",
-)
 @pytest.mark.subprocess(out=None, err=None)
 def test_exception_on_raw_thread_leaves_no_dummy_thread() -> None:
     import _thread
     import os
-    import sys
     import tempfile
     import threading
     import time
@@ -1355,6 +1388,4 @@ def test_exception_on_raw_thread_leaves_no_dummy_thread() -> None:
     while len(threading._active) > active_before and time.monotonic() < deadline:  # type: ignore[attr-defined]
         time.sleep(0.01)
     leaked = len(threading._active) - active_before  # type: ignore[attr-defined]
-    if sys.version_info < (3, 13) and leaked > 0:
-        pytest.xfail(f"{leaked} _DummyThread objects left in threading._active by {n_threads} exited threads")
     assert leaked == 0, f"{leaked} entries left in threading._active by {n_threads} exited threads"
