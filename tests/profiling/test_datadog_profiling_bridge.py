@@ -23,6 +23,7 @@ _ALIASES = [
     ("ddtrace.profiling.collector._task", "_datadog_profiling.collector._task"),
     ("ddtrace.profiling.collector.asyncio", "_datadog_profiling.collector.asyncio"),
     ("ddtrace.profiling.collector.exception", "_datadog_profiling.collector.exception"),
+    ("ddtrace.profiling.collector.gc", "_datadog_profiling.collector.gc"),
     ("ddtrace.profiling.collector.memalloc", "_datadog_profiling.collector.memalloc"),
     ("ddtrace.profiling.collector.stack", "_datadog_profiling.collector.stack"),
     ("ddtrace.profiling.collector.threading", "_datadog_profiling.collector.threading"),
@@ -83,3 +84,16 @@ def test_profiler_instance_takes_spans_from_the_tracer():
     clone = instance.copy()
     assert clone.tracer is ddtrace.tracer
     assert clone == instance
+
+
+@pytest.mark.parametrize("enabled", (True, False))
+def test_profiler_instance_forwards_the_gc_collector_argument(enabled):
+    from _datadog_profiling.collector.gc import GCCollector
+
+    from ddtrace.profiling import profiler
+
+    instance = profiler._ProfilerInstance(
+        _stack_collector_enabled=False, _memory_collector_enabled=False, _gc_collector_enabled=enabled
+    )
+    assert instance._gc_collector_enabled is enabled
+    assert any(isinstance(c, GCCollector) for c in instance._collectors) is enabled
