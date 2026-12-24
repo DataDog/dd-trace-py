@@ -24,6 +24,7 @@ from ddtrace.ext.test_visibility._test_visibility_base import TestSuiteId
 from ddtrace.ext.test_visibility._test_visibility_base import TestVisibilityItemId
 from ddtrace.internal import agent
 from ddtrace.internal import atexit
+from ddtrace.internal import core
 from ddtrace.internal import telemetry
 from ddtrace.internal.ci_visibility._api_client import AgentlessTestVisibilityAPIClient
 from ddtrace.internal.ci_visibility._api_client import EarlyFlakeDetectionSettings
@@ -62,6 +63,7 @@ from ddtrace.internal.ci_visibility.writer import CIVisibilityCoverageReportClie
 from ddtrace.internal.ci_visibility.writer import CIVisibilityEventClient
 from ddtrace.internal.ci_visibility.writer import CIVisibilityWriter
 from ddtrace.internal.codeowners import Codeowners
+from ddtrace.internal.core import Product
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH_V4
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_EVENT_VALUE
@@ -188,9 +190,11 @@ class CIVisibility(Service, CIVisibilityProtocol):
                     log.debug("Using _CI_DD_AGENT_URL for CI Visibility tracer: %s", env_agent_url)
                     self.tracer._span_aggregator.writer.intake_url = env_agent_url  # type: ignore[attr-defined]
                 self.tracer.context_provider = CIContextProvider()
+                core.set_current_value(Product.CI_VISIBILITY, None)
             elif asbool(env.get("DD_CIVISIBILITY_USE_BETA_WRITER")):
                 self.tracer = CIVisibilityTracer()
                 self.tracer.context_provider = CIContextProvider()
+                core.set_current_value(Product.CI_VISIBILITY, None)
             else:
                 self.tracer = ddtrace.tracer
 

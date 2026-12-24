@@ -363,3 +363,7 @@ Use provider IDs when available and bounded arrival-order pairing when unambiguo
 Keep a bounded session audio window. Attach only attributable audio to the
 connection span within its shared encoded budget, and keep transcript output on
 the segment workflows. Preserve completed segments when the transport later closes or fails.
+
+Use `get_llmobs_context()` and `activate_llmobs_context(value)` for product activation.
+Use Core storage functions for silent token scopes; see
+[tracing context storage](../../../../docs/contributing-architecture.rst#tracing-context-storage).

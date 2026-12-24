@@ -399,3 +399,22 @@ The event modules in ``ddtrace/contrib/_events/`` are not in the zone yet. Most 
 tracing's ``TracingEvent`` or read integration settings, so moving them under
 ``ddtrace/internal/core/events/`` needs its own design. The HTTP and exception modules there are
 compatibility aliases of the contracts in ``ddtrace/internal/core/events/``.
+
+Tracing context storage
+-----------------------
+
+APM, CI Visibility, and LLMObs share context storage through
+``core.get_current_value``, ``core.set_current_value``, and ``core.reset_current_value``
+with ``Product`` members. Each product selects a separate ContextVar; set returns
+a CPython token and reset restores only that variable.
+Storage is silent; products own span selection and activation notifications.
+CI Visibility owns its ``CIContextProvider`` adapter, which derives from tracing's
+public ``BaseContextProvider`` and uses Core storage and ancestor resolution.
+Integration-local state such as routing, suppression, and request guards retains
+its typed ContextVars in the owning module. The tracing storage API does not
+capture or restore a complete OpenTelemetry Context.
+
+LLMObs callers use ``get_llmobs_context()`` and ``activate_llmobs_context(value)``
+from ``ddtrace.llmobs._utils``. Both select LLMObs storage internally. The getter
+resolves finished spans; the activator sends activation notifications. Silent initialization
+and temporary raw storage scopes continue to use the Core storage API.

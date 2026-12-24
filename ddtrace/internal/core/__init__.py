@@ -135,6 +135,11 @@ from typing import Optional
 from typing import TypeVar
 
 from . import event_hub as event_hub
+from ._execution_context import Product as Product
+from ._execution_context import get_current_value as get_current_value
+from ._execution_context import reset_current_value as reset_current_value
+from ._execution_context import resolve_active_context as resolve_active_context
+from ._execution_context import set_current_value as set_current_value
 from .event_hub import EventResultDict as EventResultDict
 from .event_hub import dispatch as dispatch
 from .event_hub import dispatch_event as dispatch_event

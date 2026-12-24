@@ -1,44 +1,28 @@
-import contextvars
-import typing as t
+from typing import Optional
+from typing import Union
+from typing import cast
 
-from ddtrace._trace.provider import DefaultContextProvider
-from ddtrace.internal.native._native import Context
+from ddtrace.internal import core
 from ddtrace.internal.native._native import SpanData
+from ddtrace.trace import BaseContextProvider
+from ddtrace.trace import Context
+from ddtrace.trace import Span
 
 
-ContextTypeValue = t.Optional[t.Union[Context, SpanData]]
+ActiveTrace = Union[Span, Context]
 
 
-_DD_CI_CONTEXTVAR: contextvars.ContextVar[ContextTypeValue] = contextvars.ContextVar(
-    "datadog_civisibility_contextvar",
-    default=None,
-)
-
-
-class CIContextProvider(DefaultContextProvider):
-    """Context provider that retrieves contexts from a context variable.
-
-    It is suitable for synchronous programming and for asynchronous executors
-    that support contextvars.
-    """
-
-    def __init__(self) -> None:
-        super(DefaultContextProvider, self).__init__()
-        _DD_CI_CONTEXTVAR.set(None)
-
+class CIContextProvider(BaseContextProvider):
     def _has_active_context(self) -> bool:
-        """Returns whether there is an active context in the current execution."""
-        ctx = _DD_CI_CONTEXTVAR.get()
-        return ctx is not None
+        return core.get_current_value(core.Product.CI_VISIBILITY) is not None
 
-    def activate(self, ctx: ContextTypeValue) -> None:
-        """Makes the given context active in the current execution."""
-        _DD_CI_CONTEXTVAR.set(ctx)
-        super(DefaultContextProvider, self).activate(t.cast(t.Any, ctx))
+    def activate(self, ctx: Optional[Union[SpanData, Context]]) -> None:
+        core.set_current_value(core.Product.CI_VISIBILITY, ctx)
+        super().activate(ctx)
 
-    def active(self) -> t.Optional[t.Any]:
-        """Returns the active span or context for the current execution."""
-        item = _DD_CI_CONTEXTVAR.get()
-        if isinstance(item, SpanData):
-            return self._update_active(t.cast(t.Any, item))
-        return item
+    def active(self) -> Optional[ActiveTrace]:
+        current = core.get_current_value(core.Product.CI_VISIBILITY)
+        active = cast(Optional[ActiveTrace], core.resolve_active_context(current))
+        if active is not current:
+            self.activate(active)
+        return active

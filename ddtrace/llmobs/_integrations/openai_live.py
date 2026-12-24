@@ -18,11 +18,11 @@ from types import SimpleNamespace
 from typing import Any
 from typing import Optional
 
+from ddtrace.internal import core
 from ddtrace.internal.forksafe import RLock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import Context
-from ddtrace.llmobs._context import _DD_LLMOBS_CONTEXTVAR
 from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
 from ddtrace.llmobs._integrations.audio_utils import format_audio_part_with_guard
@@ -673,7 +673,7 @@ class OpenAILiveObserver:
         model = observation.pop("model")
         trace = turn.fixture(session_id, observation.pop("epoch_ns"))
         metadata = {**trace["metadata"], **observation}
-        token = _DD_LLMOBS_CONTEXTVAR.set(self._parent)
+        token = core.set_current_value(core.Product.LLMOBS, self._parent)
         routing_token = _ROUTING_CONTEXTVAR.set(self._routing)
         previous = self._tracer.context_provider.active() if self._tracer is not None else None
         handles: list[tuple[Any, dict[str, Any]]] = []
@@ -721,4 +721,4 @@ class OpenAILiveObserver:
                 if self._tracer is not None:
                     self._tracer.context_provider.activate(previous)
                 _ROUTING_CONTEXTVAR.reset(routing_token)
-                _DD_LLMOBS_CONTEXTVAR.reset(token)
+                core.reset_current_value(core.Product.LLMOBS, token)
