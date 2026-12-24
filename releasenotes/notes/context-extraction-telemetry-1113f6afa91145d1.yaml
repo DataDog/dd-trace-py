@@ -1,0 +1,7 @@
+---
+other:
+  - |
+    tracing: Adds telemetry metrics that count the outcome of extracting incoming trace context for the
+    Datadog and W3C Trace Context header styles (``context_header_style.missing``,
+    ``context_header_style.malformed`` and ``context_header_style.mismatch``), and counts new and continued
+    trace segments (``trace_segments_created``).
