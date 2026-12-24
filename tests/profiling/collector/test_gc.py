@@ -17,6 +17,7 @@ from unittest import mock
 import pytest
 
 from ddtrace.internal import forksafe
+from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
 from ddtrace.internal.runtime.gc_monitor import GCPauseMonitor
@@ -311,7 +312,10 @@ def test_pause_event_keeps_main_thread_name_when_native_id_stale() -> None:
     main.name = "MainThread"
 
     with (
-        mock.patch("ddtrace.profiling.collector.gc.ddtrace_threading.main_thread", return_value=main),
+        # Patch the same unpatched threading module gc.py imports as ddtrace_threading.
+        # A string path through ddtrace.profiling.collector.gc fails when the parent
+        # package has no bound .gc attribute (CI AttributeError on py3.10).
+        mock.patch.object(ddtrace_threading, "main_thread", return_value=main),
         mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=main),
     ):
         handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
