@@ -365,7 +365,7 @@ ddtrace/_trace/                                    @DataDog/apm-python-guild @Da
 ddtrace/_trace/subscribers/                        @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/_trace/span.py                             @DataDog/apm-sdk-capabilities @DataDog/apm-core-python
 # File commonly updated for integrations, widen ownership to help with PR review
-ddtrace/_trace/trace_handlers.py                   @DataDog/apm-sdk-capabilities @DataDog/apm-python-guild @DataDog/apm-idm-python
+ddtrace/_trace/trace_handlers.py                   @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/opentelemetry/                             @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 ddtrace/internal/opentelemetry                     @DataDog/apm-python-guild @DataDog/apm-sdk-capabilities
 ddtrace/internal/opentelemetry/thread_context.py   @DataDog/apm-sdk-capabilities @DataDog/k9-appsec-python @DataDog/profiling-python
