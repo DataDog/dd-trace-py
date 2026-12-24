@@ -2,7 +2,6 @@ from typing import Optional
 
 from ddtrace.constants import ENV_KEY
 from ddtrace.constants import VERSION_KEY
-from ddtrace.internal.runtime import get_runtime_id
 
 from .. import process_tags
 from ..constants import DEFAULT_SERVICE_NAME
@@ -74,28 +73,6 @@ class PlatformTagCollector(RuntimeTagCollector):
             (LANG_VERSION, platform.python_version()),
             (TRACER_VERSION, version.__version__),
         ]
-        return tags
-
-
-class PlatformTagCollectorV2(PlatformTagCollector):
-    """Tag collector for the Python interpreter implementation.
-
-    Tags collected:
-    - ``lang_interpreter``:
-
-      * For CPython this is 'CPython'.
-      * For Pypy this is ``PyPy``
-      * For Jython this is ``Jython``
-
-    - `lang_version``,  eg ``2.7.10``
-    - ``lang`` e.g. ``Python``
-    - ``tracer_version`` e.g. ``0.29.0``
-    - ``runtime-id`` e.g. `e4724609efa84cf58424a8b1ef44b17d`
-    """
-
-    def collect_fn(self, keys: Optional[set[str]]) -> list[tuple[str, str]]:
-        tags = super().collect_fn(keys)
-        tags.append(("runtime-id", get_runtime_id()))
         return tags
 
 
