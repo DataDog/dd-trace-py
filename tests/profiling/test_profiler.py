@@ -195,16 +195,19 @@ def test_profiling_auto_degrades_when_datadog_profiling_is_broken() -> None:
 
     from ddtrace.internal.profiling import DATADOG_PROFILING_INSTALLED
     from ddtrace.internal.profiling import lifecycle
+    import ddtrace.profiling as profiling_pkg
 
     assert DATADOG_PROFILING_INSTALLED
+    assert profiling_pkg.is_available
     sys.modules.pop("ddtrace.internal.settings.profiling", None)
     sys.modules.pop("ddtrace.profiling.bootstrap.sitecustomize", None)
     sys.modules.pop("ddtrace.profiling.auto", None)
     # A None entry makes the settings import raise, as a broken install would.
     sys.modules["_datadog_profiling.settings"] = None  # type: ignore[assignment]
 
-    import ddtrace.profiling.auto  # noqa: F401
+    import ddtrace.profiling.auto
 
+    ddtrace.profiling.auto.start_profiler()
     assert lifecycle.current_profiler() is None
     print("OK")
 

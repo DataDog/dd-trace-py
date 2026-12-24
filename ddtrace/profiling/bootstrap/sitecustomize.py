@@ -30,6 +30,9 @@ def start_profiler() -> None:
             profiling.failure_msg,
         )
         return
+    if _load_error is not None:
+        LOG.warning("The Datadog Profiler could not be started: %s", _load_error)
+        return
 
     from ddtrace.profiling import profiler
 
