@@ -1,7 +1,10 @@
 import inspect
+import sys
+import types
 from typing import Any
 from typing import Mapping
 from typing import Optional
+import weakref
 
 import starlette
 from starlette import requests as starlette_requests
@@ -30,6 +33,7 @@ from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils import get_blocked
 from ddtrace.internal.utils import set_argument_value
+from ddtrace.internal.utils.cache import IdentityWeakKeyDictionary
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap as _u
 from ddtrace.trace import Span
@@ -155,7 +159,7 @@ def _resolve_route_resource(scope: Mapping[str, Any], span: Span) -> None:
         return
 
     app = scope.get("app")
-    route_match = _find_matching_route_path(getattr(app, "routes", None), scope)
+    route_match = _find_matching_route_path_cached(app, scope)
     if route_match is None:
         return
 
@@ -166,23 +170,254 @@ def _resolve_route_resource(scope: Mapping[str, Any], span: Span) -> None:
         span._set_attribute(http.ROUTE, path)
 
 
-def _find_matching_route_path(routes: Any, scope: Mapping[str, Any], prefix: str = "") -> Optional[tuple[str, bool]]:
+# Fallback route matching walks every route, and it runs for each request that
+# never reached a route handler (CORS preflight, 404s, other short-circuiting
+# middleware), before the span finishes and again at teardown. Results only
+# depend on a few scope values, so they are cached per app, up to this many
+# distinct requests per app. The oldest entry is dropped when the cache is full.
+_ROUTE_MATCH_CACHE_MAXSIZE = 1024
+_MISSING = object()
+
+
+class _RouteMatchCache:
+    __slots__ = (
+        "route_ids",
+        "known_matches",
+        "route_matches",
+        "route_refs",
+        "stale",
+        "cacheable",
+        "uses_host",
+        "results",
+    )
+
+    # Each result is stored with the number of top-level routes the walk checked
+    # and whether it checked all of them. A walk that stopped at a full match
+    # only depends on the routes before and at that match, so a cache hit only
+    # compares those routes, instead of walking every top-level route.
+
+    def __init__(self, routes: Any) -> None:
+        # Routes are only held weakly. Their endpoints can refer back to the app
+        # (closures, bound methods), and a strong reference from this cache value
+        # would keep the app, its weak key, alive forever. The ids detect added,
+        # removed, replaced or reordered top-level routes; the weakref callbacks
+        # mark the cache stale once a recorded route is freed, so a new route
+        # reusing its id is never mistaken for it.
+        stale: list[bool] = []
+        self.stale = stale
+        self.route_ids = list(map(id, routes))
+        # The matches() each top-level route had when the cache was built, so a
+        # matcher installed later (on the route or its class) is noticed on a hit.
+        self.known_matches = _known_route_matches()
+        self.route_matches = self._stock_matches(routes)
+        self.uses_host = False
+        self.results: dict[tuple, tuple[Optional[tuple[str, bool]], int, bool]] = {}
+        try:
+            self.route_refs = [weakref.ref(route, lambda _ref: stale.append(True)) for route in routes]
+        except TypeError:
+            # A route that cannot be weakly referenced: match without caching.
+            self.route_refs = []
+            self.cacheable = False
+            return
+        self.cacheable = self._base_matches_is_stock() and self._scan(
+            routes, self.known_matches, getattr(starlette.routing, "Host", None), set()
+        )
+
+    def _base_matches_is_stock(self) -> bool:
+        """Return False if Route.matches was replaced on the class.
+
+        FastAPI's APIRoute.matches calls it, so an APIRoute can depend on a
+        replacement while its own matches() is still the stock one.
+        """
+        return id(starlette.routing.Route.matches) in self.known_matches
+
+    def _stock_matches(self, routes: Any) -> list:
+        """Return each route's matches() if it is a stock one, else None.
+
+        A custom matches() can refer back to the app, like the routes above, so
+        the cache must not hold a reference to it.
+        """
+        known_matches = self.known_matches
+        return [func if id(func) in known_matches else None for func in map(_unbound_matches, routes)]
+
+    def _scan(self, routes: Any, known_matches: frozenset[int], host_class: Any, seen: set[int]) -> bool:
+        """Return True if every route the matcher can visit matches on cache-key scope values only."""
+        if id(routes) in seen:
+            return True
+        seen.add(id(routes))
+        for route in routes:
+            is_host_route = host_class is not None and isinstance(route, host_class)
+            if not isinstance(route, (starlette.routing.Route, starlette.routing.Mount)) and not is_host_route:
+                # _match_route_path never calls matches() on these routes.
+                continue
+            # Check the callable the matcher will actually call: a matches() set on
+            # the route instance overrides the one on its class.
+            if id(_unbound_matches(route)) not in known_matches:
+                return False
+            if is_host_route:
+                self.uses_host = True
+            if not isinstance(route, starlette.routing.Route):
+                child_routes = getattr(route.app, "routes", None)
+                if child_routes and not self._scan(child_routes, known_matches, host_class, seen):
+                    return False
+        return True
+
+    def is_valid_for(self, routes: Any, checked: int, exhausted: bool) -> bool:
+        """Return True if the first ``checked`` routes are the recorded ones, in order.
+
+        ``exhausted`` means the walk checked every route, so the route count must match too.
+        """
+        if self.stale or not self._base_matches_is_stock():
+            return False
+        route_ids = self.route_ids
+        if exhausted:
+            if len(routes) != len(route_ids) or list(map(id, routes)) != route_ids:
+                return False
+            checked = len(route_ids)
+        elif len(routes) < checked or list(map(id, routes[:checked])) != route_ids[:checked]:
+            return False
+        # Same routes: also confirm they still use the matcher that was vetted.
+        return self._stock_matches(routes[:checked]) == self.route_matches[:checked]
+
+    def key(self, scope: Mapping[str, Any]) -> tuple:
+        host = None
+        if self.uses_host:
+            for name, value in scope.get("headers") or ():
+                if name == b"host":
+                    host = value
+                    break
+        return (scope.get("type"), scope.get("method"), scope.get("path"), scope.get("root_path", ""), host)
+
+    def store(self, key: tuple, result: tuple[Optional[tuple[str, bool]], int, bool]) -> None:
+        results = self.results
+        try:
+            while len(results) >= _ROUTE_MATCH_CACHE_MAXSIZE:
+                del results[next(iter(results))]
+        except (KeyError, RuntimeError, StopIteration):
+            # Another thread changed the cache at the same time; skip caching this result.
+            return
+        results[key] = result
+
+
+_route_match_caches: IdentityWeakKeyDictionary[Any, _RouteMatchCache] = IdentityWeakKeyDictionary()
+
+
+def _unbound_matches(route: Any) -> Any:
+    route_matches = getattr(route, "matches", None)
+    # Only unwrap a plain bound method. A wrapt wrapper also exposes __func__, but
+    # it is the function being wrapped, not the one that will be called.
+    return route_matches.__func__ if type(route_matches) is types.MethodType else route_matches
+
+
+def _is_stock_matches(func: Any, module_name: str) -> bool:
+    """Return True if func looks like the matches() defined in module_name, not a replacement or wrapper."""
+    return type(func) is types.FunctionType and func.__module__ == module_name and not hasattr(func, "__wrapped__")
+
+
+def _capture_stock_matches(owners: tuple, module_name: str) -> tuple:
+    stock = []
+    for owner in owners:
+        func = getattr(owner, "matches", None)
+        if owner is not None and _is_stock_matches(func, module_name):
+            stock.append(func)
+    return tuple(stock)
+
+
+# Captured once, the first time patch() runs (starlette may still be importing
+# when this module loads). A matches() put on these classes later, or one that
+# replaced them earlier, is not in this list, so routes using it are never cached.
+_starlette_stock_matches: Optional[tuple] = None
+_fastapi_stock_matches: Optional[tuple] = None
+
+
+def _capture_starlette_stock_matches() -> None:
+    global _starlette_stock_matches
+    if _starlette_stock_matches is None:
+        _starlette_stock_matches = _capture_stock_matches(
+            (starlette.routing.Route, starlette.routing.Mount, getattr(starlette.routing, "Host", None)),
+            "starlette.routing",
+        )
+
+
+def _known_route_matches() -> frozenset[int]:
+    """Return ids of the matches() functions that only depend on type, method, path, root_path and host.
+
+    They are compared by id because a wrapt wrapper is equal to the function it
+    wraps. The captured tuples keep the functions alive, so an id is never reused.
+    """
+    global _fastapi_stock_matches
+    # FastAPI-only instrumentation never runs Starlette's patch(), so capture here too.
+    _capture_starlette_stock_matches()
+    # FastAPI's APIRoute.matches only reads its effective route context from the
+    # scope. Fallback matching runs only when there is none (see _resolve_route_resource).
+    # FastAPI may be imported after this module, so its matcher is captured the
+    # first time it is seen.
+    if _fastapi_stock_matches is None:
+        fastapi_routing = sys.modules.get("fastapi.routing")
+        api_route = getattr(fastapi_routing, "APIRoute", None)
+        if api_route is not None:
+            _fastapi_stock_matches = _capture_stock_matches((api_route,), "fastapi.routing")
+    return frozenset(map(id, (_starlette_stock_matches or ()) + (_fastapi_stock_matches or ())))
+
+
+def _find_matching_route_path_cached(app: Any, scope: Mapping[str, Any]) -> Optional[tuple[str, bool]]:
+    routes = getattr(app, "routes", None)
     if not routes:
         return None
 
+    try:
+        cache = _route_match_caches.get(app)
+        if cache is None:
+            cache = _route_match_caches[app] = _RouteMatchCache(routes)
+    except TypeError:
+        # The app cannot be weakly referenced: match without caching.
+        return _find_matching_route_path(routes, scope)
+
+    if not cache.cacheable:
+        # Results are never stored for this app, so there is nothing to look up or validate.
+        return _find_matching_route_path(routes, scope)
+
+    entry = cache.results.get(cache.key(scope), _MISSING)
+    if entry is not _MISSING and cache.is_valid_for(routes, entry[1], entry[2]):
+        return entry[0]
+
+    result, checked, exhausted = _find_matching_route_path_and_stop(routes, scope)
+    if cache.is_valid_for(routes, checked, exhausted):
+        cache.store(cache.key(scope), (result, checked, exhausted))
+    else:
+        # The routes changed since the cache was built, maybe during this walk: start
+        # over, without storing a result that may come from the old routes.
+        _route_match_caches[app] = _RouteMatchCache(routes)
+    return result
+
+
+def _find_matching_route_path(routes: Any, scope: Mapping[str, Any], prefix: str = "") -> Optional[tuple[str, bool]]:
+    return _find_matching_route_path_and_stop(routes, scope, prefix)[0]
+
+
+def _find_matching_route_path_and_stop(
+    routes: Any, scope: Mapping[str, Any], prefix: str = ""
+) -> tuple[Optional[tuple[str, bool]], int, bool]:
+    """Return the match, the number of routes checked, and whether every route was checked.
+
+    The walk stops at the first full match, so routes after it cannot change the result.
+    """
+    if not routes:
+        return None, 0, True
+
     partial_match = None
-    for route in routes:
+    for index, route in enumerate(routes):
         route_match = _match_route_path(route, scope, prefix)
         if route_match is None:
             continue
 
         match, resolved_route = route_match
         if match == starlette.routing.Match.FULL:
-            return resolved_route
+            return resolved_route, index + 1, False
         if match == starlette.routing.Match.PARTIAL and partial_match is None:
             partial_match = resolved_route
 
-    return partial_match
+    return partial_match, len(routes), True
 
 
 def _match_route_path(route: Any, scope: Mapping[str, Any], prefix: str) -> Optional[tuple[Any, tuple[str, bool]]]:
@@ -219,6 +454,7 @@ def patch():
     starlette._datadog_patch = True
 
     _w("starlette.applications", "Starlette.__init__", traced_init)
+    _capture_starlette_stock_matches()
 
     core.on("asgi.collect_routes", _collect_routes_from_app)
 
