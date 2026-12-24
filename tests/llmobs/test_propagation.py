@@ -35,6 +35,7 @@ from ddtrace.llmobs._utils import get_llmobs_sample_rate
 from ddtrace.llmobs._utils import get_llmobs_sampling_decision
 from ddtrace.llmobs._utils import get_llmobs_session_id
 from ddtrace.llmobs._utils import get_llmobs_span_kind
+from ddtrace.llmobs._utils import get_llmobs_tags
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.propagation.http import _BaggageHeader
@@ -1752,3 +1753,88 @@ def test_inject_baggage_does_not_send_a_stale_sampling_decision(llmobs):
         headers = {}
         HTTPPropagator.inject(span.context, headers)
     assert "llmobs.sampling_decision" not in _extract_baggage(headers)
+
+
+def test_baggage_tags_copied_to_nested_llmobs_spans(llmobs):
+    headers = {
+        "traceparent": f"00-{_HEX_TRACE_ID}-0000000000000001-01",
+        "baggage": "user.id=alice,session.id=rum-sess-1,account.id=acct-9,ignored=secret",
+    }
+    ctx = HTTPPropagator.extract(headers)
+    llmobs._instance.tracer.context_provider.activate(ctx)
+
+    with llmobs._instance.tracer.trace("http.request"):
+        with llmobs._instance.tracer.trace("app.handler"):
+            with llmobs.workflow("chat") as wf_span:
+                with llmobs.llm("gpt-4o", model_provider="openai") as llm_span:
+                    pass
+
+    for span in (wf_span, llm_span):
+        tags = get_llmobs_tags(span)
+        assert tags["baggage.user.id"] == "alice"
+        assert tags["baggage.session.id"] == "rum-sess-1"
+        assert tags["baggage.account.id"] == "acct-9"
+        assert "baggage.ignored" not in tags
+        assert get_llmobs_session_id(span) is None
+        assert "session_id" not in tags
+
+    event = llmobs._instance._llmobs_span_event(llm_span)
+    assert "baggage.user.id:alice" in event["tags"]
+    assert "baggage.session.id:rum-sess-1" in event["tags"]
+    assert "baggage.account.id:acct-9" in event["tags"]
+
+
+def test_baggage_tags_do_not_override_llmobs_session_id_and_annotate_wins(llmobs):
+    ctx = HTTPPropagator.extract({"baggage": "user.id=alice,session.id=rum-sess-1"})
+    llmobs._instance.tracer.context_provider.activate(ctx)
+
+    with llmobs.workflow("chat", session_id="conv-42") as span:
+        llmobs.annotate(span, tags={"baggage.user.id": "override"})
+
+    tags = get_llmobs_tags(span)
+    assert get_llmobs_session_id(span) == "conv-42"
+    assert tags["session_id"] == "conv-42"
+    assert tags["baggage.session.id"] == "rum-sess-1"
+    assert tags["baggage.user.id"] == "override"
+
+
+def test_baggage_tags_only_copy_rum_keys_even_under_wildcard(llmobs, monkeypatch):
+    monkeypatch.setattr(config, "_baggage_tag_keys", ["*"])
+
+    with llmobs.workflow("upstream", session_id="conv-1") as upstream:
+        upstream.context.set_baggage_item("user.id", "alice")
+        upstream.context.set_baggage_item("custom.key", "val")
+        headers = {}
+        HTTPPropagator.inject(upstream.context, headers)
+
+    llmobs.activate_distributed_headers(headers)
+    with llmobs.workflow("downstream") as downstream:
+        pass
+
+    tags = get_llmobs_tags(downstream)
+    assert tags["baggage.user.id"] == "alice"
+    assert "baggage.custom.key" not in tags
+    assert not any(k.startswith("baggage.llmobs.") for k in tags)
+
+
+def test_baggage_tags_disabled_when_baggage_tag_keys_empty(llmobs, monkeypatch):
+    monkeypatch.setattr(config, "_baggage_tag_keys", [""])
+    ctx = HTTPPropagator.extract({"baggage": "user.id=alice,session.id=rum-sess-1"})
+    llmobs._instance.tracer.context_provider.activate(ctx)
+
+    with llmobs.workflow("chat") as span:
+        pass
+
+    tags = get_llmobs_tags(span)
+    assert "baggage.user.id" not in tags
+    assert "baggage.session.id" not in tags
+
+
+def test_baggage_tags_ignore_programmatic_set_baggage_item(llmobs):
+    with llmobs._instance.tracer.trace("http.request") as root:
+        root.context.set_baggage_item("user.id", "local-only")
+        with llmobs.workflow("chat") as span:
+            pass
+
+    tags = get_llmobs_tags(span)
+    assert "baggage.user.id" not in tags
