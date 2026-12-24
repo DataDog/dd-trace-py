@@ -1033,6 +1033,94 @@ def _site_with_dist(root: Path, name: str, module: str) -> Path:
     return root
 
 
+@pytest.fixture
+def classmethod_path_finder_scan(monkeypatch: pytest.MonkeyPatch):
+    """Give PathFinder its own classmethod distribution scan, the Python 3.9 shape.
+
+    Importing the importlib_metadata backport on Python 3.9 deletes the stdlib scan, so tests
+    that rely on inheriting it would otherwise depend on import order.
+    """
+
+    def find_distributions(cls, context=None):
+        return []
+
+    monkeypatch.setattr(PathFinder, "find_distributions", classmethod(find_distributions), raising=False)
+
+
+def test_path_finder_subclasses_scan_each_distribution_once(
+    tmp_path: Path, reset_packages_caches, classmethod_path_finder_scan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finder that inherits PathFinder's distribution scan is not scanned again in
+    Python, including when the scan is a classmethod, as on Python 3.9. A native scan
+    after a custom finder keeps the version precedence of the meta path.
+    """
+    import importlib.metadata as importlib_metadata
+
+    from ddtrace.internal import packages as _p
+
+    site = _site_with_dist(tmp_path / "site", "on-path", "on_path")
+    shadow = _write_dist_info(tmp_path / "custom", "on-path", "2.0")
+
+    class ImportFinder(PathFinder):
+        pass
+
+    class DistributionFinder(PathFinder):
+        def find_distributions(self, context):
+            return [importlib_metadata.PathDistribution(shadow)]
+
+    monkeypatch.setattr(sys, "path", [str(site)])
+
+    monkeypatch.setattr(sys, "meta_path", [ImportFinder(), PathFinder])
+    assert _p._meta_path_layout() == (None,)
+    assert [r[0] for r in _p._installed_distributions()] == ["on-path"]
+
+    distribution_finder = DistributionFinder()
+    monkeypatch.setattr(sys, "meta_path", [ImportFinder(), distribution_finder, PathFinder])
+    assert _p._meta_path_layout() == (None, distribution_finder, None)
+    # As when every finder was scanned: the map keeps the last version, a lookup the first.
+    assert _p.get_distributions()["on-path"] == "1.0"
+    assert _p.get_version_for_package("on-path") == "1.0"
+
+
+def test_wrapped_path_finder_scan_keeps_its_distributions(
+    tmp_path: Path, reset_packages_caches, classmethod_path_finder_scan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finder that wraps the standard scan to add distributions is a custom finder. When
+    the scan is a classmethod, as on Python 3.9, the wrapper forwards __func__ to it, so it
+    must not pass for the standard scan.
+    """
+    import importlib.metadata as importlib_metadata
+
+    import wrapt
+
+    from ddtrace.internal import packages as _p
+
+    site = _site_with_dist(tmp_path / "site", "on-path", "on_path")
+    extra = _write_dist_info(tmp_path / "custom", "from-wrapper", "1.0")
+
+    def add_extra(wrapped, instance, args, kwargs):
+        return [*wrapped(*args, **kwargs), importlib_metadata.PathDistribution(extra)]
+
+    class WrappingFinder(PathFinder):
+        pass
+
+    finder = WrappingFinder()
+    finder.find_distributions = wrapt.FunctionWrapper(PathFinder.find_distributions, add_extra)
+    monkeypatch.setattr(sys, "path", [str(site)])
+    monkeypatch.setattr(sys, "meta_path", [finder, PathFinder])
+
+    assert _p._meta_path_layout() == (finder, None)
+    assert "from-wrapper" in {r[0] for r in _p._installed_distributions()}
+
+
+def test_finders_without_distribution_discovery_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ddtrace.internal import packages as _p
+
+    monkeypatch.delattr(PathFinder, "find_distributions", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [object()])
+    assert _p._meta_path_layout() == ()
+
+
 def test_scan_does_not_reimport_importlib_metadata(
     tmp_path: Path, reset_packages_caches, monkeypatch: pytest.MonkeyPatch
 ) -> None:

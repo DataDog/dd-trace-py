@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 import sysconfig
+from types import MethodType
 from types import ModuleType
 import typing as t
 
@@ -487,15 +488,29 @@ def _scans_sys_path(finder: t.Any) -> bool:
     # PathFinder, or the importlib_metadata backport's MetadataPathFinder, which
     # finds the same distributions.
     name = finder.__name__ if isinstance(finder, type) else type(finder).__name__
-    return finder is PathFinder or name == "MetadataPathFinder"
+    if finder is PathFinder or name == "MetadataPathFinder":
+        return True
+    # A finder can customize module imports while inheriting the standard distribution scan.
+    # Compare the underlying functions: up to Python 3.9 find_distributions is a classmethod,
+    # and each attribute lookup returns a new bound method.
+    standard_scan = _unbound(getattr(PathFinder, "find_distributions", None))
+    return standard_scan is not None and _unbound(getattr(finder, "find_distributions", None)) is standard_scan
+
+
+def _unbound(method: t.Any) -> t.Any:
+    # Only a real bound method: a wrapper such as wrapt's forwards __func__ to the method it
+    # wraps, and would otherwise pass for the standard scan it customizes.
+    return method.__func__ if type(method) is MethodType else method
 
 
 def _meta_path_layout() -> tuple[t.Any, ...]:
     layout: list[t.Any] = []
     for finder in sys.meta_path:
         if _scans_sys_path(finder):
-            # One native scan stands for all of them.
-            if None not in layout:
+            # Adjacent sys.path scans list the same records, so one stands for them all. A
+            # scan after a custom finder stays, so versions keep their precedence; it reuses
+            # the per-entry records of the first.
+            if not layout or layout[-1] is not None:
                 layout.append(None)
         elif getattr(finder, "find_distributions", None) is not None:
             layout.append(finder)
