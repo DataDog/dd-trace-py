@@ -1,6 +1,7 @@
 """Bootstrapping code that is run when using `ddtrace.profiling.auto`."""
 
 import sys
+from typing import Optional
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.profiling import DATADOG_PROFILING_INSTALLED
@@ -8,9 +9,14 @@ from ddtrace.internal.profiling import lifecycle
 import ddtrace.profiling as profiling
 
 
+_load_error: Optional[str] = None
 if DATADOG_PROFILING_INSTALLED:
-    from ddtrace.internal.settings.profiling import _is_platform_supported
-    from ddtrace.internal.settings.profiling import config as profiling_config
+    # A broken datadog-profiling install must not stop the application that imports ddtrace.profiling.auto.
+    try:
+        from ddtrace.internal.settings.profiling import _is_platform_supported
+        from ddtrace.internal.settings.profiling import config as profiling_config
+    except Exception as e:
+        _load_error = "the datadog-profiling package failed to load (%s)" % e
 
 
 LOG = get_logger(__name__)
@@ -59,6 +65,8 @@ if sys.platform == "win32":
     _platform_unsupported_msg, _platform_is_supported = "profiling is not supported on Windows", False
 elif not DATADOG_PROFILING_INSTALLED:
     _platform_unsupported_msg, _platform_is_supported = "the datadog-profiling package is not installed", False
+elif _load_error is not None:
+    _platform_unsupported_msg, _platform_is_supported = _load_error, False
 else:
     _platform_unsupported_msg, _platform_is_supported = _is_platform_supported()
 

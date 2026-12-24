@@ -188,6 +188,27 @@ def test_profiling_auto_degrades_when_unavailable() -> None:
     import ddtrace.profiling.auto  # noqa: F401
 
 
+@pytest.mark.subprocess(out="OK\n", err=None)
+def test_profiling_auto_degrades_when_datadog_profiling_is_broken() -> None:
+    """import ddtrace.profiling.auto must not raise when datadog-profiling is installed but fails to load."""
+    import sys
+
+    from ddtrace.internal.profiling import DATADOG_PROFILING_INSTALLED
+    from ddtrace.internal.profiling import lifecycle
+
+    assert DATADOG_PROFILING_INSTALLED
+    sys.modules.pop("ddtrace.internal.settings.profiling", None)
+    sys.modules.pop("ddtrace.profiling.bootstrap.sitecustomize", None)
+    sys.modules.pop("ddtrace.profiling.auto", None)
+    # A None entry makes the settings import raise, as a broken install would.
+    sys.modules["_datadog_profiling.settings"] = None  # type: ignore[assignment]
+
+    import ddtrace.profiling.auto  # noqa: F401
+
+    assert lifecycle.current_profiler() is None
+    print("OK")
+
+
 @pytest.mark.skipif(not TESTING_GEVENT, reason="gevent is not available")
 @pytest.mark.subprocess(
     env=dict(
