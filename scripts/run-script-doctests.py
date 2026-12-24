@@ -13,8 +13,15 @@
 
 import doctest
 import importlib.util
+import os
 import sys
 
+
+# The doctests replay recorded HTTP cassettes offline. A proxy in the environment (CI runners route
+# egress through one) makes the HTTP client send requests to the proxy, and the replay then fails
+# to match the recorded host and port.
+for _var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    os.environ.pop(_var, None)
 
 _FILES = [
     "scripts/check_libdatadog_pins.py",
