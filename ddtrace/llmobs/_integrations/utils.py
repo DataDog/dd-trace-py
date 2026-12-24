@@ -343,6 +343,8 @@ def get_content_from_langchain_message(message: Any) -> Union[str, tuple[str, st
 
 # Fetched page text is replayed on every later turn; an oversized span event drops all input and output.
 _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS = 4096
+# Captures the scheme and host of a URL, without the userinfo between them.
+_URL_SCHEME_AND_HOST = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^/?#]*@)?([^/?#]*)")
 
 
 def format_anthropic_document_block(block: Any) -> str:
@@ -372,10 +374,11 @@ def _anthropic_document_label(source: Any) -> Optional[str]:
     source_type = _get_attr(source, "type", "")
     if source_type == "url":
         url = _get_attr(source, "url", None)
-        # The URL parser caches its input, so skip oversized URLs, including `data:` URLs that embed the document.
         if not isinstance(url, str) or len(url) > _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS:
             return None
-        return url_origin(url)
+        # The URL parser caches its input process-wide, so never pass it the parts that can hold credentials.
+        match = _URL_SCHEME_AND_HOST.match(url)
+        return url_origin("".join(match.groups())) if match else None
     label = _get_attr(source, "file_id" if source_type == "file" else "media_type", None)
     return label if isinstance(label, str) else None
 

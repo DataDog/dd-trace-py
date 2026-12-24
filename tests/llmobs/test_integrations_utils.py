@@ -8,6 +8,7 @@ import pytest
 
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.evp_proxy.constants import DEFAULT_EVP_EVENT_SIZE_LIMIT
+from ddtrace.internal.utils.http import url_origin
 from ddtrace.internal.utils.openai import openai_construct_message_from_streamed_chunks
 from ddtrace.internal.utils.openai import openai_construct_tool_call_from_streamed_chunk
 from ddtrace.llmobs._constants import IMAGE_FALLBACK_MARKER
@@ -2155,6 +2156,22 @@ class TestBedrockInvokeModelInputMessages:
         assert extract(prompt) == [{"content": "[document omitted: unknown]", "role": "user"}]
         assert list(content) == [block]
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://user:pass@example.com:8443/token/report.pdf?signature=secret#page=2",
+            "https://user:p@ss@example.com:8443?signature=secret",
+            "https://example.com:8443#secret@host",
+        ],
+    )
+    def test_document_url_credentials_are_not_parsed(self, extract, url):
+        """The URL parser's process-wide cache would keep the credentials in memory."""
+        prompt = [{"role": "user", "content": [{"type": "document", "source": {"type": "url", "url": url}}]}]
+
+        with mock.patch("ddtrace.llmobs._integrations.utils.url_origin", wraps=url_origin) as parse:
+            assert extract(prompt) == [{"content": "[document omitted: https://example.com:8443]", "role": "user"}]
+        parse.assert_called_once_with("https://example.com:8443")
+
     @pytest.mark.parametrize("prefix", ["https://example.com/", "data:application/pdf;base64,"])
     def test_document_oversized_url_is_not_parsed(self, extract, prefix):
         """The URL parser's process-wide cache would keep the whole URL alive."""
@@ -2162,9 +2179,9 @@ class TestBedrockInvokeModelInputMessages:
             {"role": "user", "content": [{"type": "document", "source": {"type": "url", "url": prefix + "A" * 5000}}]}
         ]
 
-        with mock.patch("ddtrace.llmobs._integrations.utils.url_origin") as url_origin:
+        with mock.patch("ddtrace.llmobs._integrations.utils.url_origin") as parse:
             assert extract(prompt) == [{"content": "[document omitted: unknown]", "role": "user"}]
-        url_origin.assert_not_called()
+        parse.assert_not_called()
 
     def test_document_blocks_omit_binary_payload(self, extract):
         payload = "A" * 5_000_000
