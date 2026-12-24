@@ -20,6 +20,7 @@ from ddtrace.contrib.internal.openai import _live
 from ddtrace.llmobs._integrations import openai_live
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.trace import Context
+from tests.llmobs._utils import assert_llmobs_span_data
 
 
 def b64(sample=1000, rate=24000):
@@ -833,3 +834,480 @@ def test_live_disabled_mid_session_does_not_create_apm_payload_spans(
         gc.collect()
     assert spans(test_spans) == []
     writer.enqueue.assert_not_called()
+
+
+def delegation_created(delegation_id="delegation-a", response_id="response-a"):
+    return {
+        "type": "session.delegation.created",
+        "offset_ms": 0,
+        "delegation": {"id": delegation_id, "target": "responses", "response_id": response_id},
+    }
+
+
+def backend_event(kind, delegation_id="delegation-a", **fields):
+    return {"type": "response.event", "delegation_id": delegation_id, "event": {"type": kind, **fields}}
+
+
+def backend_snapshot(response_id, **fields):
+    return {"id": response_id, "model": "model-for-delegation", "output": [], **fields}
+
+
+def backend_spans(llmobs):
+    calls = llmobs._instance._llmobs_span_writer.enqueue.call_args_list
+    return [call.args[0] for call in calls if "delegation_id" in call.args[0]["meta"].get("metadata", {})]
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_live_delegation_meters_responses_once_across_tool_continuation(
+    openai, openai_llmobs, sdk_live, monkeypatch, replay
+):
+    monkeypatch.setattr(openai_live, "time", SimpleNamespace(time_ns=lambda: 1_000_000_000, monotonic=lambda: 0))
+    first_delta = backend_event("response.output_text.delta", item_id="text-a", sequence_number=6, delta="Looking up.")
+    before_tool_result = [
+        event for event in events() if event["type"] not in ("session.closed", "session.usage.updated")
+    ] + [
+        delegation_created(),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+        first_delta,
+        backend_event(
+            "response.output_item.done",
+            item={
+                "id": "item-a",
+                "call_id": "call-a",
+                "type": "function_call",
+                "name": "lookup_order",
+                "arguments": '{"sensitive":"do not export"}',
+            },
+        ),
+        backend_event(
+            "response.completed",
+            response=backend_snapshot("response-a", usage={"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}),
+        ),
+    ]
+    after_tool_result = [
+        backend_event("response.created", response=backend_snapshot("response-b")),
+        backend_event("response.output_text.delta", sequence_number=2, delta="Your order "),
+        backend_event("response.output_text.delta", sequence_number=3, delta="shipped."),
+        backend_event(
+            "response.completed",
+            response=backend_snapshot(
+                "response-b",
+                usage={
+                    "input_tokens": 18,
+                    "output_tokens": 5,
+                    "total_tokens": 23,
+                    "input_tokens_details": {"cached_tokens": 2},
+                    "output_tokens_details": {"reasoning_tokens": 1},
+                },
+            ),
+        ),
+    ]
+    if replay:
+        before_tool_result += before_tool_result[4:]
+        after_tool_result[1:1] = [first_delta, *after_tool_result[1:3]]
+        after_tool_result += after_tool_result[:]
+    socket = Socket(before_tool_result + after_tool_result + [events()[-1]])
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: socket)
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        with openai_llmobs.workflow(name="application") as application:
+            with openai.OpenAI().live.connect() as connection:
+                connection.recv_bytes()
+                connection.session.input_audio.append(audio=b64())
+                for _ in before_tool_result[1:]:
+                    connection.recv_bytes()
+                assert not backend_spans(openai_llmobs)
+                connection.send(
+                    {
+                        "type": "response.item.create",
+                        "item": {"type": "function_call_output", "call_id": "call-a", "output": "private tool result"},
+                    }
+                )
+                connection.send({"type": "response.create"})
+                for _ in after_tool_result:
+                    connection.recv_bytes()
+                connection.recv_bytes()
+    payloads = backend_spans(openai_llmobs)
+    by_name = {e["name"] for e in payloads}
+    assert by_name == {"OpenAI Live delegation", "OpenAI.createResponse"}
+    assert len(payloads) == 3
+    workflow = next(e for e in payloads if e["name"] == "OpenAI Live delegation")
+    response_a, response_b = sorted(
+        (e for e in payloads if e["name"] == "OpenAI.createResponse"),
+        key=lambda e: e["meta"]["metadata"]["response_id"],
+    )
+    for e in (response_a, response_b):
+        assert e["parent_id"] == workflow["span_id"]
+        assert e["trace_id"] == workflow["trace_id"]
+        assert e["session_id"] == workflow["session_id"] == "live-sdk-test"
+    assert workflow["parent_id"] == "undefined"
+    assert any(link["span_id"] == str(application.span_id) for link in workflow["span_links"])
+    assert_llmobs_span_data(
+        workflow, span_kind="workflow", metadata={"response_count": 2, "tool_count": 1, "partial": False}
+    )
+    metadata = workflow["meta"]["metadata"]
+    assert metadata["tools"][0]["name"] == "lookup_order"
+    assert metadata["tools"][0]["status"] == "result_sent"
+    assert response_a["metrics"] == {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}
+    assert response_b["metrics"] == {
+        "input_tokens": 18,
+        "output_tokens": 5,
+        "total_tokens": 23,
+        "cache_read_input_tokens": 2,
+        "reasoning_output_tokens": 1,
+    }
+    assert_llmobs_span_data(
+        response_a, span_kind="llm", output_messages=[{"role": "assistant", "content": "Looking up."}]
+    )
+    assert_llmobs_span_data(
+        response_b, span_kind="llm", output_messages=[{"role": "assistant", "content": "Your order shipped."}]
+    )
+    assert "sensitive" not in json.dumps(payloads)
+    assert "private tool result" not in json.dumps(payloads)
+    voice_spans = [call.args[0] for call in live_enqueues(openai_llmobs._instance._llmobs_span_writer)]
+    assert len(voice_spans) == 4
+    voice_workflow = next(e for e in voice_spans if e["name"] == "gpt live audio turn")
+    assert any(
+        (link["trace_id"], link["span_id"]) == (voice_workflow["trace_id"], voice_workflow["span_id"])
+        for link in workflow["span_links"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_live_delegation_interleaved_responses_have_independent_spans(
+    openai, openai_llmobs, sdk_live, monkeypatch
+):
+    pytest.importorskip("websockets")
+    messages = [
+        events()[0],
+        delegation_created(),
+        delegation_created("delegation-b", "response-b"),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+        backend_event("response.created", "delegation-b", response=backend_snapshot("response-b")),
+        # A mismatched envelope and an unassociated response must not create children.
+        backend_event("response.failed", "delegation-b", response=backend_snapshot("response-a")),
+        backend_event("response.completed", None, response=backend_snapshot("unknown")),
+        backend_event("response.completed", None, response=backend_snapshot("response-a")),
+        backend_event(
+            "response.failed", "delegation-b", response=backend_snapshot("response-b", error={"code": "backend_error"})
+        ),
+        events()[-1],
+    ]
+
+    async def connect(*args, **kwargs):
+        return AsyncSocket(messages)
+
+    monkeypatch.setattr("openai.lib._websocket._WebSocketConnect", connect)
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        async with openai.AsyncOpenAI().live.connect() as connection:
+            for _ in messages:
+                await connection.recv_bytes()
+    payloads = backend_spans(openai_llmobs)
+    assert len(payloads) == 4
+    for delegation_id, status in (("delegation-a", "ok"), ("delegation-b", "error")):
+        group = [e for e in payloads if e["meta"]["metadata"]["delegation_id"] == delegation_id]
+        root = next(e for e in group if e["name"] == "OpenAI Live delegation")
+        response = next(e for e in group if e["name"] == "OpenAI.createResponse")
+        assert root["status"] == response["status"] == status
+        assert response["parent_id"] == root["span_id"]
+
+
+@pytest.mark.parametrize("forked", [False, True])
+def test_live_delegation_survives_iterator_eof_and_same_session_reconnect(
+    openai, openai_llmobs, sdk_live, monkeypatch, forked
+):
+    pytest.importorskip("websockets")
+    from websockets.exceptions import ConnectionClosedError
+
+    class DisconnectingSocket(Socket):
+        def recv(self, **kwargs):
+            if not self.messages:
+                raise ConnectionClosedError(None, None)
+            return super().recv(**kwargs)
+
+    initial = [
+        events()[0],
+        delegation_created(),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+        backend_event(
+            "response.output_item.done",
+            item={"id": "item-a", "call_id": "call-a", "type": "function_call", "name": "lookup_order"},
+        ),
+        backend_event("response.completed", response=backend_snapshot("response-a")),
+    ]
+    continued = initial + [
+        backend_event("response.created", response=backend_snapshot("response-b")),
+        backend_event("response.completed", response=backend_snapshot("response-b")),
+        events()[-1],
+    ]
+
+    class FailedFlushSocket(Socket):
+        def send(self, data, **kwargs):
+            raise ConnectionClosedError(None, None)
+
+    failed = FailedFlushSocket([])
+    replacement = Socket(continued)
+    sockets = iter([DisconnectingSocket(initial), failed, replacement])
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: next(sockets))
+
+    def on_reconnecting(event):
+        for index in range(32):
+            connection.send_raw(
+                json.dumps(
+                    {
+                        "type": "response.item.create",
+                        "item": {"type": "function_call_output", "call_id": f"unknown-{index}", "output": "ok"},
+                    }
+                )
+            )
+        # The real SDK buffers this send and flushes it on the replacement
+        # transport before reading the provider's session.started event.
+        connection.send(
+            {
+                "type": "response.item.create",
+                "item": {"type": "function_call_output", "call_id": "call-a", "output": "ok"},
+            }
+        )
+        return {}
+
+    resource = openai.OpenAI().live
+    options = {"on_reconnecting": on_reconnecting, "initial_delay": 0, "max_delay": 0}
+    manager = resource.forks.connect(session_id="source-session", **options) if forked else resource.connect(**options)
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        with manager as connection:
+            stream = iter(connection)
+            for _ in initial:
+                next(stream)
+            assert next(stream).type == "session.started"
+            assert failed.closed
+            assert replacement.sent
+            assert not backend_spans(openai_llmobs)
+            for _ in continued[1:]:
+                next(stream)
+    payloads = backend_spans(openai_llmobs)
+    assert len(payloads) == 3
+    assert {e["meta"]["metadata"].get("response_id") for e in payloads} == {None, "response-a", "response-b"}
+    root = next(e for e in payloads if e["name"] == "OpenAI Live delegation")
+    assert root["meta"]["metadata"]["tools"][0]["status"] == "result_sent"
+    assert root["meta"]["metadata"]["partial"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_live_delegation_flushes_once_on_async_disconnect(
+    openai, openai_llmobs, sdk_live, monkeypatch, reconnect
+):
+    pytest.importorskip("websockets")
+    from websockets.exceptions import ConnectionClosedError
+
+    class DisconnectingSocket(AsyncSocket):
+        async def recv(self, **kwargs):
+            if not self.messages:
+                raise ConnectionClosedError(None, None)
+            return await super().recv(**kwargs)
+
+    initial = [
+        events()[0],
+        delegation_created(),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+    ]
+    sockets = iter([DisconnectingSocket(initial), DisconnectingSocket([events()[0]])])
+
+    async def connect(*args, **kwargs):
+        return next(sockets)
+
+    reads = []
+
+    def on_reconnecting(event):
+        reads.append(asyncio.create_task(read_outside_iterator()))
+        return {}
+
+    async def read_outside_iterator():
+        await read_ready.wait()
+        await connection.recv_bytes()
+
+    read_ready = asyncio.Event()
+    monkeypatch.setattr("openai.lib._websocket._WebSocketConnect", connect)
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        async with openai.AsyncOpenAI().live.connect(
+            on_reconnecting=on_reconnecting if reconnect else None, initial_delay=0, max_delay=0
+        ) as connection:
+            stream = connection.__aiter__()
+            for _ in initial:
+                await stream.__anext__()
+            if reconnect:
+                assert (await stream.__anext__()).type == "session.started"
+                assert not backend_spans(openai_llmobs)
+                read_ready.set()
+            with pytest.raises(ConnectionClosedError):
+                if reconnect:
+                    await reads[0]
+                else:
+                    await stream.__anext__()
+            assert len(backend_spans(openai_llmobs)) == 2
+    payloads = backend_spans(openai_llmobs)
+    assert len(payloads) == 2
+    assert all(e["meta"]["metadata"]["partial"] for e in payloads)
+    response = next(e for e in payloads if e["name"] == "OpenAI.createResponse")
+    assert response["duration"] == 0
+
+
+def test_live_delegation_flushes_once_on_explicit_close(openai, openai_llmobs, sdk_live, monkeypatch):
+    messages = [
+        events()[0],
+        delegation_created(),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+    ]
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: Socket(messages))
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        with openai.OpenAI().live.connect() as connection:
+            for _ in messages:
+                connection.recv_bytes()
+            connection.close()
+    payloads = backend_spans(openai_llmobs)
+    assert len(payloads) == 2
+    assert all(e["meta"]["metadata"]["partial"] for e in payloads)
+    assert all(not e["metrics"] for e in payloads)
+
+
+def test_live_delegation_records_hosted_tools_without_extra_llm_spans(openai, openai_llmobs, sdk_live, monkeypatch):
+    initial = events()[0]
+    tools = [{"id": f"search-{i}", "type": "web_search_call", "status": "in_progress"} for i in range(3)]
+    messages = [
+        initial,
+        delegation_created(),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+        *(backend_event("response.output_item.added", item=tool) for tool in tools),
+        *(backend_event("response.web_search_call.completed", item_id=tool["id"]) for tool in tools),
+        backend_event("response.completed", response=backend_snapshot("response-a")),
+        events()[-1],
+    ]
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: Socket(messages))
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        with openai.OpenAI().live.connect() as connection:
+            for _ in messages:
+                connection.recv_bytes()
+    payloads = backend_spans(openai_llmobs)
+    assert len(payloads) == 2
+    root = next(e for e in payloads if e["name"] == "OpenAI Live delegation")
+    assert root["meta"]["metadata"]["tool_count"] == 3
+    assert [tool["status"] for tool in root["meta"]["metadata"]["tools"]] == ["completed"] * 3
+
+
+@pytest.mark.parametrize("submit_result", [False, True])
+def test_live_delegation_tool_status_follows_execution_mode(
+    openai, openai_llmobs, sdk_live, monkeypatch, submit_result
+):
+    tool_items = [
+        {
+            "type": "shell_call",
+            "id": "shell",
+            "call_id": "call-shell",
+            "status": "completed",
+            "environment": {"type": "container_reference"},
+        },
+        {
+            "type": "tool_search_call",
+            "id": "search",
+            "call_id": "call-search",
+            "status": "completed",
+            "execution": "client",
+        },
+    ]
+    messages = [
+        events()[0],
+        delegation_created(),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+        *(backend_event("response.output_item.done", item=item) for item in tool_items),
+        backend_event("response.completed", response=backend_snapshot("response-a")),
+        events()[-1],
+    ]
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: Socket(messages))
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        with openai.OpenAI().live.connect() as connection:
+            for _ in messages[:-1]:
+                connection.recv_bytes()
+            if submit_result:
+                connection.send_raw(
+                    json.dumps(
+                        {
+                            "type": "response.item.create",
+                            "item": {"type": "tool_search_output", "call_id": "call-search", "tools": []},
+                        }
+                    )
+                )
+            connection.recv_bytes()
+    payloads = backend_spans(openai_llmobs)
+    assert len(payloads) == 2
+    root = next(e for e in payloads if e["name"] == "OpenAI Live delegation")
+    assert_llmobs_span_data(
+        root,
+        span_kind="workflow",
+        metadata={"pending_tool_results": int(not submit_result), "partial": not submit_result},
+    )
+    assert [tool["status"] for tool in root["meta"]["metadata"]["tools"]] == [
+        "completed",
+        "result_sent" if submit_result else "requested",
+    ]
+
+
+def test_live_delegation_uses_updated_model_and_distributed_context(openai, openai_llmobs, sdk_live, monkeypatch):
+    started = events()[0]
+    started["session"]["delegation"] = {"responses": {"model": "initial-model"}}
+    messages = [
+        started,
+        {"type": "session.updated", "session": {"delegation": {"responses": {"model": "updated-model"}}}},
+        delegation_created(),
+        events()[-1],
+    ]
+    upstream_trace_id = "000000000000000000000000000000ab"
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: Socket(messages))
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        openai_llmobs.activate_distributed_headers(
+            {"baggage": f"llmobs.parent_id=123,llmobs.trace_id={upstream_trace_id},llmobs.ml_app=upstream"}
+        )
+        try:
+            with openai.OpenAI().live.connect() as connection:
+                for _ in messages:
+                    connection.recv_bytes()
+        finally:
+            openai_llmobs.activate_distributed_headers({})
+    (root,) = backend_spans(openai_llmobs)
+    assert_llmobs_span_data(
+        root,
+        span_kind="workflow",
+        metadata={"backend_model": "updated-model", "backend_model_source": "session", "response_count": 0},
+    )
+    assert "ml_app:upstream" in root["tags"]
+    assert root["trace_id"] != upstream_trace_id
+    assert any((link["trace_id"], link["span_id"]) == (upstream_trace_id, "123") for link in root["span_links"])
+
+
+def test_live_delegation_separates_replacement_session_ids(openai, openai_llmobs, sdk_live, monkeypatch):
+    initial = [
+        events()[0],
+        delegation_created(),
+        backend_event("response.created", response=backend_snapshot("response-a")),
+    ]
+    started = events()[0]
+    started["session"]["id"] = "replacement-session"
+    second = [
+        started,
+        *initial[1:],
+        backend_event("response.completed", response=backend_snapshot("response-a")),
+        events()[-1],
+    ]
+    sockets = iter([Socket(initial), Socket(second)])
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: next(sockets))
+    with openai_llmobs.routing_context(dd_api_key="owner-placeholder", dd_site="datad0g.com"):
+        with openai.OpenAI().live.connect(on_reconnecting=lambda event: {}, initial_delay=0, max_delay=0) as connection:
+            for _ in initial:
+                connection.recv_bytes()
+            assert connection._reconnect(OSError("wire failure"))
+            for _ in second:
+                connection.recv_bytes()
+    payloads = backend_spans(openai_llmobs)
+    assert len(payloads) == 4
+    assert {e["session_id"]: e["meta"]["metadata"]["partial"] for e in payloads} == {
+        "live-sdk-test": True,
+        "replacement-session": False,
+    }

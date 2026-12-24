@@ -1,0 +1,6 @@
+features:
+  - |
+    openai: When the OpenAI integration and LLM Observability are enabled, each
+    hosted Responses delegation in a Live session produces a workflow span with
+    observed tool activity. Each distinct backend response produces an LLM span
+    with reported token usage. Enable LLM Observability with ``DD_LLMOBS_ENABLED=1``.
