@@ -820,6 +820,128 @@ def test_tested_checkout_identity(monkeypatch, git_repo, tmp_path, engine, check
 
 
 @pytest.mark.parametrize("engine", ["legacy", "current"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "different-root",
+        "different-root-ssh-url",
+        "missing-workspace",
+        "different-revision",
+        "different-root-tag",
+        "different-revision-tag",
+        "different-repo",
+    ],
+)
+def test_detached_checkout_same_repo_restores_provider_branch(monkeypatch, git_repo, tmp_path, engine, scenario):
+    from ddtrace.testing.internal.env_tags import get_env_tags
+
+    monkeypatch.chdir(git_repo)
+    local_url = (
+        "git@github.com:Example/Workflow.git"
+        if scenario == "different-root-ssh-url"
+        else (
+            "https://github.com/example/other-repo.git"
+            if scenario == "different-repo"
+            else "https://github.com/example/workflow.git"
+        )
+    )
+    git._git_subprocess_cmd(["remote", "set-url", "origin", local_url], cwd=git_repo)
+    sha = git.extract_commit_sha(cwd=git_repo)
+    checkout_root = git.extract_workspace_path(cwd=git_repo)
+    git._git_subprocess_cmd(["checkout", "--detach", "HEAD"], cwd=git_repo)
+
+    other_root = str(tmp_path / "host-workspace")
+    workspace = (
+        None
+        if scenario == "missing-workspace"
+        else (git_repo if scenario in ("different-revision", "different-revision-tag") else other_root)
+    )
+    is_tag = scenario in ("different-root-tag", "different-revision-tag")
+    environment = {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_SHA": "b" * 40 if scenario in ("different-revision", "different-revision-tag") else sha,
+        "GITHUB_REPOSITORY": "example/workflow",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REF": "refs/tags/v1.2.3" if is_tag else "refs/heads/topic",
+    }
+    if workspace is not None:
+        environment["GITHUB_WORKSPACE"] = workspace
+    monkeypatch.setattr(os, "environ", environment)
+    with mock.patch("ddtrace.testing.internal.env_tags.get_offline_mode") as offline:
+        offline.return_value.payload_files_enabled = False
+        offline.return_value.manifest_enabled = False
+        tags = ci.tags(environment, cwd=git_repo) if engine == "legacy" else get_env_tags()
+
+    expected_branch = (
+        "topic"
+        if scenario in ("different-root", "different-root-ssh-url", "missing-workspace", "different-revision")
+        else None
+    )
+    expected_tag = "v1.2.3" if scenario == "different-root-tag" else None
+    assert tags.get(git.BRANCH) == expected_branch
+    assert tags.get(git.TAG) == expected_tag
+    assert tags.get(git.REPOSITORY_URL) == local_url
+    assert tags.get(git.COMMIT_SHA) == sha
+    assert tags.get(git.CHECKOUT_ROOT) == checkout_root
+    if scenario == "missing-workspace":
+        assert tags.get(ci.WORKSPACE_PATH) == checkout_root
+        assert tags.get(git.CHECKOUT_IS_CUSTOM) is None
+    elif workspace != git_repo:
+        assert tags.get(ci.WORKSPACE_PATH) == other_root
+        assert tags.get(git.CHECKOUT_IS_CUSTOM) == "true"
+    else:
+        assert tags.get(git.CHECKOUT_IS_CUSTOM) is None
+
+
+@pytest.mark.parametrize(
+    "left,right,expected",
+    [
+        ("https://github.com/Example/Workflow.git", "https://github.com/example/workflow.git", True),
+        ("git@github.com:Example/Workflow.git", "https://github.com/example/workflow", True),
+        ("ssh://git@github.com:22/example/workflow.git/", "https://github.com/example/workflow.git", True),
+        (
+            "https://git@gitlab.com/group/sub/repo.git",
+            "git@gitlab.com:group/sub/repo.git",
+            True,
+        ),
+        (
+            "ssh://ssh.dev.azure.com/v3/org/project/repo",
+            "https://dev.azure.com/org/project/_git/repo",
+            True,
+        ),
+        ("https://github.com/example/workflow.git", "https://github.com/example/other.git", False),
+        ("https://mirror.example.com/example/workflow.git", "https://github.com/example/workflow.git", False),
+        ("None/None.git", "https://github.com/example/workflow.git", False),
+        ("/tmp/repo", "https://github.com/example/workflow.git", False),
+        (None, "https://github.com/example/workflow.git", False),
+        ("", "", False),
+    ],
+)
+def test_same_repository_url(left, right, expected):
+    assert git._same_repository_url(left, right) is expected
+
+
+def test_detached_checkout_gitlab_tag_pipeline_different_sha_does_not_borrow_tag():
+    from typing import Optional
+
+    local: dict[str, Optional[str]] = {
+        git.COMMIT_SHA: "a" * 40,
+        git.REPOSITORY_URL: "https://gitlab.com/example/workflow.git",
+        git.CHECKOUT_ROOT: "/app",
+    }
+    provider: dict[str, Optional[str]] = {
+        git.COMMIT_SHA: "b" * 40,
+        git.REPOSITORY_URL: "https://git@gitlab.com/example/workflow.git",
+        git.BRANCH: "v1.2.3",
+        git.TAG: "v1.2.3",
+        ci.WORKSPACE_PATH: "/builds/example/workflow",
+    }
+    tags = git._select_checkout_tags(local, provider)
+    assert git.BRANCH not in tags
+    assert git.TAG not in tags
+
+
+@pytest.mark.parametrize("engine", ["legacy", "current"])
 def test_upload_requires_selected_commit(git_repo, engine):
     from pathlib import Path
 
