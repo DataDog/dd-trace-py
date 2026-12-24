@@ -36,6 +36,7 @@
 
 class EchionSampler;
 class ThreadInfoLazyTaskUnwindTest;
+class ThreadInfoLazyTaskUnwindChurnTest;
 class ThreadInfoTaskTraversalTest;
 
 class ThreadInfo
@@ -127,6 +128,7 @@ class ThreadInfo
     using TaskAddressCallback = std::function<Result<void>(TaskObj*)>;
 
     friend class ThreadInfoLazyTaskUnwindTest;
+    friend class ThreadInfoLazyTaskUnwindChurnTest;
     friend class ThreadInfoTaskTraversalTest;
 
     void reset_cycle_state() noexcept;

@@ -460,3 +460,295 @@ TEST_F(ThreadInfoLazyTaskUnwindTest, UnwindsAllLeavesWhenMaxTasksIsUnlimited)
     EXPECT_TRUE(is_func_interned("parent_coro"));
     EXPECT_TRUE(is_func_interned("grandparent_coro"));
 }
+
+// Stresses lazy post-sample coro unwind while the asyncio task graph churns between samples.
+// The old unwind-all-first path is gone on this branch, so this checks stacking invariants on the
+// new path under create/cancel/relink load rather than A/B'ing the two orders.
+class ThreadInfoLazyTaskUnwindChurnTest : public ::testing::Test
+{
+  protected:
+    static constexpr size_t kNumLeaves = 40;
+    static constexpr unsigned int kMaxTasks = 5;
+    static constexpr int kRounds = 80;
+    static constexpr int kCancelPerRound = 8;
+
+    void SetUp() override
+    {
+        if (!Py_IsInitialized()) {
+            Py_Initialize();
+        }
+        _set_pid(getpid());
+
+        globals = PyDict_New();
+        ASSERT_NE(globals, nullptr);
+        ASSERT_EQ(PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins()), 0);
+
+        // Bind the Event to this loop (important on 3.9, where Event() uses the current default loop).
+        PyObject* num_leaves = PyLong_FromSize_t(kNumLeaves);
+        ASSERT_NE(num_leaves, nullptr);
+        ASSERT_EQ(PyDict_SetItemString(globals, "NUM_LEAVES", num_leaves), 0);
+        Py_DECREF(num_leaves);
+
+        PyObject* result = PyRun_String(R"(
+import asyncio
+import weakref
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+ev = asyncio.Event()
+
+async def leaf_body():
+    await ev.wait()
+
+async def parent_coro():
+    await ev.wait()
+
+async def grandparent_coro(parent_t):
+    await parent_t
+
+def make_leaf(i):
+    return loop.create_task(leaf_body(), name=f"leaf-{i}")
+
+leaf_tasks = [make_leaf(i) for i in range(NUM_LEAVES)]
+parent_task = loop.create_task(parent_coro(), name="parent")
+grandparent_task = loop.create_task(grandparent_coro(parent_task), name="grandparent")
+
+loop.call_soon(loop.stop)
+loop.run_forever()
+
+all_task_objs = [grandparent_task, parent_task, *leaf_tasks]
+scheduled_direct = set(all_task_objs)
+scheduled_weakrefs = {weakref.ref(t) for t in all_task_objs}
+next_leaf_id = NUM_LEAVES
+)",
+                                        Py_file_input,
+                                        globals,
+                                        globals);
+        ASSERT_NE(result, nullptr) << "fixture setup failed";
+        Py_DECREF(result);
+
+        loop = PyDict_GetItemString(globals, "loop");
+        parent_task = PyDict_GetItemString(globals, "parent_task");
+        grandparent_task = PyDict_GetItemString(globals, "grandparent_task");
+        ASSERT_NE(loop, nullptr);
+        ASSERT_NE(parent_task, nullptr);
+        ASSERT_NE(grandparent_task, nullptr);
+
+        refresh_leaf_tasks_from_python();
+        ASSERT_EQ(leaf_tasks.size(), kNumLeaves);
+        relink_leaves_to_parent();
+
+#if PY_VERSION_HEX >= 0x030e0000
+        PyObject* scheduled = PyDict_GetItemString(globals, "scheduled_direct");
+#else
+        PyObject* scheduled = PyDict_GetItemString(globals, "scheduled_weakrefs");
+#endif
+        ASSERT_NE(scheduled, nullptr);
+        echion.init_asyncio(scheduled, nullptr);
+
+#if defined PL_LINUX
+        thread = std::make_unique<ThreadInfo>(1, 1, "test-thread", CLOCK_THREAD_CPUTIME_ID);
+#elif defined PL_DARWIN
+        thread = std::make_unique<ThreadInfo>(1, 1, "test-thread", mach_thread_self());
+#endif
+        thread->asyncio_loop = reinterpret_cast<uintptr_t>(loop);
+    }
+
+    void TearDown() override
+    {
+        if (globals == nullptr || loop == nullptr) {
+            Py_XDECREF(globals);
+            return;
+        }
+        PyObject* result = PyRun_String(R"(
+for t in list(all_task_objs):
+    t.cancel()
+for t in list(all_task_objs):
+    try:
+        loop.run_until_complete(t)
+    except (asyncio.CancelledError, asyncio.InvalidStateError):
+        pass
+loop.close()
+)",
+                                        Py_file_input,
+                                        globals,
+                                        globals);
+        EXPECT_NE(result, nullptr);
+        Py_XDECREF(result);
+        Py_DECREF(globals);
+    }
+
+    static Result<void> unwind_tasks(ThreadInfo& thread_info,
+                                     EchionSampler& sampler,
+                                     PyThreadState* tstate,
+                                     microsecond_t wall_time_us)
+    {
+        return thread_info.unwind_tasks(sampler, tstate, wall_time_us);
+    }
+
+    void refresh_leaf_tasks_from_python()
+    {
+        leaf_tasks.clear();
+        PyObject* leaf_tasks_list = PyDict_GetItemString(globals, "leaf_tasks");
+        ASSERT_NE(leaf_tasks_list, nullptr);
+        const Py_ssize_t n = PyList_Size(leaf_tasks_list);
+        ASSERT_GE(n, 0);
+        leaf_tasks.reserve(static_cast<size_t>(n));
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            PyObject* leaf = PyList_GetItem(leaf_tasks_list, i);
+            ASSERT_NE(leaf, nullptr);
+            leaf_tasks.push_back(leaf);
+        }
+    }
+
+    void relink_leaves_to_parent()
+    {
+        for (PyObject* leaf : leaf_tasks) {
+            echion.link_task(parent_task, leaf);
+        }
+    }
+
+    // Cancel some leaves, spawn replacements, refresh the scheduled set and gather links.
+    void churn_tasks()
+    {
+        PyObject* cancel_n = PyLong_FromLong(kCancelPerRound);
+        ASSERT_NE(cancel_n, nullptr);
+        ASSERT_EQ(PyDict_SetItemString(globals, "CANCEL_N", cancel_n), 0);
+        Py_DECREF(cancel_n);
+        PyObject* result = PyRun_String(R"(
+import weakref
+
+# Drop finished / cancelled leaves, then cancel a batch of still-live ones.
+alive = [t for t in leaf_tasks if not t.done()]
+for t in alive[:CANCEL_N]:
+    t.cancel()
+try:
+    loop.call_soon(loop.stop)
+    loop.run_forever()
+except Exception:
+    pass
+
+alive = [t for t in leaf_tasks if not t.done()]
+need = max(0, NUM_LEAVES - len(alive))
+for _ in range(need):
+    alive.append(make_leaf(next_leaf_id))
+    next_leaf_id += 1
+leaf_tasks[:] = alive
+
+all_task_objs[:] = [grandparent_task, parent_task, *leaf_tasks]
+scheduled_direct.clear()
+scheduled_direct.update(all_task_objs)
+scheduled_weakrefs.clear()
+scheduled_weakrefs.update(weakref.ref(t) for t in all_task_objs)
+)",
+                                        Py_file_input,
+                                        globals,
+                                        globals);
+        ASSERT_NE(result, nullptr) << "churn failed";
+        Py_DECREF(result);
+        refresh_leaf_tasks_from_python();
+        relink_leaves_to_parent();
+    }
+
+    std::vector<std::string> frame_names(const FrameStack& stack) const
+    {
+        std::vector<std::string> names;
+        names.reserve(stack.size());
+        for (const auto& frame : stack) {
+            auto maybe_name = echion.string_table().lookup(frame.name);
+            if (maybe_name) {
+                names.push_back(maybe_name->get());
+            }
+        }
+        return names;
+    }
+
+    static bool truncation_is_known(TruncationStatus status)
+    {
+        return status == TruncationStatus::NotTruncated || status == TruncationStatus::Truncated ||
+               status == TruncationStatus::Unknown;
+    }
+
+    PyObject* globals = nullptr;
+    PyObject* loop = nullptr;
+    PyObject* parent_task = nullptr;
+    PyObject* grandparent_task = nullptr;
+    std::vector<PyObject*> leaf_tasks;
+    EchionSampler echion;
+    std::unique_ptr<ThreadInfo> thread;
+};
+
+TEST_F(ThreadInfoLazyTaskUnwindChurnTest, StackingInvariantsHoldUnderCreateCancelRelinkChurn)
+{
+    echion.set_max_tasks_per_sample(kMaxTasks);
+
+    size_t samples_with_leaves = 0;
+    size_t samples_with_full_chain = 0;
+    size_t selected_leaf_samples = 0;
+
+    for (int round = 0; round < kRounds; ++round) {
+        // current_tasks is public; clear between rounds (unwind_tasks alone appends).
+        thread->current_tasks.clear();
+        auto res = unwind_tasks(*thread, echion, nullptr, 10000);
+        ASSERT_TRUE(res) << "round " << round;
+        ASSERT_LE(thread->current_tasks.size(), static_cast<size_t>(kMaxTasks)) << "round " << round;
+
+        if (!leaf_tasks.empty()) {
+            EXPECT_GT(thread->current_tasks.size(), 0u) << "round " << round;
+        }
+
+        std::unordered_set<uintptr_t> live_leaf_ids;
+        live_leaf_ids.reserve(leaf_tasks.size());
+        for (PyObject* leaf : leaf_tasks) {
+            live_leaf_ids.insert(reinterpret_cast<uintptr_t>(leaf));
+        }
+
+        std::unordered_set<uintptr_t> seen_task_ids;
+        for (const auto& stack_info : thread->current_tasks) {
+            ASSERT_TRUE(truncation_is_known(stack_info->truncation)) << "round " << round;
+            EXPECT_LE(stack_info->stack.size(), MAX_STACK_UNWIND_SAFETY_LIMIT) << "round " << round;
+            EXPECT_TRUE(seen_task_ids.insert(stack_info->task_id).second)
+              << "duplicate task_id in one sample, round " << round;
+
+            const auto names = frame_names(stack_info->stack);
+            for (const auto& name : names) {
+                EXPECT_FALSE(name.empty()) << "round " << round;
+            }
+
+            // Refuse parent-before-leaf order when both frames are present: stacking is leaf-first.
+            auto it_leaf_body = std::find(names.cbegin(), names.cend(), "leaf_body");
+            auto it_parent = std::find(names.cbegin(), names.cend(), "parent_coro");
+            auto it_grandparent = std::find(names.cbegin(), names.cend(), "grandparent_coro");
+            if (it_leaf_body != names.cend() && it_parent != names.cend()) {
+                EXPECT_LT(it_leaf_body, it_parent) << "round " << round;
+            }
+            if (it_parent != names.cend() && it_grandparent != names.cend()) {
+                EXPECT_LT(it_parent, it_grandparent) << "round " << round;
+            }
+
+            if (live_leaf_ids.count(stack_info->task_id) > 0) {
+                ++selected_leaf_samples;
+                // A still-linked live leaf should keep its gather ancestors on the stacked path.
+                EXPECT_NE(it_leaf_body, names.cend()) << "missing leaf_body, round " << round;
+                if (it_leaf_body != names.cend() && it_parent != names.cend() && it_grandparent != names.cend()) {
+                    ++samples_with_full_chain;
+                }
+            }
+        }
+
+        if (!thread->current_tasks.empty()) {
+            ++samples_with_leaves;
+        }
+
+        churn_tasks();
+        ASSERT_FALSE(leaf_tasks.empty()) << "round " << round;
+    }
+
+    EXPECT_EQ(samples_with_leaves, static_cast<size_t>(kRounds));
+    EXPECT_GT(selected_leaf_samples, 0u);
+    // Under this fixture the parent/grandparent stay alive and every leaf is re-linked each round, so
+    // nearly every selected live leaf should show the full gather chain. Allow a small miss budget for
+    // races where a leaf's coro became unreadable between snapshot and unwind.
+    EXPECT_GE(samples_with_full_chain * 100, selected_leaf_samples * 90)
+      << "full_chain=" << samples_with_full_chain << " selected_leaves=" << selected_leaf_samples;
+}
