@@ -7,7 +7,6 @@ import re
 from typing import Any
 from typing import Optional
 from typing import Union
-from urllib.parse import urlsplit
 
 from ddtrace import config
 from ddtrace.internal import core
@@ -369,13 +368,14 @@ def format_anthropic_document_block(block: Any) -> str:
 
 
 def _anthropic_document_label(source: Any) -> Optional[str]:
-    """Identify a document whose contents are not recorded: its URL, file ID or media type."""
+    """Identify a document whose contents are not recorded: its URL origin, file ID or media type."""
     source_type = _get_attr(source, "type", "")
     if source_type == "url":
         url = _get_attr(source, "url", None)
-        origin = url_origin(url) if isinstance(url, str) else None
-        # Userinfo, query and fragment can hold credentials, such as the signature of a presigned URL.
-        return f"{origin}{urlsplit(url).path}" if origin else None
+        # The URL parser caches its input, so skip oversized URLs, including `data:` URLs that embed the document.
+        if not isinstance(url, str) or len(url) > _ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS:
+            return None
+        return url_origin(url)
     label = _get_attr(source, "file_id" if source_type == "file" else "media_type", None)
     return label if isinstance(label, str) else None
 
@@ -390,7 +390,8 @@ def _anthropic_document_text(source: Any, remaining: int) -> Optional[str]:
         content = _get_attr(source, "content", [])
         if isinstance(content, str):
             return content[:remaining]
-        if isinstance(content, Iterable) and not isinstance(content, (bytes, dict)):
+        # Do not read one-shot iterables: they belong to the application, which may still need their items.
+        if isinstance(content, (list, tuple)):
             parts = []
             for item in content:
                 if _get_attr(item, "type", "") != "text":

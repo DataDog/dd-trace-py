@@ -2,6 +2,7 @@ import base64
 import json
 import time
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -2103,10 +2104,10 @@ class TestBedrockInvokeModelInputMessages:
     @pytest.mark.parametrize(
         "source,label",
         [
-            ({"type": "url", "url": "https://example.com/report.pdf"}, "https://example.com/report.pdf"),
+            ({"type": "url", "url": "https://example.com/report.pdf"}, "https://example.com"),
             (
-                {"type": "url", "url": "https://user:pass@example.com:8443/report.pdf?X-Amz-Signature=secret#page=2"},
-                "https://example.com:8443/report.pdf",
+                {"type": "url", "url": "https://user:pass@example.com:8443/token/report.pdf?signature=secret#page=2"},
+                "https://example.com:8443",
             ),
             ({"type": "url", "url": "data:application/pdf;base64,QUJD"}, "unknown"),
             ({"type": "url", "url": "https://example.com/" + "x" * 5000}, "unknown"),
@@ -2132,16 +2133,38 @@ class TestBedrockInvokeModelInputMessages:
         assert content.endswith("\n[document omitted: unknown]")
 
     def test_document_blocks_limit_mixed_content(self, extract):
-        def blocks():
-            yield {"type": "text", "text": "a" * 4095}
-            yield {"type": "image", "source": {"type": "base64", "data": "omitted"}}
-            yield {"type": "text", "text": "bc"}
-            raise AssertionError("Read beyond the document text limit")
-
-        source = {"type": "content", "content": blocks()}
+        blocks = [
+            {"type": "text", "text": "a" * 4095},
+            {"type": "image", "source": {"type": "base64", "data": "omitted"}},
+            {"type": "text", "text": "bc"},
+            {"type": "text", "text": "beyond the limit"},
+        ]
+        source = {"type": "content", "content": blocks}
         prompt = [{"role": "user", "content": [{"type": "document", "source": source}]}]
 
         assert extract(prompt) == [{"content": "a" * 4095 + "b", "role": "user"}]
+
+    def test_document_blocks_leave_iterators_unread(self, extract):
+        """The application may reuse the request, for example after a blocked call."""
+        block = {"type": "text", "text": "hi"}
+        content = (item for item in [block])
+        prompt = [
+            {"role": "user", "content": [{"type": "document", "source": {"type": "content", "content": content}}]}
+        ]
+
+        assert extract(prompt) == [{"content": "[document omitted: unknown]", "role": "user"}]
+        assert list(content) == [block]
+
+    @pytest.mark.parametrize("prefix", ["https://example.com/", "data:application/pdf;base64,"])
+    def test_document_oversized_url_is_not_parsed(self, extract, prefix):
+        """The URL parser's process-wide cache would keep the whole URL alive."""
+        prompt = [
+            {"role": "user", "content": [{"type": "document", "source": {"type": "url", "url": prefix + "A" * 5000}}]}
+        ]
+
+        with mock.patch("ddtrace.llmobs._integrations.utils.url_origin") as url_origin:
+            assert extract(prompt) == [{"content": "[document omitted: unknown]", "role": "user"}]
+        url_origin.assert_not_called()
 
     def test_document_blocks_omit_binary_payload(self, extract):
         payload = "A" * 5_000_000
