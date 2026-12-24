@@ -21,7 +21,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Keep the system-tests source and runner image pins in sync with scripts/update-system-tests-version.py.
-  SYSTEM_TESTS_REF: "f5ef5a8c5891329a13545d049b6aa4f92a9f2f87"
+  SYSTEM_TESTS_REF: "e752efc809a1f182008ed913b830ec8bf98909c6"
   SYSTEM_TESTS_CI_IMAGE: "registry.ddbuild.io/system-tests/ci-runner:ab333436f5c1"
 
   # Repository URL for CI Visibility
@@ -45,8 +45,9 @@ variables:
   # Also use the wheels that .gitlab/third-party-wheels.yml builds for packages that have no
   # PyPI wheel for some Python versions or platforms. This index has only those wheels and
   # does not mirror PyPI, thus it must be an extra index.
-  PIP_EXTRA_INDEX_URL: "https://depot-read-api-python.us1.ddbuild.io/datadog/dd-trace-py-wheels/@current/simple/"
-  UV_EXTRA_INDEX_URL: "https://depot-read-api-python.us1.ddbuild.io/datadog/dd-trace-py-wheels/@current/simple/"
+  # pypi-private-prereleases has the dev wheels that datadog-apm-python publishes.
+  PIP_EXTRA_INDEX_URL: "https://depot-read-api-python.us1.ddbuild.io/datadog/dd-trace-py-wheels/@current/simple/ https://depot-read-api-python.us1.ddbuild.io/datadog/pypi-private-prereleases/@current/simple/"
+  UV_EXTRA_INDEX_URL: "https://depot-read-api-python.us1.ddbuild.io/datadog/dd-trace-py-wheels/@current/simple/ https://depot-read-api-python.us1.ddbuild.io/datadog/pypi-private-prereleases/@current/simple/"
   # By default, uv uses only the first index that has a package, and uv examines the extra
   # index first. Thus, uv would not find the PyPI wheels of a package that the extra index
   # has for one Python version only. This strategy compares the versions of all indexes.
@@ -1004,12 +1005,6 @@ configure_system_tests:
 
 system_tests:
   needs: ["configure_system_tests", "oci-internal-test-publish", "kubernetes-injection-test-ecr-publish"]
-
-# The reliability environment installs commit-scoped wheels from the CI index.
-deploy_to_reliability_env:
-  needs:
-    - job: "upload all"
-      artifacts: false
 
 # Clear the one-pipeline publishing-gate's `needs: []` so it falls back to
 # stage-based ordering and waits for all prior stages before publishing.

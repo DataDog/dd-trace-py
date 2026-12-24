@@ -2241,44 +2241,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/jinja2/patch.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 56,
-        "endColumn": 69,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 56,
-        "endColumn": 69,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/kafka/patch.py": [
       {
         "rule": "no-matching-overload",
@@ -2892,18 +2854,6 @@
         "rule": "possibly-missing-submodule",
         "startColumn": 3,
         "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 28,
         "lineCount": 1
       }
     ],
