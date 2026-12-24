@@ -48,3 +48,24 @@ awk -F, '$2 ~ /^==.*\.dev/ {print $1, substr($2, 3)}' "$REQUIREMENTS" | while re
     exit 1
   fi
 done
+
+# TEMPORARY(datadog-profiling 0.1.0): remove before merge. Puts the unreleased datadog-profiling
+# wheels that the pins select (find-links page in .gitlab-ci.yml) next to the ddtrace wheels.
+if [ -n "${UV_FIND_LINKS:-}" ]; then
+  page="${UV_FIND_LINKS}"
+  echo "Downloading datadog-profiling (${PLATFORM} wheels) from ${page}"
+  found=0
+  while read -r filename; do
+    case "$filename" in
+      datadog_profiling-*"$PLATFORM"*.whl) ;;
+      *) continue ;;
+    esac
+    curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused -o "${OUTPUT_DIR}/${filename}" "${page%/*}/${filename}"
+    echo "  ${filename}"
+    found=$((found + 1))
+  done < <(curl -fsS --retry 5 --retry-delay 2 --retry-connrefused "$page" | sed -nE 's|.*<a href="([^"/]+\.whl)">.*|\1|p')
+  if [ "$found" -eq 0 ]; then
+    echo "ERROR: no ${PLATFORM} datadog-profiling wheel in ${page}" >&2
+    exit 1
+  fi
+fi

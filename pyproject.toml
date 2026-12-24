@@ -40,7 +40,8 @@ dependencies = [
     "bytecode>=0.15.1,<1; python_version~='3.12.0'",
     "bytecode>=0.14.0,<1; python_version~='3.11.0'",
     "bytecode>=0.13.0,<1; python_version<'3.11'",
-    "datadog-profiling[native]==0.1.0; sys_platform != 'win32'",
+    # TEMPORARY(datadog-profiling 0.1.0): remove before merge. Unreleased datadog-profiling build; restore ==0.1.0.
+    "datadog-profiling[native]==0.0.1a1; sys_platform != 'win32'",
     "ddtrace-internal==0.6.0",
     "ddtrace-native==0.3.0",
     "envier~=0.6.1",
@@ -159,7 +160,8 @@ lint = [
     "ty==1.4.0",
     "coverage==7.3.0",
     "envier==0.6.1",
-    "datadog-profiling[native]==0.1.0; sys_platform != 'win32'",
+    # TEMPORARY(datadog-profiling 0.1.0): remove before merge. Unreleased datadog-profiling build; restore ==0.1.0.
+    "datadog-profiling[native]==0.0.1a1; sys_platform != 'win32'",
     "ddtrace-internal==0.6.0",
     "ddtrace-native==0.3.0",
     # ddtrace-internal depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x
