@@ -1,3 +1,4 @@
+import os
 import time
 
 import confluent_kafka
@@ -36,6 +37,15 @@ def kafka_ready():
 KEY = "test_key"
 
 
+def _topic_name(request):
+    topic_name = get_original_test_name(request).replace("[", "_").replace("]", "")
+    if request.node.get_closest_marker("snapshot") is None:
+        # The CI job runs multiple managed environments against the same broker.
+        # Keep their messages and consumer offsets from sharing a topic.
+        topic_name = f"{topic_name}-{os.path.basename(os.environ['VIRTUAL_ENV'])}"
+    return topic_name
+
+
 def async_producer_callback(_exception, _message):
     """Ignore async callbacks to not fail producer tests due to no error handling."""
     pass
@@ -52,8 +62,7 @@ class KafkaConsumerPollFilter(TraceFilter):
 
 @pytest.fixture()
 def kafka_topic(request):
-    # todo: add a UUID, but it makes snapshot tests fail.
-    topic_name = get_original_test_name(request).replace("[", "_").replace("]", "")
+    topic_name = _topic_name(request)
 
     client = kafka_admin.AdminClient({"bootstrap.servers": BOOTSTRAP_SERVERS})
     for _, future in client.create_topics([kafka_admin.NewTopic(topic_name, 1, 1)]).items():
@@ -81,7 +90,7 @@ def empty_kafka_topic(request):
     """
     Deletes a kafka topic to clear message if it exists.
     """
-    topic_name = get_original_test_name(request).replace("[", "_").replace("]", "")
+    topic_name = _topic_name(request)
     client = kafka_admin.AdminClient({"bootstrap.servers": BOOTSTRAP_SERVERS})
     for _, future in client.delete_topics([topic_name]).items():
         try:
