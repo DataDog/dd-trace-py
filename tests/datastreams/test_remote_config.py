@@ -819,6 +819,7 @@ class FakeKombuConsumer:
 class FakeKombuMessage:
     body = b"payload"
     headers: dict = {}
+    delivery_info: dict = {}
 
 
 class FakePubsubMessage:

@@ -30,6 +30,7 @@ required_module_to_integration = {
     "kombu": "kombu",
     "aiokafka": "aiokafka",
     "google.cloud.pubsub_v1": "google_cloud_pubsub",
+    "celery": "celery",
     "aio_pika": "rabbitmq",
 }
 _processor: Optional[DataStreamsProcessor] = None

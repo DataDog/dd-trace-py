@@ -49,6 +49,7 @@ def patch_app(app, pin=None):
 
     # Patch apply_async
     trace_utils.wrap("celery.app.task", "Task.apply_async", _traced_apply_async_function(config.celery, "apply_async"))
+    trace_utils.wrap("celery.app.base", "Celery.send_task", _traced_send_task)
 
     # When celery starts the embedded beat process it closes every inherited file descriptor with
     # `close_open_fds`. We pause the native runtime around it to prevent it from using a stale fd.
@@ -73,6 +74,7 @@ def unpatch_app(app):
     trace_utils.unwrap(celery.beat.Scheduler, "apply_entry")
     trace_utils.unwrap(celery.beat.Scheduler, "tick")
     trace_utils.unwrap(celery.app.task.Task, "apply_async")
+    trace_utils.unwrap(celery.app.base.Celery, "send_task")
     trace_utils.unwrap(celery.platforms, "close_open_fds")
 
     signals.task_prerun.disconnect(trace_prerun)
@@ -111,6 +113,10 @@ def _traced_beat_function(integration_config, fn_name, resource_fn=None):
     return _traced_beat_inner
 
 
+def _traced_send_task(func, instance, args, kwargs):
+    return _publish_in_task_context(func, args, kwargs, app=instance)
+
+
 def _traced_apply_async_function(integration_config, fn_name, resource_fn=None):
     """
     When apply_async is called, it calls various Celery signals in order, which gets used
@@ -122,30 +128,36 @@ def _traced_apply_async_function(integration_config, fn_name, resource_fn=None):
     signals don't get called over the course of the apply_task lifecycle.
     This is done by fetching the stored span and closing it if it hasn't already been closed by a
     closing signal.
+    Task.apply_async calls Celery.send_task, and both are wrapped so tasks sent by name get their own
+    context too. Each wrapper only closes the span stored in its own context, never an outer publish's.
     """
 
     def _traced_apply_async_inner(func, instance, args, kwargs):
-        with core.context_with_data("task_context"):
-            try:
-                return func(*args, **kwargs)
-            except Exception:
-                # If an internal exception occurs, record the exception in the span,
-                # then raise the Celery error as usual
-                task_span = core.find_item("task_span")
-                if task_span:
-                    task_span.set_exc_info(*sys.exc_info())
-
-                raise
-            finally:
-                task_span = core.find_item("task_span")
-                if task_span:
-                    log.debug(
-                        "The after_task_publish signal was not called, so manually closing span: %r",
-                        task_span,
-                    )
-                    task_span.finish()
+        return _publish_in_task_context(func, args, kwargs)
 
     return _traced_apply_async_inner
+
+
+def _publish_in_task_context(func, args, kwargs, app=None):
+    with core.context_with_data("task_context", publishing_app=app):
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            # If an internal exception occurs, record the exception in the span,
+            # then raise the Celery error as usual
+            task_span = core.get_item("task_span")
+            if task_span:
+                task_span.set_exc_info(*sys.exc_info())
+
+            raise
+        finally:
+            task_span = core.get_item("task_span")
+            if task_span:
+                log.debug(
+                    "The after_task_publish signal was not called, so manually closing span: %r",
+                    task_span,
+                )
+                task_span.finish()
 
 
 def _patched_close_open_fds(func, instance, args, kwargs):
