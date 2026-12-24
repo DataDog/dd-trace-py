@@ -3000,11 +3000,53 @@
         "default": null
       }
     ],
+    "DD_PROFILING_GC_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
+    "DD_PROFILING_GC_INTERVAL": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "60"
+      }
+    ],
+    "DD_PROFILING_GC_MAX_DEPTH": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "10"
+      }
+    ],
+    "DD_PROFILING_GC_REFERRERS": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
+    "DD_PROFILING_GC_SURVIVOR_THRESHOLD": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "3"
+      }
+    ],
     "DD_PROFILING_GC_TIME_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "false"
+      }
+    ],
+    "DD_PROFILING_GC_TOP_N": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "80"
       }
     ],
     "DD_PROFILING_HEAP_ENABLED": [
