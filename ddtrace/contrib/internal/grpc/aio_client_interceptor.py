@@ -67,6 +67,8 @@ def _done_callback_unary(span: Span, code: grpc.StatusCode, details: str) -> Cal
 
 
 _GRPC_AIO_ERROR_HANDLED = "_dd.grpc_aio.error_handled"
+_GRPC_AIO_STREAM_ACTIVE = "_dd.grpc_aio.stream_active"
+_GRPC_AIO_TERMINAL_PENDING = "_dd.grpc_aio.terminal_pending"
 
 
 def _claim_stream_error(span: Span) -> bool:
@@ -82,6 +84,9 @@ async def _finish_stream_terminal_state(
     fallback_code: Union[grpc.StatusCode, None],
     fallback_details: Union[str, None],
 ) -> None:
+    if span._get_ctx_item(_GRPC_AIO_STREAM_ACTIVE):
+        span._set_ctx_item(_GRPC_AIO_TERMINAL_PENDING, True)
+        return
     if not _claim_stream_error(span):
         return
     try:
@@ -130,6 +135,13 @@ def _done_callback_stream(span: Span) -> Callable[[aio.Call], None]:
         except ValueError:
             code, _details = None, None
         if code != grpc.StatusCode.OK:
+            if span._get_ctx_item(_GRPC_AIO_STREAM_ACTIVE):
+                # The iterator owns finalization while it is consuming the stream.
+                # gRPC can invoke this callback before that iterator receives its
+                # final AioRpcError, so remember the terminal state instead of
+                # flushing a transient transport error from this callback.
+                span._set_ctx_item(_GRPC_AIO_TERMINAL_PENDING, True)
+                return
             # A stream may never be consumed, so no iterator-side handler may run.
             # Use async accessors for authoritative terminal details and let the
             # ctx flag prevent a race with iterator-side error handling.
@@ -269,6 +281,7 @@ class _ClientInterceptor:
         call: Union[aio.StreamStreamCall, aio.UnaryStreamCall],
         span: Span,
     ) -> ResponseIterableType:
+        span._set_ctx_item(_GRPC_AIO_STREAM_ACTIVE, True)
         try:
             async for response in call:
                 yield response
@@ -286,6 +299,10 @@ class _ClientInterceptor:
             # because they cannot handle awaitable functions.
             await _handle_cancelled_error(call, span)
             raise
+        finally:
+            span._set_ctx_item(_GRPC_AIO_STREAM_ACTIVE, False)
+            if span._get_ctx_item(_GRPC_AIO_TERMINAL_PENDING) and not span._get_ctx_item(_GRPC_AIO_ERROR_HANDLED):
+                await _finish_stream_terminal_state(call, span, None, None)
 
     # NOTE: `continuation` must be called inside of this function to catch exceptions.
     async def _wrap_unary_response(

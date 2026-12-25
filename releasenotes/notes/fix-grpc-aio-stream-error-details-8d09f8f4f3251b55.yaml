@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    grpc: Fixes an issue where client spans for consumed asynchronous streaming RPCs can report
+    ``Internal error from Core`` instead of the server-provided error details.
