@@ -7,38 +7,16 @@ re-exports the public symbols from their new home and emits a
 
 import typing
 
+import ddtrace.aiguard as _aiguard
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 
 
-# lazy re-export shim. Accessing any public symbol here warns once
-# (cached back into globals()) and forwards to its new home. Most symbols moved
-# to ddtrace.aiguard; the Strands classes moved to
-# ddtrace.aiguard.integrations.strands (they are deliberately not re-exported
-# from the top-level package — see that package's __init__). Keep this in sync
-# with ddtrace.aiguard.__all__. Remove the whole package in 5.0.0.
-_PUBLIC = frozenset(
-    {
-        "new_ai_guard_client",
-        "AIGuardClient",
-        "AIGuardClientError",
-        "AIGuardAbortError",
-        "ContentPart",
-        "Evaluation",
-        "Function",
-        "ImageURL",
-        "MCP",
-        "MCPPolicyTarget",
-        "MCPServer",
-        "Message",
-        "Options",
-        "ToolCall",
-    }
-)
+# The public package loads SDK symbols lazily, so reading its export list
+# keeps the client stack unloaded until a symbol is accessed.
+_PUBLIC = frozenset(_aiguard.__all__)
 
-# Strands classes live in the integrations submodule, not the top-level package.
-# Importing the submodule lazily (only on attribute access) keeps the strands
-# integration out of ``import ddtrace.appsec.ai_guard``'s import graph.
+# Load the Strands integration only when one of its classes is accessed.
 _STRANDS = frozenset({"AIGuardStrandsPlugin", "AIGuardStrandsHookProvider"})
 
 
@@ -55,9 +33,7 @@ def __getattr__(name: str) -> typing.Any:
 
             attr = getattr(strands, name)
         else:
-            import ddtrace.aiguard as new_pkg
-
-            attr = getattr(new_pkg, name)
+            attr = getattr(_aiguard, name)
 
         globals()[name] = attr  # cache so we warn at most once per symbol
         return attr
