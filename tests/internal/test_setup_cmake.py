@@ -14,8 +14,17 @@ from unittest.mock import Mock
 import pytest
 
 
+@pytest.fixture
+def check_sys_path():
+    original = sys.path
+    entries = original.copy()
+    yield
+    assert sys.path is original
+    assert sys.path == entries
+
+
 @pytest.fixture(autouse=True)
-def isolate_cmake(monkeypatch, tmp_path):
+def isolate_cmake(check_sys_path, monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "path", [str(tmp_path)])
     monkeypatch.setitem(sys.modules, "cmake", None)
     del sys.modules["cmake"]
@@ -25,7 +34,7 @@ def _activate_wheel(tmp_path, monkeypatch):
     package = tmp_path / "wheel" / "cmake"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("from pathlib import Path\nCMAKE_BIN_DIR = Path(__file__).parent / 'bin'\n")
-    monkeypatch.syspath_prepend(str(package.parent))
+    monkeypatch.setattr(sys, "path", [str(package.parent), *sys.path])
     return package / "bin" / "cmake"
 
 
@@ -88,9 +97,22 @@ def test_system_cmake(namespace, version, tmp_path):
         (tmp_path / "cmake").mkdir()
     system = tmp_path / "bin" / "cmake"
     command, requirements, probe = _setup(str(system), version)
-    assert command() == system.resolve()
+    assert command() == system
     probe.assert_called_once()
     assert requirements == ["cython", "patchelf>=0.17.0.0; sys_platform == 'linux'"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux launcher dispatch")
+def test_system_cmake_preserves_launcher_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    launcher = tmp_path / "launcher"
+    launcher.touch()
+    cmake = tmp_path / "cmake"
+    cmake.symlink_to(launcher)
+    command, requirements, probe = _setup("./cmake", b"cmake version 3.28.3")
+    assert probe.call_args.args[0] == ["./cmake", "--version"]
+    assert "cmake>=3.24.2,<3.28" not in requirements
+    assert command() == cmake
 
 
 @pytest.mark.parametrize(

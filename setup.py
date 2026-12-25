@@ -355,7 +355,8 @@ def get_cmake_command() -> Path:
     system_cmake = shutil.which("cmake")
     if system_cmake is None:
         raise OSError("cmake not found: install the cmake PyPI distribution or a system-wide cmake")
-    return Path(system_cmake).resolve()
+    # Launchers such as snap dispatch by symlink name.
+    return Path(system_cmake).absolute()
 
 
 def use_system_cmake() -> bool:
