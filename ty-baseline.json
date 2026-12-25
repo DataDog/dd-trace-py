@@ -613,18 +613,6 @@
         "startColumn": 30,
         "endColumn": 112,
         "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 48,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 50,
-        "endColumn": 69,
-        "lineCount": 1
       }
     ],
     "ddtrace/appsec/_iast/_handlers.py": [
