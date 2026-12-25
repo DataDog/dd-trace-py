@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where an insecure cookie that had already been reported, or whose
+    location could not be determined, used up the per-request vulnerability limit, so other
+    vulnerabilities in the same request went unreported.
