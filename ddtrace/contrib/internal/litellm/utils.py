@@ -39,6 +39,20 @@ def _openai_is_patched():
     return "openai" in _get_patched_modules()
 
 
+_OPENAI_SDK_PROVIDERS = ("openai", "azure", "azure_text", "text-completion-openai")
+
+
+def _request_may_use_openai_sdk(kwargs, model) -> bool:
+    """Best-effort check from the model string whether litellm may route through the OpenAI SDK."""
+    model_str = model or ""
+    provider, _, _ = model_str.lower().partition("/")
+    if provider in _OPENAI_SDK_PROVIDERS:
+        return True
+    if "/" not in model_str:
+        return True
+    return False
+
+
 @cache
 def _litellm_sends_openai_chat_with_post():
     """Return True if litellm sends OpenAI chat requests with the post method of the OpenAI client."""
@@ -77,9 +91,7 @@ def has_downstream_openai_span(kwargs, model=None, operation=""):
     # downstream OpenAI span to defer to.
     if model_lower.startswith("openrouter/"):
         return False
-    # best effort attempt to check if Open AI or Azure since model_provider is unknown until request completes
-    is_openai_model = any(prefix in model_lower for prefix in ("gpt", "openai", "azure"))
-    if not (is_openai_model and not stream and _openai_is_patched()):
+    if not (_request_may_use_openai_sdk(kwargs, model) and not stream and _openai_is_patched()):
         return False
     if not _litellm_sends_openai_chat_with_post():
         return True
@@ -118,9 +130,6 @@ def has_fallbacks(kwargs):
     return bool(kwargs.get("fallbacks") or getattr(litellm, "model_fallbacks", None))
 
 
-_OPENAI_SDK_PROVIDERS = ("openai", "azure", "azure_text", "text-completion-openai")
-
-
 def _emits_openai_span(kwargs, model, operation="") -> bool:
     """Determine whether the answering attempt really runs the OpenAI SDK.
 
@@ -132,9 +141,7 @@ def _emits_openai_span(kwargs, model, operation="") -> bool:
     provider_override = kwargs.get("custom_llm_provider")
     if provider_override:
         return str(provider_override).lower() in _OPENAI_SDK_PROVIDERS
-    provider, _, _ = (model or "").lower().partition("/")
-    # Bare model names ("gpt-4o") are OpenAI's own; any other provider prefix routes elsewhere ("ollama/gpt-oss").
-    return provider in _OPENAI_SDK_PROVIDERS or "/" not in (model or "")
+    return _request_may_use_openai_sdk(kwargs, model)
 
 
 def _is_cache_hit(response) -> bool:

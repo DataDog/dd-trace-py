@@ -818,7 +818,11 @@ def test_completion_use_litellm_proxy_env_var_not_suppressed_when_openai_enabled
         ("azure/gpt-4", False, True, True),
         ("openai/gpt-4", False, True, True),
         ("azure/my-deployment", False, True, True),
-        ("azure_ai/gpt-4o", False, True, True),
+        # azure_ai uses litellm's HTTP client, not the OpenAI SDK
+        ("azure_ai/gpt-4o", False, True, False),
+        ("azure_ai/mistral-large-2411", False, True, False),
+        ("ollama/gpt-oss:20b", False, True, False),
+        ("groq/openai/gpt-oss-120b", False, True, False),
         # streaming disables downstream check
         ("gpt-4o", True, True, False),
         # OpenAI integration disabled disables downstream check
@@ -853,8 +857,11 @@ def test_has_downstream_openai_span(model, stream, openai_enabled, expected, ope
         ("gpt-3.5-turbo", "text_completion", {}, True, False),
         ("gpt-4o", "atext_completion", {}, True, False),
         ("openai/gpt-3.5-turbo-instruct", "completion", {}, True, False),
-        # litellm sends Azure AI requests with its own HTTP client, so no OpenAI span exists.
+        # litellm sends Azure AI and gpt-oss-routed providers with their own client, so no OpenAI span exists.
         ("azure_ai/gpt-4o", "completion", {}, True, False),
+        ("ollama/gpt-oss:20b", "completion", {}, True, False),
+        ("ollama/gpt-oss:20b", "text_completion", {}, True, False),
+        ("groq/openai/gpt-oss-120b", "completion", {}, True, False),
         # litellm sends Azure o-series models to the OpenAI chat handler.
         ("azure/o3-mini", "completion", {}, True, False),
         ("azure/o_series/my-deployment", "completion", {}, True, False),
