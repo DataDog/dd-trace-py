@@ -54,6 +54,34 @@ class _CompletedErrorStreamCall(_CompletedStreamCall):
         return "stream failed"
 
 
+class _ConsumedErrorStreamCall(_CompletedErrorStreamCall):
+    def __init__(self, callback_during_registration=False):
+        self._done_callback = None
+        self._details = "Internal error from Core"
+        self._callback_during_registration = callback_during_registration
+
+    def add_done_callback(self, callback):
+        self._done_callback = callback
+        if self._callback_during_registration:
+            callback(self)
+
+    async def details(self):
+        return self._details
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        assert self._done_callback is not None
+        if not self._callback_during_registration:
+            self._done_callback(self)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self._details = "stream failed"
+        raise aio.AioRpcError(grpc.StatusCode.INVALID_ARGUMENT, None, None, self._details, None)
+
+
 def _written_spans(tracer):
     return tracer._span_aggregator.writer.spans
 
@@ -136,6 +164,35 @@ async def test_unconsumed_non_ok_stream_callback_finishes_with_error_metadata(tr
     assert span.get_tag(ERROR_TYPE) == "StatusCode.INVALID_ARGUMENT"
     assert span.get_tag(ERROR_MSG) == "stream failed"
     assert span in _written_spans(tracer)
+
+
+@pytest.mark.parametrize("callback_during_registration", [False, True])
+async def test_consumed_non_ok_stream_prefers_iterator_error_metadata(tracer, callback_during_registration):
+    interceptor = _UnaryStreamClientInterceptor("localhost", 50051)
+    call = _ConsumedErrorStreamCall(callback_during_registration)
+
+    async def continuation(client_call_details, request):
+        return call
+
+    client_call_details = aio.ClientCallDetails(
+        b"/test.Service/Stream",
+        None,
+        None,
+        None,
+        None,
+    )
+    responses = await interceptor.intercept_unary_stream(continuation, client_call_details, object())
+
+    with pytest.raises(aio.AioRpcError):
+        async for _ in responses:
+            pass
+
+    spans = [span for span in _written_spans(tracer) if span.service == "grpc-aio-client"]
+    assert len(spans) == 1
+    assert spans[0].error == 1
+    assert spans[0].get_tag(constants.GRPC_STATUS_CODE_KEY) == "StatusCode.INVALID_ARGUMENT"
+    assert spans[0].get_tag(ERROR_TYPE) == "StatusCode.INVALID_ARGUMENT"
+    assert spans[0].get_tag(ERROR_MSG) == "stream failed"
 
 
 @pytest.fixture(autouse=True)
