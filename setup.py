@@ -2,6 +2,8 @@ import atexit
 import contextlib
 from dataclasses import dataclass
 import hashlib
+import importlib
+from importlib.machinery import PathFinder
 import io
 from itertools import chain
 import json
@@ -19,8 +21,6 @@ import tempfile
 import time
 import typing as t
 import warnings
-
-import cmake
 
 
 from setuptools import Extension, find_packages, setup  # isort: skip
@@ -328,6 +328,52 @@ def checksum_mismatch(data: bytes, expected_checksum: str, source: t.Union[Path,
 
 def is_64_bit_python() -> bool:
     return sys.maxsize > (1 << 32)
+
+
+def _bundled_cmake() -> t.Optional[Path]:
+    # setuptools can activate the wheel after setup_requires, shadowing the repo's cmake/ namespace.
+    spec = PathFinder.find_spec("cmake")
+    if spec is None or spec.loader is None:
+        return None
+    cached = sys.modules.get("cmake")
+    if cached is not None and getattr(cached, "__file__", None) != spec.origin:
+        del sys.modules["cmake"]
+    module = importlib.import_module("cmake")
+    bin_dir = getattr(module, "CMAKE_BIN_DIR", None)
+    return (Path(bin_dir) / "cmake").resolve() if bin_dir is not None else None
+
+
+def get_cmake_command() -> Path:
+    """Return the cmake executable to use.
+
+    Prefer the binary shipped by the cmake PyPI distribution; fall back to a
+    system-provided cmake when the distribution is not installed.
+    """
+    bundled = _bundled_cmake()
+    if bundled is not None:
+        return bundled
+    system_cmake = shutil.which("cmake")
+    if system_cmake is None:
+        raise OSError("cmake not found: install the cmake PyPI distribution or a system-wide cmake")
+    # Launchers such as snap dispatch by symlink name.
+    return Path(system_cmake).absolute()
+
+
+def use_system_cmake() -> bool:
+    # Keep setuptools' version check when the bundled binary takes precedence.
+    if _bundled_cmake() is not None:
+        return False
+    system_cmake = shutil.which("cmake")
+    if system_cmake is None:
+        return False
+    try:
+        output = subprocess.check_output([system_cmake, "--version"], stderr=subprocess.PIPE, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.match(rb"cmake version (\d+)\.(\d+)\.(\d+)(?:\s|$)", output)
+    # Keep the macOS hang workaround from #7961. Linux distro builds can use newer system CMake 3.x.
+    upper_bound = (4, 0) if sys.platform == "linux" else (3, 28)
+    return match is not None and (3, 24, 2) <= tuple(map(int, match.groups())) < upper_bound
 
 
 class ExtensionHashes(build_ext):
@@ -1012,7 +1058,7 @@ class CustomBuildExt(build_ext):
         cmake_build_dir = Path(self.build_lib.replace("lib.", "cmake."), f"{dep.name}_build").resolve()
         cmake_build_dir.mkdir(parents=True, exist_ok=True)
 
-        cmake_command = (Path(cmake.CMAKE_BIN_DIR) / "cmake").resolve()  # type: ignore[attr-defined]
+        cmake_command = get_cmake_command()
 
         cmake_args = self._base_cmake_args() + [
             f"-S{dep.cmake_dir}",
@@ -1330,9 +1376,7 @@ class CustomBuildExt(build_ext):
                 "-DCMAKE_C_FLAGS_%s=-O0" % ext.build_type.upper(),
                 "-DCMAKE_CXX_FLAGS_%s=-O0" % ext.build_type.upper(),
             ]
-        cmake_command = (
-            Path(cmake.CMAKE_BIN_DIR) / "cmake"  # type: ignore[attr-defined]
-        ).resolve()  # explicitly use the cmake provided by the cmake package
+        cmake_command = get_cmake_command()
         subprocess.run([cmake_command, *cmake_args], cwd=cmake_build_dir, check=True)
         subprocess.run([cmake_command, "--build", ".", *build_args], cwd=cmake_build_dir, check=True)
         subprocess.run([cmake_command, "--install", ".", *install_args], cwd=cmake_build_dir, check=True)
@@ -1704,7 +1748,7 @@ with _wheel_metadata():
         },
         setup_requires=[
             "cython",
-            "cmake>=3.24.2,<3.28",
+            *([] if use_system_cmake() else ["cmake>=3.24.2,<3.28"]),
             "patchelf>=0.17.0.0; sys_platform == 'linux'",
         ],
         ext_modules=ext_modules + cython_exts,  # type: ignore[arg-type]
