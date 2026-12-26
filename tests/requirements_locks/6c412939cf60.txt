@@ -22,7 +22,7 @@ pluggy==1.6.0
 propcache==0.4.1
 pydantic==2.13.5
 pydantic-core==2.46.5
-pygments==2.21.0
+pygments==2.21.1
 pytest==8.4.2
 pytest-asyncio==1.2.0
 pytest-cov==7.1.0

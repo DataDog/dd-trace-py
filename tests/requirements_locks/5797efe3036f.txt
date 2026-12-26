@@ -16,7 +16,7 @@ packaging==26.4
 pluggy==1.7.0
 pydantic==2.14.4
 pydantic-core==2.50.5
-pygments==2.21.0
+pygments==2.21.1
 pytest==9.2.0
 pytest-asyncio==1.5.0
 pytest-cov==7.1.0
@@ -25,5 +25,5 @@ requests==2.34.2
 sortedcontainers==2.4.0
 typing-extensions==4.16.0
 typing-inspection==0.4.5
-urllib3==2.8.0
+urllib3==2.8.1
 websockets==17.4
