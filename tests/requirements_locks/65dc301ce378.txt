@@ -13,9 +13,9 @@ fsspec==2026.9.0
 h11==0.16.0
 hf-xet==1.8.2
 httpcore==1.0.9
-httpcore2==2.18.1
+httpcore2==2.18.2
 httpx==0.27.2
-httpx2==2.18.1
+httpx2==2.18.2
 huggingface-hub==2.8.0
 hypothesis==6.45.0
 idna==3.22
@@ -26,7 +26,7 @@ packaging==26.4
 pluggy==1.7.0
 pydantic==2.14.4
 pydantic-core==2.50.5
-pygments==2.21.0
+pygments==2.21.1
 pytest==9.2.0
 pytest-asyncio==1.5.0
 pytest-cov==7.1.0
@@ -39,5 +39,5 @@ tqdm==4.70.2
 truststore==0.10.5
 typing-extensions==4.16.0
 typing-inspection==0.4.5
-vcrpy==9.4.2
+vcrpy==10.0.0
 wrapt==2.5.2

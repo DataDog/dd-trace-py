@@ -11,13 +11,13 @@ h11==0.16.0
 httpcore==1.0.9
 httpx==0.27.2
 hypothesis==6.45.0
-idna==3.21
+idna==3.22
 iniconfig==2.3.1
 mock==5.2.0
 packaging==26.4
 pluggy==1.7.0
 pydantic==1.10.27
-pygments==2.21.0
+pygments==2.21.1
 pytest==9.1.1
 pytest-asyncio==0.21.1
 pytest-cov==7.1.0
@@ -30,4 +30,4 @@ sortedcontainers==2.4.0
 starlette==0.13.6
 tomli==2.5.0
 typing-extensions==4.16.0
-urllib3==2.8.0
+urllib3==2.8.1
