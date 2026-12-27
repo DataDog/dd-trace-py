@@ -86,6 +86,8 @@ def cleanup_loaded_modules() -> None:
             # The AWS Lambda runtime keeps SnapStart restore hooks in this module and imports it again
             # after initialization to run them, so a fresh copy would lose the hook ddtrace registered.
             "snapshot_restore_py",
+            # NumPy 2.4+ C extensions cannot be initialized more than once per process.
+            "numpy",
         ]
     )
     for m in list(_ for _ in sys.modules if _ not in ddtrace.LOADED_MODULES):

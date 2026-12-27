@@ -161,6 +161,29 @@ def test_package_modules_not_unloaded():
     assert "fake_third_party" not in sys.modules
 
 
+def test_numpy_not_unloaded(monkeypatch):
+    """NumPy modules must not be unloaded by cleanup_loaded_modules()."""
+    import sys
+    import types
+    import ddtrace
+    from ddtrace.bootstrap import cloning
+
+    monkeypatch.setattr(cloning, "enabled", True)
+    monkeypatch.setattr(ddtrace, "LOADED_MODULES", frozenset())
+
+    fake_np = types.ModuleType("numpy")
+    fake_np.__spec__ = types.SimpleNamespace(_initializing=False)
+    fake_np_core = types.ModuleType("numpy._core")
+    fake_np_core.__spec__ = types.SimpleNamespace(_initializing=False)
+    monkeypatch.setitem(sys.modules, "numpy", fake_np)
+    monkeypatch.setitem(sys.modules, "numpy._core", fake_np_core)
+
+    cloning.cleanup_loaded_modules()
+
+    assert sys.modules.get("numpy") is fake_np
+    assert sys.modules.get("numpy._core") is fake_np_core
+
+
 @pytest.mark.subprocess(env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true"))
 def test_warnings_not_unloaded():
     """``logging.captureWarnings()`` must keep working after module cleanup.
