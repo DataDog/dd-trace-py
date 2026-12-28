@@ -9,6 +9,7 @@ from typing import Any
 from typing import Optional
 from typing import Protocol
 from typing import TypeVar
+from typing import Union
 
 from .ddwaf_types import DDWAF_RET_CODE
 from .ddwaf_types import DEFAULT_ALLOCATOR
@@ -211,8 +212,46 @@ class DDWafHandle:
 
 
 class DDWafBuilder:
-    def __init__(self, builder: ddwaf_builder) -> None:
-        self.builder: ddwaf_builder = builder
+    """Mutable set of configurations, keyed by path, that handles are built from.
+
+    Not thread-safe: libddwaf requires callers to serialize every access to a builder.
+    """
+
+    def __init__(self) -> None:
+        self.builder: ddwaf_builder = ddwaf_builder_init()
+
+    def add_or_update_config(self, path: str, config: Union[bytes, DDWafInputType]) -> tuple[bool, dict[str, Any]]:
+        """Load a configuration, given as JSON bytes or as a Python structure.
+
+        Returns whether libddwaf accepted it, and its diagnostics. Raises ValueError on malformed JSON.
+        """
+        if isinstance(config, bytes):
+            config_object = ddwaf_object.from_json_bytes(config)
+            if config_object is None:
+                raise ValueError(f"Invalid JSON in WAF configuration {path!r}")
+        else:
+            config_object = ddwaf_object.create_without_limits(config)
+        bin_path = path.encode()
+        # The builder copies the configuration, so the source can be freed right after.
+        with config_object, ddwaf_object() as diagnostics:
+            ok = ddwaf_builder_add_or_update_config(self.builder, bin_path, len(bin_path), config_object, diagnostics)
+            decoded: Any = diagnostics.struct
+        return ok, decoded or {}
+
+    def remove_config(self, path: str) -> bool:
+        """Remove a configuration. Returns False if there was none at this path."""
+        bin_path = path.encode()
+        return ddwaf_builder_remove_config(self.builder, bin_path, len(bin_path))
+
+    def config_paths_count(self, path_filter: str) -> int:
+        """Number of loaded configurations whose path matches the `path_filter` regex."""
+        bin_filter = path_filter.encode()
+        return ddwaf_builder_get_config_paths(self.builder, None, bin_filter, len(bin_filter))
+
+    def build(self) -> Optional[DDWafHandle]:
+        """Compile the current configurations. Returns None if they do not make a usable ruleset."""
+        raw = ddwaf_builder_build_instance(self.builder)
+        return DDWafHandle(raw) if raw else None
 
     def __del__(self) -> None:
         if self.builder and ddwaf_builder_destroy is not None:
@@ -223,28 +262,6 @@ class DDWafBuilder:
 
     def __bool__(self) -> bool:
         return bool(self.builder)
-
-
-def py_ddwaf_builder_init() -> DDWafBuilder:
-    return DDWafBuilder(ddwaf_builder_init())
-
-
-def py_add_or_update_config(builder: DDWafBuilder, path: str, config: ddwaf_object, diagnostics: ddwaf_object) -> bool:
-    bin_path = path.encode()
-    return ddwaf_builder_add_or_update_config(builder.builder, bin_path, len(bin_path), config, diagnostics)
-
-
-def py_remove_config(builder: DDWafBuilder, path: str) -> bool:
-    bin_path = path.encode()
-    return ddwaf_builder_remove_config(builder.builder, bin_path, len(bin_path))
-
-
-def py_ddwaf_builder_build_instance(builder: DDWafBuilder) -> DDWafHandle:
-    return DDWafHandle(ddwaf_builder_build_instance(builder.builder))
-
-
-def py_ddwaf_builder_get_config_paths(builder: DDWafBuilder, filter_str: str) -> int:
-    return ddwaf_builder_get_config_paths(builder.builder, None, filter_str.encode(), len(filter_str))
 
 
 class DDWaf:
@@ -258,34 +275,25 @@ class DDWaf:
         builder_lock_factory: Optional[LockFactory] = None,
         on_error: Optional[OnErrorCallback] = None,
     ) -> None:
-        diagnostics = ddwaf_object()
-        ruleset_map_object = ddwaf_object.from_json_bytes(ruleset_json_str)
-        if not ruleset_map_object:
-            raise ValueError("Invalid ruleset provided to DDWaf constructor")
         self._lock_factory: LockFactory = lock_factory
         self._on_error = on_error
-        self._builder = py_ddwaf_builder_init()
+        self._builder = DDWafBuilder()
         self._builder_lock: LockLike = (builder_lock_factory or lock_factory)()
         # libddwaf 2.0 has no ddwaf_config: obfuscator regexes are a builder config. Both keys are
-        # optional (defaults apply when omitted), so only add it when a regex is set. The builder
-        # copies the config, so the source can be freed right after.
+        # optional (defaults apply when omitted), so only add it when a regex is set.
         obfuscator = {}
         if obfuscation_parameter_key_regexp:
             obfuscator["key_regex"] = obfuscation_parameter_key_regexp
         if obfuscation_parameter_value_regexp:
             obfuscator["value_regex"] = obfuscation_parameter_value_regexp
         if obfuscator:
-            obfuscator_config = ddwaf_object.create_without_limits({"obfuscator": obfuscator})
-            obfuscator_diagnostics = ddwaf_object()
-            py_add_or_update_config(self._builder, OBFUSCATOR_CONFIG, obfuscator_config, obfuscator_diagnostics)
-            ddwaf_object_free(obfuscator_diagnostics)
-            ddwaf_object_free(obfuscator_config)
-        py_add_or_update_config(self._builder, ASM_DD_DEFAULT, ruleset_map_object, diagnostics)
-        self._handle = py_ddwaf_builder_build_instance(self._builder)
+            self._builder.add_or_update_config(OBFUSCATOR_CONFIG, {"obfuscator": obfuscator})
+        _, diagnostics = self._builder.add_or_update_config(ASM_DD_DEFAULT, ruleset_json_str)
+        self._handle = self._builder.build()
         self._cached_version = ""
         self._asm_dd_cache = {ASM_DD_DEFAULT}
         self._set_info(diagnostics, "init")
-        self._default_ruleset = ruleset_map_object
+        self._default_ruleset = ruleset_json_str
         self._rc_products: dict[str, set[str]] = {}
         self._rc_products_str: str = ""
         self._rc_updates: int = 0
@@ -293,19 +301,15 @@ class DDWaf:
 
     @property
     def required_data(self) -> list[str]:
-        return self._handle.known_addresses() if self._handle else []
+        return self._handle.known_addresses() if self._handle is not None else []
 
-    def _set_info(self, diagnostics: ddwaf_object, action: str) -> None:
-        try:
-            info_struct: dict[str, Any] = diagnostics.struct or {}  # type: ignore
-        finally:
-            ddwaf_object_free(diagnostics)
-        rules = info_struct.get("rules", {})
+    def _set_info(self, diagnostics: dict[str, Any], action: str) -> None:
+        rules = diagnostics.get("rules", {})
         errors_result = rules.get("errors", {})
-        version = info_struct.get("ruleset_version", self._cached_version)
+        version = diagnostics.get("ruleset_version", self._cached_version)
         self._cached_version = version
         if self._on_error is not None:
-            for key, value in info_struct.items():
+            for key, value in diagnostics.items():
                 if isinstance(value, dict):
                     if error := value.get("error", False):
                         self._on_error(action, key, error, self._cached_version, True)
@@ -331,7 +335,7 @@ class DDWaf:
         with self._builder_lock:
             ok = True
             for product, path in removals:
-                py_remove_config(self._builder, path)
+                self._builder.remove_config(path)
                 self._rc_products.get(product, set()).discard(path)
                 if product == "ASM_DD":
                     self._asm_dd_cache.discard(path)
@@ -342,14 +346,11 @@ class DDWaf:
                 if product == "ASM_DD":
                     if ASM_DD_DEFAULT in self._asm_dd_cache:
                         # we need to remove the default ruleset before adding the new one
-                        ok &= py_remove_config(self._builder, ASM_DD_DEFAULT)
+                        ok &= self._builder.remove_config(ASM_DD_DEFAULT)
                         self._asm_dd_cache.discard(ASM_DD_DEFAULT)
                     self._asm_dd_cache.add(path)
-                diagnostics = ddwaf_object()
-                ruleset_object = ddwaf_object.create_without_limits(rules)
-                res = py_add_or_update_config(self._builder, path, ruleset_object, diagnostics)
+                res, diagnostics = self._builder.add_or_update_config(path, rules)
                 self._set_info(diagnostics, "update")
-                ddwaf_object_free(ruleset_object)
                 ok &= res
                 if not res:
                     self._rc_products[product].discard(path)
@@ -357,13 +358,13 @@ class DDWaf:
                         self._asm_dd_cache.discard(path)
             if not self._asm_dd_cache:
                 # we need to add the default ruleset back
-                diagnostics = ddwaf_object()
-                ok &= py_add_or_update_config(self._builder, ASM_DD_DEFAULT, self._default_ruleset, diagnostics)
+                res, diagnostics = self._builder.add_or_update_config(ASM_DD_DEFAULT, self._default_ruleset)
+                ok &= res
                 self._set_info(diagnostics, "update")
                 self._asm_dd_cache.add(ASM_DD_DEFAULT)
-            new_handle = py_ddwaf_builder_build_instance(self._builder)
+            new_handle = self._builder.build()
             self._rc_products_str = ",".join(f"{p}:{len(v)}" for p, v in sorted(self._rc_products.items()) if v)
-            if new_handle:
+            if new_handle is not None:
                 self._handle = new_handle
                 self._rc_updates += 1
             return ok
@@ -373,7 +374,7 @@ class DDWaf:
         # ctypes releases the GIL, so a concurrent update_rules() replacing self._handle could
         # otherwise drop the last ref and invoke ddwaf_destroy() mid-init.
         handle = self._handle
-        if not handle:
+        if handle is None:
             return None
         self._lifespan += 1
         ctx = handle.new_context(self._lock_factory)
@@ -383,8 +384,4 @@ class DDWaf:
 
     @property
     def initialized(self) -> bool:
-        return bool(self._handle)
-
-    def __del__(self) -> None:
-        if hasattr(self, "_default_ruleset"):
-            ddwaf_object_free(self._default_ruleset)
+        return self._handle is not None
