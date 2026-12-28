@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    gevent: Fixes an issue introduced in ddtrace 4.5.0 that could cause applications to hang at startup or during a
+    fork when gevent monkey-patches threading and ddtrace background threads log.
