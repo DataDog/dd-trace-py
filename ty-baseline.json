@@ -1122,30 +1122,6 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 34,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 44,
-        "endColumn": 51,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 34,
-        "endColumn": 49,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 34,
-        "endColumn": 49,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
         "startColumn": 46,
         "endColumn": 62,
         "lineCount": 1

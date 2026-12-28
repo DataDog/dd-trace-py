@@ -1,7 +1,6 @@
 from types import FunctionType
 from types import ModuleType
 from typing import Any
-from typing import Optional
 from typing import cast
 
 # This module should only be imported after django is imported
@@ -20,8 +19,7 @@ from ddtrace.contrib.internal.django.utils import _before_request_tags
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
-from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal._exceptions import find_exception
+from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
@@ -92,26 +90,23 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
         )
 
         response = None
-        blocked = False
 
-        def blocked_response(block_config: Optional[Block_config]):
-            nonlocal blocked
-            blocked = True
-            if block_config is not None and block_config.type == "none":
+        def blocked_response(block_config: Block_config):
+            if block_config.type == "none":
                 response = HttpResponse("", status=block_config.status_code)
                 if block_config.location:
                     response["location"] = block_config.location
             else:
-                content_type = block_config.content_type if block_config is not None else "application/json"
-                block_id = block_config.block_id if block_config is not None else "default"
-                status_code = block_config.status_code if block_config is not None else 403
-                content = http_utils._get_blocked_template(content_type, block_id)
-                response = HttpResponse(content, content_type=content_type, status=status_code)
+                content = http_utils._get_blocked_template(block_config.content_type, block_config.block_id)
+                response = HttpResponse(
+                    content, content_type=block_config.content_type, status=block_config.status_code
+                )
                 response.content = content
                 response["Content-Length"] = len(content.encode())
             utils._after_request_tags(span_from_context(ctx), request, response)
             return response
 
+        section = BlockingSection(ctx)
         try:
             if block_config := get_blocked():
                 response = blocked_response(block_config)
@@ -130,22 +125,10 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
                 if block_config := get_blocked():
                     response = blocked_response(block_config)
                 else:
-                    ctx.set_item("blocking_supported", True)
-                    try:
+                    with section:
                         response = func(*args, **kwargs)
-                    except BlockingException as e:
-                        response = blocked_response(e.block_config)
-                        return response
-                    except BaseException as exc:
-                        # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
-                        if blocking_exc := find_exception(exc, BlockingException):
-                            response = blocked_response(blocking_exc.block_config)
-                            return response
-                        raise
-                    finally:
-                        ctx.set_item("blocking_supported", False)
 
-                    if block_config := get_blocked():
+                    if block_config := section.block or get_blocked():
                         response = blocked_response(block_config)
 
         finally:
@@ -154,7 +137,7 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
             # keeps repeated calls O(1) for already-seen resolvers.
             _collect_routes_once(get_resolver(getattr(request, "urlconf", None)))
             core.dispatch("django.finalize_response.pre", (ctx, utils._after_request_tags, request, response))
-            if not blocked and not get_blocked():
+            if not (section.block or get_blocked()):
                 core.dispatch("django.finalize_response", ("Django",))
                 if block_config := get_blocked():
                     response = blocked_response(block_config)

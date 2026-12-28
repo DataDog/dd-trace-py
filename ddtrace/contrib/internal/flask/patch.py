@@ -121,22 +121,11 @@ class _FlaskWSGIMiddleware(_DDWSGIMiddlewareBase):
         core.dispatch("flask.start_response.pre", (flask.request, ctx, config.flask, status_code, headers))
         if not get_blocked():
             core.dispatch("flask.start_response", ("Flask",))
-            if block_config := get_blocked():
+            if block := get_blocked():
                 # response code must be set here, or it will be too late
-                result_content = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "flask.block.request.content", ()
-                ).block_requested
-                if result_content:
-                    _, status, response_headers = result_content.value
-                    result = start_response(str(status), response_headers)
-                else:
-                    response_headers = (
-                        [] if block_config.type == "none" else [("content-type", block_config.content_type)]
-                    )
-                    result = start_response(str(block_config.status_code), response_headers)
-                core.dispatch(
-                    "flask.start_response.blocked", (ctx, config.flask, response_headers, block_config.status_code)
-                )
+                status, response_headers, _ = self._blocked_response(ctx, block)
+                result = start_response(status, response_headers)
+                core.dispatch("flask.start_response.blocked", (ctx, config.flask, response_headers, block.status_code))
             else:
                 result = start_response(status_code, headers)
         else:

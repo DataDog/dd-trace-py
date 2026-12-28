@@ -150,6 +150,7 @@ class Test_Django(_Test_Django_Base, utils.Contrib_TestClass_For_Threats):
     # "asm/<...>", "login/", "login_sdk/". Each variant's variant-specific paths
     # are still request-checked in test_api_endpoint_discovery, which iterates
     # every collected endpoint and hits its URI regardless of this set.
+    ENDPOINT_DISCOVERY_UNREQUESTED_PATHS = {"block_request/"}
     ENDPOINT_DISCOVERY_EXPECTED_PATHS = {
         "^$",
         "asm/<int:param_int>/<str:param_str>",

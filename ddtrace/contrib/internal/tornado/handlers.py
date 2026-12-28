@@ -9,8 +9,7 @@ from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
-from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal._exceptions import find_exception
+from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.schema import schematize_url_operation
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.span_bus import span_from_context
@@ -91,27 +90,14 @@ async def execute(func, handler, args, kwargs):
             dispatch_res = core.dispatch_with_results("tornado.start_request", ("tornado", handler)).tornado_future
             if dispatch_res and dispatch_res.value is not None:
                 return await dispatch_res.value
-            ctx.set_item("blocking_supported", True)
-            try:
+            section = BlockingSection(ctx)
+            with section:
                 return await func(*args, **kwargs)
-            except BlockingException as b:
-                dispatch_res = core.dispatch_with_results(
-                    "tornado.block_request", ("tornado", handler, b.block_config)
-                ).tornado_future
-                if dispatch_res and dispatch_res.value is not None:
-                    return await dispatch_res.value
-            except BaseException as exc:
-                # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
-                if blocking_exc := find_exception(exc, BlockingException):
-                    dispatch_res = core.dispatch_with_results(
-                        "tornado.block_request", ("tornado", handler, blocking_exc.block_config)
-                    ).tornado_future
-                    if dispatch_res and dispatch_res.value is not None:
-                        return await dispatch_res.value
-                else:
-                    raise
-            finally:
-                ctx.set_item("blocking_supported", False)
+            dispatch_res = core.dispatch_with_results(
+                "tornado.block_request", ("tornado", handler, section.block)
+            ).tornado_future
+            if dispatch_res and dispatch_res.value is not None:
+                return await dispatch_res.value
 
 
 # Regex group prefixes that mark a group as non-capturing (kept verbatim in the route).

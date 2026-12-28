@@ -452,6 +452,13 @@ def get_app():
             payload = {"error": repr(e)}
         return payload
 
+    @app.get("/block_request/")
+    async def block_request():
+        from ddtrace.appsec.trace_utils import block_request as appsec_block_request
+
+        appsec_block_request()
+        return HTMLResponse("not blocked")
+
     @app.get("/exception-group-block")
     async def exception_group_block(request: Request):
         """Endpoint to test that BlockingException wrapped in BaseExceptionGroup is properly handled."""

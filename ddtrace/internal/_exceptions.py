@@ -1,11 +1,7 @@
-from typing import TYPE_CHECKING
-from typing import Any
 from typing import Optional
 from typing import TypeVar
 
-
-if TYPE_CHECKING:
-    from ddtrace.internal.utils import Block_config
+from ddtrace.internal.utils import Block_config
 
 
 class DDBlockException(BaseException):
@@ -21,19 +17,17 @@ class BlockingException(DDBlockException):
     """
     Exception raised when a request is blocked by ASM
     It derives from BaseException (via DDBlockException) to avoid being caught by the general Exception handler
+
+    The first argument is the configuration of the response to serve. Exploit prevention adds details after it.
     """
 
-    def __init__(self, block_config: Optional["Block_config"] = None, *args: Any) -> None:
-        super().__init__(block_config, *args)
-        self.block_config: Optional[Block_config] = block_config
+    @property
+    def block_config(self) -> Block_config:
+        return self.args[0]  # type: ignore[no-any-return]
 
     def __str__(self) -> str:
-        if self.block_config is None:
-            return "Request blocked"
-        status = getattr(self.block_config, "status_code", None)
-        if status is not None:
-            return f"Request blocked (status_code={status})"
-        return super().__str__()
+        # Reported as error.message: the arguments hold an object address and the inspected value.
+        return "Request blocked"
 
 
 E = TypeVar("E", bound=BaseException)

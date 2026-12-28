@@ -287,7 +287,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
     # Expected ep.path values (as stored in the endpoint collection) that must
     # be discovered. Each child class must override with framework-specific routes.
     ENDPOINT_DISCOVERY_EXPECTED_PATHS: ClassVar[set[str]] = set()
-    ENDPOINT_DISCOVERY_UNREQUESTED_PATHS: ClassVar[set[str]] = set()
+    ENDPOINT_DISCOVERY_UNREQUESTED_PATHS: ClassVar[set[str]] = {"/block_request/"}
 
     @staticmethod
     def endpoint_path_to_uri(path: str) -> str:
@@ -805,6 +805,24 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
             self.update_tracer(interface)
             response = interface.client.get("/exception-group-block?block=true")
             assert (st := self.status(response)) == 403, f"expected 403 but got {st}"
+
+    @pytest.mark.parametrize("asm_enabled", [True, False])
+    @pytest.mark.parametrize("accept", ["application/json", "text/html"])
+    def test_block_request(self, interface: Interface, get_entry_span_tag, entry_span, asm_enabled, accept):
+        """The SDK blocks from a request handler, and the blocked request is not an error."""
+        with override_global_config(dict(_asm_enabled=asm_enabled)):
+            self.update_tracer(interface)
+            response = interface.client.get("/block_request/", headers={"Accept": accept})
+            if asm_enabled:
+                assert self.status(response) == 403, self.body(response)
+                template = constants.BLOCKED_RESPONSE_HTML if accept == "text/html" else constants.BLOCKED_RESPONSE_JSON
+                assert self.headers(response)["content-type"].split(";")[0] == accept
+                assert self.body(response) == _format_template(template, "default")
+                assert get_entry_span_tag(http.STATUS_CODE) == "403"
+                assert not entry_span().error
+            else:
+                assert self.status(response) == 200
+                assert self.body(response) == "not blocked"
 
     @pytest.mark.parametrize("asm_enabled", [True, False])
     @pytest.mark.parametrize(

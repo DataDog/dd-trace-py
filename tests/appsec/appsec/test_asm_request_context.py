@@ -3,7 +3,10 @@ import logging
 import pytest
 
 from ddtrace.appsec import _asm_request_context
+from ddtrace.appsec._utils import Block_config
+from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.security._taint_sources import _is_iast_taint_source_enabled
 from ddtrace.internal.settings.asm import config as asm_config
 from tests.appsec.utils import asm_context
@@ -47,19 +50,15 @@ def test_iast_source_suppression_does_not_import_iast():
 
 
 def test_context_set_and_reset():
-    from ddtrace.internal import core
-
     with asm_context(
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
         headers_case_sensitive=True,
-        blocking_supported=True,
         config=config_asm,
     ):
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
-        assert core.find_item("blocking_supported")
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}
     assert _asm_request_context.get_active_asm_context() is None
@@ -85,108 +84,37 @@ def test_set_get_headers():
         assert _asm_request_context.get_headers() == _TEST_HEADERS
 
 
-def test_block_request_unsupported():
-    with asm_context(config=config_asm):
-        _asm_request_context.set_blocking_supported(False)
-        assert _asm_request_context.block_request() is None
+def test_block_request_outside_a_blocking_section():
     assert _asm_request_context.block_request() is None
-
-
-def test_block_request_supported_raises_default_block_config():
-    with asm_context(config=config_asm, blocking_supported=True):
-        with pytest.raises(BlockingException) as exc_info:
-            _asm_request_context.block_request()
-        assert exc_info.value.block_config is not None
-        assert exc_info.value.block_config.status_code == 403
-        assert exc_info.value.args[0] is exc_info.value.block_config
-        assert str(exc_info.value) == "Request blocked (status_code=403)"
-    assert _asm_request_context.get_active_asm_context() is None
-    assert str(BlockingException()) == "Request blocked"
-
-
-def test_block_request_supported_preserves_existing_block_config():
-    from ddtrace.appsec._utils import Block_config
-
     with asm_context(config=config_asm):
-        _asm_request_context.set_blocking_supported(True)
-        existing = Block_config(status_code=429)
-        _asm_request_context.set_blocked(existing)
-        with pytest.raises(BlockingException) as exc_info:
+        assert _asm_request_context.block_request() is None
+        assert _asm_request_context.get_blocked() is None
+
+
+@pytest.mark.parametrize(
+    ("headers", "content_type"), [({}, "application/json"), ({"Accept": "text/html"}, "text/html")]
+)
+def test_block_request_records_and_raises_the_default_block(headers, content_type):
+    with asm_context(headers=headers, config=config_asm), BlockingSection(core.current) as section:
+        _asm_request_context.block_request()
+    assert section.block.status_code == 403
+    assert section.block.content_type == content_type
+
+
+def test_block_request_keeps_the_waf_decision():
+    with asm_context(config=config_asm), BlockingSection(core.current) as section:
+        decided = Block_config(status_code=429)
+        _asm_request_context.set_blocked(decided)
+        _asm_request_context.block_request()
+    assert section.block is decided
+
+
+def test_block_request_in_a_section_nested_in_the_asm_context():
+    """A user span can open the ASM context before the framework opens its section."""
+    with asm_context(config=config_asm):
+        with core.context_with_data("framework") as ctx, BlockingSection(ctx) as section:
             _asm_request_context.block_request()
-        assert exc_info.value.block_config is existing
-
-
-def test_block_request_works_with_inherited_asm_context():
-    from ddtrace.internal import core
-
-    # Outer WEB span opens ASM_Environment without blocking_supported; inner framework context arms it.
-    with asm_context(config=config_asm, blocking_supported=False):
-        assert _asm_request_context.block_request() is None
-        with core.context_with_data("inner.framework", blocking_supported=True):
-            with pytest.raises(BlockingException) as exc_info:
-                _asm_request_context.block_request()
-            assert exc_info.value.block_config is not None
-            assert exc_info.value.block_config.status_code == 403
-        # Automatically reverts when the inner context exits.
-        assert _asm_request_context.block_request() is None
-
-
-def test_resolve_block_config_negotiates_html_and_marks_blocked():
-    from ddtrace.appsec._utils import Block_config
-
-    # Outside ASM context, returns a default JSON Block_config.
-    outside = _asm_request_context.resolve_block_config(None)
-    assert outside.status_code == 403
-    assert outside.content_type == "application/json"
-
-    with asm_context(headers={"Accept": "text/html"}, config=config_asm):
-        fallback = _asm_request_context.resolve_block_config(None)
-        assert fallback.content_type == "text/html"
-        assert _asm_request_context.get_blocked() is fallback
-
-    with asm_context(headers={"Accept": "text/html"}, config=config_asm):
-        explicit = Block_config(type="json", status_code=451)
-        resolved = _asm_request_context.resolve_block_config(explicit)
-        assert resolved is explicit
-        assert resolved.content_type == "application/json"
-        assert _asm_request_context.get_blocked() is explicit
-
-
-def test_response_owner_claim_and_borrowers():
-    outer = object()
-    inner = object()
-
-    # Outside an ASM context, nobody can claim or hold ownership.
-    assert not _asm_request_context.claim_response_owner(outer)
-    assert not _asm_request_context.is_response_owner(outer)
-
-    with asm_context(service="svc-a", config=config_asm):
-        env = _asm_request_context.get_active_asm_context()
-        assert env is not None
-        assert not _asm_request_context.is_response_owner(outer)
-
-        # First boundary claims ownership; re-claiming by the same token is idempotent.
-        assert _asm_request_context.claim_response_owner(outer)
-        assert _asm_request_context.claim_response_owner(outer)
-        assert _asm_request_context.is_response_owner(outer)
-
-        # Nested same-service borrower cannot steal ownership.
-        assert not _asm_request_context.claim_response_owner(inner)
-        assert not _asm_request_context.is_response_owner(inner)
-        assert _asm_request_context.is_response_owner(outer)
-
-        # Distinct service entry gets its own ASM_Environment and independent owner.
-        other_svc = object()
-        with asm_context(service="svc-b", config=config_asm):
-            assert _asm_request_context.claim_response_owner(other_svc)
-            assert _asm_request_context.is_response_owner(other_svc)
-            assert not _asm_request_context.is_response_owner(outer)
-
-        assert _asm_request_context.is_response_owner(outer)
-
-    # Finalization clears the reference to avoid pinning the owner token.
-    assert env.response_owner is None
-    assert not _asm_request_context.is_response_owner(outer)
+        assert section.block is _asm_request_context.get_blocked() is not None
 
 
 def test_set_get_headers_case_sensitive():
@@ -235,19 +163,15 @@ def test_use_html_accept_weights(accept, expected):
 
 
 def test_asm_request_context_manager():
-    from ddtrace.internal import core
-
     with asm_context(
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
         headers_case_sensitive=True,
-        blocking_supported=True,
         config=config_asm,
     ):
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
-        assert core.find_item("blocking_supported")
 
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}

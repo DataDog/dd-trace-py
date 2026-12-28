@@ -8,11 +8,13 @@ from typing import Callable
 from typing import Optional
 from unittest import mock
 import weakref
+from wsgiref.handlers import SimpleHandler
 
 import pytest
 from webtest import TestApp
 
 from ddtrace import config
+from ddtrace.appsec._utils import Block_config
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib._events.web_framework import WebFrameworkEvents
@@ -27,6 +29,8 @@ from ddtrace.contrib.internal.wsgi.wsgi import construct_url
 from ddtrace.contrib.internal.wsgi.wsgi import get_request_headers
 from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
+from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.blocking import in_blocking_section
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.constants import _SERVICE_SOURCE
 from ddtrace.internal.span_bus import span_from_context
@@ -2246,3 +2250,36 @@ def test_wsgi_legacy_baggage_keys_keep_their_names():
     b"".join(DDWSGIMiddleware(app)(environ, lambda *args: None))
     # Extraction reads the WSGI environ, where HTTP_OT_BAGGAGE_USER_ID yields user_id.
     assert baggage == {"user_id": "alice", "user-id": None}, baggage
+
+
+@pytest.mark.parametrize("response_started", [False, True])
+def test_blocked_request_is_served_by_a_wsgi_server(tracer: Any, test_spans: Any, response_started: bool) -> None:
+    """The standard library server rejects a bare status code, and headers replaced without exc_info."""
+    in_section: list[bool] = []
+
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        in_section.append(in_blocking_section())
+        if response_started:
+            start_response("200 OK", [("Content-Type", "text/plain")])
+        raise BlockingException(Block_config())
+
+    output = io.BytesIO()
+    environ = _make_wsgi_environ({"SERVER_PROTOCOL": "HTTP/1.1"})
+    SimpleHandler(io.BytesIO(), output, io.StringIO(), environ).run(DDWSGIMiddleware(app))
+
+    assert output.getvalue().split(b"\r\n")[0] == b"HTTP/1.0 403 Forbidden"
+    assert in_section == [True]
+    assert [span.name for span in test_spans.pop() if span.error] == []
+
+
+def test_blocked_request_does_not_block_again_while_it_is_served(tracer: Any, test_spans: Any) -> None:
+    in_section: list[bool] = []
+
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        raise BlockingException(Block_config())
+
+    def start_response(status: str, headers: list[tuple[str, str]], exc_info: Any = None) -> None:
+        in_section.append(in_blocking_section())
+
+    DDWSGIMiddleware(app)(_make_wsgi_environ(), start_response)
+    assert in_section == [False]

@@ -383,13 +383,12 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                     int_previous = -128
                 entry_span._set_attribute(error_tag, str(max(int_previous, waf_results.return_code)))
 
-        blocked = {}
+        blocked: Optional[dict[str, Any]] = None
         for action, parameters in waf_results.actions.items():
             if action == WAF_ACTIONS.BLOCK_ACTION:
                 blocked = parameters
             elif action == WAF_ACTIONS.REDIRECT_ACTION:
-                blocked = parameters
-                blocked[WAF_ACTIONS.TYPE] = "none"
+                blocked = {**parameters, WAF_ACTIONS.TYPE: "none"}
             elif action == WAF_ACTIONS.STACK_ACTION:
                 stack_trace_id = parameters["stack_id"]
                 report_stack(
@@ -407,7 +406,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         if waf_results.data:
             log.debug("[DDAS-011-00] ASM In-App WAF returned: %s. Timeout %s", waf_results.data, waf_results.timeout)
 
-        if blocked:
+        if blocked is not None:
             _asm_request_context.set_blocked(Block_config(**blocked))
 
         allowed = True
@@ -416,7 +415,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
         _asm_request_context.set_waf_telemetry_results(
             self._ddwaf.info.version,
-            bool(blocked),
+            blocked is not None,
             waf_results,
             rule_type,
             not allowed,
@@ -424,7 +423,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
         if waf_results.data:
             _asm_request_context.store_waf_results_data(waf_results.data)
-            if blocked:
+            if blocked is not None:
                 entry_span._set_attribute(APPSEC.BLOCKED, "true")
 
             # Partial DDAS-011-00

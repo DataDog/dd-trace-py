@@ -14,6 +14,7 @@ raw pattern strings differ between variants.
 import django
 from django.urls import include
 
+from tests.appsec.contrib_appsec.django_app.urls import block_request
 from tests.appsec.contrib_appsec.django_app.urls import exception_group_block
 from tests.appsec.contrib_appsec.django_app.urls import files_catch_all
 from tests.appsec.contrib_appsec.django_app.urls import healthcheck
@@ -115,6 +116,7 @@ if django.VERSION >= (2, 0, 0):
         path("redirect_httpx2_async/", include(redirect_httpx_async_urls)),
         path("login/", include(login_urls)),
         path("login_sdk/", include(login_sdk_urls)),
+        path("block_request/", block_request, name="block_request"),
         path("exception-group-block", exception_group_block, name="exception_group_block"),
         # RFC-1103 normalized-route coverage. ``multi-param`` is kept at the root so its declaration shape matches the
         # flat variant verbatim; ``files`` is mounted via include() so the runtime resolver exercises parent+child

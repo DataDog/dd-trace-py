@@ -15,7 +15,7 @@ from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
 from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._asm_request_context import is_blocked
-from ddtrace.appsec._asm_request_context import resolve_block_config
+from ddtrace.appsec._asm_request_context import set_blocked
 from ddtrace.appsec._asm_request_context import set_waf_address
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._utils import Block_config
@@ -171,17 +171,10 @@ def _on_pre_tracedrequest(_ctx: ExecutionContext[Event]) -> None:
         block_request()
 
 
-def _on_block_decided(callback: Callable[[], Any]) -> None:
-    if not asm_config._asm_enabled:
-        return
-
-    core.on("flask.block.request.content", callback, "block_requested")
-
-
 def _wsgi_make_block_content(
     ctx: ExecutionContext[Event],
     construct_url: Callable[[MutableMapping[str, str]], str],
-    block_config: Optional[Block_config] = None,
+    block_config: Block_config,
 ) -> tuple[int, list[tuple[str, str]], bytes]:
     middleware = ctx.get_item("middleware")
     req_span = ctx.get_item("req_span")
@@ -190,7 +183,8 @@ def _wsgi_make_block_content(
     environ = ctx.get_item("environ")
     if req_span is None:
         raise ValueError("request span not found")
-    block_config = resolve_block_config(block_config)
+    # The block may have been decided for a nested request, which has its own context.
+    set_blocked(block_config)
     ctype = None
     if block_config.type == "none":
         content = b""
@@ -231,7 +225,6 @@ def listen() -> None:
     core.on("flask.finalize_request.post", _set_headers_and_response)
     core.on("flask.wrapped_view", _on_wrapped_view, "callbacks")
     core.on("flask._patched_request", _on_pre_tracedrequest)
-    core.on("wsgi.block_decided", _on_block_decided)
     core.on("flask.start_response", _call_waf_first)
 
     core.on("wsgi.application.returned", _on_context_ended)

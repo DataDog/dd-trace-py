@@ -14,6 +14,7 @@ from asgiref.testing import ApplicationCommunicator
 import httpx
 import pytest
 
+from ddtrace.appsec._utils import Block_config
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
@@ -25,6 +26,7 @@ from ddtrace.contrib.internal.asgi.middleware import span_from_scope
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.blocking import in_blocking_section
 from ddtrace.propagation import http as http_propagation
 from ddtrace.trace import tracer
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
@@ -1106,8 +1108,6 @@ async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outco
             "ddtrace.contrib.internal.asgi.middleware.Time", mock.Mock(time=mock.Mock(side_effect=response_times))
         )
         if outcome in ("blocked", "blocked_active"):
-            from ddtrace.appsec._utils import Block_config
-
             blocked = Block_config(type="auto", status_code=403)
             if outcome == "blocked_active":
                 monkeypatch.setattr("ddtrace.contrib.internal.asgi.middleware.get_blocked", lambda: blocked)
@@ -1149,6 +1149,31 @@ async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outco
         queued = requests if outcome in ("response", "blocked") else requests[:-1]
         for span, end_time in zip(queued, response_times):
             assert span.start_ns + span.duration_ns == int(end_time * 1e9)
+
+
+@pytest.mark.asyncio
+async def test_products_can_block_until_the_response_starts(tracer):
+    in_section = []
+
+    async def app(scope, receive, send):
+        in_section.append(in_blocking_section())
+        await _send_complete_http_response(receive, send)
+        in_section.append(in_blocking_section())
+
+    receive = mock.AsyncMock(return_value={"type": "http.request", "body": b""})
+    await TraceMiddleware(TraceMiddleware(app))(_http_scope(), receive, mock.AsyncMock())
+    assert in_section == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_products_cannot_block_a_websocket(tracer):
+    in_section = []
+
+    async def app(scope, receive, send):
+        in_section.append(in_blocking_section())
+
+    await TraceMiddleware(app)({**_http_scope(), "type": "websocket"}, mock.AsyncMock(), mock.AsyncMock())
+    assert in_section == [False]
 
 
 @pytest.mark.asyncio

@@ -62,6 +62,7 @@ from ddtrace.ext import redis as redisx
 from ddtrace.ext import websocket
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
+from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace.internal.compat import is_valid_ip
 from ddtrace.internal.compat import maybe_stringify
@@ -345,16 +346,22 @@ def _on_traced_request_context_started_flask(ctx):
     flask_request = ctx.get_item("flask_request")
     _set_flask_request_tags(flask_request, current_span, flask_config)
     # The active span here is flask.application. Also update the outer request
-    # span before start_response so timed-out workers and blocked requests keep
-    # the route, normalized route, and view_args tags.
+    # span before start_response so timed-out workers keep the route resource.
     req_span = ctx.find_item("req_span")
     if req_span is not None and req_span is not current_span:
-        _set_flask_request_tags(flask_request, req_span, flask_config)
-        url_rule = req_span.get_tag(FLASK_URL_RULE)
-        if url_rule:
-            trace_utils.set_http_meta(req_span, flask_config, route=url_rule)
+        _set_flask_request_route_tags(flask_request, req_span, flask_config)
     request_span = _start_span(ctx)
     request_span._ignore_exception(ctx.get_item("ignored_exception_type"))
+
+
+def _on_traced_request_context_ended_flask(ctx, exc_info):
+    """Tag the request span when a block unwinds the application, as flask.start_response is then not called."""
+    req_span = ctx.find_item("req_span")
+    if req_span is None or not isinstance(exc_info[1], BlockingException):
+        return
+    flask_config = ctx.get_item("flask_config")
+    _set_flask_request_tags(ctx.get_item("flask_request"), req_span, flask_config)
+    trace_utils.set_http_meta(req_span, flask_config, route=req_span.get_tag(FLASK_URL_RULE))
 
 
 def _maybe_start_http_response_span(ctx: core.ExecutionContext) -> None:
@@ -1663,6 +1670,7 @@ def listen():
     core.on("flask.render", _on_flask_render)
     core.on("context.started.wsgi.response", _maybe_start_http_response_span)
     core.on("context.started.flask._patched_request", _on_traced_request_context_started_flask)
+    core.on("context.ended.flask._patched_request", _on_traced_request_context_ended_flask)
     core.on("django.traced_get_response.pre", _on_traced_get_response_pre)
     core.on("django.finalize_response.pre", _on_django_finalize_response_pre)
     core.on("django.start_response", _on_django_start_response)

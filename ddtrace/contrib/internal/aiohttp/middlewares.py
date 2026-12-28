@@ -21,8 +21,7 @@ from ddtrace._trace.http_tags import is_otel_non_error_status
 from ddtrace.contrib._events.exception import ContextExceptionEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.internal import core
-from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal._exceptions import find_exception
+from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.constants import BLOCKED_RESPONSE_JSON
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.logger import get_logger
@@ -215,15 +214,13 @@ async def trace_middleware(
                 )
 
             try:
-                ctx.set_item("blocking_supported", True)
+                section = BlockingSection(ctx)
                 try:
-                    response = await _handle_request(ctx, request, handler)
-                except BaseException as exc:
-                    if (blocking := find_exception(exc, BlockingException)) is None:
-                        raise
-                    response = _blocked_response(ctx, request, blocking.block_config)
+                    with section:
+                        response = await _handle_request(ctx, request, handler)
+                    if section.block:
+                        response = _blocked_response(ctx, request, section.block)
                 finally:
-                    ctx.set_item("blocking_supported", False)
                     core.dispatch("aiohttp.request.end", (ctx, (None, None, None)))
                 # An earlier preparation callback may fail before on_prepare records the response.
                 if not ctx._end_event_dispatched and ctx.get_item("aiohttp.response") is None:

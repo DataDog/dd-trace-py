@@ -1,3 +1,6 @@
+import contextvars
+import threading
+
 import pytest
 
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
@@ -93,6 +96,30 @@ class FlaskAppSecTestCase(BaseFlaskTestCase):
 
             resp = self.client.get("/checkuser/%s" % _ALLOWED_USER, headers={"Accept": "text/html"})
             assert resp.status_code == 200
+
+    def test_blocked_response_belongs_to_the_blocked_request(self):
+        """A request served by another thread in the meantime must not receive the tags of this block."""
+
+        @self.app.route("/concurrent")
+        def concurrent():
+            return "Ok", 200
+
+        @self.app.route("/blocked")
+        def blocked():
+            thread = threading.Thread(target=contextvars.Context().run, args=(self.client.get, "/concurrent"))
+            thread.start()
+            thread.join()
+            return "Not found", 404
+
+        with override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=rules.RULES_SRB_RESPONSE)):
+            self._aux_appsec_prepare_tracer()
+            assert self.client.get("/blocked").status_code == 403
+
+        requests = [span for span in self.pop_spans() if span.name == "flask.request"]
+        assert {span.get_tag(http.URL): span.get_tag(http.STATUS_CODE) for span in requests} == {
+            "http://localhost/blocked": "403",
+            "http://localhost/concurrent": "200",
+        }
 
 
 @pytest.mark.parametrize(

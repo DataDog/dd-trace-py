@@ -154,6 +154,15 @@ class Test_Tornado(_Test_Tornado_Base, utils.Contrib_TestClass_For_Threats):
             tag = get_entry_span_tag(asm_constants.API_SECURITY.NORMALIZED_ROUTE)
             assert tag is None, f"normalized_route should be unset when API Security is disabled, got {tag!r}"
 
+    def test_block_request_ends_a_started_response(self, interface: utils.Interface):
+        """The status and headers are already sent, so the response cannot be replaced, only ended."""
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            response = interface.client.get("/streamed_block_request/")
+            assert self.status(response) == 200
+            assert "You've been blocked" not in self.body(response)
+            assert self.body(response).startswith("sent")
+
 
 class Test_Tornado_RC(_Test_Tornado_Base, utils.Contrib_TestClass_For_Threats_RC):
     pass

@@ -475,6 +475,14 @@ def login_user_sdk():
     return "login failure", 401
 
 
+@app.route("/block_request/", methods=["GET"])
+def block_request():
+    from ddtrace.appsec.trace_utils import block_request as appsec_block_request
+
+    appsec_block_request()
+    return "not blocked"
+
+
 @app.route("/exception-group-block", methods=["GET"])
 def exception_group_block():
     """Endpoint to test that BlockingException wrapped in BaseExceptionGroup is properly handled."""
