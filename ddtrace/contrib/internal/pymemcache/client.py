@@ -1,5 +1,7 @@
 from collections.abc import Iterable
-import sys
+from typing import Any
+from typing import Callable
+from typing import Optional
 
 from pymemcache.client.base import Client
 from pymemcache.client.base import PooledClient
@@ -47,14 +49,14 @@ _HashClient = HashClient
 
 
 class _WrapperBase(wrapt.ObjectProxy):
-    def __init__(self, wrapped_class, *args, **kwargs):
+    def __init__(self, wrapped_class: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         c = wrapped_class(*args, **kwargs)
         super().__init__(c)
 
         # Keep per-client connection tags so spans can be enriched.
         self._datadog_tags = _get_address_tags(*args, **kwargs)
 
-    def _trace_function_as_command(self, func, cmd, *args, **kwargs):
+    def _trace_function_as_command(self, func: Callable[..., Any], cmd: str, *args: Any, **kwargs: Any) -> Any:
         # TODO: remove when switching to core API
         if not is_tracing_enabled():
             return func(*args, **kwargs)
@@ -71,78 +73,78 @@ class WrappedClient(_WrapperBase):
     Keys are tagged in spans for methods that act upon a key.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(_Client, *args, **kwargs)
 
-    def set(self, *args, **kwargs):
+    def set(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("set", *args, **kwargs)
 
-    def set_many(self, *args, **kwargs):
+    def set_many(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("set_many", *args, **kwargs)
 
-    def add(self, *args, **kwargs):
+    def add(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("add", *args, **kwargs)
 
-    def replace(self, *args, **kwargs):
+    def replace(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("replace", *args, **kwargs)
 
-    def append(self, *args, **kwargs):
+    def append(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("append", *args, **kwargs)
 
-    def prepend(self, *args, **kwargs):
+    def prepend(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("prepend", *args, **kwargs)
 
-    def cas(self, *args, **kwargs):
+    def cas(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("cas", *args, **kwargs)
 
-    def get(self, *args, **kwargs):
+    def get(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("get", *args, **kwargs)
 
-    def get_many(self, *args, **kwargs):
+    def get_many(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("get_many", *args, **kwargs)
 
-    def gets(self, *args, **kwargs):
+    def gets(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("gets", *args, **kwargs)
 
-    def gets_many(self, *args, **kwargs):
+    def gets_many(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("gets_many", *args, **kwargs)
 
-    def delete(self, *args, **kwargs):
+    def delete(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("delete", *args, **kwargs)
 
-    def delete_many(self, *args, **kwargs):
+    def delete_many(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("delete_many", *args, **kwargs)
 
-    def incr(self, *args, **kwargs):
+    def incr(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("incr", *args, **kwargs)
 
-    def decr(self, *args, **kwargs):
+    def decr(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("decr", *args, **kwargs)
 
-    def touch(self, *args, **kwargs):
+    def touch(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("touch", *args, **kwargs)
 
-    def stats(self, *args, **kwargs):
+    def stats(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("stats", *args, **kwargs)
 
-    def version(self, *args, **kwargs):
+    def version(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("version", *args, **kwargs)
 
-    def flush_all(self, *args, **kwargs):
+    def flush_all(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("flush_all", *args, **kwargs)
 
-    def quit(self, *args, **kwargs):
+    def quit(self, *args: Any, **kwargs: Any) -> Any:
         return self._traced_cmd("quit", *args, **kwargs)
 
-    def set_multi(self, *args, **kwargs):
+    def set_multi(self, *args: Any, **kwargs: Any) -> Any:
         """set_multi is an alias for set_many"""
         return self._traced_cmd("set_many", *args, **kwargs)
 
-    def get_multi(self, *args, **kwargs):
+    def get_multi(self, *args: Any, **kwargs: Any) -> Any:
         """set_multi is an alias for set_many"""
         return self._traced_cmd("get_many", *args, **kwargs)
 
-    def _traced_cmd(self, command, *args, **kwargs):
+    def _traced_cmd(self, command: str, *args: Any, **kwargs: Any) -> Any:
         return self._trace_function_as_command(
             lambda *_args, **_kwargs: getattr(self.__wrapped__, command)(*_args, **_kwargs), command, *args, **kwargs
         )
@@ -160,7 +162,7 @@ class WrappedHashClient(_WrapperBase):
     patch() function.
     """
 
-    def _ensure_traced(self, cmd, key, default_val, *args, **kwargs):
+    def _ensure_traced(self, cmd: str, key: Any, default_val: Any, *args: Any, **kwargs: Any) -> Any:
         """
         PooledClient creates Client instances dynamically on request, which means
         those Client instances aren't affected by the wrappers applied in patch().
@@ -178,59 +180,61 @@ class WrappedHashClient(_WrapperBase):
         else:
             return getattr(self.__wrapped__, cmd)(key, *args, **kwargs)
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(_HashClient, *args, **kwargs)
 
-    def set(self, key, *args, **kwargs):
+    def set(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("set", key, False, *args, **kwargs)
 
-    def add(self, key, *args, **kwargs):
+    def add(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("add", key, False, *args, **kwargs)
 
-    def replace(self, key, *args, **kwargs):
+    def replace(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("replace", key, False, *args, **kwargs)
 
-    def append(self, key, *args, **kwargs):
+    def append(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("append", key, False, *args, **kwargs)
 
-    def prepend(self, key, *args, **kwargs):
+    def prepend(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("prepend", key, False, *args, **kwargs)
 
-    def cas(self, key, *args, **kwargs):
+    def cas(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("cas", key, False, *args, **kwargs)
 
-    def get(self, key, *args, **kwargs):
+    def get(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("get", key, None, *args, **kwargs)
 
-    def gets(self, key, *args, **kwargs):
+    def gets(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("gets", key, None, *args, **kwargs)
 
-    def delete(self, key, *args, **kwargs):
+    def delete(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("delete", key, False, *args, **kwargs)
 
-    def incr(self, key, *args, **kwargs):
+    def incr(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("incr", key, False, *args, **kwargs)
 
-    def decr(self, key, *args, **kwargs):
+    def decr(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("decr", key, False, *args, **kwargs)
 
-    def touch(self, key, *args, **kwargs):
+    def touch(self, key: Any, *args: Any, **kwargs: Any) -> Any:
         return self._ensure_traced("touch", key, False, *args, **kwargs)
 
-    def _traced_cmd(self, command, client, key, default_val, *args, **kwargs):
+    def _traced_cmd(
+        self, command: str, client: Optional[PooledClient], key: Any, default_val: Any, *args: Any, **kwargs: Any
+    ) -> Any:
         # NB this function mimics the logic of HashClient._run_cmd, tracing the call to _safely_run_func
         if client is None:
             return default_val
 
-        args = list(args)
-        args.insert(0, key)
+        command_args = list(args)
+        command_args.insert(0, key)
 
         return self._trace_function_as_command(
             lambda *_args, **_kwargs: self._safely_run_func(
                 client, getattr(client, command), default_val, *_args, **_kwargs
             ),
             command,
-            *args,
+            *command_args,
             **kwargs,
         )
 
@@ -238,7 +242,7 @@ class WrappedHashClient(_WrapperBase):
 _HashClient.client_class = WrappedClient
 
 
-def _get_address_tags(*args, **kwargs):
+def _get_address_tags(*args: Any, **kwargs: Any) -> dict[str, Any]:
     """Attempt to get host and port from args passed to Client initializer."""
     tags = {}
     try:
@@ -253,7 +257,7 @@ def _get_address_tags(*args, **kwargs):
     return tags
 
 
-def _get_query_string(args):
+def _get_query_string(args: tuple[Any, ...]) -> str:
     """Return the query values given the arguments to a pymemcache command.
 
     If there are multiple query values, they are joined together
@@ -285,7 +289,7 @@ def _get_query_string(args):
     return keys
 
 
-def _trace(func, method_name, tags, *args, **kwargs):
+def _trace(func: Callable[..., Any], method_name: str, tags: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
     """Run and trace the given command.
 
     Any pymemcache exception is caught and span error information is
@@ -342,7 +346,6 @@ def _trace(func, method_name, tags, *args, **kwargs):
             MemcacheUnknownCommandError,
             MemcacheUnknownError,
             MemcacheIllegalInputError,
-        ):
-            (typ, val, tb) = sys.exc_info()
-            span.set_exc_info(typ, val, tb)
+        ) as exc:
+            span.set_exc_info(type(exc), exc, exc.__traceback__)
             raise
