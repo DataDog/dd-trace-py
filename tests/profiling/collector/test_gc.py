@@ -8,6 +8,7 @@ contention, and a fork while another thread holds the lock.
 from __future__ import annotations
 
 import gc
+import threading
 from typing import Any
 from typing import Iterator
 from typing import Optional
@@ -16,12 +17,15 @@ from unittest import mock
 import pytest
 
 from ddtrace.internal import forksafe
+from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
 from ddtrace.internal.runtime.gc_monitor import GCPauseMonitor
 from ddtrace.internal.runtime.gc_monitor import gc_pause_monitor
+from ddtrace.internal.settings.profiling import config as profiling_config
 import ddtrace.profiling.collector.gc as gc_collector
 from ddtrace.profiling.collector.gc import GCCollector
+from tests.profiling.collector.stack.gc_utils import busy_cyclic_collection
 
 
 def _pause_callbacks() -> list[Any]:
@@ -94,7 +98,8 @@ def test_start_installs_and_stop_deactivates_hooks() -> None:
 
 
 def test_reset_after_fork_clears_in_flight_state(gc_disabled: None) -> None:
-    col: GCCollector = GCCollector()
+    # Pauses at or above the event threshold leave the window totals, so put it out of reach.
+    col: GCCollector = GCCollector(pause_event_threshold_ms=float("inf"))
     col.start()
     try:
         gc.collect()
@@ -121,8 +126,11 @@ def test_reset_after_fork_clears_in_flight_state(gc_disabled: None) -> None:
 def _window(
     pause_count: tuple[int, int, int] = (0, 0, 0),
     pause_total_ns: tuple[int, int, int] = (0, 0, 0),
+    events: tuple[tuple[int, int, int, int, int], ...] = (),
+    dropped_pauses: int = 0,
+    dropped_pause_ns: int = 0,
 ) -> gc_pause.Window:
-    return _gc_pause.Window((pause_count, pause_total_ns, (), 0, 0, 0))  # type: ignore[no-any-return]
+    return _gc_pause.Window((pause_count, pause_total_ns, events, dropped_pauses, dropped_pause_ns, 0))  # type: ignore[no-any-return]
 
 
 def _snapshot_handles(col: GCCollector, window: Optional[gc_pause.Window]) -> list[mock.MagicMock]:
@@ -143,14 +151,27 @@ def _snapshot_handles(col: GCCollector, window: Optional[gc_pause.Window]) -> li
     return handles
 
 
+def _pause_handles(handles: list[mock.MagicMock]) -> list[mock.MagicMock]:
+    return [h for h in handles if h.push_frame.call_args[0][0] != "gc.config"]
+
+
+def _config_handle(handles: list[mock.MagicMock]) -> mock.MagicMock:
+    config_handles: list[mock.MagicMock] = [h for h in handles if h.push_frame.call_args[0][0] == "gc.config"]
+    assert len(config_handles) == 1
+    return config_handles[0]
+
+
 def test_drained_pause_records_pause_gc_time() -> None:
-    handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((1, 0, 0), (1000, 0, 0)))
+    # Sub-threshold pauses stay in the per-generation window totals.
+    handles: list[mock.MagicMock] = _pause_handles(_snapshot_handles(GCCollector(), _window((1, 0, 0), (1000, 0, 0))))
 
     assert len(handles) == 1
     pause_handle: mock.MagicMock = handles[0]
     pause_handle.push_gc_time.assert_called_once_with(1000, 1)
     pause_handle.push_walltime.assert_not_called()
     pause_handle.push_frame.assert_called_once_with("gc.collect[gen=0]", "gc", 0, 0)
+    pause_handle.push_gc_event.assert_not_called()
+    pause_handle.push_threadinfo.assert_not_called()
     pause_handle.flush_sample.assert_called_once()
     pause_handle.push_alloc.assert_not_called()
 
@@ -160,7 +181,9 @@ def test_snapshot_gc_time_equals_total_pause_ns() -> None:
     total_ns: int = 1_000_000
     pause_count: int = 5
 
-    handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((0, 0, pause_count), (0, 0, total_ns)))
+    handles: list[mock.MagicMock] = _pause_handles(
+        _snapshot_handles(GCCollector(), _window((0, 0, pause_count), (0, 0, total_ns)))
+    )
 
     pause_handle: mock.MagicMock = handles[0]
     gc_time_calls: list[tuple[int, int]] = [c.args for c in pause_handle.push_gc_time.call_args_list]
@@ -174,7 +197,233 @@ def test_snapshot_emits_nothing_while_another_drains() -> None:
     assert _snapshot_handles(GCCollector(), None) == []
 
 
-# Fresh process so earlier profiling tests do not share ddup/exporter state.
+def test_long_pause_emitted_as_timestamped_event() -> None:
+    thread_id: int = threading.get_ident()
+    native_id: int = threading.get_native_id()
+    window: gc_pause.Window = _window(
+        (0, 0, 1), (0, 0, 100), events=((2, 5_000_000, 123_456_789, thread_id, native_id),)
+    )
+
+    pause_handles: list[mock.MagicMock] = _pause_handles(_snapshot_handles(GCCollector(), window))
+
+    events: list[mock.MagicMock] = [h for h in pause_handles if h.push_gc_event.called]
+    buckets: list[mock.MagicMock] = [h for h in pause_handles if not h.push_gc_event.called]
+    assert len(events) == 1
+    assert len(buckets) == 1
+    events[0].push_gc_time.assert_called_once_with(5_000_000, 1)
+    events[0].push_frame.assert_called_once_with("gc.collect[gen=2]", "gc", 0, 2)
+    events[0].push_gc_generation.assert_called_once_with(2)
+    events[0].push_gc_event.assert_called_once_with(gc_collector._GC_EVENT_PAUSE)
+    # The end time the tracker recorded, not the time of the flush.
+    events[0].push_monotonic_ns.assert_called_once_with(123_456_789)
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[:2] == (thread_id, native_id)
+    assert threadinfo[2]
+    buckets[0].push_gc_time.assert_called_once_with(100, 1)
+    buckets[0].push_gc_event.assert_not_called()
+    buckets[0].push_threadinfo.assert_not_called()
+    assert sum(h.push_gc_time.call_args_list[0].args[0] for h in pause_handles) == 5_000_100
+
+
+def test_dropped_pauses_counted_on_config_sample_per_window() -> None:
+    # Two events; past the cap, a 3 ms and a 4 ms pause went to the totals, next to a 0.5 ms one below the threshold.
+    events: tuple[tuple[int, int, int, int, int], ...] = ((0, 2_000_000, 1, 1, 1), (0, 2_000_000, 2, 1, 1))
+    window: gc_pause.Window = _window(
+        (2, 1, 0), (3_500_000, 4_000_000, 0), events=events, dropped_pauses=2, dropped_pause_ns=7_000_000
+    )
+
+    handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    config: mock.MagicMock = _config_handle(handles)
+    config.push_gc_dropped_pauses.assert_called_once_with(2)
+    config.push_gc_dropped_pause_ns.assert_called_once_with(7_000_000)
+    # Labels only: the dropped pauses are already in the totals.
+    config.push_gc_time.assert_called_once_with(0, 0)
+    # Kept events plus window totals cover every pause exactly once.
+    pause_handles: list[mock.MagicMock] = _pause_handles(handles)
+    assert sum(h.push_gc_time.call_args_list[0].args[0] for h in pause_handles) == 2 * 2_000_000 + 7_500_000
+    assert sum(c.args[1] for h in pause_handles for c in h.push_gc_time.call_args_list) == 5
+
+    next_config: mock.MagicMock = _config_handle(_snapshot_handles(GCCollector(), _window()))
+    next_config.push_gc_dropped_pauses.assert_not_called()
+    next_config.push_gc_dropped_pause_ns.assert_not_called()
+
+
+def test_pause_event_keeps_native_id_after_thread_exits(gc_disabled: None) -> None:
+    col: GCCollector = GCCollector(pause_event_threshold_ms=0.0)
+    col.start()
+    try:
+        worker: threading.Thread = threading.Thread(target=gc.collect, args=(0,))
+        worker.start()
+        worker.join()
+        handles: list[mock.MagicMock] = _snapshot_handles(col, _gc_pause.drain())
+    finally:
+        col.stop()
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[:2] == (worker.ident, worker.native_id)
+
+
+def test_pause_event_skips_name_when_native_id_mismatches() -> None:
+    # Ident reuse: a new live thread must not label the old pause's native id.
+    thread_id: int = 12_345
+    recorded_native_id: int = 99
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, recorded_native_id),))
+    reused: mock.MagicMock = mock.MagicMock()
+    reused.native_id = recorded_native_id + 1
+    reused.name = "reused-ident"
+
+    with mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=reused):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[:2] == (thread_id, recorded_native_id)
+    assert threadinfo[2] == str(thread_id).encode("utf-8")
+
+
+def test_pause_event_skips_periodic_name_without_native_id() -> None:
+    # PeriodicThread has no native_id; ident membership alone can mislabel after glibc reuse.
+    thread_id: int = 55
+    recorded_native_id: int = 1
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, recorded_native_id),))
+
+    with (
+        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=None),
+    ):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[2] == str(thread_id).encode("utf-8")
+
+
+def test_pause_event_keeps_main_thread_name_when_native_id_stale() -> None:
+    # After fork on 3.9–3.12, MainThread.native_id can disagree with the recorded child tid.
+    thread_id: int = 1
+    recorded_native_id: int = 99
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, recorded_native_id),))
+    main: mock.MagicMock = mock.MagicMock()
+    main.native_id = recorded_native_id + 1
+    main.name = "MainThread"
+
+    with (
+        # Patch the same unpatched threading module gc.py imports as ddtrace_threading.
+        # A string path through ddtrace.profiling.collector.gc fails when the parent
+        # package has no bound .gc attribute (CI AttributeError on py3.10).
+        mock.patch.object(ddtrace_threading, "main_thread", return_value=main),
+        mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=main),
+    ):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[:2] == (thread_id, recorded_native_id)
+    assert threadinfo[2] == b"MainThread"
+
+
+def test_pause_event_lone_surrogate_thread_name_is_utf8_safe() -> None:
+    # Lone surrogates must not raise in push_threadinfo after drain() has already run.
+    thread_id: int = 42
+    native_id: int = 7
+    bad_name: str = "w-\udcff"
+    window: gc_pause.Window = _window((1, 0, 0), (0, 0, 0), events=((0, 5_000_000, 1, thread_id, native_id),))
+    live: mock.MagicMock = mock.MagicMock()
+    live.native_id = native_id
+    live.name = bad_name
+
+    with mock.patch("ddtrace.profiling._threading.get_thread_by_id", return_value=live):
+        handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), window)
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    threadinfo: tuple[int, int, object] = events[0].push_threadinfo.call_args[0]
+    assert threadinfo[2] == bad_name.encode("utf-8", errors="backslashreplace")
+    # Window totals and gc.config still emit after the pause event.
+    assert len(_pause_handles(handles)) == 2
+    _config_handle(handles).flush_sample.assert_called_once()
+
+
+def test_pause_event_thread_id_ignores_later_get_ident_patch(gc_disabled: None) -> None:
+    col: GCCollector = GCCollector(pause_event_threshold_ms=0.0)
+    os_thread_id: int = threading.get_ident()
+    col.start()
+    try:
+        # gevent's monkey patching can replace _thread.get_ident with greenlet ids after ddtrace is imported.
+        with (
+            mock.patch("_thread.get_ident", return_value=os_thread_id + 1),
+            mock.patch("threading.get_ident", return_value=os_thread_id + 1),
+        ):
+            gc.collect(0)
+            handles: list[mock.MagicMock] = _snapshot_handles(col, _gc_pause.drain())
+    finally:
+        col.stop()
+
+    events: list[mock.MagicMock] = [h for h in _pause_handles(handles) if h.push_gc_event.called]
+    assert len(events) == 1
+    assert events[0].push_threadinfo.call_args[0][0] == os_thread_id
+
+
+def test_overlapping_snapshots_emit_each_pause_once(gc_disabled: None) -> None:
+    col: GCCollector = GCCollector(pause_event_threshold_ms=0.0)
+    handles: list[mock.MagicMock] = []
+
+    def make_handle() -> mock.MagicMock:
+        handle: mock.MagicMock = mock.MagicMock()
+        handles.append(handle)
+        if len(handles) == 1:
+            # A second flush runs while the first is still emitting its samples.
+            gc.collect(1)
+            col.snapshot()
+        return handle
+
+    col.start()
+    try:
+        gc.collect(2)
+        with mock.patch.object(gc_collector, "ddup") as mock_ddup:
+            mock_ddup.SampleHandle.side_effect = make_handle
+            col.snapshot()
+    finally:
+        col.stop()
+
+    events: list[mock.MagicMock] = [h for h in handles if h.push_gc_event.called]
+    assert sorted(h.push_gc_generation.call_args[0][0] for h in events) == [1, 2]
+
+
+def test_default_pause_event_threshold() -> None:
+    col: GCCollector = GCCollector()
+    assert col._event_threshold_ns == 1_000_000
+    col.start()
+    try:
+        assert _gc_pause._state()["threshold_ns"] == 1_000_000
+    finally:
+        col.stop()
+
+
+def test_infinite_pause_event_threshold_keeps_every_pause_in_the_totals(gc_disabled: None) -> None:
+    col: GCCollector = GCCollector(pause_event_threshold_ms=float("inf"))
+    assert col._event_threshold_ns is None
+    col.start()
+    try:
+        assert _gc_pause._state()["threshold_ns"] == -1
+        # Long enough for an event at the default threshold.
+        busy_cyclic_collection(0.02)
+        state: dict[str, int] = _gc_pause._state()
+    finally:
+        col.stop()
+
+    assert state["event_count"] == 0
+    assert state["pause_count_2"] == 1
+    assert state["pause_total_ns_2"] >= 1_000_000
+
+
+# ddup's sample-type mask is process-wide and frozen on the first start(), so an
+# in-process run after other profiling tests never sees gc-time.
 @pytest.mark.subprocess(
     env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_gc_pause_samples_appear_in_profile"),
     err=None,
@@ -236,6 +485,93 @@ def test_gc_pause_samples_appear_in_profile() -> None:
     )
 
 
+@pytest.mark.subprocess(
+    env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_gc_pause_labels_in_profile"),
+    err=None,
+)
+def test_gc_pause_labels_in_profile() -> None:
+    import gc
+    import os
+    import time
+
+    # The body runs as a script, which evaluates annotations, so it needs its own import.
+    from typing import Optional  # noqa: F401
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector.gc import GCCollector
+    from tests.profiling.collector import pprof_utils
+    from tests.profiling.collector.pprof_utils import pprof_pb2
+
+    pprof_prefix: str = os.environ["DD_PROFILING_OUTPUT_PPROF"]
+    output_filename: str = pprof_prefix + "." + str(os.getpid())
+    assert ddup.is_available
+    ddup.config(
+        env="test",
+        service="test_gc_pause_labels_in_profile",
+        version="1.0",
+        output_filename=pprof_prefix,
+        timeline_enabled=True,
+    )
+    ddup.start()
+
+    slack_ns: int = 20_000_000
+    # Only the collections below, and every pause is long enough for an event of its own.
+    gc.disable()
+    col: GCCollector = GCCollector(pause_event_threshold_ms=0.0)
+    before_ns: int = time.time_ns()
+    col.start()
+    try:
+        # One generation 2 pause, then generation 0 pauses to five past the cap of 1,024 events.
+        gc.collect(2)
+        for _ in range(1_024 + 4):
+            gc.collect(0)
+        after_ns: int = time.time_ns()
+        # Keep the flush well after the pauses, so a sample stamped at flush time falls outside them.
+        time.sleep(0.1)
+        col.snapshot()
+    finally:
+        col.stop()
+
+    ddup.upload()
+
+    profile: pprof_pb2.Profile = pprof_utils.parse_newest_profile(output_filename)
+    event_generations: set[int] = set()
+    for sample in profile.sample:
+        event: Optional[pprof_pb2.Label] = pprof_utils.get_label_with_key(profile.string_table, sample, "gc event")
+        if event is None:
+            continue
+        assert profile.string_table[event.str] == "pause", sample
+        generation: Optional[pprof_pb2.Label] = pprof_utils.get_label_with_key(
+            profile.string_table, sample, "gc generation"
+        )
+        assert generation is not None, sample
+        event_generations.add(generation.num)
+        end: Optional[pprof_pb2.Label] = pprof_utils.get_label_with_key(
+            profile.string_table, sample, "end_timestamp_ns"
+        )
+        assert end is not None, sample
+        assert before_ns - slack_ns <= end.num <= after_ns + slack_ns, (before_ns, end.num, after_ns)
+    # A zero numeric label must still be exported.
+    assert {0, 2} <= event_generations, event_generations
+
+    config_samples: list[pprof_pb2.Sample] = [
+        s
+        for s in profile.sample
+        if any(
+            pprof_utils.get_location_from_id(profile, loc_id).function_name == "gc.config" for loc_id in s.location_id
+        )
+    ]
+    assert len(config_samples) == 1, config_samples
+    dropped: Optional[pprof_pb2.Label] = pprof_utils.get_label_with_key(
+        profile.string_table, config_samples[0], "gc dropped pauses"
+    )
+    dropped_ns: Optional[pprof_pb2.Label] = pprof_utils.get_label_with_key(
+        profile.string_table, config_samples[0], "gc dropped pause ns"
+    )
+    assert dropped is not None and dropped.num >= 5, config_samples[0]
+    assert dropped_ns is not None and dropped_ns.num > 0, config_samples[0]
+
+
 def test_gc_flag_keeps_profiler_positional_parameter_order() -> None:
     import inspect
 
@@ -284,7 +620,6 @@ def test_suppressed_gc_clears_settings_enabled() -> None:
     import json
 
     from ddtrace.internal.datadog.profiling import ddup
-    from ddtrace.internal.settings.profiling import config as profiling_config
     from ddtrace.profiling import profiler
     from ddtrace.profiling.collector import gc as gc_mod
 
@@ -385,7 +720,8 @@ def test_real_fork_resets_gc_state_in_the_child_only() -> None:
 
     # Only explicit collections, so both sides of the fork can compare exact counts.
     gc.disable()
-    col: GCCollector = GCCollector()
+    # Pauses at or above the event threshold leave the window totals, so put it out of reach.
+    col: GCCollector = GCCollector(pause_event_threshold_ms=float("inf"))
     col.start()
     gc.collect()
     gc.collect(0)
@@ -432,7 +768,8 @@ def test_real_fork_resets_gc_state_in_the_child_only() -> None:
         col.stop()
 
 
-# Fresh process so ddup/exporter state from other tests does not leak in.
+# A fresh process for the same reason as test_gc_pause_samples_appear_in_profile: ddup fixes its sample types on
+# the first start().
 @pytest.mark.subprocess(
     env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_gc_exported_counts_and_durations"),
     err=None,
@@ -456,9 +793,9 @@ def test_gc_exported_counts_and_durations() -> None:
     )
     ddup.start()
 
-    # Only explicit collections, so the window holds exactly the pauses below.
+    # Only explicit collections, so the window holds exactly the pauses below, and none of them becomes an event.
     gc.disable()
-    col: GCCollector = GCCollector()
+    col: GCCollector = GCCollector(pause_event_threshold_ms=float("inf"))
     col.start()
     try:
         for _ in range(3):

@@ -28,7 +28,10 @@ class TracePlugin:
     api = 2
 
     def __init__(
-        self, service: str = "bottle", tracer: Optional[object] = None, distributed_tracing: Optional[bool] = None
+        self,
+        service: Optional[str] = "bottle",
+        tracer: Optional[object] = None,
+        distributed_tracing: Optional[bool] = None,
     ) -> None:
         if tracer is not None:
             deprecate(

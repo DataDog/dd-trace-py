@@ -334,6 +334,7 @@ class ProfilingRCCallback(RCCallback):
         if wanted == _running_collectors() and settings == _applied_settings():
             # GC is not in _COLLECTOR_ARGUMENTS, so a GC-only profiler looks like
             # all-false collectors. An explicit all-off must still fall through and stop it.
+            # TODO: register GC in that map and drop this special-case.
             if any(wanted.values()) or not _gc_collector_running() or not _configs_set_profilers(configs):
                 log.debug(
                     "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
