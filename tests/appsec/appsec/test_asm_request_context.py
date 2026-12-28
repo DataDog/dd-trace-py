@@ -155,6 +155,11 @@ def test_set_get_headers_case_sensitive():
         ('text/html;profile="a,b;q=0";q=0.1, application/json;q=0.5', False),
         ('text/html;profile="a\\";q=0;b";q=0.9, application/json;q=0.5', True),
         ('text/html;profile="a\\\\";q=0.1, application/json;q=0.5', False),
+        # media types are case-insensitive (RFC 9110)
+        ("Text/HTML", True),
+        ("TEXT/*", True),
+        ("text/html;q=0.1, Application/JSON", False),
+        ("TEXT/HTML;q=0.9, application/*;q=0.1", True),
     ],
 )
 def test_use_html_accept_weights(accept, expected):
