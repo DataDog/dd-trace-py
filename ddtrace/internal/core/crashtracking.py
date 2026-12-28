@@ -282,7 +282,9 @@ def start(additional_tags: Optional[dict[str, str]] = None) -> bool:
         # (profiler -> crashtracker -> default) with no cycle. We only touch the
         # stack module if it is already imported: importing it here would load the
         # native extension and install signal handlers even when profiling is off.
-        stack_mod = sys.modules.get("_datadog_profiling.internal.stack")
+        # The native module installs the handler when it is imported, which the
+        # profiling settings do to check whether the stack profiler is available.
+        stack_mod = sys.modules.get("_ddtrace_native.profiling.stack")
         if stack_mod is not None:
             try:
                 stack_mod.uninstall_segv_handler()
