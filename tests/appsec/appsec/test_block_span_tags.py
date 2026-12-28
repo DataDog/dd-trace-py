@@ -5,7 +5,7 @@ import pytest
 
 from ddtrace import config
 from ddtrace.appsec._contrib.fastapi import _asgi_make_block_content
-from ddtrace.appsec._contrib.flask import _wsgi_make_block_content
+from ddtrace.appsec._contrib.flask import _on_wsgi_block_served
 from ddtrace.appsec._utils import Block_config
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
 from ddtrace.ext import SpanTypes
@@ -94,9 +94,8 @@ def test_wsgi_block_content_tags(otel_enabled):
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("flask", {"trace_query_string": True}),
     ):
-        status, _, _ = _wsgi_make_block_content(ctx, lambda environ: _URL, Block_config())
+        _on_wsgi_block_served(ctx, lambda environ: _URL, "403 Forbidden", [("content-type", "text/html")])
 
-    assert status == 403
     _assert_block_tags(span, otel_enabled)
 
 
@@ -110,7 +109,10 @@ def test_asgi_block_content_tags(otel_enabled):
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("fastapi", {"trace_query_string": True}),
     ):
-        status, _, _ = _asgi_make_block_content(ctx, _URL, Block_config())
+        status, headers, content = _asgi_make_block_content(ctx, _URL, Block_config())
 
     assert status == 403
+    # ASGI requires lowercase names, which a middleware relies on to replace a header.
+    assert dict(headers)[b"content-length"] == str(len(content)).encode()
+    assert all(name == name.lower() for name, _ in headers)
     _assert_block_tags(span, otel_enabled)

@@ -14,7 +14,7 @@ from ddtrace.internal._exceptions import find_exception
 from ddtrace.internal.utils import Block_config
 
 
-_SECTION_OPEN = "blocking_section_open"
+_SECTION = "blocking_section"
 
 
 class BlockingSection:
@@ -23,24 +23,29 @@ class BlockingSection:
     After the body, block holds the configuration of the response to serve, or None if nothing was blocked. The section
     is no longer open at that point, neither for the code that serves the block nor for a background task that outlives
     the request. An enclosing section may still be: it then catches what they raise.
+
+    A body that answers with the blocked response itself, rather than let the block propagate, sets is_served.
     """
 
-    __slots__ = ("block", "_ctx", "_previous")
+    __slots__ = ("block", "is_open", "is_served", "_ctx", "_enclosing")
 
     def __init__(self, ctx: core.ExecutionContext[Any]) -> None:
         self.block: Optional[Block_config] = None
+        self.is_open = False
+        self.is_served = False
         self._ctx = ctx
-        self._previous: Optional[bool] = None
+        self._enclosing: Optional[BlockingSection] = None
 
     def __enter__(self) -> "BlockingSection":
-        # The context can already be in a section, which must stay open after this one.
-        self._previous = self._ctx.get_item(_SECTION_OPEN)
-        self._ctx.set_item(_SECTION_OPEN, True)
+        # It must stay open after this one, also when it was opened on the same context.
+        self._enclosing = self._ctx.find_item(_SECTION)
+        self._ctx.set_item(_SECTION, self)
+        self.is_open = True
         return self
 
     def close(self) -> None:
         """Stop inviting blocks before the end of the body, once the response can no longer be replaced."""
-        self._ctx.set_item(_SECTION_OPEN, False)
+        self.is_open = False
 
     def __exit__(
         self,
@@ -48,19 +53,29 @@ class BlockingSection:
         exc: Optional[BaseException],
         _traceback: Optional[TracebackType],
     ) -> bool:
-        if self._previous is None:
-            self._ctx.discard_local_item(_SECTION_OPEN)
-        else:
-            self._ctx.set_item(_SECTION_OPEN, self._previous)
-        blocking = find_exception(exc, BlockingException) if exc is not None else None
-        if blocking is None:
-            return False
-        self.block = blocking.block_config
-        # A nested request can have been blocked rather than this one, so products have to be told.
-        core.dispatch("request.blocked", (self.block,))
-        return True
+        self.is_open = False
+        self._ctx.set_item(_SECTION, self._enclosing)
+        if exc is not None:
+            self.block = catch_block(exc)
+        return self.block is not None
+
+
+def current_section() -> Optional[BlockingSection]:
+    """Return the innermost section that the current code runs in."""
+    return core.find_item(_SECTION)  # type: ignore[no-any-return]
 
 
 def in_blocking_section() -> bool:
     """Return whether a BlockingException raised now is caught and served as a blocked response."""
-    return bool(core.find_item(_SECTION_OPEN))
+    section = current_section()
+    return section is not None and section.is_open
+
+
+def catch_block(exc: BaseException) -> Optional[Block_config]:
+    """Return the block that an exception carries, or None if it must propagate."""
+    blocking = find_exception(exc, BlockingException)
+    if blocking is None:
+        return None
+    # A nested request can have been blocked rather than this one, so products have to be told.
+    core.dispatch("request.blocked", (blocking.block_config,))
+    return blocking.block_config

@@ -116,7 +116,7 @@ def _asgi_make_block_content(
         logger.warning("Could not set some span tags on blocked request: %s", str(e))
     for key, value in http_block_metadata(method, status, query=query, user_agent=user_agent).items():
         req_span._set_attribute(key, value)
-    resp_headers.append((b"Content-Length", str(len(content)).encode()))
+    resp_headers.append((b"content-length", str(len(content)).encode()))
     return status, resp_headers, content
 
 

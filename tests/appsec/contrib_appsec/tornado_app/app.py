@@ -534,12 +534,39 @@ class StreamedBlockRequestHandler(BaseHandler):
         block_request()
 
 
-class FinishedBlockRequestHandler(BaseHandler):
+class FixedLengthBlockRequestHandler(BaseHandler):
     async def get(self) -> None:
         from ddtrace.appsec.trace_utils import block_request
 
-        self.finish("done")
+        self.set_header("Content-Length", "11")
+        self.write("sent")
+        await self.flush()
+        self.write("pending")
         block_request()
+
+
+class FinishedBlockRequestHandler(BaseHandler):
+    async def get(self) -> None:
+        from ddtrace.appsec._utils import Block_config
+        from ddtrace.internal._exceptions import BlockingException
+
+        self.finish("done")
+        # The AppSec context is closed, so only exploit prevention that started before could still raise.
+        raise BlockingException(Block_config())
+
+
+@tornado.web.stream_request_body
+class PrepareBlockRequestHandler(BaseHandler):
+    def prepare(self) -> None:
+        from ddtrace.appsec.trace_utils import block_request
+
+        block_request()
+
+    def data_received(self, chunk: bytes) -> None:
+        pass
+
+    def post(self) -> None:
+        self.write("not blocked")
 
 
 class ExceptionGroupBlockHandler(BaseHandler):
@@ -679,7 +706,9 @@ def get_app() -> tornado.web.Application:
             (r"/redirect_httpx2_async/(?P<route>[^/]+)/(?P<port>\d+)/?", RedirectHttpxAsyncHandler),
             (r"/block_request/", BlockRequestHandler),
             (r"/streamed_block_request/", StreamedBlockRequestHandler),
+            (r"/fixed_length_block_request/", FixedLengthBlockRequestHandler),
             (r"/finished_block_request/", FinishedBlockRequestHandler),
+            (r"/prepare_block_request/", PrepareBlockRequestHandler),
             (r"/exception-group-block", ExceptionGroupBlockHandler),
             (r"/login/?", LoginHandler),
             (r"/login_sdk/?", LoginSdkHandler),

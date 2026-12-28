@@ -431,7 +431,10 @@ def _ctype_from_headers(block_config: Block_config) -> None:
     headers = get_headers()
     if headers is None:
         return
-    if (block_config.type == "auto" and _use_html(headers)) or block_config.type == "html":
+    if block_config.type == "auto":
+        # Set both ways: the block can have been negotiated for a nested request before.
+        block_config.content_type = "text/html" if _use_html(headers) else "application/json"
+    elif block_config.type == "html":
         block_config.content_type = "text/html"
 
 

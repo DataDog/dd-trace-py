@@ -18,6 +18,7 @@ from ddtrace.appsec._asm_request_context import is_blocked
 from ddtrace.appsec._asm_request_context import set_waf_address
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._utils import Block_config
+from ddtrace.appsec._utils import build_blocked_response
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.trace_utils_base import _get_request_header_user_agent
 from ddtrace.contrib.internal.trace_utils_base import http_block_metadata
@@ -170,11 +171,19 @@ def _on_pre_tracedrequest(_ctx: ExecutionContext[Event]) -> None:
         block_request()
 
 
-def _wsgi_make_block_content(
+def _wsgi_make_block_content(block_config: Block_config) -> tuple[int, list[tuple[str, str]], bytes]:
+    headers, content = build_blocked_response(block_config)
+    headers.append(("Content-Length", str(len(content))))
+    return block_config.status_code, headers, content
+
+
+def _on_wsgi_block_served(
     ctx: ExecutionContext[Event],
     construct_url: Callable[[MutableMapping[str, str]], str],
-    block_config: Block_config,
-) -> tuple[int, list[tuple[str, str]], bytes]:
+    status_line: str,
+    response_headers: list[tuple[str, str]],
+) -> None:
+    """Tag the request span with a blocked response that the server accepted."""
     middleware = ctx.get_item("middleware")
     req_span = ctx.get_item("req_span")
     # The WSGI request event carries the request headers.
@@ -182,20 +191,12 @@ def _wsgi_make_block_content(
     environ = ctx.get_item("environ")
     if req_span is None:
         raise ValueError("request span not found")
-    ctype = None
-    if block_config.type == "none":
-        content = b""
-        resp_headers = [("content-type", "text/plain; charset=utf-8"), ("location", block_config.location)]
-    else:
-        ctype = block_config.content_type
-        content = http_utils._get_blocked_template(ctype, block_config.block_id).encode("UTF-8")
-        resp_headers = [("content-type", ctype)]
-    status = block_config.status_code
+    status = status_line.partition(" ")[0]
     method = query = user_agent = None
     try:
-        req_span._set_attribute(RESPONSE_HEADERS + ".content-length", str(len(content)))
-        if ctype is not None:
-            req_span._set_attribute(RESPONSE_HEADERS + ".content-type", ctype)
+        for name, value in response_headers:
+            if name.lower() in ("content-length", "content-type"):
+                req_span._set_attribute(f"{RESPONSE_HEADERS}.{name.lower()}", value)
         url = construct_url(environ)
         query_string = environ.get("QUERY_STRING")
         set_url_tags_server(middleware._config, req_span, url, query_string)
@@ -208,16 +209,15 @@ def _wsgi_make_block_content(
     for key, value in http_block_metadata(method, status, query=query, user_agent=user_agent).items():
         req_span._set_attribute(key, value)
     name_blocked_request_span(req_span, method)
-    resp_headers.append(("Content-Length", str(len(content))))
-    set_waf_address(SPAN_DATA_NAMES.RESPONSE_STATUS, str(status))
-    set_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, resp_headers)
-    return status, resp_headers, content
+    set_waf_address(SPAN_DATA_NAMES.RESPONSE_STATUS, status)
+    set_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, response_headers)
 
 
 def listen() -> None:
     core.on("flask.request_call_modifier", _on_request_span_modifier, "request_body")
     core.on("flask.start_response.blocked", _on_start_response_blocked)
     core.on("wsgi.block.started", _wsgi_make_block_content, "status_headers_content")
+    core.on("wsgi.block.served", _on_wsgi_block_served)
 
     core.on("flask.finalize_request.post", _set_headers_and_response)
     core.on("flask.wrapped_view", _on_wrapped_view, "callbacks")

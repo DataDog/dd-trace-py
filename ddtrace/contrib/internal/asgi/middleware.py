@@ -105,9 +105,13 @@ def span_from_scope(scope: Mapping[str, Any]) -> Optional[Span]:
     return scope.get("datadog", {}).get("request_spans", [None])[0]
 
 
+class _BlockedMessage(dict[str, Any]):
+    """Message of a blocked response, that an enclosing middleware forwards instead of blocking it again."""
+
+
 async def _blocked_asgi_app(scope: Mapping[str, Any], receive: Callable, send: Callable):
-    await send({"type": "http.response.start", "status": 403, "headers": []})
-    await send({"type": "http.response.body", "body": b""})
+    await send(_BlockedMessage(type="http.response.start", status=403, headers=[]))
+    await send(_BlockedMessage(type="http.response.body", body=b""))
 
 
 def _parse_response_cookies(response_headers: Mapping[str, str]) -> Mapping[str, Any]:
@@ -477,8 +481,12 @@ class TraceMiddleware:
                     return await send(message)
                 self._handle_http_response(scope, message, span, method, response_headers)
                 core.dispatch("asgi.finalize_response", (message.get("body"), response_headers, is_subapp))
-                blocked = get_blocked()
-                if blocked:
+                if isinstance(message, _BlockedMessage):
+                    # What follows belongs to the same response, even if a middleware rebuilds the messages of the body.
+                    section.is_served = True
+                elif section.is_served:
+                    message = _BlockedMessage(message)
+                elif blocked := get_blocked():
                     raise BlockingException(blocked)
                 if message.get("type") == "http.response.start":
                     section.close()

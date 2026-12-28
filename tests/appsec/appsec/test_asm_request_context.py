@@ -109,12 +109,14 @@ def test_block_request_keeps_the_waf_decision():
     assert section.block is decided
 
 
-def test_block_of_a_nested_request_is_recorded_on_the_request_that_serves_it():
-    with asm_context(service="outer", config=config_asm):
+@pytest.mark.parametrize(("outer", "inner"), [("application/json", "text/html"), ("text/html", "application/json")])
+def test_block_of_a_nested_request_is_served_by_the_outer_one(outer, inner):
+    with asm_context(service="outer", headers={"Accept": outer}, config=config_asm):
         with BlockingSection(core.current) as section:
-            with asm_context(service="inner"):
+            with asm_context(service="inner", headers={"Accept": inner}):
                 _asm_request_context.block_request()
         assert section.block is not None
+        assert section.block.content_type == outer
         assert _asm_request_context.get_blocked() is section.block
 
 

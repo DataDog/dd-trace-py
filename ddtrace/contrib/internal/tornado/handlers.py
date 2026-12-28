@@ -93,6 +93,11 @@ async def execute(func, handler, args, kwargs):
             section = BlockingSection(ctx)
             with section:
                 return await func(*args, **kwargs)
+            # The server waits for prepare() before it reads a streamed body. Tornado only tells it that prepare() ended
+            # when it returns or raises an Exception, so the connection would leak.
+            prepared = getattr(handler, "_prepared_future", None)
+            if prepared is not None and not prepared.done():
+                prepared.set_result(None)
             dispatch_res = core.dispatch_with_results(
                 "tornado.block_request", ("tornado", handler, section.block)
             ).tornado_future

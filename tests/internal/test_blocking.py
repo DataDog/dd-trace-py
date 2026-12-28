@@ -8,6 +8,7 @@ from ddtrace.appsec._utils import Block_config
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.blocking import BlockingSection
+from ddtrace.internal.blocking import current_section
 from ddtrace.internal.blocking import in_blocking_section
 
 
@@ -81,6 +82,16 @@ def test_nested_section_restores_the_enclosing_one():
         with BlockingSection(outer):
             pass
         assert in_blocking_section()
+
+
+def test_current_section_is_the_innermost_one():
+    assert current_section() is None
+    with core.context_with_data("outer") as outer, BlockingSection(outer) as section:
+        with core.context_with_data("inner") as inner:
+            with BlockingSection(inner) as nested:
+                assert current_section() is nested
+            assert current_section() is section
+        assert current_section() is section
 
 
 def test_task_outliving_the_section_is_not_in_it():

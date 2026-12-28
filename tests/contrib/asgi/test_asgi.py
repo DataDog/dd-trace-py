@@ -1143,12 +1143,49 @@ async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outco
     assert not tracer._span_aggregator._traces
     if exc_type:
         assert all(error and error.endswith(exc_type.__name__) for error in finished_errors)
-    elif outcome == "handled_exception":
+    elif outcome in ("handled_exception", "blocked", "blocked_active"):
         assert not any(finished_errors)
     if outcome not in ("early", "blocked_active"):
         queued = requests if outcome in ("response", "blocked") else requests[:-1]
         for span, end_time in zip(queued, response_times):
             assert span.start_ns + span.duration_ns == int(end_time * 1e9)
+
+
+@pytest.mark.asyncio
+async def test_nested_block_is_sent_once_through_a_middleware_that_rebuilds_the_body(tracer, monkeypatch):
+    async def blocked_app(scope, receive, send):
+        monkeypatch.setattr("ddtrace.contrib.internal.asgi.middleware.get_blocked", Block_config)
+        raise BlockingException(Block_config())
+
+    async def middleware(scope, receive, send):
+        async def copy_body(message):
+            await send(dict(message) if message["type"] == "http.response.body" else message)
+
+        await TraceMiddleware(blocked_app)(scope, receive, copy_body)
+
+    send = mock.AsyncMock()
+    await TraceMiddleware(TraceMiddleware(middleware))(_http_scope(), mock.AsyncMock(), send)
+    assert [call.args[0]["type"] for call in send.call_args_list] == ["http.response.start", "http.response.body"]
+
+
+@pytest.mark.asyncio
+async def test_block_of_an_inner_request_does_not_let_the_outer_response_through(tracer, monkeypatch):
+    """A handler can call another application in the same context, and be blocked itself later."""
+
+    async def blocked_app(scope, receive, send):
+        raise BlockingException(Block_config())
+
+    async def app(scope, receive, send):
+        await TraceMiddleware(blocked_app)(_http_scope(), receive, mock.AsyncMock())
+        monkeypatch.setattr("ddtrace.contrib.internal.asgi.middleware.get_blocked", Block_config)
+        await _send_complete_http_response(receive, send, b"secret")
+
+    receive = mock.AsyncMock(return_value={"type": "http.request", "body": b""})
+    send = mock.AsyncMock()
+    await TraceMiddleware(app)(_http_scope(), receive, send)
+    sent = [call.args[0] for call in send.call_args_list]
+    assert [message["status"] for message in sent if message["type"] == "http.response.start"] == [403]
+    assert b"secret" not in b"".join(message.get("body", b"") for message in sent)
 
 
 @pytest.mark.asyncio

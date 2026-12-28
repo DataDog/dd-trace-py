@@ -69,6 +69,9 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
     # Internal flag set once response-start tagging succeeds; completion tags the response otherwise.
     response_tagged_on_start: bool = event_field(default=False)
 
+    # Internal flag set while the span is an error only because of the status of the started response.
+    status_set_error: bool = event_field(default=False)
+
     # Whether completion tags HTTP request and response metadata. Integrations that tag it
     # as it happens disable this so changes made before completion are not overwritten.
     tag_http_meta_on_end: ClassVar[bool] = True

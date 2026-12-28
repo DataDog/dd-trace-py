@@ -356,15 +356,18 @@ def _on_traced_request_context_started_flask(ctx):
 
 
 def _on_traced_request_context_ended_flask(ctx, exc_info):
+    if exc_info[1] is not None:
+        _on_flask_request_error(ctx.get_item("flask_request"), ctx.get_item("flask_config"), exc_info[1])
+
+
+def _on_flask_request_error(flask_request, flask_config, exc):
     """Tag the request span when a block unwinds the application, as flask.start_response is then not called."""
-    exc = exc_info[1]
-    if exc is None or find_exception(exc, BlockingException) is None:
+    if find_exception(exc, BlockingException) is None:
         return
-    req_span = ctx.find_item("req_span")
+    req_span = core.find_item("req_span")
     if req_span is None:
         return
-    flask_config = ctx.get_item("flask_config")
-    _set_flask_request_tags(ctx.get_item("flask_request"), req_span, flask_config)
+    _set_flask_request_tags(flask_request, req_span, flask_config)
     trace_utils.set_http_meta(req_span, flask_config, route=req_span._get_attribute(FLASK_URL_RULE))
 
 
@@ -413,6 +416,13 @@ def _on_request_prepare(ctx, start_response):
         args = [start_response, req_span, app_span]
     intercept_start_response = functools.partial(wrapped, *args)
     ctx.set_item("intercept_start_response", intercept_start_response)
+
+
+def _on_wsgi_block_served(ctx, _construct_url, status, _response_headers):
+    """Replace the status message of a response that the application started and that a block replaced."""
+    req_span = ctx.get_item("req_span")
+    if req_span._get_attribute(http.STATUS_MSG) is not None:
+        req_span._set_attribute(http.STATUS_MSG, status.partition(" ")[2])
 
 
 def _on_app_success(ctx, closing_iterable):
@@ -1665,6 +1675,7 @@ def _on_proxy_request_end(
 
 def listen():
     core.on("wsgi.request.prepare", _on_request_prepare)
+    core.on("wsgi.block.served", _on_wsgi_block_served)
     core.on("wsgi.app.success", _on_app_success)
     core.on("wsgi.app.exception", _on_app_exception)
     core.on("wsgi.response.prepared", _on_response_prepared)
@@ -1675,6 +1686,7 @@ def listen():
     core.on("context.started.wsgi.response", _maybe_start_http_response_span)
     core.on("context.started.flask._patched_request", _on_traced_request_context_started_flask)
     core.on("context.ended.flask._patched_request", _on_traced_request_context_ended_flask)
+    core.on("flask.finalize_request.error", _on_flask_request_error)
     core.on("django.traced_get_response.pre", _on_traced_get_response_pre)
     core.on("django.finalize_response.pre", _on_django_finalize_response_pre)
     core.on("django.start_response", _on_django_start_response)

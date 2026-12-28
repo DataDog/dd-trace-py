@@ -1,3 +1,5 @@
+import functools
+from inspect import iscoroutinefunction
 from types import FunctionType
 from types import ModuleType
 from typing import Any
@@ -20,6 +22,8 @@ from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal.blocking import BlockingSection
+from ddtrace.internal.blocking import catch_block
+from ddtrace.internal.blocking import current_section
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
@@ -41,6 +45,61 @@ log = get_logger(__name__)
 
 # PERF: cache the getattr lookup for the Django config
 config_django: IntegrationConfig = cast(IntegrationConfig, config.django)
+
+
+def _build_blocked_response(block_config: Block_config, replaced: Any = None) -> HttpResponse:
+    """Build the response of a block. It takes over what the response that it replaces has to close."""
+    if block_config.type == "none":
+        content = b""
+        content_type = "text/plain; charset=utf-8"
+    else:
+        # Encoded here, as Django would use the default charset of the application.
+        content_type = block_config.content_type
+        content = http_utils._get_blocked_template(content_type, block_config.block_id).encode("utf-8")
+    response = HttpResponse(content, content_type=content_type, status=block_config.status_code)
+    if block_config.type == "none" and block_config.location:
+        response["location"] = block_config.location
+    response["Content-Length"] = len(content)
+    # The second name is the one before Django 3.1.
+    for closers in ("_resource_closers", "_closable_objects"):
+        if hasattr(replaced, closers):
+            setattr(response, closers, getattr(replaced, closers))
+    return response
+
+
+def traced_convert_exception_to_response(
+    func: FunctionType, _instance: object, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Convert a block into a response wherever Django converts exceptions: around the view and each middleware.
+
+    Django only converts Exception. Without this, a block skips what the enclosing middleware and the handler do with
+    every other response, such as closing it, which sends the request_finished signal.
+    """
+    get_response = func(*args, **kwargs)
+
+    if iscoroutinefunction(get_response):
+
+        @functools.wraps(get_response)
+        async def convert_block_async(request: Any) -> Any:
+            try:
+                return await get_response(request)
+            except BaseException as exc:
+                if (block := catch_block(exc)) is None:
+                    raise
+                return _build_blocked_response(block)
+
+        return convert_block_async
+
+    @functools.wraps(get_response)
+    def convert_block(request: Any) -> Any:
+        try:
+            return get_response(request)
+        except BaseException as exc:
+            if (block := catch_block(exc)) is None:
+                raise
+            return _build_blocked_response(block)
+
+    return convert_block
 
 
 def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
@@ -91,20 +150,10 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
 
         response = None
 
-        def blocked_response(block_config: Block_config):
-            if block_config.type == "none":
-                response = HttpResponse("", status=block_config.status_code)
-                if block_config.location:
-                    response["location"] = block_config.location
-            else:
-                content = http_utils._get_blocked_template(block_config.content_type, block_config.block_id)
-                response = HttpResponse(
-                    content, content_type=block_config.content_type, status=block_config.status_code
-                )
-                response.content = content
-                response["Content-Length"] = len(content.encode())
-            utils._after_request_tags(span_from_context(ctx), request, response)
-            return response
+        def blocked_response(block_config: Block_config, replaced: Any = None):
+            blocked = _build_blocked_response(block_config, replaced)
+            utils._after_request_tags(span_from_context(ctx), request, blocked)
+            return blocked
 
         section = BlockingSection(ctx)
         try:
@@ -129,7 +178,7 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
                         response = func(*args, **kwargs)
 
                     if block_config := section.block or get_blocked():
-                        response = blocked_response(block_config)
+                        response = blocked_response(block_config, response)
 
         finally:
             # Walk the resolver tree now that middleware has run and may have
@@ -140,7 +189,7 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
             if not (section.block or get_blocked()):
                 core.dispatch("django.finalize_response", ("Django",))
                 if block_config := get_blocked():
-                    response = blocked_response(block_config)
+                    response = blocked_response(block_config, response)
         return response
 
 
@@ -168,6 +217,11 @@ async def traced_get_response_async(
     response = None
     try:
         response = await func(*args, **kwargs)
+        if block := get_blocked():
+            # Let Django send and close it like any other response.
+            response = _build_blocked_response(block, response)
+            if (section := current_section()) is not None:
+                section.is_served = True
     finally:
         # Walk the resolver tree now that middleware has run and may have
         # set request.urlconf (e.g. per-tenant routing). Mirrors sync path.
@@ -184,6 +238,11 @@ def instrument_module(django: ModuleType, django_core_handlers_base: ModuleType)
             traced_get_response,
         )
 
+    if not trace_utils.iswrapped(django_core_handlers_base, "convert_exception_to_response"):
+        trace_utils.wrap(
+            django_core_handlers_base, "convert_exception_to_response", traced_convert_exception_to_response
+        )
+
     if django.VERSION >= (3, 1):
         # DEV: We cannot use bytecode wrappers here, otherwise in Python 3.13+ we'll trigger:
         #      `ValueError: coroutine already executing`
@@ -197,6 +256,9 @@ def uninstrument_module(django: ModuleType, django_core_handlers_base: ModuleTyp
             django_core_handlers_base.BaseHandler.get_response,
             traced_get_response,
         )
+
+    if trace_utils.iswrapped(django_core_handlers_base, "convert_exception_to_response"):
+        trace_utils.unwrap(django_core_handlers_base, "convert_exception_to_response")
 
     if django.VERSION >= (3, 1):
         # DEV: We cannot use bytecode wrappers here, otherwise in Python 3.13+ we'll trigger:

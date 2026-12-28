@@ -76,15 +76,15 @@ For example, the Flask integration calls ``dispatch`` to indicate that a blocked
 passing some data along with the event::
 
 
-    core.dispatch("flask.start_response.blocked", (ctx, config.flask, response_headers, status_code))
+    core.dispatch("wsgi.block.served", (ctx, construct_url, status, response_headers))
 
 
 The AppSec code listens for this event and does some AppSec-specific stuff in the handler::
 
 
-    def _on_start_response_blocked(ctx, flask_config, response_headers, status_code):
+    def _on_wsgi_block_served(ctx, construct_url, status, response_headers):
         core.set_item(HTTP_REQUEST_BLOCKED, True)
-    core.on("flask.start_response.blocked", _on_start_response_blocked)
+    core.on("wsgi.block.served", _on_wsgi_block_served)
 
 
 ``ExecutionContexts`` also generate their own start and end events that Product code can respond to

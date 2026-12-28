@@ -1,17 +1,27 @@
+import asyncio
 import importlib
 import os
 from pathlib import Path
 import shutil
+from unittest import mock
 
 import django
 from django.conf import settings
+from django.core.signals import request_finished
+from django.http import HttpResponse
 from django.test.client import Client
 from django.urls import clear_url_caches
+from django.urls import path
 import pytest
 
+from ddtrace.appsec._utils import Block_config
+from ddtrace.appsec.trace_utils import block_request
+from ddtrace.contrib.internal.django.response import _build_blocked_response
+from ddtrace.ext import http
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.propagation._utils import get_wsgi_header
 from tests.appsec.contrib_appsec import utils
+from tests.utils import override_global_config
 from tests.utils import scoped_tracer
 
 
@@ -139,6 +149,19 @@ class _Test_Django_Base:
 
     def location(self, response):
         return response["location"]
+
+
+async def _async_block_request(request):
+    block_request()
+    return HttpResponse("not blocked")
+
+
+def _sync_block_request(request):
+    block_request()
+    return HttpResponse("not blocked")
+
+
+urlpatterns = [path("async/", _async_block_request), path("sync/", _sync_block_request)]
 
 
 class Test_Django(_Test_Django_Base, utils.Contrib_TestClass_For_Threats):
@@ -293,6 +316,97 @@ class Test_Django(_Test_Django_Base, utils.Contrib_TestClass_For_Threats):
             assert tag == "/asm/{param_int}/{param_str}/", (
                 f"normalized_route missing on ASGI-served parameterized request: {tag!r}"
             )
+
+    def test_blocked_response_takes_over_what_the_replaced_one_closes(self, interface):
+        name = "_resource_closers" if django.VERSION >= (3, 1) else "_closable_objects"
+        replaced = HttpResponse("replaced")
+        getattr(replaced, name).append(mock.sentinel.closer)
+        response = _build_blocked_response(Block_config(), replaced)
+        assert getattr(response, name) == [mock.sentinel.closer]
+
+    @pytest.mark.parametrize("charset", ["utf-8", "ascii"])
+    def test_blocked_response_does_not_depend_on_the_charset_of_the_application(self, interface, monkeypatch, charset):
+        monkeypatch.setattr(settings, "DEFAULT_CHARSET", charset)
+        monkeypatch.setattr(
+            "ddtrace.internal.utils.http._get_blocked_template", lambda *args: '{"title": "bloqu\u00e9"}'
+        )
+        response = _build_blocked_response(Block_config())
+        assert response.content == '{"title": "bloqu\u00e9"}'.encode()
+        assert response["Content-Length"] == str(len(response.content))
+        assert response["Content-Type"] == "application/json"
+
+    def test_blocked_redirect(self, interface):
+        response = _build_blocked_response(Block_config(type="none", status_code=302, location="/blocked"))
+        assert (response.status_code, response.content) == (302, b"")
+        assert (response["location"], response["Content-Length"]) == ("/blocked", "0")
+
+    def test_block_request_lets_the_enclosing_middleware_end_normally(self, interface):
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            assert interface.client.get("/block_request/").status_code == 403
+        spans = interface.tracer._span_aggregator.writer.pop()
+        assert "django.middleware" in {span.name for span in spans}
+        assert {span.name for span in spans if span.error} == {"django.view"}
+
+    @pytest.mark.skipif(django.VERSION < (3, 1), reason="ASGI applications are traced from Django 3.1")
+    @pytest.mark.parametrize("url", ["/async/", "/sync/"])
+    def test_block_request_ends_an_asgi_request_normally(self, interface, url):
+        """Django closes the blocked response, which sends the signal that releases the database connections."""
+        from django.core.asgi import get_asgi_application
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": url,
+            "raw_path": url.encode(),
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"host", b"localhost"), (b"accept", b"text/html")],
+            "client": ("127.0.0.1", 1234),
+            "server": ("localhost", 80),
+        }
+        requests = [{"type": "http.request", "body": b"", "more_body": False}]
+        sent = []
+        finished = []
+
+        async def receive():
+            if not requests:
+                await asyncio.Event().wait()
+            return requests.pop()
+
+        async def send(message):
+            sent.append(message)
+
+        def record_finished(**kwargs):
+            finished.append(True)
+
+        urlconf = settings.ROOT_URLCONF
+        settings.ROOT_URLCONF = __name__
+        clear_url_caches()
+        request_finished.connect(record_finished)
+        try:
+            with override_global_config(dict(_asm_enabled=True)):
+                self.update_tracer(interface)
+
+                async def serve():
+                    await asyncio.wait_for(get_asgi_application()(scope, receive, send), 10)
+
+                asyncio.run(serve())
+            spans = interface.tracer._span_aggregator.writer.pop()
+        finally:
+            request_finished.disconnect(record_finished)
+            settings.ROOT_URLCONF = urlconf
+            clear_url_caches()
+
+        assert [message["status"] for message in sent if message["type"] == "http.response.start"] == [403]
+        assert b"You've been blocked" in b"".join(message.get("body", b"") for message in sent)
+        assert finished == [True]
+        (request_span,) = [span for span in spans if span.name == "django.request"]
+        assert request_span.get_tag(http.STATUS_CODE) == "403"
+        assert {span.name for span in spans if span.error} == {"django.view"}
 
 
 class Test_Django_RC(_Test_Django_Base, utils.Contrib_TestClass_For_Threats_RC):

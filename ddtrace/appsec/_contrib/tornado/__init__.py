@@ -28,8 +28,17 @@ def tornado_block(_integration: str, handler: Any, block: Block_config) -> Any:
         return None
     if getattr(handler, "_headers_written", False):
         # Too late to replace the response: end it, without what the handler has not sent yet.
+        # Tornado is imported by now, which it is not in every application that uses AppSec.
+        from tornado.httputil import HTTPOutputError
+
         handler._write_buffer = []
-        return handler.finish()
+        try:
+            return handler.finish()
+        except HTTPOutputError:
+            # The response is shorter than its Content-Length, so Tornado closed the connection instead of finishing the
+            # request. Now that it is closed, this only runs the end of the request, as Tornado does for its own errors.
+            handler.finish()
+            return None
     handler.clear()
     handler.set_status(block.status_code)
     handler._transforms = ()
