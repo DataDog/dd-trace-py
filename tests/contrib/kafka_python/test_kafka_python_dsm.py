@@ -323,3 +323,72 @@ def test_dsm_listeners_registered_while_disabled():
         "kafka_python.commit",
     ):
         assert core.has_listeners(event), event
+
+
+def test_binary_v1_pathway_header_links_consumer(dsm_processor):
+    import time
+
+    from ddtrace.internal.datastreams.processor import PROPAGATION_KEY
+
+    topic = create_topic("binary_v1_header")
+    now = time.time()
+    upstream = DataStreamsCtx(dsm_processor, 1234567890123, now, now)
+    assert any(byte >= 0x80 for byte in upstream.encode())
+
+    unpatch()
+    producer = make_producer()
+    try:
+        producer.send(topic, value=PAYLOAD, headers=[(PROPAGATION_KEY, upstream.encode())]).get(timeout=30)
+    finally:
+        producer.close()
+        patch()
+
+    consumer = make_consumer(topic)
+    try:
+        iterate_records(consumer, 1)
+        consumer_cluster_id = _cluster_id(consumer._client.cluster)
+    finally:
+        consumer.close(autocommit=False)
+
+    consumer_tags = _edge_tags("in", topic, consumer_cluster_id, GROUP_ID)
+    consumer_hash = DataStreamsCtx(dsm_processor, 0, 0, 0)._compute_hash(consumer_tags, upstream.hash)
+    assert (",".join(consumer_tags), consumer_hash, upstream.hash) in pathway_stats_merged(dsm_processor)
+
+
+def _fake_coordinator():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(group_id=GROUP_ID, _client=SimpleNamespace(cluster=SimpleNamespace(cluster_id="c1")))
+
+
+def test_failed_sync_commit_not_tracked(dsm_processor):
+    from kafka.errors import CommitFailedError
+
+    from ddtrace.contrib.internal.kafka_python.patch import traced_commit_offsets_sync
+
+    def fail(*args, **kwargs):
+        raise CommitFailedError("rebalanced")
+
+    offsets = {TopicPartition("failed_sync", 0): _offset_and_metadata(5)}
+    with pytest.raises(CommitFailedError):
+        traced_commit_offsets_sync(fail, _fake_coordinator(), (offsets,), {})
+
+    assert max_commit_offset(dsm_processor, ConsumerPartitionKey(GROUP_ID, "failed_sync", 0, "c1")) == 0
+
+
+def test_failed_async_commit_not_tracked(dsm_processor):
+    from kafka.errors import CommitFailedError
+    from kafka.future import Future
+
+    from ddtrace.contrib.internal.kafka_python.patch import traced_do_commit_offsets_async
+
+    future = Future()
+    offsets = {TopicPartition("failed_async", 0): _offset_and_metadata(5)}
+    errors = []
+    returned = traced_do_commit_offsets_async(lambda *args, **kwargs: future, _fake_coordinator(), (offsets,), {})
+    returned.add_errback(errors.append)
+    future.failure(CommitFailedError("rebalanced"))
+
+    assert returned is future
+    assert isinstance(errors[0], CommitFailedError)
+    assert max_commit_offset(dsm_processor, ConsumerPartitionKey(GROUP_ID, "failed_async", 0, "c1")) == 0

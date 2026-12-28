@@ -16,14 +16,6 @@ from ddtrace.internal.span_bus import span_from_context
 log = get_logger(__name__)
 
 
-def _headers_as_str(headers: Any) -> dict[str, str]:
-    return {
-        key: val.decode("utf-8", errors="ignore") if isinstance(val, (bytes, bytearray)) else str(val)
-        for key, val in (headers or [])
-        if val is not None
-    }
-
-
 def _headers_byte_size(headers: Any, exclude: Optional[str] = None) -> int:
     return sum(_calculate_byte_size(key) + _calculate_byte_size(val) for key, val in (headers or []) if key != exclude)
 
@@ -81,7 +73,7 @@ def dsm_kafka_python_message_consume(instance: Any, span_ctx: core.ExecutionCont
     if not dsm_processor or record is None:
         return
 
-    headers = _headers_as_str(record.headers)
+    headers = {key: val for key, val in (record.headers or []) if val is not None}
     group = instance.config.get("group_id")
     cluster_id = core.find_item("kafka_cluster_id")
 
