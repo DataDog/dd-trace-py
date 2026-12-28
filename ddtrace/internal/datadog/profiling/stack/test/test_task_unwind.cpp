@@ -622,11 +622,8 @@ import weakref
 alive = [t for t in leaf_tasks if not t.done()]
 for t in alive[:CANCEL_N]:
     t.cancel()
-try:
-    loop.call_soon(loop.stop)
-    loop.run_forever()
-except Exception:
-    pass
+loop.call_soon(loop.stop)
+loop.run_forever()
 
 alive = [t for t in leaf_tasks if not t.done()]
 need = max(0, NUM_LEAVES - len(alive))
@@ -682,10 +679,6 @@ TEST_F(ThreadInfoLazyTaskUnwindChurnTest, StackingInvariantsHoldUnderCreateCance
 {
     echion.set_max_tasks_per_sample(kMaxTasks);
 
-    size_t samples_with_leaves = 0;
-    size_t samples_with_full_chain = 0;
-    size_t selected_leaf_samples = 0;
-
     for (int round = 0; round < kRounds; ++round) {
         // current_tasks is public; clear between rounds (unwind_tasks alone appends).
         thread->current_tasks.clear();
@@ -715,40 +708,21 @@ TEST_F(ThreadInfoLazyTaskUnwindChurnTest, StackingInvariantsHoldUnderCreateCance
                 EXPECT_FALSE(name.empty()) << "round " << round;
             }
 
-            // Refuse parent-before-leaf order when both frames are present: stacking is leaf-first.
+            ASSERT_EQ(live_leaf_ids.count(stack_info->task_id), 1u)
+              << "sampled task is not a live leaf, round " << round;
+
+            // The loop is stopped while sampling, so every stack must hold the whole chain, leaf first.
             auto it_leaf_body = std::find(names.cbegin(), names.cend(), "leaf_body");
             auto it_parent = std::find(names.cbegin(), names.cend(), "parent_coro");
             auto it_grandparent = std::find(names.cbegin(), names.cend(), "grandparent_coro");
-            if (it_leaf_body != names.cend() && it_parent != names.cend()) {
-                EXPECT_LT(it_leaf_body, it_parent) << "round " << round;
-            }
-            if (it_parent != names.cend() && it_grandparent != names.cend()) {
-                EXPECT_LT(it_parent, it_grandparent) << "round " << round;
-            }
-
-            if (live_leaf_ids.count(stack_info->task_id) > 0) {
-                ++selected_leaf_samples;
-                // A still-linked live leaf should keep its gather ancestors on the stacked path.
-                EXPECT_NE(it_leaf_body, names.cend()) << "missing leaf_body, round " << round;
-                if (it_leaf_body != names.cend() && it_parent != names.cend() && it_grandparent != names.cend()) {
-                    ++samples_with_full_chain;
-                }
-            }
+            ASSERT_NE(it_leaf_body, names.cend()) << "missing leaf_body, round " << round;
+            ASSERT_NE(it_parent, names.cend()) << "missing parent_coro, round " << round;
+            ASSERT_NE(it_grandparent, names.cend()) << "missing grandparent_coro, round " << round;
+            EXPECT_LT(it_leaf_body, it_parent) << "round " << round;
+            EXPECT_LT(it_parent, it_grandparent) << "round " << round;
         }
 
-        if (!thread->current_tasks.empty()) {
-            ++samples_with_leaves;
-        }
-
-        churn_tasks();
+        ASSERT_NO_FATAL_FAILURE(churn_tasks()) << "round " << round;
         ASSERT_FALSE(leaf_tasks.empty()) << "round " << round;
     }
-
-    EXPECT_EQ(samples_with_leaves, static_cast<size_t>(kRounds));
-    EXPECT_GT(selected_leaf_samples, 0u);
-    // Under this fixture the parent/grandparent stay alive and every leaf is re-linked each round, so
-    // nearly every selected live leaf should show the full gather chain. Allow a small miss budget for
-    // races where a leaf's coro became unreadable between snapshot and unwind.
-    EXPECT_GE(samples_with_full_chain * 100, selected_leaf_samples * 90)
-      << "full_chain=" << samples_with_full_chain << " selected_leaves=" << selected_leaf_samples;
 }
