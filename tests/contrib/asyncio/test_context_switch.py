@@ -1,10 +1,17 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context
 from contextvars import ContextVar
 from contextvars import copy_context
+import os
+import signal
 import socket
 import sys
 import threading
+from types import FunctionType
 from types import SimpleNamespace
+from typing import Any
+from typing import Optional
 
 import pytest
 
@@ -16,6 +23,8 @@ from ddtrace.contrib.internal.asyncio.patch import unpatch
 from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED
+from ddtrace.internal.opentelemetry.thread_context import register_otel_thread_context_listener
+from ddtrace.internal.opentelemetry.thread_context import unregister_otel_thread_context_listener
 from ddtrace.internal.wrapping import is_wrapped
 from ddtrace.internal.wrapping import is_wrapped_with
 
@@ -289,24 +298,25 @@ def _schedule(loop, entry_point, callback, context):
 
 # Every Loop method the shim covers, listed here so that dropping one from _patch shows
 # up as a coverage gap rather than as one less method to check.
-_UVLOOP_WRAPPERS = (
-    ("call_soon", _context_switch_uvloop._wrapped_call_soon),
-    ("call_soon_threadsafe", _context_switch_uvloop._wrapped_call_soon_threadsafe),
-    ("call_later", _context_switch_uvloop._wrapped_call_later),
-    ("add_reader", _context_switch_uvloop._wrapped_add_reader),
-    ("add_writer", _context_switch_uvloop._wrapped_add_writer),
-    ("add_signal_handler", _context_switch_uvloop._wrapped_add_signal_handler),
-    ("call_exception_handler", _context_switch_uvloop._wrapped_call_exception_handler),
-    ("run_forever", _context_switch_uvloop._wrapped_run_forever),
+_UVLOOP_CALLBACK_METHODS: tuple[str, ...] = (
+    "call_soon",
+    "call_soon_threadsafe",
+    "call_later",
+    "add_reader",
+    "add_writer",
+    "add_signal_handler",
 )
+_UVLOOP_METHODS: tuple[str, ...] = (*_UVLOOP_CALLBACK_METHODS, "call_exception_handler", "run_forever")
 
 
 def _wrapper_state(uvloop):
     """Which Loop methods currently carry this module's own wrapper."""
-    return {
-        method: getattr(getattr(uvloop.Loop, method, None), "_self_wrapper", None) is wrapper
-        for method, wrapper in _UVLOOP_WRAPPERS
-    }
+    state: dict[str, bool] = {}
+    for method in _UVLOOP_METHODS:
+        current: Any = getattr(uvloop.Loop, method)
+        wrapper: Any = getattr(current, "_self_wrapper", current)
+        state[method] = getattr(wrapper, "__globals__", None) is vars(_context_switch_uvloop)
+    return state
 
 
 # call_at is only covered because uvloop implements it by calling call_later. Keeping it
@@ -332,25 +342,191 @@ def test_uvloop_callbacks_publish_the_captured_context(uvloop_dispatches, entry_
         loop.close()
 
 
-def test_uvloop_reader_callbacks_publish_the_captured_context(uvloop_dispatches):
-    """add_reader keeps the Context of its registration, not of the run that dispatches it."""
+@pytest.mark.parametrize("method", ["add_reader", "add_writer", "add_signal_handler"])
+def test_uvloop_registered_callbacks_publish_the_captured_context(uvloop_dispatches, method):
+    """These callbacks keep the Context of their registration, not of the run that dispatches them."""
     marker, dispatched_contexts = uvloop_dispatches
     loop = _new_uvloop_event_loop()
     reader, writer = socket.socketpair()
+    source: int = {
+        "add_reader": reader.fileno(),
+        "add_writer": writer.fileno(),
+        "add_signal_handler": signal.SIGUSR1,
+    }[method]
     try:
         marker.set("callback")
-        copy_context().run(loop.add_reader, reader.fileno(), loop.stop)
+        copy_context().run(getattr(loop, method), source, loop.stop)
         marker.set("ambient")
-        writer.send(b"!")
+        if method == "add_reader":
+            writer.send(b"!")
+        elif method == "add_signal_handler":
+            loop.call_soon(os.kill, os.getpid(), source)
         _run_uvloop(loop)
 
-        assert dispatched_contexts[:2] == ["callback", "ambient"]
+        # Delivering the signal takes a callback of its own, scheduled from the ambient context.
+        delivery: list[str] = ["ambient", "ambient"] if method == "add_signal_handler" else []
+        first: int = len(delivery)
+        assert dispatched_contexts[:first] == delivery
+        assert dispatched_contexts[first : first + 2] == ["callback", "ambient"]
         assert dispatched_contexts[-1] == "ambient"
     finally:
-        loop.remove_reader(reader.fileno())
+        getattr(loop, method.replace("add_", "remove_"))(source)
         loop.close()
         reader.close()
         writer.close()
+
+
+@pytest.mark.parametrize("method", _UVLOOP_CALLBACK_METHODS)
+def test_uvloop_scheduling_does_not_allocate_a_bound_wrapper(uvloop_dispatches, method):
+    """Scheduling runs once per callback, so its hook must bind as cheaply as any other method.
+
+    A wrapt wrapper would create a proxy object on each attribute access.
+    """
+    uvloop = pytest.importorskip("uvloop")
+
+    assert _wrapper_state(uvloop)[method]
+    assert type(vars(uvloop.Loop)[method]) is FunctionType
+
+
+def test_uvloop_scheduling_forwards_arguments(uvloop_dispatches):
+    """The callback is found by position or keyword, and everything else reaches uvloop as given."""
+    marker, dispatched_contexts = uvloop_dispatches
+    loop = _new_uvloop_event_loop()
+    calls: list[tuple[object, ...]] = []
+
+    def record(*args: object) -> None:
+        calls.append(args)
+
+    try:
+        marker.set("callback")
+        loop.call_soon(record, 1, 2)
+        loop.call_soon(callback=record)
+        loop.call_later(0, record, 3)
+        loop.call_later(delay=0, callback=record)
+        loop.call_later(0.01, loop.stop)
+        marker.set("ambient")
+        _run_uvloop(loop)
+
+        assert calls == [(1, 2), (), (3,), ()]
+        assert dispatched_contexts == ["callback", "ambient"] * 5 + ["ambient"]
+
+        # uvloop does its own validation, so its errors must not turn into ours.
+        with pytest.raises(TypeError):
+            loop.call_soon()
+        with pytest.raises(TypeError):
+            loop.call_soon(record, callback=record)
+        with pytest.raises(TypeError):
+            loop.call_soon(record, unknown=1)
+    finally:
+        loop.close()
+
+
+def test_uvloop_listener_writes_do_not_reach_the_ambient_snapshot(asyncio_patch_state, monkeypatch):
+    """Each exit is published from the same ambient Context, whatever listeners wrote last time."""
+    writes: ContextVar[int] = ContextVar("listener_writes", default=0)
+    seen: list[int] = []
+
+    def write_context(_event: str) -> None:
+        seen.append(writes.get())
+        writes.set(writes.get() + 1)
+
+    monkeypatch.setattr(_context_switch, "context_switches_require_fallback", lambda: True)
+    monkeypatch.setattr(_context_switch_uvloop, "core", SimpleNamespace(dispatch=write_context))
+    patch()
+    loop = _new_uvloop_event_loop()
+    try:
+        for _ in range(3):
+            loop.call_soon(lambda: None, context=copy_context())
+        loop.call_soon(loop.stop, context=copy_context())
+        _run_uvloop(loop)
+
+        assert seen == [0] * 9
+    finally:
+        loop.close()
+
+
+def _published_after(loop, callback, context):
+    """Run callback on the loop, then read the native record the way an external reader would.
+
+    The probe is scheduled through the unwrapped method, so nothing is published between the
+    callback's exit and the read.
+    """
+    from tests.tracer.test_otel_thread_context import _published_context
+
+    published: list[Optional[tuple[int, int, int, int]]] = []
+    unwrapped_call_soon: Any = type(loop).call_soon.__wrapped__
+    loop.call_soon(callback, context=context)
+    unwrapped_call_soon(loop, lambda: published.append(_published_context()))
+    loop.call_soon(loop.stop)
+    _run_uvloop(loop)
+    assert len(published) == 1
+    return published[0]
+
+
+@pytest.fixture
+def otel_thread_context_listener(tracer, asyncio_patch_state):
+    if sys.platform != "linux":
+        pytest.skip("OTel thread context is only published on Linux")
+    listeners = register_otel_thread_context_listener(tracer)
+    assert listeners is not None
+    try:
+        patch()
+        if not _context_switch.context_switches_require_fallback():
+            pytest.skip("the native context watcher is active")
+        yield
+    finally:
+        unregister_otel_thread_context_listener(listeners)
+
+
+@pytest.mark.parametrize("scenario", ["other_span", "raises", "activates_in_callback", "same_span_new_priority"])
+def test_uvloop_native_thread_context_is_current_after_each_callback(tracer, otel_thread_context_listener, scenario):
+    """An external reader never sees a finished callback's span, nor a stale record for the ambient one."""
+    loop = _new_uvloop_event_loop()
+    loop.set_exception_handler(lambda _loop, _context: None)
+    other: Any = tracer.start_span("other", activate=False)
+    try:
+        with tracer.trace("ambient") as ambient:
+            ambient.context.sampling_priority = 1
+            context: Context = copy_context()
+
+            def callback() -> None:
+                if scenario == "activates_in_callback":
+                    # Writes the native record directly, without a context switch.
+                    tracer.context_provider.activate(other)
+                elif scenario == "same_span_new_priority":
+                    # Same active span on both sides of the exit, but a different record.
+                    ambient.context.sampling_priority = 0
+                elif scenario == "raises":
+                    raise RuntimeError("application failure")
+
+            if scenario in ("other_span", "raises"):
+                context.run(tracer.context_provider.activate, other)
+
+            published: Any = _published_after(loop, callback, context)
+            flags: int = 0 if scenario == "same_span_new_priority" else 1
+            assert published == (ambient.trace_id, ambient.span_id, flags, ambient.span_id)
+    finally:
+        other.finish()
+        loop.close()
+
+
+def test_uvloop_native_thread_context_is_per_loop_thread(tracer, otel_thread_context_listener):
+    """Loops running at the same time on different threads each restore their own ambient span."""
+    both_in_callback: threading.Barrier = threading.Barrier(2, timeout=5)
+
+    def run_loop(name: str) -> bool:
+        loop = _new_uvloop_event_loop()
+        try:
+            with tracer.trace(name) as ambient:
+                context: Context = copy_context()
+                context.run(tracer.context_provider.activate, None)
+                published: Any = _published_after(loop, both_in_callback.wait, context)
+                return bool(published[:2] == (ambient.trace_id, ambient.span_id))
+        finally:
+            loop.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert list(executor.map(run_loop, ("one", "two"))) == [True, True]
 
 
 def test_uvloop_callback_failure_reports_the_callback_context(uvloop_dispatches):
@@ -376,7 +552,8 @@ def test_uvloop_callback_failure_reports_the_callback_context(uvloop_dispatches)
 
         # The handler runs in the failed callback's context, and that is what was published.
         assert handled == [("callback", "callback")]
-        assert dispatched_contexts[-1] == "ambient"
+        # The failed callback publishes its exit too, before uvloop calls the handler.
+        assert dispatched_contexts == ["callback", "ambient", "callback", "ambient", "ambient"]
     finally:
         loop.close()
 
@@ -475,8 +652,8 @@ def test_uvloop_scheduling_hooks_follow_install_state(asyncio_patch_state, monke
     """Install uvloop wrappers only for fallback runtimes and remove them without residue."""
     uvloop = pytest.importorskip("uvloop")
     monkeypatch.setattr(_context_switch, "context_switches_require_fallback", lambda: fallback_required)
-    unwrapped = {method: False for method, _ in _UVLOOP_WRAPPERS}
-    installed = {method: fallback_required for method, _ in _UVLOOP_WRAPPERS}
+    unwrapped: dict[str, bool] = {method: False for method in _UVLOOP_METHODS}
+    installed: dict[str, bool] = {method: fallback_required for method in _UVLOOP_METHODS}
 
     assert _wrapper_state(uvloop) == unwrapped
 

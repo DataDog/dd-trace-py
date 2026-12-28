@@ -22,6 +22,7 @@ points at this module instead of at the code that scheduled the callback.
 
 from contextvars import Context
 from contextvars import copy_context
+import functools
 import sys
 from types import ModuleType
 from typing import Any
@@ -33,13 +34,21 @@ import wrapt
 from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
 from ddtrace.internal.module import ModuleWatchdog
-from ddtrace.internal.utils import get_argument_value
-from ddtrace.internal.utils import set_argument_value
 from ddtrace.internal.utils.wrappers import unwrap
 
 
 _installed = False
 _AMBIENT_CONTEXT_ATTR = "_dd_context_switch_ambient_context"
+
+# The Loop methods that take a callback, and the position of that callback.
+_CALLBACK_POSITIONS: dict[str, int] = {
+    "call_soon": 0,
+    "call_soon_threadsafe": 0,
+    "call_later": 1,
+    "add_reader": 1,
+    "add_writer": 1,
+    "add_signal_handler": 1,
+}
 
 
 def install() -> None:
@@ -67,12 +76,9 @@ def uninstall() -> None:
 
 def _patch(uvloop: ModuleType) -> None:
     """Install wrappers after uvloop imports without importing it proactively."""
-    wrapt.wrap_function_wrapper(uvloop, "Loop.call_soon", _wrapped_call_soon)
-    wrapt.wrap_function_wrapper(uvloop, "Loop.call_soon_threadsafe", _wrapped_call_soon_threadsafe)
-    wrapt.wrap_function_wrapper(uvloop, "Loop.call_later", _wrapped_call_later)
-    wrapt.wrap_function_wrapper(uvloop, "Loop.add_reader", _wrapped_add_reader)
-    wrapt.wrap_function_wrapper(uvloop, "Loop.add_writer", _wrapped_add_writer)
-    wrapt.wrap_function_wrapper(uvloop, "Loop.add_signal_handler", _wrapped_add_signal_handler)
+    for method, callback_position in _CALLBACK_POSITIONS.items():
+        original: Callable[..., Any] = getattr(uvloop.Loop, method)
+        setattr(uvloop.Loop, method, _publishing_method(original, callback_position))
     wrapt.wrap_function_wrapper(uvloop, "Loop.call_exception_handler", _wrapped_call_exception_handler)
     wrapt.wrap_function_wrapper(uvloop, "Loop.run_forever", _wrapped_run_forever)
 
@@ -81,12 +87,8 @@ def _unpatch(uvloop: ModuleType) -> None:
     """Remove this module's wrappers."""
     unwrap(uvloop.Loop, "run_forever")
     unwrap(uvloop.Loop, "call_exception_handler")
-    unwrap(uvloop.Loop, "add_signal_handler")
-    unwrap(uvloop.Loop, "add_writer")
-    unwrap(uvloop.Loop, "add_reader")
-    unwrap(uvloop.Loop, "call_later")
-    unwrap(uvloop.Loop, "call_soon_threadsafe")
-    unwrap(uvloop.Loop, "call_soon")
+    for method in _CALLBACK_POSITIONS:
+        unwrap(uvloop.Loop, method)
 
 
 def _ambient_context(loop: Any) -> Optional[Context]:
@@ -103,7 +105,7 @@ def _publish(context: Optional[Context] = None) -> None:
     # Listeners write contextvars. The real ambient Context is out of reach, so the writes
     # go to a throwaway copy: applying them to the snapshot would move it further away from
     # the ambient Context on every callback.
-    context.run(copy_context).run(core.dispatch, PYTHON_CONTEXT_SWITCH_EVENT)
+    context.copy().run(core.dispatch, PYTHON_CONTEXT_SWITCH_EVENT)
 
 
 def _wrapped_run_forever(
@@ -140,66 +142,30 @@ def _wrapped_call_exception_handler(
         _publish(ambient)
 
 
-def _wrapped_call_soon(
-    wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Any:
-    """call_soon(callback, *args, context=None)."""
-    return _publish_around_callback(wrapped, instance, args, kwargs, 0)
+def _publishing_method(original: Callable[..., Any], callback_position: int) -> Callable[..., Any]:
+    """Replace a Loop method so that the callback it takes publishes around its own run.
 
+    PERF: this runs once per scheduled callback. It is a plain function, not a wrapt wrapper,
+    because wrapt creates a proxy object each time the method is looked up on a loop.
+    """
 
-def _wrapped_call_soon_threadsafe(
-    wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Any:
-    """call_soon_threadsafe(callback, *args, context=None), which builds its own Handle."""
-    return _publish_around_callback(wrapped, instance, args, kwargs, 0)
+    @functools.wraps(original)
+    def schedule(self: Any, *args: Any, **kwargs: Any) -> Any:
+        positional: bool = len(args) > callback_position
+        callback: Any = args[callback_position] if positional else kwargs.get("callback")
+        # Unrecognized arguments go through untouched, leaving validation to uvloop. An
+        # uncovered run is skipped here so that it does not pay for a wrapper that publishes
+        # nothing.
+        if not callable(callback) or not _covered(self):
+            return original(self, *args, **kwargs)
 
+        callback = _publishing_callback(self, callback)
+        if positional:
+            return original(self, *args[:callback_position], callback, *args[callback_position + 1 :], **kwargs)
+        kwargs["callback"] = callback
+        return original(self, *args, **kwargs)
 
-def _wrapped_call_later(
-    wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Any:
-    """call_later(delay, callback, *args, context=None), and call_at through it."""
-    return _publish_around_callback(wrapped, instance, args, kwargs, 1)
-
-
-def _wrapped_add_reader(
-    wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Any:
-    """add_reader(fd, callback, *args), whose Context is captured at registration."""
-    return _publish_around_callback(wrapped, instance, args, kwargs, 1)
-
-
-def _wrapped_add_writer(
-    wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Any:
-    """add_writer(fd, callback, *args), whose Context is captured at registration."""
-    return _publish_around_callback(wrapped, instance, args, kwargs, 1)
-
-
-def _wrapped_add_signal_handler(
-    wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> Any:
-    """add_signal_handler(sig, callback, *args), whose Context is captured at registration."""
-    return _publish_around_callback(wrapped, instance, args, kwargs, 1)
-
-
-def _publish_around_callback(
-    wrapped: Callable[..., Any],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    callback_position: int,
-) -> Any:
-    """Schedule a publishing stand-in for the callback these methods take."""
-    callback = get_argument_value(args, kwargs, callback_position, "callback", optional=True)
-    # Unrecognized arguments go through untouched, leaving validation to uvloop. An
-    # uncovered run is skipped here so that it does not pay for a wrapper that publishes
-    # nothing.
-    if not callable(callback) or not _covered(instance):
-        return wrapped(*args, **kwargs)
-
-    callback = _publishing_callback(instance, callback)
-    args, kwargs = set_argument_value(args, kwargs, callback_position, "callback", callback)
-    return wrapped(*args, **kwargs)
+    return schedule
 
 
 def _covered(loop: Any) -> bool:
@@ -210,15 +176,16 @@ def _covered(loop: Any) -> bool:
 def _publishing_callback(loop: Any, callback: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a scheduled callback so that entering and leaving its Context is published."""
 
-    def publish_around_callback(*args: Any, **kwargs: Any) -> Any:
+    # uvloop only ever passes positional arguments to a callback.
+    def publish_around_callback(*args: Any) -> Any:
         ambient = _ambient_context(loop)
         if ambient is None:
             # Scheduled before uninstall(), or after the run it belonged to ended.
-            return callback(*args, **kwargs)
+            return callback(*args)
 
         _publish()
         try:
-            return callback(*args, **kwargs)
+            return callback(*args)
         finally:
             # uvloop leaves the callback's Context only once this returns, so the restore
             # has to be published from the ambient Context rather than the current one. It
