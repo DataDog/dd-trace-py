@@ -37,6 +37,7 @@ def _on_report_sqli(
     _query_kwargs: Optional[dict[str, object]],
     integration_name: str,
     method: _QueryMethod,
+    db_system: Optional[str] = None,
 ) -> bool:
     """Check for SQL injection vulnerabilities in database operations and report them.
 
@@ -57,7 +58,7 @@ def _on_report_sqli(
                 query = query_args[0] if query_args else None
                 if query and isinstance(query, IAST.TEXT_TYPES) and is_iast_request_enabled():
                     if SqlInjection.has_quota() and SqlInjection.is_tainted_pyobject(query):
-                        SqlInjection.report(evidence_value=query, dialect=integration_name)
+                        SqlInjection.report(evidence_value=query, dialect=db_system or integration_name)
                         reported = True
 
                     # Reports Span Metrics
