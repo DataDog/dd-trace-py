@@ -538,13 +538,17 @@ def test_records_are_handled_on_the_hub_that_replaces_a_destroyed_one():
 
     log_from_thread("first")
     gevent.get_hub().destroy(destroy_loop=True)  # Drops the callback that handles the record.
-    gevent.sleep(0)  # Creates another main hub.
+
+    def wait_for(expected):
+        for _ in range(100):
+            if messages == expected:
+                return
+            gevent.sleep(0.01)
+        raise AssertionError(messages)
+
+    wait_for(["first"])  # Creates another main hub, which handles the record queued before.
     log_from_thread("second")
-    for _ in range(100):
-        if len(messages) == 2:
-            break
-        gevent.sleep(0.01)
-    assert messages == ["first", "second"], messages
+    wait_for(["first", "second"])
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)

@@ -67,7 +67,10 @@ class MainHubLogging:
             return
         with self._lock:
             self._hub = (hub, spawn_raw)
-            self._draining = False  # A hub that was destroyed never runs the drainer scheduled on it.
+            # A hub that was destroyed never runs the drainer scheduled on it, so schedule it again on this one.
+            self._draining = pending = not self._records.empty()
+        if pending:
+            self._schedule_drain(hub, spawn_raw)
 
     def runs_inline(self) -> bool:
         # Until the main hub exists nothing can wait for it, and without patched threading the locks are native.
@@ -91,6 +94,10 @@ class MainHubLogging:
             if self._draining:
                 return True
             self._draining = True
+        self._schedule_drain(hub, spawn_raw)
+        return True
+
+    def _schedule_drain(self, hub: Any, spawn_raw: Callable[..., Any]) -> None:
         try:
             # Spawning needs the hub's own thread. This only wakes up its loop, and doesn't block.
             hub.loop.run_callback_threadsafe(spawn_raw, self._drain)
@@ -98,7 +105,6 @@ class MainHubLogging:
             # The hub is gone; the records are emitted at exit.
             with self._lock:
                 self._draining = False
-        return True
 
     def flush(self) -> None:
         """Handle the queued records on the current thread."""
