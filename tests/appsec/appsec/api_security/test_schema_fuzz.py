@@ -3,14 +3,18 @@ from hypothesis import strategies as st
 import pytest
 
 import ddtrace.appsec._constants as constants
-from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWafBuilder
 
 
 def build_schema(obj):
     with open(constants.DEFAULT.RULES, "br") as f_apisec:
         rules = f_apisec.read()
-    waf = DDWaf(rules, b"", b"")
-    ctx = waf._at_request_start()
+    builder = DDWafBuilder()
+    builder.add_or_update_config("rules", rules)
+    handle = builder.build()
+    if handle is None:
+        raise RuntimeError("Failed to build the WAF")
+    ctx = handle.new_context()
     if ctx is None:
         raise RuntimeError("Failed to create WAF context")
     res = ctx.run(

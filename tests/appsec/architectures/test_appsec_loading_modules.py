@@ -16,7 +16,12 @@ from ddtrace.internal.settings.asm import config as asm_config
 MODULES_ALWAYS_LOADED = ["ddtrace.internal.security._constants"]
 # Loaded whenever any AppSec feature runs, as the parent package of the ASM, IAST and SCA modules.
 MODULES_ANY_FEATURE = ["ddtrace.appsec"]
-MODULE_ASM_ONLY = ["ddtrace.appsec._processor", "ddtrace.appsec._ddwaf", "ddtrace.appsec._constants"]
+MODULE_ASM_ONLY = [
+    "ddtrace.appsec._processor",
+    "ddtrace.appsec._waf_manager",
+    "ddtrace.appsec._ddwaf",
+    "ddtrace.appsec._constants",
+]
 MODULE_IAST_ONLY = [
     "ddtrace.appsec._iast",
     "ddtrace.appsec._iast._taint_tracking._native",

@@ -12,7 +12,6 @@ from .ddwaf_types import DDWafOutputType
 from .ddwaf_types import DDWafSqlTokenizer
 from .ddwaf_types import WafEvent
 from .ddwaf_types import _observator
-from .waf import DDWaf
 from .waf import DDWafBuilder
 from .waf import DDWafContext
 from .waf import DDWafHandle
@@ -21,7 +20,6 @@ from .waf import DDWafSubContext
 
 __all__ = [
     "Binding_error",
-    "DDWaf",
     "DDWaf_info",
     "DDWaf_result",
     "DDWafInputType",

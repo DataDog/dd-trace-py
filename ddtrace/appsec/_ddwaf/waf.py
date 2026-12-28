@@ -1,8 +1,6 @@
 from _thread import allocate_lock as _default_lock_factory
 from collections.abc import Callable
-from collections.abc import Sequence
 import ctypes
-import json
 import time
 from types import TracebackType
 from typing import Any
@@ -13,7 +11,6 @@ from typing import Union
 
 from .ddwaf_types import DDWAF_RET_CODE
 from .ddwaf_types import DEFAULT_ALLOCATOR
-from .ddwaf_types import DDWaf_info
 from .ddwaf_types import DDWaf_result
 from .ddwaf_types import DDWafInputType
 from .ddwaf_types import _observator
@@ -39,11 +36,7 @@ from .ddwaf_types import ddwaf_subcontext_eval
 from .ddwaf_types import ddwaf_subcontext_init
 
 
-ASM_DD_DEFAULT = "ASM_DD/default"
-OBFUSCATOR_CONFIG = "obfuscator/config"
 DEFAULT_WAF_TIMEOUT_MS = 5.0
-
-OnErrorCallback = Callable[[str, str, Any, str, bool], None]
 
 
 class LockLike(Protocol):
@@ -148,7 +141,6 @@ class DDWafSubContext(_RunnableContext):
 class DDWafContext(_RunnableContext):
     def __init__(self, ctx: ddwaf_context, lock_factory: LockFactory = _default_lock_factory) -> None:
         self._raw = ctx
-        self.rc_products: str = ""
         self._lock_factory: LockFactory = lock_factory
         # Serializes concurrent ddwaf_context_eval calls on the same context: ctypes releases the
         # GIL, so thread-pool workers and the event loop can hit a shared context at once, which
@@ -262,126 +254,3 @@ class DDWafBuilder:
 
     def __bool__(self) -> bool:
         return bool(self.builder)
-
-
-class DDWaf:
-    def __init__(
-        self,
-        ruleset_json_str: bytes,
-        obfuscation_parameter_key_regexp: bytes,
-        obfuscation_parameter_value_regexp: bytes,
-        *,
-        lock_factory: LockFactory = _default_lock_factory,
-        builder_lock_factory: Optional[LockFactory] = None,
-        on_error: Optional[OnErrorCallback] = None,
-    ) -> None:
-        self._lock_factory: LockFactory = lock_factory
-        self._on_error = on_error
-        self._builder = DDWafBuilder()
-        self._builder_lock: LockLike = (builder_lock_factory or lock_factory)()
-        # libddwaf 2.0 has no ddwaf_config: obfuscator regexes are a builder config. Both keys are
-        # optional (defaults apply when omitted), so only add it when a regex is set.
-        obfuscator = {}
-        if obfuscation_parameter_key_regexp:
-            obfuscator["key_regex"] = obfuscation_parameter_key_regexp
-        if obfuscation_parameter_value_regexp:
-            obfuscator["value_regex"] = obfuscation_parameter_value_regexp
-        if obfuscator:
-            self._builder.add_or_update_config(OBFUSCATOR_CONFIG, {"obfuscator": obfuscator})
-        _, diagnostics = self._builder.add_or_update_config(ASM_DD_DEFAULT, ruleset_json_str)
-        self._handle = self._builder.build()
-        self._cached_version = ""
-        self._asm_dd_cache = {ASM_DD_DEFAULT}
-        self._set_info(diagnostics, "init")
-        self._default_ruleset = ruleset_json_str
-        self._rc_products: dict[str, set[str]] = {}
-        self._rc_products_str: str = ""
-        self._rc_updates: int = 0
-        self._lifespan: int = 0
-
-    @property
-    def required_data(self) -> list[str]:
-        return self._handle.known_addresses() if self._handle is not None else []
-
-    def _set_info(self, diagnostics: dict[str, Any], action: str) -> None:
-        rules = diagnostics.get("rules", {})
-        errors_result = rules.get("errors", {})
-        version = diagnostics.get("ruleset_version", self._cached_version)
-        self._cached_version = version
-        if self._on_error is not None:
-            for key, value in diagnostics.items():
-                if isinstance(value, dict):
-                    if error := value.get("error", False):
-                        self._on_error(action, key, error, self._cached_version, True)
-                    elif errors := value.get("errors", False):
-                        self._on_error(action, key, errors, self._cached_version, False)
-        self._info = DDWaf_info(
-            len(rules.get("loaded", [])),
-            len(rules.get("failed", [])),
-            json.dumps(errors_result, separators=(",", ":")) if errors_result else "",
-            version,
-        )
-
-    @property
-    def info(self) -> DDWaf_info:
-        return self._info
-
-    def update_rules(
-        self, removals: Sequence[tuple[str, str]], updates: Sequence[tuple[str, str, DDWafInputType]]
-    ) -> bool:
-        """update the rules of the WAF instance. return False if an error occurs."""
-        # ctypes releases the GIL, and libddwaf requires external synchronization for builder access.
-        # Keep native operations and their Python-side bookkeeping in the same critical section.
-        with self._builder_lock:
-            ok = True
-            for product, path in removals:
-                self._builder.remove_config(path)
-                self._rc_products.get(product, set()).discard(path)
-                if product == "ASM_DD":
-                    self._asm_dd_cache.discard(path)
-            for product, path, rules in updates:
-                if product not in self._rc_products:
-                    self._rc_products[product] = set()
-                self._rc_products[product].add(path)
-                if product == "ASM_DD":
-                    if ASM_DD_DEFAULT in self._asm_dd_cache:
-                        # we need to remove the default ruleset before adding the new one
-                        ok &= self._builder.remove_config(ASM_DD_DEFAULT)
-                        self._asm_dd_cache.discard(ASM_DD_DEFAULT)
-                    self._asm_dd_cache.add(path)
-                res, diagnostics = self._builder.add_or_update_config(path, rules)
-                self._set_info(diagnostics, "update")
-                ok &= res
-                if not res:
-                    self._rc_products[product].discard(path)
-                    if product == "ASM_DD":
-                        self._asm_dd_cache.discard(path)
-            if not self._asm_dd_cache:
-                # we need to add the default ruleset back
-                res, diagnostics = self._builder.add_or_update_config(ASM_DD_DEFAULT, self._default_ruleset)
-                ok &= res
-                self._set_info(diagnostics, "update")
-                self._asm_dd_cache.add(ASM_DD_DEFAULT)
-            new_handle = self._builder.build()
-            self._rc_products_str = ",".join(f"{p}:{len(v)}" for p, v in sorted(self._rc_products.items()) if v)
-            if new_handle is not None:
-                self._handle = new_handle
-                self._rc_updates += 1
-            return ok
-
-    def _at_request_start(self) -> Optional[DDWafContext]:
-        # Keep the DDWafHandle wrapper alive in a local for the full ddwaf_context_init call:
-        # ctypes releases the GIL, so a concurrent update_rules() replacing self._handle could
-        # otherwise drop the last ref and invoke ddwaf_destroy() mid-init.
-        handle = self._handle
-        if handle is None:
-            return None
-        self._lifespan += 1
-        ctx = handle.new_context(self._lock_factory)
-        if ctx is not None:
-            ctx.rc_products = f"[{self._rc_products_str}] u:{self._rc_updates} r:{self._lifespan}"
-        return ctx
-
-    @property
-    def initialized(self) -> bool:
-        return self._handle is not None
