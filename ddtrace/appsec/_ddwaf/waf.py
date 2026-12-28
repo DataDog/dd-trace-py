@@ -8,7 +8,7 @@ from types import TracebackType
 from typing import Any
 from typing import Optional
 from typing import Protocol
-from typing import Union
+from typing import TypeVar
 
 from .ddwaf_types import DDWAF_RET_CODE
 from .ddwaf_types import DEFAULT_ALLOCATOR
@@ -80,44 +80,122 @@ def py_ddwaf_known_addresses(handle: DDWafHandle) -> list[str]:
     return [obj[i].decode("UTF-8") for i in range(size.value)]
 
 
-class DDWafContext:
-    def __init__(self, ctx: ddwaf_context, lock: Optional[LockLike] = None) -> None:
-        self.ctx: ddwaf_context = ctx
-        self.rc_products: str = ""
-        # Serializes concurrent ddwaf_context_eval calls on the same context: ctypes releases the
-        # GIL, so thread-pool workers and the event loop can hit a shared context at once, which
-        # libddwaf does not allow.
-        self._lock: LockLike = lock if lock is not None else _default_lock_factory()
+_RunnableT = TypeVar("_RunnableT", bound="_RunnableContext")
+
+
+class _RunnableContext:
+    """Base for libddwaf evaluation contexts (`DDWafContext` and `DDWafSubContext`)."""
+
+    _raw: ctypes.c_void_p
+    _lock: LockLike
+
+    def _eval_raw(self, raw: ctypes.c_void_p, data: ddwaf_object, result: ddwaf_object, timeout_us: int) -> int:
+        raise NotImplementedError
+
+    def _destroy_raw(self, raw: ctypes.c_void_p) -> None:
+        raise NotImplementedError
+
+    def run(self, data: DDWafInputType, timeout_ms: float = DEFAULT_WAF_TIMEOUT_MS) -> DDWaf_result:
+        start = time.monotonic()
+        if not self._raw:
+            return DDWaf_result.empty((time.monotonic() - start) * 1e6)
+
+        observator = _observator()
+        wrapper = ddwaf_object(data, observator=observator)
+        with ddwaf_object() as result_obj:
+            with self._lock:
+                if not self._raw:
+                    ddwaf_object_free(wrapper)
+                    return DDWaf_result.empty((time.monotonic() - start) * 1e6)
+                error = self._eval_raw(self._raw, wrapper, result_obj, int(timeout_ms * 1000))
+            # Input ownership after eval (ddwaf.h): OK/MATCH -> context owns it (freed on context
+            # destroy); INVALID_OBJECT(-2) -> libddwaf already freed it (don't read/free);
+            # INVALID_ARGUMENT(-1) -> not taken, free here; INTERNAL(-3) -> undefined, leave alone.
+            # Leave it alone on exceptions too: a signal handler can raise once the eval is done.
+            if error == DDWAF_RET_CODE.DDWAF_ERR_INVALID_ARGUMENT:
+                ddwaf_object_free(wrapper)
+            return DDWaf_result.from_waf_output(error, result_obj.struct, (time.monotonic() - start) * 1e6, observator)
+
+    def close(self) -> None:
+        with self._lock:
+            raw = self._raw
+            self._raw = ctypes.c_void_p()
+        if raw:
+            try:
+                self._destroy_raw(raw)
+            except TypeError:
+                pass
+
+    def __enter__(self: _RunnableT) -> _RunnableT:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
+        self.close()
 
     def __del__(self) -> None:
-        if self.ctx and ddwaf_context_destroy is not None:
+        if self._raw:
             try:
-                ddwaf_context_destroy(self.ctx)
+                self._destroy_raw(self._raw)
             except TypeError:
                 pass
 
     def __bool__(self) -> bool:
-        return bool(self.ctx)
+        return bool(self._raw)
 
 
-class DDWafSubContext:
+class DDWafSubContext(_RunnableContext):
     # Subcontexts (libddwaf 2.0) evaluate non-persisting RASP data, inheriting the parent
     # context's persistent data. In v2.0 a subcontext is independent of its parent context (the
     # context may be destroyed first; shared objects are reference counted), so we don't need to
     # keep a reference to the parent. Own lock to serialize eval/destroy on the same subcontext.
     def __init__(self, subctx: ddwaf_subcontext, lock: Optional[LockLike] = None) -> None:
-        self.subctx: ddwaf_subcontext = subctx
+        self._raw = subctx
         self._lock: LockLike = lock if lock is not None else _default_lock_factory()
 
-    def __del__(self) -> None:
-        if self.subctx and ddwaf_subcontext_destroy is not None:
-            try:
-                ddwaf_subcontext_destroy(self.subctx)
-            except TypeError:
-                pass
+    def _eval_raw(self, raw: ctypes.c_void_p, data: ddwaf_object, result: ddwaf_object, timeout_us: int) -> int:
+        return ddwaf_subcontext_eval(raw, data, DEFAULT_ALLOCATOR, result, timeout_us)
 
-    def __bool__(self) -> bool:
-        return bool(self.subctx)
+    def _destroy_raw(self, raw: ctypes.c_void_p) -> None:
+        if ddwaf_subcontext_destroy is not None:
+            ddwaf_subcontext_destroy(raw)
+
+
+class DDWafContext(_RunnableContext):
+    def __init__(self, ctx: ddwaf_context, lock_factory: LockFactory = _default_lock_factory) -> None:
+        self._raw = ctx
+        self.rc_products: str = ""
+        self._lock_factory: LockFactory = lock_factory
+        # Serializes concurrent ddwaf_context_eval calls on the same context: ctypes releases the
+        # GIL, so thread-pool workers and the event loop can hit a shared context at once, which
+        # libddwaf does not allow.
+        self._lock: LockLike = lock_factory()
+
+    def _eval_raw(self, raw: ctypes.c_void_p, data: ddwaf_object, result: ddwaf_object, timeout_us: int) -> int:
+        return ddwaf_context_eval(raw, data, DEFAULT_ALLOCATOR, result, timeout_us)
+
+    def _destroy_raw(self, raw: ctypes.c_void_p) -> None:
+        if ddwaf_context_destroy is not None:
+            ddwaf_context_destroy(raw)
+
+    def new_subcontext(self) -> Optional[DDWafSubContext]:
+        """Create a fresh subcontext from this context.
+
+        Subcontexts inherit the context's persistent data while evaluating non-persisting data
+        (such as RASP). Creating one derives from the parent, so init is serialized under the
+        parent context lock.
+        """
+        with self._lock:
+            if not self._raw:
+                return None
+            raw = ddwaf_subcontext_init(self._raw)
+        if not raw:
+            return None
+        return DDWafSubContext(raw, lock=self._lock_factory())
 
 
 class DDWafBuilder:
@@ -158,8 +236,6 @@ def py_ddwaf_builder_get_config_paths(builder: DDWafBuilder, filter_str: str) ->
 
 
 class DDWaf:
-    empty_observator = _observator()
-
     def __init__(
         self,
         ruleset_json_str: bytes,
@@ -290,72 +366,10 @@ class DDWaf:
             self._lifespan += 1
             ctx = DDWafContext(
                 ddwaf_context_init(handle.handle, DEFAULT_ALLOCATOR),
-                lock=self._lock_factory(),
+                lock_factory=self._lock_factory,
             )
             ctx.rc_products = f"[{self._rc_products_str}] u:{self._rc_updates} r:{self._lifespan}"
         return ctx
-
-    def new_subcontext(self, ctx: DDWafContext) -> Optional[DDWafSubContext]:
-        """Create a fresh subcontext from the per-request main context.
-
-        Subcontexts are libddwaf 2.0's replacement for ephemeral data: they inherit the
-        context's persistent data but evaluate non-persisting data (used for RASP, one
-        subcontext per guarded operation). Subcontexts may then be evaluated concurrently with
-        each other and with the parent context (each capsule has its own lock), but creating one
-        derives from the parent, so we serialize init under the parent context lock.
-        """
-        if not ctx:
-            return None
-        with ctx._lock:
-            subctx = DDWafSubContext(ddwaf_subcontext_init(ctx.ctx), lock=self._lock_factory())
-        if not subctx:
-            return None
-        return subctx
-
-    def run(
-        self,
-        target: Union[DDWafContext, DDWafSubContext],
-        data: DDWafInputType,
-        timeout_ms: float = DEFAULT_WAF_TIMEOUT_MS,
-    ) -> DDWaf_result:
-        # Single data object per call; persistence depends on the eval target chosen by the caller
-        # (main context for request data, subcontext for non-persisting RASP data).
-        start = time.monotonic()
-        if not target:
-            return DDWaf_result(0, [], {}, 0, (time.monotonic() - start) * 1e6, False, self.empty_observator, {})
-
-        result_obj = ddwaf_object()
-        observator = _observator()
-        wrapper = ddwaf_object(data, observator=observator)
-        if isinstance(target, DDWafSubContext):
-            handle, eval_fn = target.subctx, ddwaf_subcontext_eval
-        else:
-            handle, eval_fn = target.ctx, ddwaf_context_eval
-        with target._lock:
-            error = eval_fn(handle, wrapper, DEFAULT_ALLOCATOR, result_obj, int(timeout_ms * 1000))
-        # Input ownership after eval (ddwaf.h): OK/MATCH -> context owns it (freed on context
-        # destroy); INVALID_OBJECT(-2) -> libddwaf already freed it (don't read/free);
-        # INVALID_ARGUMENT(-1) -> not taken, free here; INTERNAL(-3) -> undefined, leave alone.
-        if error == DDWAF_RET_CODE.DDWAF_ERR_INVALID_ARGUMENT:
-            ddwaf_object_free(wrapper)
-        try:
-            result = result_obj.struct
-        finally:
-            ddwaf_object_free(result_obj)
-        if error == DDWAF_RET_CODE.DDWAF_ERR_INTERNAL or not isinstance(result, dict):
-            # result is not valid
-            return DDWaf_result(error, [], {}, 0, 0, False, self.empty_observator, {})
-        return DDWaf_result(
-            error,
-            result["events"],  # type: ignore[arg-type]
-            result["actions"],  # type: ignore[arg-type]
-            result["duration"] / 1e3,  # type: ignore[operator]
-            (time.monotonic() - start) * 1e6,
-            result["timeout"],  # type: ignore[arg-type]
-            observator,
-            result["attributes"],  # type: ignore[arg-type]
-            result["keep"],  # type: ignore[arg-type]
-        )
 
     @property
     def initialized(self) -> bool:

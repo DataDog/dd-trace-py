@@ -1,9 +1,11 @@
+import builtins
 from collections.abc import Mapping
 from collections.abc import Sequence
 import ctypes
 from enum import Enum
 from enum import IntEnum
 from platform import system
+from types import TracebackType
 from typing import Any
 from typing import Callable
 from typing import Optional
@@ -101,6 +103,32 @@ class DDWaf_result:
             else:
                 self.metrics[k] = v
         self.keep = keep
+
+    @classmethod
+    def empty(cls, total_runtime: float = 0.0, return_code: int = 0) -> "DDWaf_result":
+        return cls(return_code, [], {}, 0.0, total_runtime, False, _observator(), {})
+
+    @classmethod
+    def from_waf_output(
+        cls,
+        return_code: int,
+        decoded: Any,
+        total_runtime: float,
+        observator: _observator,
+    ) -> "DDWaf_result":
+        if return_code == DDWAF_RET_CODE.DDWAF_ERR_INTERNAL or not isinstance(decoded, dict):
+            return cls.empty(return_code=return_code)
+        return cls(
+            return_code,
+            decoded["events"],
+            decoded["actions"],
+            decoded["duration"] / 1e3,
+            total_runtime,
+            decoded["timeout"],
+            observator,
+            decoded["attributes"],
+            decoded["keep"],
+        )
 
     def __repr__(self) -> str:
         return (
@@ -303,6 +331,17 @@ class ddwaf_object(ctypes.Union):
         if t == DDWAF_OBJ_TYPE.DDWAF_OBJ_NULL or t == DDWAF_OBJ_TYPE.DDWAF_OBJ_INVALID:
             return None
         raise ValueError(f"Unknown ddwaf_object type: {t!r}")
+
+    def __enter__(self) -> "ddwaf_object":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[builtins.type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
+        ddwaf_object_free(self)
 
     def __repr__(self) -> str:
         return repr(self.struct)

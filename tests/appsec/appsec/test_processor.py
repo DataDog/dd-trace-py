@@ -12,6 +12,7 @@ from ddtrace.appsec._constants import DEFAULT
 from ddtrace.appsec._constants import FINGERPRINTING
 from ddtrace.appsec._constants import WAF_DATA_NAMES
 from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
@@ -190,7 +191,7 @@ def test_nested_different_service_web_span_uses_separate_asm_context(tracer):
         assert _asm_request_context.get_active_asm_context() is parent_env
 
 
-@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
+@mock.patch("ddtrace.appsec._ddwaf.waf.DDWafContext.run")
 def test_only_owner_finish_flushes_shared_asm_context(mock_run, tracer):
     from ddtrace.appsec._ddwaf import DDWaf_result
     from ddtrace.appsec._ddwaf import _observator
@@ -698,13 +699,57 @@ def test_ddwaf_run():
             "server.response.headers.no_cookies": {"content-type": "text/html; charset=utf-8", "content-length": "207"},
         }
         ctx = _ddwaf._at_request_start()
-        res = _ddwaf.run(ctx, data, timeout_ms=DEFAULT.WAF_TIMEOUT)  # res is a serialized json
+        assert ctx is not None
+        res = ctx.run(data, timeout_ms=DEFAULT.WAF_TIMEOUT)  # res is a serialized json
         assert res.data
         assert res.data[0]["rule"]["id"] == "crs-942-100"
         assert res.runtime > 0
         assert res.total_runtime > 0
         assert res.total_runtime > res.runtime
         assert res.timeout is False
+
+
+@pytest.mark.parametrize("subcontext", [False, True])
+def test_ddwaf_run_input_not_freed_when_interrupted(subcontext):
+    """libddwaf owns the input once the eval is done, even if a signal handler then raises."""
+    from ddtrace.appsec._ddwaf import waf as ddwaf_mod
+
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        ctx = DDWaf(rule_set.read(), b"", b"")._at_request_start()
+    target = ctx.new_subcontext() if subcontext else ctx
+    eval_name = "ddwaf_subcontext_eval" if subcontext else "ddwaf_context_eval"
+    real_eval = getattr(ddwaf_mod, eval_name)
+
+    def interrupted_eval(*args):
+        real_eval(*args)
+        raise KeyboardInterrupt
+
+    data = {"server.request.query": {"key": "a value too long to be stored inline"}}
+    with mock.patch.object(ddwaf_mod, "ddwaf_object_free") as free:
+        with mock.patch.object(ddwaf_mod, eval_name, side_effect=interrupted_eval):
+            with pytest.raises(KeyboardInterrupt):
+                target.run(data)
+    free.assert_not_called()
+    assert target.run({"server.request.query": {"other": "value"}}).return_code == 0
+
+
+def test_ddwaf_closed_contexts_are_inert():
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        ctx = DDWaf(rule_set.read(), b"", b"")._at_request_start()
+    subctx = ctx.new_subcontext()
+    data = {"server.request.cookies": {"attack": "1' or '1' = '1'"}}
+
+    # A subcontext outlives its parent.
+    ctx.close()
+    assert subctx.run(data, timeout_ms=DEFAULT.WAF_TIMEOUT).return_code == 1
+    subctx.close()
+
+    assert ctx.new_subcontext() is None
+    for closed in (ctx, subctx):
+        closed.close()
+        assert not closed
+        result = closed.run(data)
+        assert (result.return_code, result.data, result.actions) == (0, [], {})
 
 
 def test_ddwaf_run_timeout():
@@ -716,7 +761,8 @@ def test_ddwaf_run_timeout():
             "server.request.cookies": {f"attack{i}": f"1' or '1' = '{i}'" for i in range(100)},
         }
         ctx = _ddwaf._at_request_start()
-        res = _ddwaf.run(ctx, data, timeout_ms=0.001)  # res is a serialized json
+        assert ctx is not None
+        res = ctx.run(data, timeout_ms=0.001)  # res is a serialized json
         assert res.runtime > 0
         assert res.total_runtime > 0
         assert res.total_runtime > res.runtime
@@ -1014,53 +1060,53 @@ def test_required_addresses():
     "persistent", [key for key, value in WAF_DATA_NAMES if value in WAF_DATA_NAMES.PERSISTENT_ADDRESSES]
 )
 @pytest.mark.parametrize("non_persistent", ["LFI_ADDRESS", "PROCESSOR_SETTINGS"])
-@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
-def test_persistent_dedup_and_non_persistent_resend(mock_run, persistent, non_persistent):
+def test_persistent_dedup_and_non_persistent_resend(persistent, non_persistent):
     # dd-trace-py only sends each persistent address to the WAF once per request (it persists in
     # the context), while non-persistent addresses are re-sent on every call. This dedup policy is
-    # independent of the libddwaf version. call_args[0][1] is the single `data` argument of DDWaf.run.
+    # independent of the libddwaf version. call_args[0][0] is the single `data` argument of DDWafContext.run.
     from ddtrace.appsec._ddwaf import DDWaf_result
     from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
-    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+    mock_ctx = mock.MagicMock(spec=DDWafContext)
+    mock_ctx.run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
 
     with asm_context(tracer=tracer, config=config_asm, rc_payload=CUSTOM_RULE_METHOD) as span:
         processor = AppSecSpanProcessor._instance
         assert processor
         # first call sends both the persistent and the non-persistent address to the waf
-        processor._waf_action(span, None, {persistent: {"key_1": "value_1"}, non_persistent: {"key_2": "value_2"}})
-        assert mock_run.call_args
-        assert mock_run.call_args[0]
-        assert mock_run.call_args[0][1] == {
+        processor._waf_action(span, mock_ctx, {persistent: {"key_1": "value_1"}, non_persistent: {"key_2": "value_2"}})
+        assert mock_ctx.run.call_args
+        assert mock_ctx.run.call_args[0]
+        assert mock_ctx.run.call_args[0][0] == {
             WAF_DATA_NAMES[persistent]: {"key_1": "value_1"},
             WAF_DATA_NAMES[non_persistent]: {"key_2": "value_2"},
         }
         # second call must not re-send the persistent address, but must re-send the non-persistent one
-        processor._waf_action(span, None, {persistent: {"key_1": "value_1"}, non_persistent: {"key_2": "value_3"}})
-        assert mock_run.call_args
-        assert mock_run.call_args[0]
-        assert mock_run.call_args[0][1] == {WAF_DATA_NAMES[non_persistent]: {"key_2": "value_3"}}
+        processor._waf_action(span, mock_ctx, {persistent: {"key_1": "value_1"}, non_persistent: {"key_2": "value_3"}})
+        assert mock_ctx.run.call_args
+        assert mock_ctx.run.call_args[0]
+        assert mock_ctx.run.call_args[0][0] == {WAF_DATA_NAMES[non_persistent]: {"key_2": "value_3"}}
     assert (span._local_root or span).get_tag(APPSEC.RC_PRODUCTS) == "[ASM:1] u:1 r:1"
 
 
-@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
-def test_waf_action_none_value_non_persistent_address(mock_run):
+def test_waf_action_none_value_non_persistent_address():
     from ddtrace.appsec._ddwaf import DDWaf_result
     from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
-    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+    mock_ctx = mock.MagicMock(spec=DDWafContext)
+    mock_ctx.run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
 
     with asm_context(tracer=tracer, config=config_asm) as span:
         processor = AppSecSpanProcessor._instance
         assert processor
         # A None value for a non-persistent address must still be sent (it signals the address is
         # present, e.g. a login failure with no known user), not discarded.
-        processor._waf_action(span, None, {"LOGIN_FAILURE": None})
-        assert mock_run.call_args
-        assert mock_run.call_args[0]
-        assert mock_run.call_args[0][1] == {WAF_DATA_NAMES.LOGIN_FAILURE: None}
+        processor._waf_action(span, mock_ctx, {"LOGIN_FAILURE": None})
+        assert mock_ctx.run.call_args
+        assert mock_ctx.run.call_args[0]
+        assert mock_ctx.run.call_args[0][0] == {WAF_DATA_NAMES.LOGIN_FAILURE: None}
 
 
 @pytest.mark.parametrize("skip_event", [True, False])
@@ -1120,19 +1166,18 @@ def test_rasp_subcontext_scope_inherits_only_from_the_layer_driving_it():
     class _FakeSubctx:
         pass
 
-    class _FakeWaf:
+    class _FakeCtx:
         def __init__(self):
             self.created = 0
 
-        def new_subcontext(self, ctx):
+        def new_subcontext(self):
             self.created += 1
             return _FakeSubctx()
 
-    waf = _FakeWaf()
-    main_ctx = object()
+    main_ctx = _FakeCtx()
 
     def subctx():
-        return arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
+        return arc.get_or_create_rasp_subcontext(main_ctx, "ssrf_req")
 
     transports = (SsrfLayer.URLLIB, SsrfLayer.URLLIB3)
     with core.context_with_data("requests"):
@@ -1148,8 +1193,8 @@ def test_rasp_subcontext_scope_inherits_only_from_the_layer_driving_it():
         with core.context_with_data("hook"):
             arc.open_rasp_subcontext_scope(SsrfLayer.HTTP_CLIENT, inherit_from=transports)
             assert subctx() is not outer
-        assert arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_res") is outer
-    assert waf.created == 2
+        assert arc.get_or_create_rasp_subcontext(main_ctx, "ssrf_res") is outer
+    assert main_ctx.created == 2
 
 
 def test_rasp_subcontext_distinct_per_concurrent_outgoing_request():
@@ -1162,25 +1207,24 @@ def test_rasp_subcontext_distinct_per_concurrent_outgoing_request():
     class _FakeSubctx:
         pass
 
-    class _FakeWaf:
+    class _FakeCtx:
         def __init__(self):
             self.created = 0
 
-        def new_subcontext(self, ctx):
+        def new_subcontext(self):
             self.created += 1
             return _FakeSubctx()
 
-    waf = _FakeWaf()
-    main_ctx = object()
+    main_ctx = _FakeCtx()
     with core.context_with_data("inbound_request"):  # shared parent (the inbound request)
         with core.context_with_data("outgoing_a"):
             arc.open_rasp_subcontext_scope(arc.SsrfLayer.REQUESTS, inherit_from=())
-            a = arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
+            a = arc.get_or_create_rasp_subcontext(main_ctx, "ssrf_req")
         with core.context_with_data("outgoing_b"):  # sibling, not nested under A
             arc.open_rasp_subcontext_scope(arc.SsrfLayer.REQUESTS, inherit_from=())
-            b = arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
+            b = arc.get_or_create_rasp_subcontext(main_ctx, "ssrf_req")
         assert a is not b
-    assert waf.created == 2
+    assert main_ctx.created == 2
 
 
 def test_rasp_subcontext_fresh_per_non_ssrf_call():
@@ -1191,44 +1235,43 @@ def test_rasp_subcontext_fresh_per_non_ssrf_call():
     class _FakeSubctx:
         pass
 
-    class _FakeWaf:
+    class _FakeCtx:
         def __init__(self):
             self.created = 0
 
-        def new_subcontext(self, ctx):
+        def new_subcontext(self):
             self.created += 1
             return _FakeSubctx()
 
-    waf = _FakeWaf()
-    main_ctx = object()
+    main_ctx = _FakeCtx()
     with core.context_with_data("request"):
         arc.open_rasp_subcontext_scope(arc.SsrfLayer.REQUESTS, inherit_from=())
-        a = arc.get_or_create_rasp_subcontext(waf, main_ctx, "lfi")
-        b = arc.get_or_create_rasp_subcontext(waf, main_ctx, "lfi")
+        a = arc.get_or_create_rasp_subcontext(main_ctx, "lfi")
+        b = arc.get_or_create_rasp_subcontext(main_ctx, "lfi")
         assert a is not b
-    assert waf.created == 2
+    assert main_ctx.created == 2
 
 
-@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
-def test_rasp_bypassed_when_subcontext_unavailable(mock_run):
+def test_rasp_bypassed_when_subcontext_unavailable():
     """If a RASP subcontext can't be created, the WAF call is bypassed entirely (not run on the
     main context, which would persist the non-persisting RASP data).
     """
     from ddtrace.appsec._constants import EXPLOIT_PREVENTION
     from ddtrace.trace import tracer
 
+    main_ctx = mock.MagicMock(spec=DDWafContext)
     with asm_context(tracer=tracer, config=config_asm) as span:
         processor = AppSecSpanProcessor._instance
         assert processor
         with mock.patch.object(_asm_request_context, "get_or_create_rasp_subcontext", return_value=None):
             res = processor._waf_action(
                 span,
-                None,
+                main_ctx,
                 {EXPLOIT_PREVENTION.ADDRESS.LFI: "/etc/passwd"},
                 rule_type=EXPLOIT_PREVENTION.TYPE.LFI,
             )
         assert res is None
-        mock_run.assert_not_called()
+        main_ctx.run.assert_not_called()
 
 
 def test_ddwaf_lock_factories():
@@ -1246,10 +1289,14 @@ def test_ddwaf_lock_factories():
         )
     ctx = waf._at_request_start()
     assert ctx is not None
-    subctx = waf.new_subcontext(ctx)
-    assert subctx is not None
-    assert waf._builder_lock is builder_locks[0]
-    assert (ctx._lock, subctx._lock) == (ctx_locks[0], ctx_locks[1])
+    with ctx:
+        subctx = ctx.new_subcontext()
+        assert subctx is not None
+        with subctx:
+            assert waf._builder_lock is builder_locks[0]
+            assert (ctx._lock, subctx._lock) == (ctx_locks[0], ctx_locks[1])
+        assert not subctx
+    assert not ctx
 
     processor = AppSecSpanProcessor()
     processor.delayed_init()

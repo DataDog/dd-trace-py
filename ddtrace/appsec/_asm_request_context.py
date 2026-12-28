@@ -50,6 +50,8 @@ if TYPE_CHECKING:
     # Avoid eagerly loading libddwaf at startup when AppSec is disabled.
     from ddtrace.appsec._ddwaf import DDWaf_info
     from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import DDWafContext
+    from ddtrace.appsec._ddwaf import DDWafSubContext
     from ddtrace.appsec._ddwaf import WafEvent
 
 logger = ddlogger.get_logger(__name__)
@@ -329,7 +331,7 @@ def get_rasp_budget() -> Optional[_TimeBudget]:
     return env.rasp_budget if env is not None else None
 
 
-def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]) -> Optional[Any]:
+def get_or_create_rasp_subcontext(ctx: "DDWafContext", rule_type: Optional[str]) -> Optional["DDWafSubContext"]:
     """Return the subcontext to use for a RASP WAF call.
 
     SSRF calls reuse the subcontext stored on the owning scope (created lazily on first use);
@@ -340,13 +342,13 @@ def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]
         holder = core.find_item(_RASP_SUBCONTEXT)
         if holder is not None:
             if holder.subctx is None:
-                holder.subctx = ddwaf.new_subcontext(ctx)
+                holder.subctx = ctx.new_subcontext()
                 if holder.subctx is None:
-                    logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
+                    logger.debug("DDWafContext.new_subcontext: failure to create the subcontext.")
             return holder.subctx
-    subctx = ddwaf.new_subcontext(ctx)
+    subctx = ctx.new_subcontext()
     if subctx is None:
-        logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
+        logger.debug("DDWafContext.new_subcontext: failure to create the subcontext.")
     return subctx
 
 
