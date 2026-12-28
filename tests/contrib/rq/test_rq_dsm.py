@@ -282,6 +282,35 @@ def test_prebuilt_job_gets_one_checkpoint():
 
 
 @pytest.mark.subprocess(env=DSM_ENV, out=None, err=None)
+def test_job_runs_with_arguments_mutated_after_create_job():
+    import json
+    import uuid
+
+    import redis
+    import rq
+
+    from ddtrace.contrib.internal.rq.patch import patch
+    from tests.contrib.config import REDIS_CONFIG
+    from tests.contrib.rq.jobs import job_store
+
+    patch()
+    connection = redis.Redis(port=REDIS_CONFIG["port"])
+    queue = rq.Queue("dsm-mutated", connection=connection)
+    queue.empty()
+
+    key = "dsm-mutated-%s" % uuid.uuid4()
+    payload = {"state": "old"}
+    job = queue.create_job(job_store, args=(key,), kwargs={"payload": payload})
+    assert "dd-pathway-ctx-base64" in job.meta
+    payload["state"] = "new"
+    queue.enqueue_job(job)
+    rq.SimpleWorker([queue], connection=connection).work(burst=True)
+
+    assert job.get_status(refresh=True) == "finished"
+    assert json.loads(connection.get(key)) == {"state": "new"}
+
+
+@pytest.mark.subprocess(env=DSM_ENV, out=None, err=None)
 def test_corrupt_pathway_does_not_break_the_job():
     import os
     import tempfile
@@ -418,20 +447,28 @@ def test_enqueue_span_gets_the_pathway_hash():
     assert tagged["pathway.hash"] != "0"
 
 
-def test_payload_size_is_the_serialized_job_size():
-    import redis
-    import rq
+def test_payload_size_counts_positional_and_keyword_arguments():
+    from types import SimpleNamespace
 
     from ddtrace.internal.datastreams.rq import _payload_size
-    from tests.contrib.rq.jobs import job_add1
+
+    assert _payload_size(SimpleNamespace(args=("abc", b"de", 7), kwargs={"k": "vw"})) == 8
+    assert _payload_size(SimpleNamespace(args=None, kwargs=None)) == 0
+
+
+def test_payload_size_visits_shared_and_cyclic_dicts_once():
+    from types import SimpleNamespace
+
+    from ddtrace.internal.datastreams.rq import _payload_size
 
     shared = {"leaf": "value"}
-    for _ in range(25):
+    for _ in range(16):
         shared = {"a": shared, "b": shared}
-    job = rq.job.Job.create(job_add1, args=(shared,), kwargs={"k": "vw"}, connection=redis.Redis())
+    cyclic = {"k": "vw"}
+    cyclic["self"] = cyclic
 
-    assert _payload_size(job) == len(job.data)
-    assert 0 < len(job.data) < 2000
+    assert _payload_size(SimpleNamespace(args=(shared,), kwargs={})) == 41
+    assert _payload_size(SimpleNamespace(args=(cyclic,), kwargs={})) == 7
 
 
 def test_after_perform_job_flushes_only_in_a_work_horse():

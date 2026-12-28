@@ -36,3 +36,13 @@ def job_fail_once(key):
     if redis.Redis(port=REDIS_CONFIG["port"]).incr(key) == 1:
         raise MyException("first attempt")
     return key
+
+
+def job_store(key, payload):
+    import json
+
+    import redis
+
+    from tests.contrib.config import REDIS_CONFIG
+
+    redis.Redis(port=REDIS_CONFIG["port"]).set(key, json.dumps(payload), ex=60)
