@@ -519,44 +519,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_ddwaf/waf.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 29,
-        "lineCount": 1
-      },
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 12,
-        "endColumn": 36,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 29,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/_aiohttp.py": [
       {
         "rule": "no-matching-overload",
@@ -896,14 +858,14 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 61,
-        "endColumn": 95,
+        "startColumn": 48,
+        "endColumn": 82,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 64,
-        "endColumn": 87,
+        "startColumn": 57,
+        "endColumn": 80,
         "lineCount": 1
       },
       {

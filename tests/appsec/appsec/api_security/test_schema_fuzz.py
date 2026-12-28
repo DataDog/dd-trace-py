@@ -13,8 +13,7 @@ def build_schema(obj):
     ctx = waf._at_request_start()
     if ctx is None:
         raise RuntimeError("Failed to create WAF context")
-    res = waf.run(
-        ctx,
+    res = ctx.run(
         {"server.request.body": obj, constants.WAF_DATA_NAMES.PROCESSOR_SETTINGS: {"extract-schema": True}},
         timeout_ms=50_000.0,
     ).api_security

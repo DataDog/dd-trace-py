@@ -14,6 +14,7 @@ from .ddwaf_types import WafEvent
 from .ddwaf_types import _observator
 from .waf import DDWaf
 from .waf import DDWafContext
+from .waf import DDWafSubContext
 
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "DDWafOutputType",
     "DDWafSqlTokenizer",
     "DDWafContext",
+    "DDWafSubContext",
     "WafEvent",
     "_observator",
 ]
