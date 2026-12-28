@@ -324,6 +324,34 @@ def test_dsm_disabled_writes_nothing():
     assert datastreams._processor is None
 
 
+@pytest.mark.subprocess(env={"DD_DATA_STREAMS_ENABLED": "false"}, out=None, err=None)
+def test_remote_config_enable_after_rq_is_imported_while_disabled():
+    import redis
+
+    from ddtrace.internal.datastreams.product import apm_tracing_rc
+    from ddtrace.internal.settings._config import config
+
+    apm_tracing_rc({"data_streams_enabled": True}, config)
+    apm_tracing_rc({"data_streams_enabled": False}, config)
+
+    import rq
+
+    from ddtrace.contrib.internal.rq.patch import patch
+    from tests.contrib.config import REDIS_CONFIG
+    from tests.contrib.rq.jobs import job_add1
+
+    apm_tracing_rc({"data_streams_enabled": True}, config)
+    patch()
+    connection = redis.Redis(port=REDIS_CONFIG["port"])
+    queue = rq.Queue("dsm-remote-config", connection=connection)
+    queue.empty()
+
+    job = queue.enqueue(job_add1, 1)
+
+    assert "dd-pathway-ctx-base64" in rq.job.Job.fetch(job.id, connection=connection).meta
+    queue.empty()
+
+
 @pytest.mark.subprocess(env=DSM_ENV, out=None, err=None)
 def test_enqueue_span_gets_the_pathway_hash():
     import redis

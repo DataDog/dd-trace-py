@@ -5,7 +5,6 @@ import struct
 from typing import Any
 from typing import Optional
 
-from ddtrace import config
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
@@ -82,8 +81,7 @@ def dsm_rq_after_perform_job(ctx: Any) -> None:
         _processor.periodic()
 
 
-if config._data_streams_enabled:
-    core.on("rq.queue.create_job", dsm_rq_create_job)
-    core.on("rq.queue.enqueue_job.dsm", dsm_rq_enqueue_job)
-    core.on("rq.worker.perform_job.start", dsm_rq_perform_job)
-    core.on("rq.worker.after.perform.job", dsm_rq_after_perform_job)
+core.on("rq.queue.create_job", dsm_rq_create_job)
+core.on("rq.queue.enqueue_job.dsm", dsm_rq_enqueue_job)
+core.on("rq.worker.perform_job.start", dsm_rq_perform_job)
+core.on("rq.worker.after.perform.job", dsm_rq_after_perform_job)
