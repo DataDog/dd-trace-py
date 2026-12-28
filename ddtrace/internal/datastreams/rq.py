@@ -20,17 +20,18 @@ def _edge_tags(direction: str, queue_name: Optional[str]) -> list[str]:
 
 
 def _payload_size(job: Any) -> int:
-    pending = [*(job.args or ()), job.kwargs]
-    seen_dicts: set[int] = set()
+    pending = [job.args, job.kwargs]
+    seen_containers: set[int] = set()
     size = 0
     while pending:
         value = pending.pop()
-        if not isinstance(value, dict):
+        if not isinstance(value, (dict, list, tuple, set, frozenset)):
             size += _calculate_byte_size(value)
-        elif id(value) not in seen_dicts:
-            seen_dicts.add(id(value))
-            pending.extend(value.keys())
-            pending.extend(value.values())
+        elif id(value) not in seen_containers:
+            seen_containers.add(id(value))
+            pending.extend(value)
+            if isinstance(value, dict):
+                pending.extend(value.values())
     return size
 
 

@@ -471,6 +471,21 @@ def test_payload_size_visits_shared_and_cyclic_dicts_once():
     assert _payload_size(SimpleNamespace(args=(cyclic,), kwargs={})) == 7
 
 
+def test_payload_size_counts_items_of_sequences_and_sets():
+    from types import SimpleNamespace
+
+    from ddtrace.internal.datastreams.rq import _payload_size
+
+    cyclic = ["abc"]
+    cyclic.append(cyclic)
+
+    assert _payload_size(SimpleNamespace(args=(["abc", b"de"],), kwargs={})) == 5
+    assert _payload_size(SimpleNamespace(args=(("abc", ["de"]),), kwargs={})) == 5
+    assert _payload_size(SimpleNamespace(args=({"abc"}, frozenset({"de"})), kwargs={})) == 5
+    assert _payload_size(SimpleNamespace(args=(), kwargs={"k": [{"a": "bc"}, ("de",)]})) == 6
+    assert _payload_size(SimpleNamespace(args=(cyclic,), kwargs={})) == 3
+
+
 def test_after_perform_job_flushes_only_in_a_work_horse():
     from types import SimpleNamespace
     from unittest import mock
