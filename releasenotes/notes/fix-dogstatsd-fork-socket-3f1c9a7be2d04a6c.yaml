@@ -1,6 +1,6 @@
 ---
 fixes:
   - |
-    runtime metrics: Fixes an issue where metrics could be written into an unrelated connection, such as a TLS
-    connection, when a forked process closed the DogStatsd socket inherited from its parent and the file
-    descriptor number was reused.
+    internal: Fixes an issue where the library's own DogStatsD metrics, such as runtime metrics, could be written
+    into an unrelated connection, such as a TLS connection, when a forked process closed the socket inherited from
+    its parent and the file descriptor number was reused.

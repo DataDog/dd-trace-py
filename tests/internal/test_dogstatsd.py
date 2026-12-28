@@ -32,7 +32,7 @@ def test_dogstatsd_client_reset_in_forked_child():
     release.set()
     thread.join()
 
-    assert os.WEXITSTATUS(status) == 0
+    assert status == 0
     assert client.socket is parent_socket
     assert parent_socket.fileno() != -1
 
