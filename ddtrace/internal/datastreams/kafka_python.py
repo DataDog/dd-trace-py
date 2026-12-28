@@ -5,6 +5,8 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
+from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -22,8 +24,8 @@ def _headers_as_str(headers: Any) -> dict[str, str]:
     }
 
 
-def _headers_byte_size(headers: Any) -> int:
-    return sum(_calculate_byte_size(key) + _calculate_byte_size(val) for key, val in (headers or []))
+def _headers_byte_size(headers: Any, exclude: Optional[str] = None) -> int:
+    return sum(_calculate_byte_size(key) + _calculate_byte_size(val) for key, val in (headers or []) if key != exclude)
 
 
 def _serialized_byte_size(size: Any) -> int:
@@ -37,13 +39,15 @@ def dsm_kafka_python_send_start(
     headers: list[tuple[str, bytes]],
     span_ctx: core.ExecutionContext[Any],
 ) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return
 
-    payload_size = _calculate_byte_size(value) + _calculate_byte_size(key) + _headers_byte_size(headers)
+    payload_size = (
+        _calculate_byte_size(value)
+        + _calculate_byte_size(key)
+        + _headers_byte_size(headers, exclude=PROPAGATION_KEY_BASE_64)
+    )
 
     cluster_id = core.find_item("kafka_cluster_id")
     edge_tags = ["direction:out", f"topic:{topic}", "type:kafka"]
@@ -58,9 +62,7 @@ def dsm_kafka_python_send_start(
 
 
 def dsm_kafka_python_send_completed(record_metadata: Any, cluster_id: str) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor or record_metadata is None:
         return
 
@@ -75,9 +77,7 @@ def dsm_kafka_python_send_completed(record_metadata: Any, cluster_id: str) -> No
 
 
 def dsm_kafka_python_message_consume(instance: Any, span_ctx: core.ExecutionContext[Any], record: Any) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor or record is None:
         return
 
@@ -110,9 +110,7 @@ def _committed_offset(offset: Any) -> int:
 
 
 def dsm_kafka_python_commit(group_id: Optional[str], offsets: dict[Any, Any], cluster_id: str) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor or not group_id:
         return
 

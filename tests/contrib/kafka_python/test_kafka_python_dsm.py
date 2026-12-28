@@ -298,6 +298,18 @@ def test_forwarded_record_keeps_one_pathway_header(dsm_processor):
     assert header_keys.count(PROPAGATION_KEY_BASE_64) == 1
     assert header_keys.count("custom") == 1
 
+    from ddtrace.internal.native import DDSketch
+
+    sent_size = len(forwarded.value) + sum(len(key) + len(val) for key, val in forwarded.headers)
+    expected_sketch = DDSketch()
+    expected_sketch.add(sent_size)
+    (sink_out,) = [
+        stat
+        for (tags, _, _), stat in pathway_stats_merged(dsm_processor).items()
+        if f"topic:{sink}" in tags.split(",") and "direction:out" in tags.split(",")
+    ]
+    assert sink_out.payload_size.to_proto() == expected_sketch.to_proto()
+
 
 @pytest.mark.subprocess(env=dict(DD_DATA_STREAMS_ENABLED="false"))
 def test_dsm_listeners_registered_while_disabled():

@@ -226,3 +226,29 @@ def test_trace_propagation(test_spans, tracer, read, distributed_tracing):
     else:
         links = consume_span._get_links()
         assert [(link.trace_id, link.span_id) for link in links] == [(produce_span.trace_id, produce_span.span_id)]
+
+
+@pytest.mark.parametrize("trace_empty_poll", [True, False])
+def test_poll_error_records_consume_span(test_spans, trace_empty_poll):
+    from kafka.errors import KafkaError
+
+    from ddtrace import config
+    from ddtrace.contrib.internal.kafka_python.patch import traced_poll
+
+    def fail(*args, **kwargs):
+        raise KafkaError("poll failed")
+
+    consumer = make_consumer(create_topic("poll_error"))
+    original = config.kafka_python.trace_empty_poll_enabled
+    config.kafka_python.trace_empty_poll_enabled = trace_empty_poll
+    try:
+        with pytest.raises(KafkaError, match="poll failed"):
+            traced_poll(fail, consumer, (), {"timeout_ms": 100})
+    finally:
+        config.kafka_python.trace_empty_poll_enabled = original
+        consumer.close(autocommit=False)
+
+    (span,) = _spans_named(test_spans, "kafka.consume")
+    assert span.error == 1
+    assert span.get_tag("error.type") == "kafka.errors.KafkaError"
+    assert "poll failed" in span.get_tag("error.message")
