@@ -46,6 +46,9 @@ async def _lock_events(lock_name: str, tracer: Tracer, resource: str, span_type:
     return span_id
 
 
+# Samples taken in an asyncio task use the task's root coroutine frame, not the caller's frame. Under uvloop that
+# root is uvloop's run() wrapper, so the caller, file and line would not be _lock_events.
+@pytest.mark.skipif(os.environ.get("USE_UVLOOP", "0") == "1", reason="uvloop's run() wrapper is the task's root frame")
 @pytest.mark.parametrize(
     "collector_class,lock_name",
     [
