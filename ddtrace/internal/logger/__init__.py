@@ -1,7 +1,7 @@
 """Bridge to ``_ddtrace_internal.logger`` from the ``ddtrace-internal`` package.
 
-This package re-exports the extracted logger rather than replacing itself in ``sys.modules``, because
-``ddtrace.internal.logger.setup`` still lives here and must stay importable. Mutable state is shared
+This package re-exports the extracted logger and keeps the legacy ``setup`` submodule bridge
+importable. Mutable state is shared
 (``_buckets`` is the same dict), but rebinding a name here would not reach the implementation, so
 patch ``_ddtrace_internal.logger`` instead (e.g. its ``_rate_limit`` or ``LOG_LEVEL_TRIE``).
 """
