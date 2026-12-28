@@ -447,7 +447,8 @@ def test_hub_of_the_thread_that_forked_is_the_main_hub_of_the_child():
 @pytest.mark.subprocess(env=CLONING, out="logged in the worker\n", err=None, timeout=30)
 def test_multiprocessing_fork_child_emits_queued_records_before_it_exits():
     """A multiprocessing child exits with os._exit, which skips atexit. Its finalizer emits the records, and the
-    process that started it does not have one: it emits them after its native threads stop.
+    process that started it does not have one: it emits them after its native threads stop. The finalizer runs before
+    the one that closes a multiprocessing.Queue, so that a QueueHandler still sends the records to the parent.
     """
     import gevent.monkey
 
@@ -457,6 +458,7 @@ def test_multiprocessing_fork_child_emits_queued_records_before_it_exits():
 
     import faulthandler
     import logging
+    import logging.handlers
     import multiprocessing
     import multiprocessing.util as mp_util
     import os
@@ -472,6 +474,9 @@ def test_multiprocessing_fork_child_emits_queued_records_before_it_exits():
 
     handler = WriteHandler()
     threads.log.addHandler(handler)
+    context = multiprocessing.get_context("fork")
+    queue = context.Queue()
+    threads.log.addHandler(logging.handlers.QueueHandler(queue))
     gevent.sleep(0)
 
     flush = gevent.__datadog_main_hub_logging.flush_at_exit
@@ -480,6 +485,7 @@ def test_multiprocessing_fork_child_emits_queued_records_before_it_exits():
     def worker():
         faulthandler.dump_traceback_later(20, exit=True)
         gevent.sleep(0)  # The hub runs in the child.
+        queue.put(None)  # Starts the feeder of the queue, which has a finalizer from then on.
         release = gevent.event.Event()
 
         def hold_handler_lock():
@@ -494,10 +500,51 @@ def test_multiprocessing_fork_child_emits_queued_records_before_it_exits():
         release.set()
         # The worker returns without running the hub again.
 
-    process = multiprocessing.get_context("fork").Process(target=worker)
+    process = context.Process(target=worker)
     process.start()
     process.join()
     assert process.exitcode == 0, process.exitcode
+    assert queue.get(timeout=10) is None
+    assert queue.get(timeout=10).getMessage() == "logged in the worker"
+
+
+@pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
+def test_records_are_handled_on_the_hub_that_replaces_a_destroyed_one():
+    import gevent.monkey
+
+    import ddtrace.auto  # noqa:F401
+
+    gevent.monkey.patch_all()
+
+    import logging
+
+    import gevent
+
+    from ddtrace.internal import threads
+
+    messages = []
+
+    class ListHandler(logging.Handler):
+        def emit(self, record):
+            messages.append(record.getMessage())
+
+    threads.log.addHandler(ListHandler())
+    gevent.sleep(0)  # Creates the main hub.
+
+    def log_from_thread(message):
+        thread = threads.Thread(target=lambda: threads.log.warning(message), name="test-logger")
+        thread.start()
+        thread.join()
+
+    log_from_thread("first")
+    gevent.get_hub().destroy(destroy_loop=True)  # Drops the callback that handles the record.
+    gevent.sleep(0)  # Creates another main hub.
+    log_from_thread("second")
+    for _ in range(100):
+        if len(messages) == 2:
+            break
+        gevent.sleep(0.01)
+    assert messages == ["first", "second"], messages
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)

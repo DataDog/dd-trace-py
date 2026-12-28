@@ -67,6 +67,7 @@ class MainHubLogging:
             return
         with self._lock:
             self._hub = (hub, spawn_raw)
+            self._draining = False  # A hub that was destroyed never runs the drainer scheduled on it.
 
     def runs_inline(self) -> bool:
         # Until the main hub exists nothing can wait for it, and without patched threading the locks are native.
@@ -147,7 +148,8 @@ class MainHubLogging:
             if self._installed:
 
                 def register(m: "MainHubLogging") -> None:
-                    mp_util.Finalize(m, m.flush_at_exit, exitpriority=0)
+                    # Before the finalizer that closes a multiprocessing.Queue, which has priority 10.
+                    mp_util.Finalize(m, m.flush_at_exit, exitpriority=11)
 
                 # Also now, for a process that is already a multiprocessing child, e.g. one patching in its
                 # initializer. Not in the main process: its exit hook could run before the native threads stop.
