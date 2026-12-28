@@ -1,7 +1,8 @@
 import pytest
 
 
-@pytest.mark.subprocess()
+# err=None: forking with the lock-holding thread alive emits a DeprecationWarning on Python 3.12+.
+@pytest.mark.subprocess(err=None)
 def test_dogstatsd_client_reset_in_forked_child():
     """A forked child must not reuse the parent's socket, nor a lock that was held at fork time."""
     import os
