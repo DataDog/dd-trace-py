@@ -429,6 +429,70 @@ def test_app_shutdown_sends_a_single_closing_flush(telemetry_writer, test_agent_
     assert batches == [["app-started"], ["app-dependencies-loaded", "app-closing"]], batches
 
 
+def test_app_shutdown_runs_stop_off_exiting_thread_under_uwsgi(monkeypatch):
+    """Under uWSGI the exiting thread's Tokio context is destroyed by glibc TLS destructors
+    before Python atexit handlers run, so worker.stop() on that thread panics (issue #22457).
+    app_shutdown must therefore run ``periodic``/``disable`` on a background thread under uWSGI,
+    like NativeRuntime.shutdown() (#19086), and wait boundedly so the flush completes before
+    app_shutdown() returns.
+
+    A bare writer is used; we record which OS thread calls ``periodic`` and ``disable``.
+    """
+    import types
+
+    monkeypatch.setitem(sys.modules, "uwsgi", types.SimpleNamespace())
+
+    writer = TelemetryWriter.__new__(TelemetryWriter)
+    writer._worker = object()
+    writer._enabled = True
+    done = threading.Event()
+    idents = []
+
+    def _record_periodic(force_flush=False):
+        idents.append(("periodic", threading.get_ident()))
+        if force_flush:
+            pass
+
+    def _record_disable():
+        idents.append(("disable", threading.get_ident()))
+        done.set()
+
+    writer.periodic = _record_periodic
+    writer.disable = _record_disable
+
+    calling_ident = threading.get_ident()
+    writer.app_shutdown()
+
+    # app_shutdown() joins the background thread, so periodic/disable are complete on return.
+    assert done.is_set(), "shutdown did not complete before app_shutdown() returned"
+    assert len(idents) == 2
+    assert idents[0][0] == "periodic" and idents[1][0] == "disable"
+    assert all(ident != calling_ident for _, ident in idents)
+
+
+def test_app_shutdown_runs_inline_without_uwsgi(monkeypatch):
+    """Outside uWSGI the shutdown keeps running on the calling thread (no thread hop)."""
+    monkeypatch.delitem(sys.modules, "uwsgi", raising=False)
+
+    writer = TelemetryWriter.__new__(TelemetryWriter)
+    writer._worker = object()
+    writer._enabled = True
+    idents = []
+
+    def _record_periodic(force_flush=False):
+        idents.append(("periodic", threading.get_ident()))
+
+    def _record_disable():
+        idents.append(("disable", threading.get_ident()))
+
+    writer.periodic = _record_periodic
+    writer.disable = _record_disable
+
+    writer.app_shutdown()
+
+    assert idents == [("periodic", threading.get_ident()), ("disable", threading.get_ident())]
+
+
 def test_add_integration(telemetry_writer, test_agent_session, mock_time):
     """asserts that add_integration() queues a valid telemetry request"""
     with override_global_config(dict(_telemetry_dependency_collection=False)):

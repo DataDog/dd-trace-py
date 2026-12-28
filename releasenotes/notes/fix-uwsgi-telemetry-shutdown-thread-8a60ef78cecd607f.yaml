@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    telemetry: Fixes an issue where uWSGI worker exits could log a Rust panic
+    ("The Tokio context thread-local variable has been destroyed") and lose the
+    final telemetry flush.

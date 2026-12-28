@@ -2,6 +2,7 @@ from collections import deque
 import itertools
 import logging
 import os
+import sys
 import traceback
 from types import CodeType
 from types import FrameType
@@ -16,6 +17,7 @@ import weakref
 from ddtrace.internal import atexit
 from ddtrace.internal import excepthook
 from ddtrace.internal import forksafe
+from ddtrace.internal import threads
 from ddtrace.internal.endpoints import HttpEndPoint
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.logger import get_logger
@@ -1110,13 +1112,34 @@ class TelemetryWriter:
                 log.debug("Failed to flush the native telemetry worker", exc_info=True)
 
     def app_shutdown(self) -> None:
-        if self._worker is not None:
+        """Shut down the telemetry writer and flush the final app-closing event.
+
+        Runs ``periodic(force_flush=False)`` and ``disable()`` on a background thread under uWSGI
+        so they do not execute on the exiting thread whose Tokio context thread-local has been
+        destroyed by glibc TLS destructors before Python's atexit handlers run
+        (issue #22457). ``NativeRuntime.shutdown()`` applies the same treatment to the shared
+        runtime itself (#19086). Outside uWSGI the shutdown runs inline on the calling thread as
+        before.
+        """
+        def _shutdown():
             # The native stop() unconditionally drains the buffer and sends an
             # app-closing event, so there's no need for an additional flush
             # here (which would incur a heartbeat and an additional separate
             # request for the final stop).
-            self.periodic(force_flush=False)
-        self.disable()
+            if self._worker is not None:
+                self.periodic(force_flush=False)
+            self.disable()
+
+        if "uwsgi" in sys.modules:
+            # Run off the exiting thread: under uWSGI glibc destroys the thread's
+            # Tokio context TLS before Python atexit handlers run, so stop() would
+            # panic on that thread (#22457). Wait boundedly so the flush completes
+            # before app_shutdown() returns.
+            thread = threads.Thread(target=_shutdown, name="ddtrace-telemetry-shutdown")
+            thread.start()
+            thread.join(timeout=5.0)
+            return
+        _shutdown()
 
     def set_test_session_token(self, token: Optional[str]) -> None:
         """Test-only: tag telemetry with an X-Datadog-Test-Session-Token header.
