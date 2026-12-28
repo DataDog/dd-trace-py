@@ -310,6 +310,34 @@ def test_snapshot_comparison_outcomes(monkeypatch, body, outcome):
         session.verify([], timeout=1)
 
 
+def test_snapshot_comparison_waits_for_delayed_trace_processing(monkeypatch):
+    session = utils.SnapshotTest("attempt", name="baseline", base_url="http://localhost:9126")
+    responses = iter(
+        [
+            (400, b"At compare of 2 expected trace(s) to 0 received trace(s)"),
+            (200, b"[]"),
+            (200, b"[[{}]]"),
+            (200, b""),
+        ]
+    )
+    requests = []
+
+    def request(method, url, **kwargs):
+        requests.append(url)
+        return next(responses)
+
+    monkeypatch.setattr(session._client, "_request", request)
+
+    session.verify([], timeout=1)
+
+    assert [url.split("?", 1)[0] for url in requests] == [
+        "/test/session/snapshot",
+        "/test/session/traces",
+        "/test/session/traces",
+        "/test/session/snapshot",
+    ]
+
+
 def test_snapshot_disables_stats_before_start(monkeypatch):
     events = []
     writer = utils.ddtrace.tracer._span_aggregator.writer

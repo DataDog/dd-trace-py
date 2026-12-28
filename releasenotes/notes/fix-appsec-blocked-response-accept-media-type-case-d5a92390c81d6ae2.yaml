@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    App and API Protection: Media types in the ``Accept`` header are now matched case-insensitively
+    when choosing between the HTML and JSON blocking responses, so a client sending
+    ``Accept: Text/HTML`` receives the HTML blocking page instead of the JSON one.

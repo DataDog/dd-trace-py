@@ -5,6 +5,7 @@ from typing import NamedTuple
 from typing import Optional
 from typing import Sequence
 from typing import TypedDict
+from typing import Union
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import config
@@ -15,6 +16,7 @@ from .._report_types import EvidenceRange
 from .._report_types import EvidenceValuePart
 from .._report_types import Source
 from .._taint_tracking import OriginType
+from .._taint_tracking import Source as NativeSource
 from .._utils import _SourceIndex
 from ..constants import MAX_REDACTION_VALUE_LENGTH
 from ..constants import VULN_CMDI
@@ -146,7 +148,7 @@ class SensitiveHandler:
             VULN_UNTRUSTED_SERIALIZATION: default_sensitive_analyzer,
         }
 
-    def is_sensible_name(self, name):
+    def is_sensible_name(self, name: str) -> bool:
         """
         Checks if a name is sensible based on the name pattern.
 
@@ -158,7 +160,7 @@ class SensitiveHandler:
         """
         return bool(self._name_pattern.search(name))
 
-    def is_sensible_value(self, value):
+    def is_sensible_value(self, value: str) -> bool:
         """
         Checks if a value is sensible based on the value pattern.
 
@@ -170,7 +172,7 @@ class SensitiveHandler:
         """
         return len(value) > MAX_REDACTION_VALUE_LENGTH or bool(self._value_pattern.search(value))
 
-    def is_query_string_source(self, source):
+    def is_query_string_source(self, source: Optional[Union[Source, NativeSource]]) -> bool:
         """
         Checks if a source originates from a query string.
 
@@ -185,12 +187,12 @@ class SensitiveHandler:
         except Exception:
             return False
 
-    def is_sensible_source(self, source):
+    def is_sensible_source(self, source: Optional[Union[Source, NativeSource]]) -> bool:
         """
         Checks if a source is sensible.
 
         Args:
-        - source (dict): The source to check.
+        - source: The source to check.
 
         Returns:
         - bool: True if the source is sensible, False otherwise.
@@ -208,8 +210,8 @@ class SensitiveHandler:
         # to maintain synchronization with span-level redaction
         if self.is_query_string_source(source) and self._query_string_pattern is not None:
             try:
-                # Convert pattern to string for matching (pattern is in bytes, source value is string)
-                value_bytes = source.value if isinstance(source.value, bytes) else source.value.encode("utf-8")
+                # Both source types expose text, while the span-level pattern matches bytes.
+                value_bytes = source.value.encode("utf-8")
                 if self._query_string_pattern.search(value_bytes):
                     return True
             except Exception:
@@ -385,7 +387,9 @@ class SensitiveHandler:
             else:
                 value_parts.append({"redacted": True})
 
-    def set_redaction_patterns(self, redaction_name_pattern=None, redaction_value_pattern=None):
+    def set_redaction_patterns(
+        self, redaction_name_pattern: Optional[str] = None, redaction_value_pattern: Optional[str] = None
+    ) -> None:
         if redaction_name_pattern:
             try:
                 self._name_pattern = re.compile(redaction_name_pattern, re.IGNORECASE | re.MULTILINE)

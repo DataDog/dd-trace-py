@@ -1339,7 +1339,19 @@ class SnapshotTest:
             project_dir = os.getenv("CI_PROJECT_DIR")
             agent_dir = f"{project_dir}/tests/snapshots" if project_dir else "/snapshots"
         url = self._client._url("/test/session/snapshot", ignores=",".join(ignores), file=f"{agent_dir}/{self.name}")
+        deadline = time.monotonic() + timeout
         status, body = self._client._request("GET", url, timeout=timeout, retry=False)
+        # The trace intake can acknowledge a flush before the test agent has processed
+        # its payload. Wait only when the structured session data is still empty.
+        if status != 200:
+            remaining = max(0.001, deadline - time.monotonic())
+            traces_url = self._client._url("/test/session/traces")
+            traces_status, traces_body = self._client._request("GET", traces_url, timeout=remaining)
+            if traces_status == 200 and not json.loads(traces_body):
+                self.wait_for_traces(1, max(0.001, deadline - time.monotonic()))
+                status, body = self._client._request(
+                    "GET", url, timeout=max(0.001, deadline - time.monotonic()), retry=False
+                )
         if status != 200:
             pytest.fail(
                 f"Snapshot {self.name} ({self.token}):\n{body.decode('utf-8', errors='replace')}", pytrace=False

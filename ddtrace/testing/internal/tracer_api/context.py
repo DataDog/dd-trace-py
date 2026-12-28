@@ -58,7 +58,7 @@ def enable_log_correlation(force: bool) -> None:
     try:
         from ddtrace.contrib.internal.logging.patch import patch as _patch_logging
 
-        _patch_logging()  # type: ignore[no-untyped-call]
+        _patch_logging()
     except ImportError:
         log.warning("Could not import ddtrace logging patch; log records will not carry trace/span IDs.")
 

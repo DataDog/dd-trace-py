@@ -5,10 +5,14 @@ from collections.abc import Iterable
 import inspect
 from typing import Any
 from typing import Callable
+from typing import Optional
+from typing import Protocol
 from typing import Union
+from typing import cast
 
 import grpc
 from grpc import aio
+from grpc.aio._typing import MetadataType
 from grpc.aio._typing import RequestIterableType
 from grpc.aio._typing import RequestType
 from grpc.aio._typing import ResponseIterableType
@@ -33,7 +37,20 @@ from ddtrace.trace import Span
 from ddtrace.trace import tracer
 
 
-Continuation = Callable[[grpc.HandlerCallDetails], Awaitable[grpc.RpcMethodHandler]]
+Continuation = Callable[[grpc.HandlerCallDetails], Awaitable[Optional[grpc.RpcMethodHandler]]]
+
+
+class _MethodHandler(Protocol):
+    request_streaming: bool
+    response_streaming: bool
+    unary_unary: Optional[Callable[..., Any]]
+    unary_stream: Optional[Callable[..., Any]]
+    stream_unary: Optional[Callable[..., Any]]
+    stream_stream: Optional[Callable[..., Any]]
+
+
+class _HandlerCallDetails(Protocol):
+    method: str
 
 
 # Used to get a status code from integer
@@ -41,7 +58,7 @@ Continuation = Callable[[grpc.HandlerCallDetails], Awaitable[grpc.RpcMethodHandl
 _INT2CODE = {s.value[0]: s for s in grpc.StatusCode}
 
 
-def _is_coroutine_handler(handler: grpc.RpcMethodHandler) -> bool:
+def _is_coroutine_handler(handler: _MethodHandler) -> bool:
     if not handler.request_streaming and not handler.response_streaming:
         return inspect.iscoroutinefunction(handler.unary_unary)
     elif not handler.request_streaming and handler.response_streaming:
@@ -52,7 +69,7 @@ def _is_coroutine_handler(handler: grpc.RpcMethodHandler) -> bool:
         return inspect.iscoroutinefunction(handler.stream_stream)
 
 
-def _is_async_gen_handler(handler: grpc.RpcMethodHandler) -> bool:
+def _is_async_gen_handler(handler: _MethodHandler) -> bool:
     if not handler.response_streaming:
         return False
     if handler.request_streaming:
@@ -75,19 +92,23 @@ def create_aio_server_interceptor() -> _ServerInterceptor:
         if rpc_method_handler is None:
             return None
 
+        # grpc documents these attributes in docstrings only; the runtime objects are namedtuples that define them.
+        handler = cast(_MethodHandler, rpc_method_handler)
+        call_details = cast(_HandlerCallDetails, handler_call_details)
+
         # Since streaming response RPC can be either a coroutine or an async generator, we're checking either here.
-        if _is_coroutine_handler(rpc_method_handler):
-            return _TracedCoroRpcMethodHandler(handler_call_details, rpc_method_handler)
-        elif _is_async_gen_handler(rpc_method_handler):
-            return _TracedAsyncGenRpcMethodHandler(handler_call_details, rpc_method_handler)
+        if _is_coroutine_handler(handler):
+            return _TracedCoroRpcMethodHandler(call_details, handler)
+        elif _is_async_gen_handler(handler):
+            return _TracedAsyncGenRpcMethodHandler(call_details, handler)
         else:
-            return _TracedRpcMethodHandler(handler_call_details, rpc_method_handler)
+            return _TracedRpcMethodHandler(call_details, handler)
 
     return _ServerInterceptor(interceptor_function)
 
 
 def _handle_server_exception(
-    servicer_context: Union[None, grpc.ServicerContext],
+    servicer_context: Union[None, grpc.ServicerContext, aio.ServicerContext],
     span: Span,
 ) -> None:
     span.error = 1
@@ -171,10 +192,10 @@ def _wrap_unary_response(
         span.finish()
 
 
-def _create_span(method: str, invocation_metadata: grpc.HandlerCallDetails, method_kind: str) -> Span:
-    trace_utils.activate_distributed_headers(
-        tracer, int_config=config.grpc_aio_server, request_headers=dict(invocation_metadata)
-    )
+def _create_span(method: str, invocation_metadata: Optional[MetadataType], method_kind: str) -> Span:
+    # Only binary metadata (keys ending in "-bin") has bytes values, and propagation headers are never binary.
+    request_headers = {key: value for key, value in invocation_metadata or () if isinstance(value, str)}
+    trace_utils.activate_distributed_headers(tracer, int_config=config.grpc_aio_server, request_headers=request_headers)
 
     span = tracer.trace(
         schematize_url_operation("grpc", protocol="grpc", direction=SpanDirection.INBOUND),
@@ -196,8 +217,8 @@ def _create_span(method: str, invocation_metadata: grpc.HandlerCallDetails, meth
     return span
 
 
-class _TracedCoroRpcMethodHandler(wrapt.ObjectProxy):
-    def __init__(self, handler_call_details: grpc.HandlerCallDetails, wrapped: grpc.RpcMethodHandler) -> None:
+class _TracedCoroRpcMethodHandler(wrapt.ObjectProxy):  # type: ignore[misc]
+    def __init__(self, handler_call_details: _HandlerCallDetails, wrapped: _MethodHandler) -> None:
         super().__init__(wrapped)
         self.method = handler_call_details.method
 
@@ -230,8 +251,8 @@ class _TracedCoroRpcMethodHandler(wrapt.ObjectProxy):
         return await _wrap_aio_unary_response(self.__wrapped__.stream_stream, request_iterator, context, span)
 
 
-class _TracedAsyncGenRpcMethodHandler(wrapt.ObjectProxy):
-    def __init__(self, handler_call_details: grpc.HandlerCallDetails, wrapped: grpc.RpcMethodHandler) -> None:
+class _TracedAsyncGenRpcMethodHandler(wrapt.ObjectProxy):  # type: ignore[misc]
+    def __init__(self, handler_call_details: _HandlerCallDetails, wrapped: _MethodHandler) -> None:
         super().__init__(wrapped)
         self.method = handler_call_details.method
 
@@ -258,8 +279,8 @@ class _TracedAsyncGenRpcMethodHandler(wrapt.ObjectProxy):
             yield response
 
 
-class _TracedRpcMethodHandler(wrapt.ObjectProxy):
-    def __init__(self, handler_call_details: grpc.HandlerCallDetails, wrapped: grpc.RpcMethodHandler) -> None:
+class _TracedRpcMethodHandler(wrapt.ObjectProxy):  # type: ignore[misc]
+    def __init__(self, handler_call_details: _HandlerCallDetails, wrapped: _MethodHandler) -> None:
         super().__init__(wrapped)
         self.method = handler_call_details.method
 
@@ -299,7 +320,7 @@ TracedRpcMethodHandlerType = Union[
 ]
 
 
-class _ServerInterceptor(aio.ServerInterceptor):
+class _ServerInterceptor(aio.ServerInterceptor):  # type: ignore[misc]
     def __init__(
         self,
         interceptor_function: Callable[
@@ -308,7 +329,8 @@ class _ServerInterceptor(aio.ServerInterceptor):
     ) -> None:
         self._fn = interceptor_function
 
-    async def intercept_service(
+    # grpc documents that this may return None, and it accepts any object with the handler attributes.
+    async def intercept_service(  # ty: ignore[incompatible-method-override]
         self,
         continuation: Continuation,
         handler_call_details: grpc.HandlerCallDetails,

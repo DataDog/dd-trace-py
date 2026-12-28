@@ -20,7 +20,7 @@ pluggy==1.7.0
 pydantic==2.13.5
 pydantic-core==2.46.5
 pydantic-settings==2.16.4
-pygments==2.21.0
+pygments==2.21.1
 pytest==9.2.0
 pytest-asyncio==1.5.0
 pytest-cov==7.1.0
@@ -28,9 +28,9 @@ pytest-mock==3.17.0
 python-dotenv==1.2.4
 python-multipart==0.0.37
 referencing==0.37.0
-rpds-py==2026.9.1
+rpds-py==2026.12.2
 sortedcontainers==2.4.0
-sse-starlette==4.0.1
+sse-starlette==4.0.2
 starlette==1.11.2
 typing-extensions==4.16.0
 typing-inspection==0.4.5
