@@ -17,23 +17,20 @@ from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._constants import WAF_ACTIONS
 from ddtrace.appsec._constants import WAF_DATA_NAMES
 from ddtrace.appsec._ddwaf import Binding_error
-from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf import DDWaf_result
 from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._metrics import log_waf_error
-from ddtrace.appsec._metrics import report_error
 from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import set_waf_init_metric
 from ddtrace.appsec._metrics import set_waf_updates_metric
 from ddtrace.appsec._trace_utils import _asm_manual_keep
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._waf_headers import normalize_waf_headers
+from ddtrace.appsec._waf_manager import WAFManager
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
-from ddtrace.internal import forksafe
-from ddtrace.internal import threads
 from ddtrace.internal._unpatched import unpatched_open as open  # noqa: A004
 from ddtrace.internal.inferred_spans import is_inferred_span
 from ddtrace.internal.logger import get_logger
@@ -54,10 +51,6 @@ class _DDWafNotInitialized:
 
 
 _DDWAF_NOT_INITIALIZED = _DDWafNotInitialized()
-
-
-def _report_waf_error(action: str, key: str, error: Any, version: str, is_error: bool) -> None:
-    report_error(f"appsec.waf.error::{action}::{key}::{error}", version, action, is_error)
 
 
 def _serialize_address_values(waf_name: str, value: Any) -> Any:
@@ -99,12 +92,12 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
     @property
     def enabled(self) -> bool:
-        return isinstance(self._ddwaf, DDWaf)
+        return isinstance(self._ddwaf, WAFManager)
 
     def __post_init__(self) -> None:
         self.obfuscation_parameter_key_regexp = asm_config._asm_obfuscation_parameter_key_regexp.encode()
         self.obfuscation_parameter_value_regexp = asm_config._asm_obfuscation_parameter_value_regexp.encode()
-        self._ddwaf: Union[DDWaf, _DDWafNotInitialized, None] = _DDWAF_NOT_INITIALIZED
+        self._ddwaf: Union[WAFManager, _DDWafNotInitialized, None] = _DDWAF_NOT_INITIALIZED
         self._rules: Optional[bytes] = None
         try:
             with open(self.rule_filename, "br") as f:
@@ -130,16 +123,13 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             raise
 
     def delayed_init(self) -> None:
-        ddwaf: Optional[DDWaf] = None
+        ddwaf: Optional[WAFManager] = None
         try:
             if self._rules is not None and isinstance(self._ddwaf, _DDWafNotInitialized):
-                ddwaf = DDWaf(
+                ddwaf = WAFManager(
                     self._rules,
                     self.obfuscation_parameter_key_regexp,
                     self.obfuscation_parameter_value_regexp,
-                    lock_factory=threads.Lock,
-                    builder_lock_factory=forksafe.Lock,
-                    on_error=_report_waf_error,
                 )
                 self._ddwaf = ddwaf
                 if not ddwaf.initialized or ddwaf.info.failed:
@@ -169,13 +159,13 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             self._update_required()
         except Exception as e:
             log.error("[DDAS-0005-00] WAF address discovery failed", exc_info=True)
-            version = self._ddwaf.info.version if isinstance(self._ddwaf, DDWaf) else ""
+            version = self._ddwaf.info.version if isinstance(self._ddwaf, WAFManager) else ""
             log_waf_error(f"appsec.waf.error::address_discovery::{type(e).__name__}::{e}", version or "")
             return False
         return True
 
     def _update_required(self) -> None:
-        if not isinstance(self._ddwaf, DDWaf):
+        if not isinstance(self._ddwaf, WAFManager):
             return
         addresses = set(self._ddwaf.required_data)
         # we always need the request headers
@@ -189,7 +179,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
     ) -> bool:
         if isinstance(self._ddwaf, _DDWafNotInitialized):
             self.delayed_init()
-        if not isinstance(self._ddwaf, DDWaf):
+        if not isinstance(self._ddwaf, WAFManager):
             return False
         result = False
         if asm_config._asm_static_rule_file is not None:
@@ -224,7 +214,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
         if isinstance(self._ddwaf, _DDWafNotInitialized):
             self.delayed_init()
-        if not isinstance(self._ddwaf, DDWaf):
+        if not isinstance(self._ddwaf, WAFManager):
             return
 
         if span.span_type not in asm_config._asm_processed_span_types:
@@ -253,14 +243,12 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         entry_span._set_attribute(APPSEC.ENABLED, 1.0)
         entry_span._set_attribute(_RUNTIME_FAMILY, "python")
 
-        ctx = self._ddwaf._at_request_start()
+        ctx, rc_products = self._ddwaf.new_context()
         if ctx is not None:
             waf_callable = functools.partial(self._waf_action, entry_span, ctx)
-            rc_products = ctx.rc_products
         else:
-            log.debug("DDWaf._at_request_start: failure to create the context.")
+            log.debug("WAFManager.new_context: failure to create the context.")
             waf_callable = None
-            rc_products = ""
         _asm_request_context.start_context(waf_callable, span, rc_products)
         peer_ip = _asm_request_context.get_ip()
         headers = _asm_request_context.get_headers()
@@ -301,7 +289,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         be retrieved from the `core`. This can be used when you don't want to store
         the value in the `core` before checking the `WAF`.
         """
-        if not isinstance(self._ddwaf, DDWaf):
+        if not isinstance(self._ddwaf, WAFManager):
             return None
 
         if _asm_request_context.get_blocked():
@@ -479,7 +467,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         return address in self._addresses_to_keep
 
     def on_span_finish(self, span: SpanData) -> None:
-        if not isinstance(self._ddwaf, DDWaf):
+        if not isinstance(self._ddwaf, WAFManager):
             return
         if span.span_type not in asm_config._asm_processed_span_types:
             return

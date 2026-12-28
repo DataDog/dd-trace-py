@@ -11,12 +11,13 @@ from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
 from ddtrace.appsec._constants import FINGERPRINTING
 from ddtrace.appsec._constants import WAF_DATA_NAMES
-from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf import DDWafBuilder
 from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.appsec._processor import _serialize_address_values
+from ddtrace.appsec._waf_manager import ASM_DD_DEFAULT
+from ddtrace.appsec._waf_manager import WAFManager
 from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.ext import SpanTypes
@@ -76,7 +77,7 @@ def test_waf_address_discovery_failure_disables_waf_without_raising(caplog):
         with mock.patch("ddtrace.appsec._processor.log_waf_error") as log_waf_error:
             with mock.patch("ddtrace.appsec._processor.set_waf_init_metric") as set_waf_init_metric:
                 with mock.patch.object(
-                    DDWaf,
+                    WAFManager,
                     "required_data",
                     new_callable=mock.PropertyMock,
                     side_effect=ctypes.ArgumentError("argument 2"),
@@ -100,7 +101,7 @@ def test_waf_address_refresh_failure_on_rules_update_is_reported():
         with mock.patch("ddtrace.appsec._processor.log_waf_error") as log_waf_error:
             with mock.patch("ddtrace.appsec._processor.set_waf_updates_metric") as set_waf_updates_metric:
                 with mock.patch.object(
-                    DDWaf,
+                    WAFManager,
                     "required_data",
                     new_callable=mock.PropertyMock,
                     side_effect=ctypes.ArgumentError("argument 2"),
@@ -130,7 +131,7 @@ def test_failed_waf_address_refresh_keeps_previous_addresses():
     assert previous_addresses
 
     with mock.patch.object(
-        DDWaf, "required_data", new_callable=mock.PropertyMock, side_effect=ctypes.ArgumentError("argument 2")
+        WAFManager, "required_data", new_callable=mock.PropertyMock, side_effect=ctypes.ArgumentError("argument 2")
     ):
         with pytest.raises(ctypes.ArgumentError):
             processor._update_required()
@@ -518,7 +519,7 @@ def test_appsec_span_rate_limit(tracer):
 def test_ddwaf_not_raises_exception():
     with open(DEFAULT.RULES, "br") as rules:
         rules_json_str = rules.read()
-        DDWaf(
+        WAFManager(
             rules_json_str,
             DEFAULT.APPSEC_OBFUSCATION_PARAMETER_KEY_REGEXP.encode("utf-8"),
             DEFAULT.APPSEC_OBFUSCATION_PARAMETER_VALUE_REGEXP.encode("utf-8"),
@@ -691,14 +692,14 @@ def test_obfuscation_parameter_value_configured_matching(tracer):
 def test_ddwaf_run():
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
         rules_json_str = rule_set.read()
-        _ddwaf = DDWaf(rules_json_str, b"", b"")
+        _ddwaf = WAFManager(rules_json_str, b"", b"")
         data = {
             "server.request.query": {},
             "server.request.headers.no_cookies": {"user-agent": "werkzeug/2.1.2", "host": "localhost"},
             "server.request.cookies": {"attack": "1' or '1' = '1'"},
             "server.response.headers.no_cookies": {"content-type": "text/html; charset=utf-8", "content-length": "207"},
         }
-        ctx = _ddwaf._at_request_start()
+        ctx, _ = _ddwaf.new_context()
         assert ctx is not None
         res = ctx.run(data, timeout_ms=DEFAULT.WAF_TIMEOUT)  # res is a serialized json
         assert res.data
@@ -715,7 +716,7 @@ def test_ddwaf_run_input_not_freed_when_interrupted(subcontext):
     from ddtrace.appsec._ddwaf import waf as ddwaf_mod
 
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
-        ctx = DDWaf(rule_set.read(), b"", b"")._at_request_start()
+        ctx, _ = WAFManager(rule_set.read(), b"", b"").new_context()
     target = ctx.new_subcontext() if subcontext else ctx
     eval_name = "ddwaf_subcontext_eval" if subcontext else "ddwaf_context_eval"
     real_eval = getattr(ddwaf_mod, eval_name)
@@ -735,7 +736,7 @@ def test_ddwaf_run_input_not_freed_when_interrupted(subcontext):
 
 def test_ddwaf_closed_contexts_are_inert():
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
-        ctx = DDWaf(rule_set.read(), b"", b"")._at_request_start()
+        ctx, _ = WAFManager(rule_set.read(), b"", b"").new_context()
     subctx = ctx.new_subcontext()
     data = {"server.request.cookies": {"attack": "1' or '1' = '1'"}}
 
@@ -754,20 +755,20 @@ def test_ddwaf_closed_contexts_are_inert():
 
 def test_ddwaf_context_init_failure_is_reported_as_no_context():
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
-        waf = DDWaf(rule_set.read(), b"", b"")
+        waf = WAFManager(rule_set.read(), b"", b"")
     with mock.patch("ddtrace.appsec._ddwaf.waf.ddwaf_context_init", return_value=None):
-        assert waf._at_request_start() is None
+        assert waf.new_context() == (None, "")
 
 
 def test_ddwaf_run_timeout():
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
         rules_json = rule_set.read()
-        _ddwaf = DDWaf(rules_json, b"", b"")
+        _ddwaf = WAFManager(rules_json, b"", b"")
         data = {
             "server.request.path_params": {f"param_{i}": f"value_{i}" for i in range(100)},
             "server.request.cookies": {f"attack{i}": f"1' or '1' = '{i}'" for i in range(100)},
         }
-        ctx = _ddwaf._at_request_start()
+        ctx, _ = _ddwaf.new_context()
         assert ctx is not None
         res = ctx.run(data, timeout_ms=0.001)  # res is a serialized json
         assert res.runtime > 0
@@ -779,7 +780,7 @@ def test_ddwaf_run_timeout():
 def test_ddwaf_info():
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
         rules_json_str = rule_set.read()
-        _ddwaf = DDWaf(rules_json_str, b"", b"")
+        _ddwaf = WAFManager(rules_json_str, b"", b"")
 
         info = _ddwaf.info
         rules_json = json.loads(rules_json_str.decode())
@@ -792,7 +793,7 @@ def test_ddwaf_info():
 def test_ddwaf_info_with_2_errors():
     with open(os.path.join(rules.ROOT_DIR, "rules-with-2-errors.json"), "br") as rule_set:
         rules_json_str = rule_set.read()
-        _ddwaf = DDWaf(rules_json_str, b"", b"")
+        _ddwaf = WAFManager(rules_json_str, b"", b"")
 
         info = _ddwaf.info
         assert info.loaded == 1
@@ -808,7 +809,7 @@ def test_ddwaf_info_with_2_errors():
 def test_ddwaf_info_with_3_errors():
     with open(os.path.join(rules.ROOT_DIR, "rules-with-3-errors.json"), "br") as rule_set:
         rules_json_str = rule_set.read()
-        _ddwaf = DDWaf(rules_json_str, b"", b"")
+        _ddwaf = WAFManager(rules_json_str, b"", b"")
 
         info = _ddwaf.info
         assert info.loaded == 1
@@ -824,10 +825,8 @@ def test_ddwaf_update_invalid_asm_dd_keeps_default_ruleset():
     the rejected path as loaded in ``_asm_dd_cache`` before checking the result, leaving the WAF
     without the default rules (fail-open).
     """
-    from ddtrace.appsec._ddwaf.waf import ASM_DD_DEFAULT
-
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
-        _ddwaf = DDWaf(rule_set.read(), b"", b"")
+        _ddwaf = WAFManager(rule_set.read(), b"", b"")
 
     # The bundled default ruleset is the only ASM_DD config loaded at startup.
     assert _ddwaf.initialized
@@ -1312,32 +1311,22 @@ def test_rasp_bypassed_when_subcontext_unavailable():
         main_ctx.run.assert_not_called()
 
 
-def test_ddwaf_lock_factories():
+def test_waf_manager_locks():
     from ddtrace.internal import forksafe
     from ddtrace.internal import threads
 
-    builder_locks, ctx_locks = [], []
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
-        waf = DDWaf(
-            rule_set.read(),
-            b"",
-            b"",
-            lock_factory=lambda: ctx_locks.append(threads.Lock()) or ctx_locks[-1],
-            builder_lock_factory=lambda: builder_locks.append(forksafe.Lock()) or builder_locks[-1],
-        )
-    ctx = waf._at_request_start()
-    assert ctx is not None
-    with ctx:
-        subctx = ctx.new_subcontext()
-        assert subctx is not None
-        with subctx:
-            assert waf._builder_lock is builder_locks[0]
-            assert (ctx._lock, subctx._lock) == (ctx_locks[0], ctx_locks[1])
-        assert not subctx
-    assert not ctx
+        waf = WAFManager(rule_set.read(), b"", b"")
+    assert isinstance(waf._builder_lock, forksafe.ResetObject)
 
-    processor = AppSecSpanProcessor()
-    processor.delayed_init()
-    assert isinstance(processor._ddwaf, DDWaf)
-    assert processor._ddwaf._lock_factory is threads.Lock
-    assert isinstance(processor._ddwaf._builder_lock, forksafe.ResetObject)
+    with mock.patch.object(threads, "Lock", wraps=threads.Lock) as lock_factory:
+        ctx, _ = waf.new_context()
+        assert ctx is not None
+        with ctx:
+            subctx = ctx.new_subcontext()
+            assert subctx is not None
+            with subctx:
+                assert lock_factory.call_count == 2
+                assert ctx._lock is not subctx._lock
+            assert not subctx
+        assert not ctx
