@@ -82,4 +82,9 @@ if not _platform_is_supported:
         _platform_unsupported_msg,
     )
 else:
-    start_profiler()
+    # A failure to start, e.g. with a datadog-profiling release that lacks a setting this module reads, must not stop
+    # the application that imports ddtrace.profiling.auto.
+    try:
+        start_profiler()
+    except Exception:
+        LOG.error("The Datadog Profiler failed to start", exc_info=True)
