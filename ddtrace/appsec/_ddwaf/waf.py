@@ -59,27 +59,6 @@ class LockLike(Protocol):
 LockFactory = Callable[[], LockLike]
 
 
-class DDWafHandle:
-    def __init__(self, handle: ddwaf_handle) -> None:
-        self.handle: ddwaf_handle = handle
-
-    def __del__(self) -> None:
-        if self.handle and ddwaf_destroy is not None:
-            try:
-                ddwaf_destroy(self.handle)
-            except TypeError:
-                pass
-
-    def __bool__(self) -> bool:
-        return bool(self.handle)
-
-
-def py_ddwaf_known_addresses(handle: DDWafHandle) -> list[str]:
-    size = ctypes.c_uint32()
-    obj = ddwaf_known_addresses(handle.handle, size)
-    return [obj[i].decode("UTF-8") for i in range(size.value)]
-
-
 _RunnableT = TypeVar("_RunnableT", bound="_RunnableContext")
 
 
@@ -198,6 +177,39 @@ class DDWafContext(_RunnableContext):
         return DDWafSubContext(raw, lock=self._lock_factory())
 
 
+class DDWafHandle:
+    """Compiled ruleset. Threads can share it to create contexts."""
+
+    # No close(): destroying the handle while another thread is in new_context() would be a use
+    # after free. Dropping the last reference is what makes the destruction safe.
+
+    def __init__(self, handle: ddwaf_handle) -> None:
+        self.handle: ddwaf_handle = handle
+
+    def known_addresses(self) -> list[str]:
+        """Addresses the ruleset reads. Not thread-safe: libddwaf computes them on the first call."""
+        size = ctypes.c_uint32()
+        obj = ddwaf_known_addresses(self.handle, size)
+        return [obj[i].decode("UTF-8") for i in range(size.value)]
+
+    def new_context(self, lock_factory: LockFactory = _default_lock_factory) -> Optional[DDWafContext]:
+        """Create an evaluation context. Its lock, and those of its subcontexts, come from `lock_factory`."""
+        raw = ddwaf_context_init(self.handle, DEFAULT_ALLOCATOR)
+        if not raw:
+            return None
+        return DDWafContext(raw, lock_factory=lock_factory)
+
+    def __del__(self) -> None:
+        if self.handle and ddwaf_destroy is not None:
+            try:
+                ddwaf_destroy(self.handle)
+            except TypeError:
+                pass
+
+    def __bool__(self) -> bool:
+        return bool(self.handle)
+
+
 class DDWafBuilder:
     def __init__(self, builder: ddwaf_builder) -> None:
         self.builder: ddwaf_builder = builder
@@ -281,7 +293,7 @@ class DDWaf:
 
     @property
     def required_data(self) -> list[str]:
-        return py_ddwaf_known_addresses(self._handle) if self._handle else []
+        return self._handle.known_addresses() if self._handle else []
 
     def _set_info(self, diagnostics: ddwaf_object, action: str) -> None:
         try:
@@ -357,17 +369,15 @@ class DDWaf:
             return ok
 
     def _at_request_start(self) -> Optional[DDWafContext]:
-        ctx = None
         # Keep the DDWafHandle wrapper alive in a local for the full ddwaf_context_init call:
         # ctypes releases the GIL, so a concurrent update_rules() replacing self._handle could
         # otherwise drop the last ref and invoke ddwaf_destroy() mid-init.
         handle = self._handle
-        if handle:
-            self._lifespan += 1
-            ctx = DDWafContext(
-                ddwaf_context_init(handle.handle, DEFAULT_ALLOCATOR),
-                lock_factory=self._lock_factory,
-            )
+        if not handle:
+            return None
+        self._lifespan += 1
+        ctx = handle.new_context(self._lock_factory)
+        if ctx is not None:
             ctx.rc_products = f"[{self._rc_products_str}] u:{self._rc_updates} r:{self._lifespan}"
         return ctx
 
