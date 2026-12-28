@@ -2699,18 +2699,6 @@
         "startColumn": 29,
         "endColumn": 32,
         "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 33,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 35,
-        "endColumn": 38,
-        "lineCount": 1
       }
     ],
     "ddtrace/contrib/internal/pymongo/client.py": [
