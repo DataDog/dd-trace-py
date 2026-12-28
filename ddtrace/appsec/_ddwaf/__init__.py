@@ -13,6 +13,7 @@ from .ddwaf_types import DDWafSqlTokenizer
 from .ddwaf_types import WafEvent
 from .ddwaf_types import _observator
 from .waf import DDWaf
+from .waf import DDWafBuilder
 from .waf import DDWafContext
 from .waf import DDWafHandle
 from .waf import DDWafSubContext
@@ -26,6 +27,7 @@ __all__ = [
     "DDWafInputType",
     "DDWafOutputType",
     "DDWafSqlTokenizer",
+    "DDWafBuilder",
     "DDWafContext",
     "DDWafHandle",
     "DDWafSubContext",

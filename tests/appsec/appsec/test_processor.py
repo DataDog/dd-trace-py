@@ -12,8 +12,8 @@ from ddtrace.appsec._constants import DEFAULT
 from ddtrace.appsec._constants import FINGERPRINTING
 from ddtrace.appsec._constants import WAF_DATA_NAMES
 from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWafBuilder
 from ddtrace.appsec._ddwaf import DDWafContext
-from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.appsec._processor import _serialize_address_values
@@ -402,7 +402,7 @@ def test_ip_update_rules_and_block(tracer):
     from ddtrace.appsec._processor import AppSecSpanProcessor
 
     assert AppSecSpanProcessor._instance
-    assert py_ddwaf_builder_get_config_paths(AppSecSpanProcessor._instance._ddwaf._builder, "ASM/data") == 1
+    assert AppSecSpanProcessor._instance._ddwaf._builder.config_paths_count("ASM/data") == 1
 
 
 def test_ip_update_rules_expired_no_block(tracer):
@@ -832,7 +832,7 @@ def test_ddwaf_update_invalid_asm_dd_keeps_default_ruleset():
     # The bundled default ruleset is the only ASM_DD config loaded at startup.
     assert _ddwaf.initialized
     assert _ddwaf._asm_dd_cache == {ASM_DD_DEFAULT}
-    assert py_ddwaf_builder_get_config_paths(_ddwaf._builder, ASM_DD_DEFAULT) == 1
+    assert _ddwaf._builder.config_paths_count(ASM_DD_DEFAULT) == 1
     default_required_data = set(_ddwaf.required_data)
 
     # An ASM_DD payload that libddwaf rejects (here: "rules" is not a list, so no rule loads).
@@ -842,8 +842,8 @@ def test_ddwaf_update_invalid_asm_dd_keeps_default_ruleset():
     # The update reports failure and the default ruleset is preserved, not the rejected payload.
     assert ok is False
     assert _ddwaf._asm_dd_cache == {ASM_DD_DEFAULT}
-    assert py_ddwaf_builder_get_config_paths(_ddwaf._builder, ASM_DD_DEFAULT) == 1
-    assert py_ddwaf_builder_get_config_paths(_ddwaf._builder, rejected_path) == 0
+    assert _ddwaf._builder.config_paths_count(ASM_DD_DEFAULT) == 1
+    assert _ddwaf._builder.config_paths_count(rejected_path) == 0
     assert _ddwaf.initialized
     assert set(_ddwaf.required_data) == default_required_data
 
@@ -852,7 +852,7 @@ def test_ddwaf_update_invalid_asm_dd_keeps_default_ruleset():
     ok = _ddwaf.update_rules([("ASM_DD", rejected_path)], [])
     assert ok is True
     assert _ddwaf._asm_dd_cache == {ASM_DD_DEFAULT}
-    assert py_ddwaf_builder_get_config_paths(_ddwaf._builder, ASM_DD_DEFAULT) == 1
+    assert _ddwaf._builder.config_paths_count(ASM_DD_DEFAULT) == 1
 
     # A valid ASM_DD payload must still take over and displace the default ruleset.
     with open(rules.RULES_GOOD_PATH) as rule_set:
@@ -862,8 +862,39 @@ def test_ddwaf_update_invalid_asm_dd_keeps_default_ruleset():
 
     assert ok is True
     assert _ddwaf._asm_dd_cache == {accepted_path}
-    assert py_ddwaf_builder_get_config_paths(_ddwaf._builder, ASM_DD_DEFAULT) == 0
-    assert py_ddwaf_builder_get_config_paths(_ddwaf._builder, accepted_path) == 1
+    assert _ddwaf._builder.config_paths_count(ASM_DD_DEFAULT) == 0
+    assert _ddwaf._builder.config_paths_count(accepted_path) == 1
+
+
+def test_ddwaf_builder():
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        json_rules = rule_set.read()
+
+    builder = DDWafBuilder()
+    assert builder.build() is None
+
+    # The same ruleset, as JSON and as a Python structure.
+    for config in (json_rules, json.loads(json_rules)):
+        ok, diagnostics = builder.add_or_update_config("some/rules", config)
+        assert ok is True
+        assert diagnostics["ruleset_version"] == "rules_good"
+        assert builder.config_paths_count("some/rules") == 1
+
+    with pytest.raises(ValueError, match="some/rules"):
+        builder.add_or_update_config("some/rules", b"{not json")
+    ok, diagnostics = builder.add_or_update_config("other/rules", {"rules": "not-a-list"})
+    assert ok is False
+    assert diagnostics["rules"]["error"]
+
+    # A handle does not depend on what happens to its builder afterwards.
+    handle = builder.build()
+    assert handle is not None
+    addresses = handle.known_addresses()
+    assert builder.remove_config("some/rules") is True
+    assert builder.remove_config("some/rules") is False
+    assert builder.build() is None
+    del builder
+    assert addresses and handle.known_addresses() == addresses
 
 
 def test_ddwaf_run_contained_typeerror(tracer, caplog):
