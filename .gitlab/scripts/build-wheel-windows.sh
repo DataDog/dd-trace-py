@@ -94,6 +94,8 @@ docker run --rm \
   --label "${JOB_LABEL}=${CI_JOB_ID:-local}" \
   -v "${PROJECT_DIR_WIN}:C:\\workspace" \
   -e "UV_PYTHON_INSTALL_DIR=C:\\tools\\uv-python" \
+  -e "UV_EXTRA_INDEX_URL=${UV_EXTRA_INDEX_URL:-}" \
+  -e "UV_INDEX_STRATEGY=${UV_INDEX_STRATEGY:-first-index}" \
   -w 'C:\workspace' \
   "${IMAGE}" \
   powershell -NoProfile -NonInteractive \

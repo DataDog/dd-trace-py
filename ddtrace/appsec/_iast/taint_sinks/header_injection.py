@@ -98,7 +98,7 @@ def get_version() -> str:
 _IS_PATCHED = False
 
 
-def patch():
+def patch() -> None:
     """
     Patch header injection detection for supported web frameworks.
 

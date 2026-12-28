@@ -618,6 +618,37 @@ TEST(SplitTaints, ConsecutiveTaints)
     EXPECT_EQ(result, expected_output);
 }
 
+TEST(SplitTaints, BareAndAdjacentMarkers)
+{
+    EXPECT_EQ(split_taints(":+-"), (std::vector<std::string>{ "", ":+-" }));
+    EXPECT_EQ(split_taints("-+:"), (std::vector<std::string>{ "", "-+:" }));
+    EXPECT_EQ(split_taints(":+--+:"), (std::vector<std::string>{ "", ":+-", "", "-+:" }));
+    EXPECT_EQ(split_taints(":+-<abc>-+:"), (std::vector<std::string>{ "", ":+-<abc>", "", "-+:" }));
+    EXPECT_EQ(split_taints(":-+:"), (std::vector<std::string>{ ":", "-+:" }));
+}
+
+TEST(SplitTaints, MalformedAndPartialTags)
+{
+    EXPECT_EQ(split_taints("x:+-<>y"), (std::vector<std::string>{ "x", ":+-", "<>y" }));
+    EXPECT_EQ(split_taints("x<>-+:y"), (std::vector<std::string>{ "x<>", "-+:", "y" }));
+    EXPECT_EQ(split_taints(":+-<UPPER>-+:"), (std::vector<std::string>{ "", ":+-", "<UPPER>", "-+:" }));
+    EXPECT_EQ(split_taints("<<abc>-+:"), (std::vector<std::string>{ "<", "<abc>-+:" }));
+    EXPECT_EQ(split_taints("<abc-+:"), (std::vector<std::string>{ "<abc", "-+:" }));
+    EXPECT_EQ(split_taints("a<b"), (std::vector<std::string>{ "a<b" }));
+}
+
+TEST(SplitTaints, TagCharactersAndEmbeddedNuls)
+{
+    EXPECT_EQ(split_taints(":+-<a-b.0>val<a-b.0>-+:"),
+              (std::vector<std::string>{ "", ":+-<a-b.0>", "val", "<a-b.0>-+:" }));
+
+    const std::string with_nul("a\0:+-<1>\0b<1>-+:\0c", 18);
+    const std::vector<std::string> expected = {
+        std::string("a\0", 2), ":+-<1>", std::string("\0b", 2), "<1>-+:", std::string("\0c", 2),
+    };
+    EXPECT_EQ(split_taints(with_nul), expected);
+}
+
 using SetRangesOnSplittedCheck = PyEnvWithContext;
 
 TEST_F(SetRangesOnSplittedCheck, EmptySourceAndSplit)

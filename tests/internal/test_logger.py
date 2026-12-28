@@ -5,6 +5,7 @@ import logging.handlers
 import time
 from unittest import mock
 
+import _ddtrace_internal.logger as logger_impl
 import pytest
 
 import ddtrace.internal.logger
@@ -29,14 +30,14 @@ class LoggerTestCase(BaseTestCase):
 
         # Reset to default values
         ddtrace.internal.logger._buckets.clear()
-        ddtrace.internal.logger._rate_limit = 60
+        logger_impl._rate_limit = 60
 
     def tearDown(self):
         self.manager = None
 
         # Reset to default values
         ddtrace.internal.logger._buckets.clear()
-        ddtrace.internal.logger._rate_limit = 60
+        logger_impl._rate_limit = 60
 
         super().tearDown()
 
@@ -110,7 +111,7 @@ class LoggerTestCase(BaseTestCase):
         # Configure an INFO logger with no rate limit
         log = get_logger("test.logger")
         log.setLevel(logging.INFO)
-        ddtrace.internal.logger._rate_limit = 0
+        logger_impl._rate_limit = 0
 
         # Clear buckets in case any were created during logger setup
         ddtrace.internal.logger._buckets.clear()
@@ -136,7 +137,7 @@ class LoggerTestCase(BaseTestCase):
         log = get_logger("test.logger")
         log.setLevel(logging.DEBUG)
         assert log.getEffectiveLevel() == logging.DEBUG
-        assert ddtrace.internal.logger._rate_limit > 0
+        assert logger_impl._rate_limit > 0
 
         # Clear buckets in case any were created during logger setup
         ddtrace.internal.logger._buckets.clear()
@@ -370,9 +371,7 @@ def test_logger_log_level_from_env(monkeypatch):
     monkeypatch.setenv("_DD_EXAMPLE_WARNING_LOG_LEVEL", "WARNING")
     monkeypatch.setenv("_DD_PACKAGE_WITH_UNDERSCORE_SUBMODULE_LOG_LEVEL", "ERROR")
 
-    import ddtrace.internal.logger as dd_logger
-
-    with mock.patch.object(dd_logger, "LOG_LEVEL_TRIE", dd_logger.LoggerPrefix.build_trie()):
+    with mock.patch.object(logger_impl, "LOG_LEVEL_TRIE", logger_impl.LoggerPrefix.build_trie()):
         assert get_logger("ddtrace.example.debug.foo.bar").level == logging.DEBUG
         assert get_logger("ddtrace.example.debug.foo").level == logging.DEBUG
         assert get_logger("ddtrace.example.debug").level == logging.DEBUG
@@ -461,7 +460,7 @@ def test_logger_log_level_from_env_applies_to_moved_code(monkeypatch):
     monkeypatch.setenv("_DD_INTERNAL_MODULE_LOG_LEVEL", "DEBUG")
 
     with (
-        mock.patch.object(ddtrace.internal.logger, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
+        mock.patch.object(logger_impl, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
         mock.patch.dict(logging.root.manager.loggerDict),
     ):
         assert get_logger("_ddtrace_coverage.code").level == logging.ERROR
@@ -493,7 +492,7 @@ def test_configure_logger_applies_to_package_loggers(monkeypatch, tmp_path):
     ddtrace.internal.logger.setup.configure_ddtrace_logger()
 
     with (
-        mock.patch.object(ddtrace.internal.logger, "_rate_limit", 0),
+        mock.patch.object(logger_impl, "_rate_limit", 0),
         mock.patch.dict(logging.root.manager.loggerDict),
     ):
         logger = get_logger("_ddtrace_internal.x")
@@ -531,7 +530,7 @@ def _product_log_output(*args, exc_message="boom", **kwargs):
     logger = get_logger("ddtrace.test_product_log")
     logger.addHandler(handler)
     try:
-        with mock.patch.object(ddtrace.internal.logger, "_rate_limit", 0):
+        with mock.patch.object(logger_impl, "_rate_limit", 0):
             try:
                 raise ValueError(exc_message)
             except ValueError:
@@ -554,7 +553,7 @@ def test_logger_log_level_parent_and_child_in_any_order(monkeypatch, settings):
         monkeypatch.setenv(name, level)
 
     with (
-        mock.patch.object(ddtrace.internal.logger, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
+        mock.patch.object(logger_impl, "LOG_LEVEL_TRIE", ddtrace.internal.logger.LoggerPrefix.build_trie()),
         mock.patch.dict(logging.root.manager.loggerDict),
     ):
         assert get_logger("ddtrace.internal.module").level == logging.DEBUG

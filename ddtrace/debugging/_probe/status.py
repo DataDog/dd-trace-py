@@ -2,6 +2,7 @@ import json
 import time
 import typing as t
 
+from ddtrace.debugging._budget import ProbeBudget
 from ddtrace.debugging._encoding import add_tags
 from ddtrace.debugging._metrics import metrics
 from ddtrace.debugging._probe.model import Probe
@@ -118,6 +119,15 @@ class ProbeStatusLogger:
             probe,
             "EMITTING",
             message or "Probe %s is emitting data" % probe.probe_id,
+        )
+
+    def budget_exceeded(self, probe: Probe, budget: ProbeBudget, message: t.Optional[str] = None) -> None:
+        self._enqueue(
+            probe,
+            "BUDGET_EXCEEDED",
+            message
+            or "Probe %s has exceeded its budget of %d events (%s)."
+            % (probe.probe_id, budget.limit, budget.unit.value),
         )
 
     def error(self, probe: Probe, error: t.Optional[ErrorInfo] = None) -> None:

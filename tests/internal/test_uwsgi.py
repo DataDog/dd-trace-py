@@ -2,7 +2,7 @@
 
 These tests use a fake ``uwsgi`` module so they can exercise check_uwsgi()'s
 decision logic directly, without spawning a real uwsgi process. End-to-end
-coverage against a real uwsgi binary lives in tests/profiling/test_uwsgi.py.
+coverage against a real uwsgi binary lives in tests/profiling/wsgi/test_uwsgi.py.
 """
 
 import os
@@ -230,3 +230,15 @@ def test_will_fork_without_fork_hooks_worker_id_unavailable(fake_uwsgi, monkeypa
     fake = fake_uwsgi(opt={"enable-threads": True, "master": True}, numproc=2)
     monkeypatch.delattr(type(fake), "worker_id")
     assert uwsgi.will_fork_without_fork_hooks() is False
+
+
+def test_get_uwsgi_returns_registered_module(fake_uwsgi):
+    fake = fake_uwsgi()
+    assert uwsgi._get_uwsgi() is fake
+
+
+def test_get_uwsgi_absent(monkeypatch):
+    monkeypatch.delitem(sys.modules, "uwsgi", raising=False)
+    assert uwsgi._get_uwsgi() is None
+    monkeypatch.setitem(sys.modules, "uwsgi", None)
+    assert uwsgi._get_uwsgi() is None

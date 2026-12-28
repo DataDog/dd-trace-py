@@ -274,6 +274,15 @@ How do I add a new test suite?
 Add the suite and its dependency variants to the nearest ``suitespec.yml`` file, then regenerate the dependency
 locks. See ``tests/README.md`` for the schema and use ``scripts/run-tests`` for local validation.
 
+How does CI select the ``vLLM`` GPU suite?
+------------------------------------------
+
+Pull requests run the mocked tests and use the changed files to select the GPU
+suite. Merge queue runs use the diff between the target and the queued commit.
+The GPU suite also runs on ``main``, for releases and nightly builds, and when
+explicitly requested.
+If CI cannot determine the diff, it runs the GPU suite.
+
 How do I update a test environment to use the latest version of a package?
 ----------------------------------------------------------------------------
 
@@ -331,6 +340,21 @@ The shared policy also enables ``FF_USE_NEW_BASH_EVAL_STRATEGY`` so GitLab Runne
 the readiness command's exit status. The legacy Bash evaluator can turn status 75 into 1,
 which would prevent the service-failure retry rule from matching.
 
+
+How does CI type-check a merge queue candidate?
+-----------------------------------------------
+
+Each merge queue candidate runs ``scripts/lint ty`` against its own checkout.
+If the base changes and the queue creates a new candidate commit, the new commit
+must pass the check before it can merge.
+
+How does CI handle a slow Test Impact Analysis lookup?
+------------------------------------------------------
+
+The repository's GitLab CI sets the pytest option
+``ddtrace_skippable_tests_timeout_seconds`` to 15. The budget includes retry
+delays. When a budget is configured and the lookup fails, pytest and its
+``pytest-xdist`` workers run the suite without Test Impact Analysis skipping.
 
 How do I find out if a slow or timed-out CI job ran on a slow machine?
 -----------------------------------------------------------------------

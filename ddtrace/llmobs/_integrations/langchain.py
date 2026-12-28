@@ -729,7 +729,6 @@ class LangChainIntegration(BaseLLMIntegration):
         output_embedding: Union[list[float], list[list[float]], None],
         is_workflow: bool = False,
     ) -> None:
-        input_key = "input_value" if is_workflow else "input_documents"
         output_values: Any
 
         try:
@@ -737,17 +736,18 @@ class LangChainIntegration(BaseLLMIntegration):
         except ArgumentError:
             input_texts = get_argument_value(args, kwargs, 0, "text")
 
-        input_data = None
+        input_value = None
+        input_documents = None
         try:
             if isinstance(input_texts, str) or (
                 isinstance(input_texts, list) and all(isinstance(text, str) for text in input_texts)
             ):
                 if is_workflow:
-                    input_data = format_langchain_io(input_texts)
+                    input_value = format_langchain_io(input_texts)
                 else:
                     if isinstance(input_texts, str):
                         input_texts = [input_texts]
-                    input_data = [Document(text=str(doc)) for doc in input_texts]
+                    input_documents = [Document(text=str(doc)) for doc in input_texts]
         except TypeError:
             log.warning("Failed to serialize embedding input data to JSON")
 
@@ -756,7 +756,8 @@ class LangChainIntegration(BaseLLMIntegration):
             kind="workflow" if is_workflow else "embedding",
             model_name=span.get_tag(MODEL) or "",
             model_provider=span.get_tag(PROVIDER) or "",
-            **({input_key: input_data} if input_data is not None else {}),
+            input_value=input_value,
+            input_documents=input_documents,
         )
 
         if span.error or output_embedding is None:

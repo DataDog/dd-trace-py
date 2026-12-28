@@ -1,0 +1,4 @@
+fixes:
+  - |
+    openai: Fixes misaligned Realtime input recordings when microphone audio arrives
+    before session format confirmation or speech begins within an audio chunk.

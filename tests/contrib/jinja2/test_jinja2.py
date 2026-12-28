@@ -1,4 +1,5 @@
 import os.path
+from unittest import mock
 
 # 3rd party
 import jinja2
@@ -126,6 +127,22 @@ class Jinja2Test(TracerTestCase):
         # additional checks for jinja2.load
         assert spans[0].get_tag("jinja2.template_path") == os.path.join(TMPL_DIR, "template.html")
         assert spans[3].get_tag("jinja2.template_path") == os.path.join(TMPL_DIR, "base.html")
+
+    def test_template_without_filename(self):
+        template = jinja2.Template("Hello {{name}}!")
+        template.filename = None
+        self.pop_spans()
+        env = jinja2.Environment(loader=jinja2.DictLoader({}))
+        with mock.patch.object(env.loader, "load", return_value=template):
+            loaded_template = env.get_template("template.html")
+        assert loaded_template.render(name="Jinja") == "Hello Jinja!"
+
+        load_span, render_span = self.pop_spans()
+        assert load_span.name == "jinja2.load"
+        assert load_span.get_tag("jinja2.template_name") == "template.html"
+        assert load_span.get_tag("jinja2.template_path") is None
+        assert not load_span.error
+        assert render_span.name == "jinja2.render"
 
     def test_service_name(self):
         # don't inherit the service name from the parent span, but force the value.

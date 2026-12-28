@@ -53,6 +53,7 @@ from ddtrace.testing.internal.coverage_py.patch import run_coverage_report
 from ddtrace.testing.internal.coverage_py.patch import unpatch as unpatch_coverage
 from ddtrace.testing.internal.coverage_py.utils import _is_coverage_invoked_by_coverage_run
 from ddtrace.testing.internal.coverage_py.utils import _is_coverage_patched
+from ddtrace.trace import Tracer
 
 
 log = get_logger(__name__)
@@ -96,7 +97,7 @@ def _initialize_unittest_data():
         _CIVisibility._unittest_data["unskippable_tests"] = set()
 
 
-def _set_tracer(tracer: ddtrace.tracer):
+def _set_tracer(tracer: Tracer) -> None:
     """Manually sets the tracer instance to `unittest.`"""
     unittest._datadog_tracer = tracer
 

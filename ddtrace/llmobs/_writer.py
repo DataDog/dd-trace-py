@@ -8,7 +8,7 @@ from typing import Optional
 from typing import TypeVar
 from typing import Union
 from typing import cast
-import urllib
+import urllib.parse
 from urllib.parse import quote
 from urllib.parse import urlparse
 

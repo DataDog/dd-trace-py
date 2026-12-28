@@ -7,7 +7,7 @@ from ddtrace.contrib.internal.aws_lambda._cold_start import is_cold_start
 from ddtrace.contrib.internal.aws_lambda._cold_start import set_cold_start
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.serverless import in_aws_lambda
-from ddtrace.internal.settings._config import _get_config
+from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.wrapping import unwrap
 from ddtrace.internal.wrapping import wrap
@@ -58,7 +58,7 @@ class TimeoutChannel:
         self._original_signal = signal.getsignal(sig)
 
         def wrap_signals(*args, **kwargs):
-            if self._original_signal is not None:
+            if callable(self._original_signal):
                 self._original_signal(*args, **kwargs)
             f(*args, **kwargs)
 

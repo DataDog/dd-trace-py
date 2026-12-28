@@ -41,6 +41,10 @@ is injected into the application container. This enables the
 `sitecustomize.py` file to execute on any Python interpreter startup which
 results in the automatic instrumentation being applied to the application.
 
+Injection does not happen when the application already has `ddtrace` or
+`ddtrace-native` installed, unless `DD_INJECT_EXPERIMENTAL_OVERRIDE_USER_DDTRACE=true`
+gives the bundled packages priority.
+
 
 ## Testing
 

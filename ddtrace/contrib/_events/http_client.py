@@ -40,7 +40,7 @@ class HttpClientRequestEvent(HttpRequestBaseEvent, TracingEvent):
     server_address: Optional[str] = event_field(default=None)
     response: Optional[_HttpResponse] = event_field(default=None)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.operation_name = schematize_url_operation(
             self.http_operation, protocol="http", direction=SpanDirection.OUTBOUND
         )

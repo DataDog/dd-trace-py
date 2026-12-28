@@ -18,10 +18,12 @@ from ddtrace.debugging._probe.model import Probe
 from ddtrace.debugging._probe.model import ProbeConditionMixin
 from ddtrace.debugging._probe.model import ProbeEvalTiming
 from ddtrace.debugging._probe.model import TimingMixin
+from ddtrace.debugging._probe.model import get_budget
 from ddtrace.debugging._safety import get_args
 from ddtrace.debugging._sampling import DebuggerSampler
 from ddtrace.debugging._sampling import Decision
 from ddtrace.debugging._session import Session
+from ddtrace.internal import forksafe
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.metrics import Metrics
 from ddtrace.internal.native import uuid4
@@ -57,7 +59,8 @@ class SignalState(str, Enum):
     SKIP_RATE_GLOBAL = "SKIP_RATE_GLOBAL"
     SKIP_RATE_PROBE = "SKIP_RATE_PROBE"
     SKIP_REJECTED = "SKIP_REJECTED"
-    SKIP_BUDGET = "SKIP_BUDGET"
+    SKIP_SESSION_BUDGET = "SKIP_SESSION_BUDGET"
+    SKIP_PROBE_BUDGET = "SKIP_PROBE_BUDGET"
     SKIP_CAPPED = "SKIP_CAPPED"
     COND_ERROR = "COND_ERROR"
     EVAL_ERROR = "EVAL_ERROR"
@@ -66,11 +69,18 @@ class SignalState(str, Enum):
 
 # How a firing the sampler turned away, at the gate or at admission, is recorded
 # on its signal, so that the collector reports why it was skipped.
+# Makes charging a firing in a debug session to its session budget, then to its
+# probe's event budget, and counting it, one step, so that concurrent firings in
+# a session see each other's outcome. Taken on application threads, so it is
+# fork-safe, and reentrant, like the budget's own lock.
+_session_lock = forksafe.RLock()
+
 _SAMPLING_SKIP_STATES = {
     Decision.DROP_SAMPLED: SignalState.SKIP_RATE_GLOBAL,
     Decision.DROP_CAPPED: SignalState.SKIP_CAPPED,
     Decision.DROP_RATE: SignalState.SKIP_RATE_PROBE,
     Decision.DROP_REJECTED: SignalState.SKIP_REJECTED,
+    Decision.DROP_BUDGET: SignalState.SKIP_PROBE_BUDGET,
 }
 
 
@@ -118,6 +128,10 @@ class Signal(abc.ABC):
     timestamp: float = field(default_factory=time.time)
     uuid: str = field(default_factory=uuid4, init=False)
     _eval_duration_ms: Optional[float] = field(default=None, init=False, repr=False)
+    # The version of the probe when it fired. Probes are updated in place, so
+    # the probe may be at a newer version by the time the signal is reported,
+    # or even by the time a probe evaluated on exit fires.
+    probe_version: int = field(init=False, repr=False)
 
     def __init_subclass__(cls, probes: tuple[type[Probe], ...] = (), **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -134,6 +148,7 @@ class Signal(abc.ABC):
 
     def __post_init__(self) -> None:
         probe = self.probe
+        self.probe_version = probe.version
         if isinstance(probe, TimingMixin):
             eval_at = probe.evaluate_at
             self._timing = self.__default_timing__ if eval_at is ProbeEvalTiming.DEFAULT else eval_at
@@ -188,6 +203,21 @@ class Signal(abc.ABC):
             self.state = SignalState.SKIP_COND_ERROR
         else:
             self.state = state
+            # A condition error is emitted as an event of the probe, and so is
+            # charged to its budgets.
+            if state is SignalState.COND_ERROR:
+                if self.session is None:
+                    self._charge_budget()
+                else:
+                    self._over_budget()
+
+    def _charge_budget(self) -> bool:
+        """Charge the firing to its probe's event budget, and tell whether it had room."""
+        budget = get_budget(self.probe)
+        if budget is None or budget.try_acquire():
+            return True
+        self.state = SignalState.SKIP_PROBE_BUDGET
+        return False
 
     def _session_check(self) -> bool:
         # Check that we emit signals from probes with a session ID only if the
@@ -199,14 +229,31 @@ class Signal(abc.ABC):
             return session is not None and session.level >= 1
         return True
 
-    def _budget_exceeded(self) -> bool:
+    def _over_budget(self) -> bool:
+        """Charge a firing in a debug session to its session budget, then to its probe's event budget.
+
+        Firings outside of a session were charged their event budget at
+        admission. A firing over its session budget is still counted in the
+        trace, but is not charged to the event budget. One that the event budget
+        turns away is not counted in the trace.
+        """
         session = self.session
-        if session is not None:
-            probe = self.probe
-            session.count_probe(probe.probe_id)
-            if session.get_probe_count(probe.probe_id) > getattr(probe, "__budget__", float("inf")):
-                self.state = SignalState.SKIP_BUDGET
+        if session is None:
+            return False
+
+        probe = self.probe
+        probe_id = probe.probe_id
+        with _session_lock:
+            if session.get_probe_count(probe_id) >= getattr(probe, "__session_budget__", float("inf")):
+                session.count_probe(probe_id)
+                self.state = SignalState.SKIP_SESSION_BUDGET
                 return True
+
+            if not self._charge_budget():
+                return True
+
+            session.count_probe(probe_id)
+
         return False
 
     def _skipped_by(self, decision: Decision) -> bool:
@@ -262,7 +309,7 @@ class Signal(abc.ABC):
         if self._sampled_out():
             return
 
-        if self._budget_exceeded():
+        if self._over_budget():
             return
 
         self.enter(scope)
@@ -275,8 +322,11 @@ class Signal(abc.ABC):
             # The signal has already been handled and move to a final state
             return
 
-        if self._timing is ProbeEvalTiming.EXIT and self._gated_out():
-            return
+        if self._timing is ProbeEvalTiming.EXIT:
+            # The probe fires now, at the version it is at now.
+            self.probe_version = self.probe.version
+            if self._gated_out():
+                return
 
         frame = self.frame
         extra: dict[str, Any] = {"@duration": duration / 1e6}  # milliseconds
@@ -297,7 +347,7 @@ class Signal(abc.ABC):
             if self._sampled_out():
                 return
 
-            if self._budget_exceeded():
+            if self._over_budget():
                 return
 
         self.exit(retval, cast(ExcInfoType, exc_info), duration or 0, scope)
@@ -321,7 +371,7 @@ class Signal(abc.ABC):
         if self._sampled_out():
             return
 
-        if self._budget_exceeded():
+        if self._over_budget():
             return
 
         self.line(scope)

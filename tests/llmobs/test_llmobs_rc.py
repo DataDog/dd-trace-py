@@ -269,3 +269,45 @@ def test_product_start_after_rc_disable_keeps_llmobs_disabled():
 
     assert not LLMObs.enabled
     assert not _product.activated()
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true",
+        DD_REMOTE_CONFIGURATION_ENABLED="true",
+        DD_TRACE_AGENT_URL="http://127.0.0.1:1",
+        DD_API_KEY="0" * 32,
+        COVERAGE_PROCESS_START=None,
+        COVERAGE_PROCESS_CONFIG=None,
+        COV_CORE_SOURCE=None,
+        COV_CORE_CONFIG=None,
+        COV_CORE_DATAFILE=None,
+    ),
+    timeout=60,
+)
+def test_rc_enable_on_remote_config_thread_does_not_import_threading():
+    import sys
+
+    import ddtrace
+    import ddtrace.auto  # noqa:F401
+    from ddtrace.internal.threads import Thread
+    from ddtrace.llmobs import LLMObs
+    from ddtrace.llmobs._product import apm_tracing_rc
+
+    assert "threading" not in sys.modules
+
+    errors = []
+
+    def deliver():
+        try:
+            apm_tracing_rc({"llmobs": {"enabled": True}}, ddtrace.config)
+        except Exception as e:
+            errors.append(e)
+
+    worker = Thread(deliver, name="remote-config")
+    worker.start()
+    worker.join()
+
+    assert not errors, errors
+    assert LLMObs.enabled
+    assert "threading" not in sys.modules

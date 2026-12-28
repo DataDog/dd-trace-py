@@ -1,0 +1,4 @@
+tts-stream:
+  mode: tts
+stt-stream:
+  mode: stt

@@ -1,6 +1,8 @@
 import json
 import sys
 
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._probe.status import ProbeStatusLogger
 from ddtrace.internal import runtime
 from tests.debugging.utils import create_snapshot_line_probe
@@ -92,3 +94,23 @@ def test_probe_status_error():
     exc = entry["debugger"]["diagnostics"]["exception"]
     assert exc["type"] == "RuntimeError"
     assert exc["message"] == "Test error"
+
+
+def test_probe_status_budget_exceeded():
+    status_logger = DummyProbeStatusLogger("test")
+
+    probe = create_snapshot_line_probe(
+        probe_id="probe-instance-method",
+        version=42,
+        source_file="tests/debugger/submod/stuff.py",
+        line=36,
+        condition=None,
+    )
+
+    status_logger.budget_exceeded(probe, BudgetSpec(500, BudgetUnit.DAY).create())
+
+    (entry,) = status_logger.queue
+    assert entry["message"] == "Probe probe-instance-method has exceeded its budget of 500 events (DAY)."
+    assert entry["debugger"]["diagnostics"]["probeId"] == probe.probe_id
+    assert entry["debugger"]["diagnostics"]["probeVersion"] == 42
+    assert entry["debugger"]["diagnostics"]["status"] == "BUDGET_EXCEEDED"

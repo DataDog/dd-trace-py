@@ -39,6 +39,7 @@ class WAF_DEFAULTS(metaclass=Constant_Class):
     """Default WAF settings shared by the AppSec configuration and the WAF bindings"""
 
     TIMEOUT = 5.0  # float (milliseconds)
+    RASP_TIMEOUT = 250.0  # float (milliseconds)
     OBFUSCATION_PARAMETER_KEY_REGEXP = (
         r"(?i)pass|pw(?:or)?d|secret|(?:api|private|public|access)[_-]?key|token|consumer[_-]?"
         r"(?:id|key|secret)|sign(?:ed|ature)|bearer|authorization|jsessionid|phpsessid|asp\.net[_-]sessionid|sid|jwt"

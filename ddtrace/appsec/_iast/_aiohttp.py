@@ -562,7 +562,7 @@ async def _taint_json_body(wrapped: _AsyncMethod, instance: Any, args: tuple[Any
         return _taint_source(body, _BODY_SOURCE, OriginType.BODY)
     if isinstance(body, (dict, list)):
         try:
-            return taint_structure(body, OriginType.BODY, OriginType.BODY, override_pyobject_tainted=True)  # type: ignore[no-untyped-call]
+            return taint_structure(body, OriginType.BODY, OriginType.BODY, override_pyobject_tainted=True)
         except Exception:
             iast_propagation_listener_log_log("Unexpected exception while tainting aiohttp JSON body", exc_info=True)
     return body

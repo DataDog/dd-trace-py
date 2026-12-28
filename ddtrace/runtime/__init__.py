@@ -1,5 +1,5 @@
 from typing import Any
-from typing import Optional  # noqa:F401
+from typing import Optional
 
 from ddtrace.internal.runtime import runtime_metrics
 from ddtrace.internal.telemetry import telemetry_writer
@@ -14,8 +14,7 @@ _TRACER_NOT_SET = object()
 
 class _RuntimeMetricsStatus(type):
     @property
-    def _enabled(_):
-        # type: () -> bool
+    def _enabled(_) -> bool:
         """Runtime metrics enabled status."""
         return runtime_metrics.RuntimeWorker.enabled
 

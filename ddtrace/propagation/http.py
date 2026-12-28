@@ -918,13 +918,40 @@ class _BaggageHeader:
     SAFE_CHARACTERS_KEY = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
     SAFE_CHARACTERS_VALUE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'()*+-./:<>?@[]^_`{|}~"
 
+    # Percent-encoding an already-safe string is the identity, and quote() costs ~3x a set check,
+    # so only fall back to quote() when the string has a character outside the safe set.
+    _SAFE_KEY_SET = frozenset(SAFE_CHARACTERS_KEY)
+    _SAFE_VALUE_SET = frozenset(SAFE_CHARACTERS_VALUE)
+
+    # Applications use a small, stable set of baggage keys, so remember how each one encodes.
+    # Keys can also arrive from upstream headers and are re-injected, so the cache is bounded:
+    # it is emptied when full. A race between threads only costs a redundant recomputation,
+    # because the encoding is a pure function of the key.
+    _KEY_CACHE_MAX_SIZE = 256
+    _key_cache: dict[str, str] = {}
+
     @staticmethod
     def _encode_key(key: str) -> str:
-        return urllib.parse.quote(str(key).strip(), safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
+        cache = _BaggageHeader._key_cache
+        encoded = cache.get(key)
+        if encoded is not None:
+            return encoded
+        stripped = str(key).strip()
+        if _BaggageHeader._SAFE_KEY_SET.issuperset(stripped):
+            encoded = stripped
+        else:
+            encoded = urllib.parse.quote(stripped, safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
+        if len(cache) >= _BaggageHeader._KEY_CACHE_MAX_SIZE:
+            cache.clear()
+        cache[key] = encoded
+        return encoded
 
     @staticmethod
     def _encode_value(value: str) -> str:
-        return urllib.parse.quote(str(value).strip(), safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
+        value = str(value).strip()
+        if _BaggageHeader._SAFE_VALUE_SET.issuperset(value):
+            return value
+        return urllib.parse.quote(value, safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
 
     @staticmethod
     def _caller_members(
@@ -996,7 +1023,8 @@ class _BaggageHeader:
             encoded_items: list[str] = []
             total_size = 0
             for item in itertools.islice(encoded, DD_TRACE_BAGGAGE_MAX_ITEMS):
-                item_size = len(item.encode("utf-8")) + (1 if encoded_items else 0)  # +1 for comma if not first item
+                # +1 for comma if not first item. Encoded members are ASCII, caller members may not be.
+                item_size = (len(item) if item.isascii() else len(item.encode("utf-8"))) + (1 if encoded_items else 0)
                 if total_size + item_size > DD_TRACE_BAGGAGE_MAX_BYTES:
                     log.warning("Baggage header size exceeded, dropping excess items")
                     # Record telemetry for baggage header size exceeding limit
@@ -1141,6 +1169,8 @@ class HTTPPropagator:
                 context = propagator._extract(normalized_headers)  # type: ignore
                 if context:
                     _record_http_telemetry("context_header_style.extracted", prop_style)
+                    if config._propagation_extract_first:
+                        return [context], [prop_style]
                     contexts.append(context)
                     styles_w_ctx.append(prop_style)
         return contexts, styles_w_ctx
@@ -1308,30 +1338,14 @@ class HTTPPropagator:
         try:
             style = ""
             normalized_headers = {name.lower(): v for name, v in headers.items()}
-            # tracer configured to extract first only
-            if config._propagation_extract_first:
-                # loop through the extract propagation styles specified in order, return whatever context we get first
-                for prop_style in config._propagation_style_extract:
-                    propagator = _PROP_STYLES[prop_style]
-                    context = propagator._extract(normalized_headers)
-                    style = prop_style
-                    if context:
-                        _record_http_telemetry("context_header_style.extracted", prop_style)
-                    if config._propagation_http_baggage_enabled is True:
-                        _attach_baggage_to_context(normalized_headers, context)
-                    break
+            contexts, styles_w_ctx = HTTPPropagator._extract_configured_contexts_avail(normalized_headers)
+            if styles_w_ctx:
+                style = styles_w_ctx[0]
 
-            # loop through all extract propagation styles
-            else:
-                contexts, styles_w_ctx = HTTPPropagator._extract_configured_contexts_avail(normalized_headers)
-                # check that styles_w_ctx is not empty
-                if styles_w_ctx:
-                    style = styles_w_ctx[0]
-
-                if contexts:
-                    context = HTTPPropagator._resolve_contexts(contexts, styles_w_ctx)
-                    if config._propagation_http_baggage_enabled is True:
-                        _attach_baggage_to_context(normalized_headers, context)
+            if contexts:
+                context = HTTPPropagator._resolve_contexts(contexts, styles_w_ctx)
+                if config._propagation_http_baggage_enabled is True:
+                    _attach_baggage_to_context(normalized_headers, context)
 
             # baggage headers are handled separately from the other propagation styles
             if _PROPAGATION_STYLE_BAGGAGE in config._propagation_style_extract:

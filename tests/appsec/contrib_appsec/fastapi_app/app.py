@@ -13,12 +13,14 @@ from fastapi import FastAPI
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ddtrace import config
 import ddtrace.constants
 from ddtrace.trace import tracer
+from tests.appsec.contrib_appsec.encoded_response import encode_json_body
 
 
 fake_secret_token = "DataDog"
@@ -136,6 +138,15 @@ def get_app():
             vk = header.split("=")
             if len(vk) == 2:
                 response_headers[vk[0]] = vk[1]
+        coding = query_params.get("compress")
+        if coding:
+            response_headers["Content-Encoding"] = coding
+            return Response(
+                encode_json_body(body, coding),
+                status_code=status,
+                headers=response_headers,
+                media_type="application/json",
+            )
         return JSONResponse(body, status_code=status, headers=response_headers)
 
     @app.get("/multi-param/{first}.{last}/", response_class=JSONResponse)

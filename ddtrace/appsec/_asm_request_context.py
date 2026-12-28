@@ -1,8 +1,11 @@
 from collections.abc import Collection
+from collections.abc import Generator
 from collections.abc import Mapping
 import contextlib
 import json
+import math
 import re
+from time import monotonic as _monotonic
 from types import TracebackType
 from typing import TYPE_CHECKING
 from typing import Any
@@ -13,16 +16,18 @@ from typing import Protocol
 from typing import Union
 from urllib import parse
 
+from ddtrace.appsec._constants import API_SECURITY
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._metrics import UNKNOWN_VERSION
+from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import report_waf_run_error
 from ddtrace.appsec._metrics import report_waf_truncation
 from ddtrace.appsec._metrics import set_waf_request_metrics
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import Telemetry_result
-from ddtrace.appsec._utils import get_triggers
+from ddtrace.appsec._utils import is_parsable_response
 from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
@@ -36,14 +41,16 @@ from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._context import _ASM_CONTEXT
 from ddtrace.internal.security._context import get_entry_span as get_entry_span
 from ddtrace.internal.security._taint_sources import iast_suppress_context
+from ddtrace.internal.security.stack_traces import flush_stack_traces
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 
 
 if TYPE_CHECKING:
-    from ddtrace.appsec._utils import DDWaf_info
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import WafEvent
+    # Avoid eagerly loading libddwaf at startup when AppSec is disabled.
+    from ddtrace.appsec._ddwaf import DDWaf_info
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import WafEvent
 
 logger = ddlogger.get_logger(__name__)
 
@@ -81,6 +88,7 @@ log_extra = {"product": "appsec", "stack_limit": 4, "exec_limit": 4}
 _WAF_ADDRESSES: Literal["waf_addresses"] = "waf_addresses"
 _TELEMETRY: Literal["telemetry"] = "telemetry"
 API_SEC_CALLBACK: Optional[Callable[["ASM_Environment"], None]] = None
+API_SEC_MAY_COLLECT: Optional[Callable[["ASM_Environment"], Optional[bool]]] = None
 
 
 def report_error_on_entry_span(error: str, message: str) -> None:
@@ -89,6 +97,42 @@ def report_error_on_entry_span(error: str, message: str) -> None:
         return
     entry_span._set_attribute(APPSEC.ERROR_TYPE, error)
     entry_span._set_attribute(APPSEC.ERROR_MESSAGE, message)
+
+
+class _TimeBudget:
+    """Shared cumulative time budget (in milliseconds) for a single request.
+
+    Intentionally lock-free: a rare lost update between context-propagated threads only drops one
+    call's elapsed time on a soft cap, whereas a per-request lock adds contention and fork-safety
+    overhead on the hot path.
+    """
+
+    __slots__ = ("_limit_ms", "_elapsed_ms")
+
+    def __init__(self, limit_ms: float) -> None:
+        self._limit_ms = limit_ms
+        self._elapsed_ms = 0.0
+
+    @property
+    def exhausted(self) -> bool:
+        return (self._limit_ms - self._elapsed_ms) < 0.001
+
+    @contextlib.contextmanager
+    def acquire(self, per_call_ms: float) -> Generator[Optional[float], None, None]:
+        remaining_ms = self._limit_ms - self._elapsed_ms
+        if remaining_ms < 0.001:
+            yield None
+            return
+        timeout_ms = (
+            min(per_call_ms, remaining_ms) if math.isfinite(per_call_ms) and per_call_ms >= 0.0 else remaining_ms
+        )
+        start = _monotonic()
+        try:
+            yield timeout_ms
+        finally:
+            elapsed_ms = (_monotonic() - start) * 1000.0
+            if elapsed_ms > 0.0:
+                self._elapsed_ms += elapsed_ms
 
 
 class ASM_Environment:
@@ -133,6 +177,20 @@ class ASM_Environment:
         self.downstream_requests: int = 0
         # Idempotency flag for ``_dd.appsec.normalized_route`` — Django's sync path dispatches twice.
         self.normalized_route_emitted: bool = False
+        self.response_body_chunks: Optional[bytearray] = None
+        self.response_body_size: int = 0
+        self.api_security_turned_away: bool = False
+        self.rasp_budget: Optional[_TimeBudget] = (
+            _TimeBudget(asm_config._rasp_timeout)
+            if waf_callable is not None and asm_config._ep_enabled and asm_config._rasp_timeout > 0
+            else None
+        )
+        # (statement, dialect) of the SQL injection checks that found nothing since the last request data, newest first.
+        # None while request data is evaluated.
+        self.sqli_no_match: Optional[list[tuple[str, str]]] = (
+            [] if waf_callable is not None and asm_config._ep_enabled else None
+        )
+        self.sqli_skips: int = 0
 
 
 def _get_asm_context() -> Optional[ASM_Environment]:
@@ -237,6 +295,40 @@ def open_rasp_subcontext_scope(layer: str, *, inherit_from: Collection[str]) -> 
     core.set_item(_RASP_SUBCONTEXT, _RaspSubcontextHolder())
 
 
+def get_sqli_no_match() -> Optional[list[tuple[str, str]]]:
+    env = _get_asm_context()
+    return env.sqli_no_match if env is not None else None
+
+
+def suspend_sqli_no_match() -> None:
+    """Skip no SQL injection check while request data is evaluated: a check then waits for the new data."""
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_no_match = None
+
+
+def reset_sqli_no_match() -> None:
+    """Forget the SQL injection checks that found nothing, as new request data can change their result.
+
+    The list is replaced rather than cleared, so that a check that started before keeps its result in the old one.
+    """
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_no_match = [] if asm_config._ep_enabled else None
+
+
+def count_sqli_skip() -> None:
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_skips += 1
+
+
+def get_rasp_budget() -> Optional[_TimeBudget]:
+    """Return the active request's shared RASP time budget, if enabled."""
+    env = _get_asm_context()
+    return env.rasp_budget if env is not None else None
+
+
 def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]) -> Optional[Any]:
     """Return the subcontext to use for a RASP WAF call.
 
@@ -249,8 +341,13 @@ def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]
         if holder is not None:
             if holder.subctx is None:
                 holder.subctx = ddwaf.new_subcontext(ctx)
+                if holder.subctx is None:
+                    logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
             return holder.subctx
-    return ddwaf.new_subcontext(ctx)
+    subctx = ddwaf.new_subcontext(ctx)
+    if subctx is None:
+        logger.debug("DDWaf.new_subcontext: failure to create the subcontext.")
+    return subctx
 
 
 def get_framework() -> str:
@@ -364,11 +461,7 @@ def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> 
 def flush_waf_triggers(env: ASM_Environment) -> None:
     entry_span = env.entry_span
     if env.waf_triggers:
-        report_list = get_triggers(entry_span)
-        if report_list is not None:
-            report_list.extend(env.waf_triggers)
-        else:
-            report_list = env.waf_triggers
+        report_list = env.waf_triggers
         if asm_config._use_metastruct_for_triggers:
             entry_span._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
         else:
@@ -431,10 +524,19 @@ def finalize_asm_env(env: ASM_Environment) -> None:
     env.finalized = True
     if API_SEC_CALLBACK is not None:
         API_SEC_CALLBACK(env)
+    if env.response_body_chunks is not None:
+        env.waf_addresses.pop(SPAN_DATA_NAMES.RESPONSE_BODY, None)
+        env.response_body_chunks = None
     flush_waf_triggers(env)
     set_waf_request_metrics(env.telemetry)
+    if env.sqli_skips:
+        report_rasp_skipped(EXPLOIT_PREVENTION.TYPE.SQLI, reason="duplicate", count=env.sqli_skips)
     entry_span = env.entry_span
     if entry_span:
+        try:
+            flush_stack_traces(entry_span)
+        except Exception:
+            logger.debug("asm_context::finalize_asm_env::flush_stack_traces", extra=log_extra, exc_info=True)
         if env.waf_info:
             info = env.waf_info()
             try:
@@ -702,13 +804,19 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
             ),
         )
         headers_case_sensitive = core.get_item("headers_case_sensitive")
-        if headers_case_sensitive is None:
+        headers = core.get_item("headers")
+        if headers_case_sensitive is None or headers is None:
+            # Only read the event when needed: data-only contexts (ASGI, WSGI) raise on .event.
             event = getattr(getattr(core, "current"), "event", None)
-            headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers_case_sensitive is None:
+                headers_case_sensitive = getattr(event, "headers_case_sensitive", False)
+            if headers is None:
+                # Events-based web framework instrumentation stores request headers on the event.
+                headers = getattr(event, "request_headers", None)
 
         asm_request_context_set(
             core.get_item("remote_addr"),
-            core.get_item("headers"),
+            headers,
             headers_case_sensitive,
             core.get_item("block_request_callable"),
         )
@@ -743,6 +851,35 @@ def _set_headers_and_response(response: Any, headers: Any, *_: Any) -> None:
             set_headers_response(list_headers)
         if response and asm_config._api_security_parse_response_body:
             set_body_response(response)
+
+
+def _set_headers_and_response_chunk(body_chunk: Optional[bytes], headers: Any, is_subapp: bool = False) -> None:
+    if is_subapp or not asm_config._asm_enabled or not asm_config._api_security_feature_active:
+        return
+    if headers:
+        _set_headers_and_response(None, headers)
+    if not body_chunk or not asm_config._api_security_parse_response_body:
+        return
+    env = _get_asm_context()
+    if env is None or env.blocked or env.response_body_size < 0:
+        return
+    if env.response_body_chunks is None:
+        if not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)):
+            env.response_body_size = -1
+            return
+        may_collect = API_SEC_MAY_COLLECT(env) if API_SEC_MAY_COLLECT is not None else None
+        if not may_collect:
+            env.response_body_size = -1
+            env.api_security_turned_away = may_collect is False
+            return
+        env.response_body_chunks = bytearray()
+        set_body_response(env.response_body_chunks)
+    env.response_body_size += len(body_chunk)
+    if env.response_body_size >= API_SECURITY.MAX_PAYLOAD_SIZE:
+        env.response_body_size = -1
+        env.response_body_chunks.clear()
+        return
+    env.response_body_chunks += body_chunk
 
 
 def _call_waf_first(integration: Any, *_: Any) -> None:

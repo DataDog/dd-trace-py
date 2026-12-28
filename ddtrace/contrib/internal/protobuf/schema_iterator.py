@@ -56,8 +56,8 @@ class SchemaExtractor(SchemaIterator):
         return True
 
     @staticmethod
-    def extract_schemas(descriptor) -> bool:
-        return data_streams_processor().get_schema(descriptor.name, SchemaExtractor(descriptor))
+    def extract_schemas(descriptor, processor):
+        return processor.get_schema(descriptor.name, SchemaExtractor(descriptor))
 
     def iterate_over_schema(self, builder: SchemaBuilder):
         self.extract_schema(self.schema, builder, 0)
@@ -67,22 +67,27 @@ class SchemaExtractor(SchemaIterator):
         if descriptor is None or span is None:
             return
 
+        # Captured once: a remote config disable can clear the processor mid-call.
+        processor = data_streams_processor()
+        if processor is None:
+            return
+
         span.set_tag(SCHEMA_TAGS.SCHEMA_TYPE, SchemaExtractor.PROTOBUF)
         span.set_tag(SCHEMA_TAGS.SCHEMA_NAME, descriptor.name)
         span.set_tag(SCHEMA_TAGS.SCHEMA_OPERATION, operation)
 
-        if not data_streams_processor().can_sample_schema(operation):
+        if not processor.can_sample_schema(operation):
             return
 
         prio = span.context.sampling_priority
         if prio is None or prio <= 0:
             return
 
-        weight = data_streams_processor().try_sample_schema(operation)
+        weight = processor.try_sample_schema(operation)
         if weight == 0:
             return
 
-        schema_data = SchemaExtractor.extract_schemas(descriptor)
+        schema_data = SchemaExtractor.extract_schemas(descriptor, processor)
 
         span.set_tag(SCHEMA_TAGS.SCHEMA_DEFINITION, schema_data.definition)
         span._set_attribute(SCHEMA_TAGS.SCHEMA_WEIGHT, weight)

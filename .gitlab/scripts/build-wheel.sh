@@ -5,6 +5,11 @@ set -euo pipefail
 source "$(dirname "$0")/build-wheel-helpers.sh"
 source "$(dirname "$0")/macos-wheel-cache.sh"
 
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  export LIBCLANG_PATH="$(dirname "$(xcrun --find clang)")/../lib"
+  export SDKROOT="$(xcrun --show-sdk-path)"
+fi
+
 setup
 macos_cache_mode=$(macos_wheel_cache_mode)
 case "${macos_cache_mode}" in

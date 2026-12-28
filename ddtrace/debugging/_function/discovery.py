@@ -416,10 +416,11 @@ class FunctionDiscovery(defaultdict[Any, Any]):
         return the cached information.
         """
         # Cache the function discovery on the module
+        namespace = vars(module)
         try:
-            return cast("FunctionDiscovery", module.__function_discovery__)
-        except AttributeError:
-            fd = module.__function_discovery__ = cls(module)  # type: ignore[attr-defined]
+            return cast("FunctionDiscovery", namespace["__function_discovery__"])
+        except KeyError:
+            fd = namespace["__function_discovery__"] = cls(module)
             # We no longer need to keep this collection around
             ModuleCodeCollector.release(module, "di")
             return fd
@@ -437,12 +438,9 @@ class FunctionDiscovery(defaultdict[Any, Any]):
     @classmethod
     def cached(cls, module: ModuleType) -> Optional["FunctionDiscovery"]:
         """Return the discovery cached on the module, without building one."""
-        return getattr(module, "__function_discovery__", None)
+        return vars(module).get("__function_discovery__")
 
     @classmethod
     def invalidate(cls, module: ModuleType) -> None:
         """Drop the discovery cached on the module, e.g. because it was recompiled."""
-        try:
-            del module.__function_discovery__
-        except AttributeError:
-            pass
+        vars(module).pop("__function_discovery__", None)

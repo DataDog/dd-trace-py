@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where an unknown style in ``DD_TRACE_PROPAGATION_STYLE``,
+    ``DD_TRACE_PROPAGATION_STYLE_EXTRACT`` or ``DD_TRACE_PROPAGATION_STYLE_INJECT`` produced a logging error
+    instead of a warning listing the allowed values.

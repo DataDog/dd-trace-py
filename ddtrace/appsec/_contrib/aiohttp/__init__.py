@@ -20,6 +20,7 @@ from ddtrace.appsec._contrib.aiohttp._utils import decode_text
 from ddtrace.appsec._contrib.aiohttp._utils import parse_form
 from ddtrace.appsec._contrib.aiohttp._utils import single_or_list
 from ddtrace.appsec._utils import Block_config
+from ddtrace.appsec._utils import build_blocked_response
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
@@ -27,7 +28,6 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.http import MediaType
-from ddtrace.internal.utils.http import _get_blocked_template
 from ddtrace.internal.utils.http import classify_media_type
 from ddtrace.internal.utils.http import inspectable_charset
 from ddtrace.internal.utils.http import is_punycode_charset
@@ -51,12 +51,10 @@ def _multidict_to_dict(multidict: Any) -> dict[str, Any]:
     return result
 
 
-def _headers_to_dict(headers: Any, excluded: str) -> dict[str, str]:
+def _headers_to_dict(headers: Any) -> dict[str, str]:
     result: dict[str, str] = {}
     for key, value in headers.items():
         key = key.lower()
-        if key == excluded:
-            continue
         result[key] = f"{result[key]}, {value}" if key in result else value
     return result
 
@@ -161,7 +159,7 @@ def _start_request(ctx: core.ExecutionContext[Any], request: Any, max_body_size:
             span,
             ctx.event.integration_config,
             method=request.method,
-            request_headers=_headers_to_dict(request.headers, "cookie"),
+            request_headers=_headers_to_dict(request.headers),
             raw_uri=f"{request.scheme}://{request.host}{request.raw_path}",
             parsed_query=_multidict_to_dict(request.query),
             peer_ip=request.remote,
@@ -217,7 +215,7 @@ async def _analyze_body(request: Any, media_type: MediaType) -> Optional[bytes]:
 
 
 def _set_response_addresses(status: int, headers: Mapping[str, str], body: Any) -> None:
-    response_headers = _headers_to_dict(headers, "set-cookie")
+    response_headers = _headers_to_dict(headers)
     if isinstance(body, (bytes, bytearray)):
         response_headers.setdefault("content-length", str(len(body)))
     set_waf_address(SPAN_DATA_NAMES.RESPONSE_STATUS, str(status))
@@ -239,12 +237,8 @@ def _on_response(request: Any, response: Any) -> None:
 
 
 def _on_block(ctx: core.ExecutionContext[Any], block: Block_config) -> None:
-    if block.type == "none":
-        headers = {"Content-Type": "text/plain; charset=utf-8", "Location": block.location}
-        content = b""
-    else:
-        headers = {"Content-Type": block.content_type}
-        content = _get_blocked_template(block.content_type, block.block_id).encode("utf-8")
+    block_headers, content = build_blocked_response(block)
+    headers = {name.title(): value for name, value in block_headers}
     _set_response_addresses(block.status_code, headers, content)
     ctx.set_item("aiohttp_block_response", (block.status_code, headers, content))
 

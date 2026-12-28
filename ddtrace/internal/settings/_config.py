@@ -195,6 +195,7 @@ INTEGRATION_CONFIGS = frozenset(
         "logging",
         "boto",
         "mariadb",
+        "aio_pika",
         "aiohttp",
         "wsgi",
         "botocore",
@@ -272,14 +273,14 @@ def _parse_propagation_styles(styles_str: str) -> Optional[list[str]]:
         if not style or style == _PROPAGATION_STYLE_NONE:
             continue
         if style not in PROPAGATION_STYLE_ALL:
-            log.warning("Unknown DD_TRACE_PROPAGATION_STYLE: {!r}, allowed values are %r", style, PROPAGATION_STYLE_ALL)
+            log.warning("Unknown DD_TRACE_PROPAGATION_STYLE: %r, allowed values are %r", style, PROPAGATION_STYLE_ALL)
             continue
         styles.append(style)
     return styles
 
 
 # Borrowed from: https://stackoverflow.com/questions/20656135/python-deep-merge-dictionary-data#20666342
-def _deepmerge(source, destination):
+def _deepmerge(source: dict[str, Any], destination: dict[str, Any]) -> dict[str, Any]:
     """
     Merge the first provided ``dict`` into the second.
 
@@ -381,7 +382,7 @@ class _ConfigItem:
             return "env_var"
         return "default"
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"<{self.__class__.__name__} name={self._name} default={self._default_value} "
             f"env_value={self._env_value} user_value={self._code_value} remote_config_value={self._rc_value}>"
@@ -417,6 +418,11 @@ def _default_config() -> dict[str, _ConfigItem]:
             envs=["DD_TRACE_ENABLED"],
             # OTEL_SDK_DISABLED=true takes precedence over OTEL_TRACES_EXPORTER.
             otel_env=["OTEL_TRACES_EXPORTER", "OTEL_SDK_DISABLED"],
+            modifier=asbool,
+        ),
+        "_data_streams_enabled": _ConfigItem(
+            default=False,
+            envs=["DD_DATA_STREAMS_ENABLED"],
             modifier=asbool,
         ),
         "_llmobs_enabled": _ConfigItem(
@@ -734,7 +740,6 @@ class Config:
         self._client_side_stats_obfuscation = _get_config(
             "_DD_TRACE_STATS_COMPUTATION_EXPERIMENTAL_CLIENT_OBFUSCATION_ENABLED", True, asbool
         )
-        self._data_streams_enabled: bool = _get_config("DD_DATA_STREAMS_ENABLED", False, asbool)
         self._http_client_tag_query_string = _get_config("DD_TRACE_HTTP_CLIENT_TAG_QUERY_STRING", "true")
 
         dd_trace_obfuscation_query_string_regexp = _get_config(
@@ -828,6 +833,9 @@ class Config:
 
         self._model_lab_enabled: bool = _get_config("DD_MODEL_LAB_ENABLED", False, asbool)
 
+        # Swap the model on eligible LLM calls per an Online Experiment on the ML app's model flag.
+        self._llmobs_model_ab_enabled: bool = _get_config("DD_LLMOBS_MODEL_AB_ENABLED", True, asbool)
+
         self._llmobs_payload_size_limit = _get_config(
             "DD_LLMOBS_PAYLOAD_SIZE_BYTES", DEFAULT_EVP_PAYLOAD_SIZE_LIMIT, int
         )
@@ -905,7 +913,7 @@ class Config:
     def _128_bit_trace_id_enabled(self, value: bool) -> None:
         _native_config.set_128_bit_trace_id_enabled(bool(value))
 
-    def __getattr__(self, name) -> Any:
+    def __getattr__(self, name: str) -> Any:
         if name in self._config:
             return self._config[name].value()
         elif name in self._integration_configs:
@@ -948,7 +956,7 @@ class Config:
             names.update(_integration_default_service_names_from_config(int_conf))
         self._integration_default_services = frozenset(names)
 
-    def _add(self, integration, settings, merge=True):
+    def _add(self, integration: str, settings: dict[str, Any], merge: bool = True) -> None:
         """Internal API that registers an integration with given default
         settings.
 
@@ -990,9 +998,10 @@ class Config:
 
     @cachedmethod()
     def _header_tag_name(self, header_name: str) -> Optional[str]:
-        return self._http._header_tag_name(header_name)
+        tag_name: Optional[str] = self._http._header_tag_name(header_name)
+        return tag_name
 
-    def _get_service(self, default=None):
+    def _get_service(self, default: Optional[str] = None) -> Optional[str]:
         """
         Returns the globally configured service or the default if none is configured.
 
@@ -1016,7 +1025,7 @@ class Config:
         # TODO: This method can be replaced with `config.service`.
         return self.service if self.service is not None else default
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         cls = self.__class__
         integrations = ", ".join(self._integration_configs.keys())
         rc_configs = ", ".join(self._config.keys())
@@ -1034,7 +1043,7 @@ class Config:
     def _reset(self) -> None:
         self._config = _default_config()
 
-    def _lower(self, value):
+    def _lower(self, value: str) -> str:
         return value.lower()
 
 

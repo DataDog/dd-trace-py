@@ -281,7 +281,7 @@ class TestPyMysqlPatch(PyMySQLCore, TracerTestCase):
     def test_byte_query_uses_connection_encoding(self):
         for charset, codec in (("utf8mb4", "utf-8"), ("latin1", "latin-1")):
             with closing(pymysql.connect(**MYSQL_CONFIG, charset=charset)) as conn:
-                shared_tests._test_byte_query_event(conn.cursor(), codec, "pymysql")
+                shared_tests._test_byte_query_event(conn.cursor(), codec, "mysql")
 
     def test_patch_unpatch(self):
         unpatch()

@@ -2,7 +2,7 @@
 os.register_at_fork machinery around every worker fork, so ddtrace's general
 fork-safety registry (ddtrace.internal.forksafe) should reinitialize itself in
 each worker -- not just the profiler-specific PeriodicThread restart already
-covered by tests/profiling/test_uwsgi.py.
+covered by tests/profiling/wsgi/test_uwsgi.py.
 
 Each worker's app module registers an on_runtime_id_change callback that fires
 synchronously inside the forking thread right after the raw C-level fork --

@@ -1,18 +1,22 @@
 import ipaddress
 import logging
 import re
+from types import ModuleType
+from typing import Any
+from typing import Optional
 from typing import Union
 from urllib import parse
 
 from ddtrace.contrib.internal.grpc import constants
 from ddtrace.ext import net
 from ddtrace.internal.constants import OTLP_GRPC_EXPORT_METHODS
+from ddtrace.trace import Span
 
 
 log = logging.getLogger(__name__)
 
 
-def parse_method_path(method_path):
+def parse_method_path(method_path: str) -> tuple[str, Optional[str], str, str]:
     """Returns (package_service, package, service, method) tuple from parsing method path"""
     # unpack method path based on "/{package}.{service}/{method}"
     # first remove leading "/" as unnecessary
@@ -26,7 +30,7 @@ def parse_method_path(method_path):
     return package_service, None, package_service_split[0], method_name
 
 
-def set_grpc_method_meta(span, method, method_kind):
+def set_grpc_method_meta(span: Span, method: str, method_kind: Optional[str]) -> None:
     method_path = method
     method_package_service, method_package, method_service, method_name = parse_method_path(method_path)
     if method_package_service is not None:
@@ -43,7 +47,7 @@ def set_grpc_method_meta(span, method, method_kind):
         span._set_attribute(constants.GRPC_METHOD_KIND_KEY, method_kind)
 
 
-def set_grpc_client_meta(span, host, port):
+def set_grpc_client_meta(span: Span, host: Optional[str], port: Optional[int]) -> None:
     if host:
         span._set_attribute(constants.GRPC_HOST_KEY, host)
         try:
@@ -85,7 +89,7 @@ def _parse_target_from_args(args, kwargs):
         log.warning("Malformed target '%s'.", target)
 
 
-def _parse_rpc_repr_string(rpc_string, module):
+def _parse_rpc_repr_string(rpc_string: str, module: ModuleType) -> tuple[Any, str]:
     # Define the regular expression patterns to extract status and details
     status_pattern = r"status\s*=\s*StatusCode\.(\w+)"
     details_pattern = r'details\s*=\s*"([^"]*)"'

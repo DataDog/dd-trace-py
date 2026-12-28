@@ -1,0 +1,5 @@
+fixes:
+  - |
+    wsgi: Fixes several cases where ``DDWSGIMiddleware`` did not send the request trace for a
+    streamed response, and calls ``close()`` on response objects whose ``__iter__`` returns a
+    separate iterator, which could otherwise leave resources such as files open.

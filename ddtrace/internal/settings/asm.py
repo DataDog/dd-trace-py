@@ -1,3 +1,4 @@
+import math
 import os.path
 from platform import machine
 from platform import system
@@ -10,6 +11,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.compat import is_at_most_py
+from ddtrace.internal.logger import get_logger
 from ddtrace.internal.security._constants import ENABLED_ORIGIN
 from ddtrace.internal.security._constants import LOGIN_EVENTS_MODE
 from ddtrace.internal.security._constants import WAF_DEFAULTS
@@ -19,9 +21,23 @@ from ddtrace.internal.settings._config import config as tracer_config
 from ddtrace.internal.settings._core import DDConfig
 
 
+log = get_logger(__name__)
+
+
 def _validate_non_negative_int(r: int) -> None:
     if r < 0:
         raise ValueError("value must be non negative")
+
+
+def _parse_rasp_timeout(raw: str) -> float:
+    try:
+        value = float(raw)
+        if math.isfinite(value) and value >= 0.0:
+            return value
+    except (TypeError, ValueError):
+        pass
+    log.warning("Invalid value for _DD_APPSEC_RASP_TIMEOUT: %r; using default %s ms", raw, WAF_DEFAULTS.RASP_TIMEOUT)
+    return WAF_DEFAULTS.RASP_TIMEOUT
 
 
 def _validate_percentage(r: float) -> None:
@@ -110,6 +126,14 @@ class ASMConfig(DDConfig):
         help_type="float",
         help="Timeout in milliseconds for WAF computations",
     )
+    _rasp_timeout = DDConfig.var(
+        float,
+        "_DD_APPSEC_RASP_TIMEOUT",
+        default=WAF_DEFAULTS.RASP_TIMEOUT,
+        parser=_parse_rasp_timeout,
+        help_type="float",
+        help="Cumulative timeout in milliseconds shared across all RASP evaluations in a request (0 for unlimited)",
+    )
     _asm_deduplication_enabled = DDConfig.var(bool, "_DD_APPSEC_DEDUPLICATION_ENABLED", default=True)
     _asm_obfuscation_parameter_key_regexp = DDConfig.var(
         str, "DD_APPSEC_OBFUSCATION_PARAMETER_KEY_REGEXP", default=WAF_DEFAULTS.OBFUSCATION_PARAMETER_KEY_REGEXP
@@ -196,8 +220,6 @@ class ASMConfig(DDConfig):
         "_asm_obfuscation_parameter_value_regexp",
         "_asm_processed_span_types",
         "_asm_http_span_types",
-        "_bypass_instrumentation_for_waf",
-        "_is_testing_instrumentation_for_waf",
         "_iast_enabled",
         "_iast_request_sampling",
         "_iast_debug",
@@ -221,6 +243,7 @@ class ASMConfig(DDConfig):
         "_dr_sample_rate",
         "_dr_body_limit_per_request",
         "_waf_timeout",
+        "_rasp_timeout",
         "_iast_redaction_enabled",
         "_iast_redaction_name_pattern",
         "_iast_redaction_value_pattern",
@@ -246,8 +269,6 @@ class ASMConfig(DDConfig):
         default=r"^[+-]?((0b[01]+)|(0x[0-9A-Fa-f]+)|(\d+\.?\d*(?:[Ee][+-]?\d+)?|\.\d+(?:[Ee][+-]"
         + r"?\d+)?)|(X\'[0-9A-Fa-f]+\')|(B\'[01]+\'))$",
     )
-    _bypass_instrumentation_for_waf = False
-    _is_testing_instrumentation_for_waf = False
 
     # TODO(py-315): Only runtime gate for IAST version support; the native extensions are not
     # version-gated in setup.py. This bound intentionally leads requires-python in pyproject.toml, so

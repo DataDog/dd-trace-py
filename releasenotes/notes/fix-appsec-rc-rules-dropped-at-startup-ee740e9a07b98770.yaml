@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    AAP: Fixes an issue where custom In-App WAF rules and blocking settings received through
+    remote configuration are sometimes not applied when the application starts, leaving the
+    service on the default ruleset until the configuration changes or the process restarts.

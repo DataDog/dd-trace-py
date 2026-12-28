@@ -21,8 +21,8 @@ from ddtrace.appsec._common_module_patches import patch_common_modules
 from ddtrace.appsec._common_module_patches import unpatch_common_modules
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import WAF_ACTIONS
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import _observator
+from ddtrace.appsec._ddwaf import DDWaf_result
+from ddtrace.appsec._ddwaf import _observator
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_at_least_py
@@ -1447,3 +1447,228 @@ def test_urllib3_traceback_frames_come_only_from_the_tracing_contrib():
         with contextlib.suppress(Exception):
             urllib3_contrib.unpatch()
         unpatch_common_modules()
+
+
+@contextlib.contextmanager
+def _body_analysis_hook(ctx_cls, target):
+    """Wrap target with ctx_cls inside a downstream request context that analyzes bodies."""
+    ctx = ctx_cls(target)
+    ctx.wrap()
+    try:
+        with (
+            core.context_with_data("test.downstream_request", full_url="https://example.test/items", use_body=True),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
+            mock.patch.object(cmp, "call_waf_callback", return_value=None) as call_waf,
+        ):
+            yield call_waf
+    finally:
+        ctx.unwrap()
+
+
+def test_http_client_parses_json_body_with_any_content_type_casing():
+    def fake_request(self, method, url, body=None, headers=None):
+        return None
+
+    with _body_analysis_hook(_SsrfHttpConnectionRequest, fake_request) as call_waf:
+        fake_request(mock.Mock(), "POST", "/items", body='{"k": 1}', headers={"CONTENT-TYPE": "application/json"})
+
+    assert call_waf.call_args.args[0]["DOWN_REQ_BODY"] == {"k": 1}
+
+
+def test_urllib3_parses_json_body_with_any_content_type_casing():
+    def fake_make_request(self, conn, method, url, body=None, headers=None):
+        return None
+
+    with _body_analysis_hook(_SsrfUrllib3MakeRequest, fake_make_request) as call_waf:
+        fake_make_request(
+            mock.Mock(),
+            mock.Mock(),
+            "POST",
+            "/items",
+            body='{"k": 2}',
+            headers={"CONTENT-TYPE": "application/json; charset=utf-8"},
+        )
+
+    addresses = call_waf.call_args.args[0]
+    assert addresses["DOWN_REQ_BODY"] == {"k": 2}
+
+
+def test_parse_http_response_body_accepts_json_content_type_with_charset():
+    payload = b'{"ok": true}'
+    response = mock.Mock(
+        length=len(payload),
+        headers={"content-type": "Application/JSON; charset=utf-8"},
+        read=lambda: payload,
+    )
+    assert cmp._parse_http_response_body(response) == {"ok": True}
+
+
+@contextlib.contextmanager
+def _chunked_stream_server(lines, gate_timeout=5.0):
+    """Serve /stream as an event-gated chunked HTTP/1.1 stream and /json as a JSON response."""
+    from http.server import BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer
+    import threading
+
+    gates = types.SimpleNamespace(
+        allow_first_chunk=threading.Event(),
+        allow_remaining_chunks=threading.Event(),
+        first_chunk_sent=threading.Event(),
+        stream_finished=threading.Event(),
+    )
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.close_connection = True
+            if self.path == "/json":
+                body = b'{"hello": "world"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Test-Header", "buffered")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("X-Test-Header", "streamed")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.flush()
+            try:
+                if not gates.allow_first_chunk.wait(timeout=gate_timeout):
+                    return
+                if lines:
+                    first = lines[0]
+                    self.wfile.write(f"{len(first):x}\r\n".encode("ascii") + first + b"\r\n")
+                    self.wfile.flush()
+                    gates.first_chunk_sent.set()
+                if not gates.allow_remaining_chunks.wait(timeout=gate_timeout):
+                    return
+                for line in lines[1:]:
+                    self.wfile.write(f"{len(line):x}\r\n".encode("ascii") + line + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                gates.stream_finished.set()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", gates
+    finally:
+        gates.allow_first_chunk.set()
+        gates.allow_remaining_chunks.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def _requests_downstream_body_analysis_context():
+    """Enable requests RASP wrapping via the requests integration lifecycle with 100% body sampling."""
+    from ddtrace.appsec._asm_request_context import UINT64_MAX
+    from ddtrace.appsec._asm_request_context import DownstreamRequests
+    from ddtrace.contrib.internal.requests.patch import patch as requests_patch
+    from ddtrace.contrib.internal.requests.patch import unpatch as requests_unpatch
+
+    calls = []
+
+    def record(addresses, rule_type=None, **kwargs):
+        calls.append((rule_type, dict(addresses)))
+
+    env = mock.Mock(downstream_requests=0)
+    unpatch_common_modules()
+    requests_unpatch()
+    try:
+        patch_common_modules()
+        with (
+            mock.patch.object(asm_config, "_load_modules", True),
+            mock.patch.object(asm_config, "_dr_sample_rate", 1.0),
+            mock.patch.object(DownstreamRequests, "sampling_rate", int(1.0 * UINT64_MAX)),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "_get_asm_context", return_value=env),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=env),
+            mock.patch.object(cmp, "call_waf_callback", side_effect=record),
+        ):
+            requests_patch()
+            yield calls
+    finally:
+        requests_unpatch()
+        unpatch_common_modules()
+
+
+@pytest.mark.parametrize("use_session_stream", [False, True])
+def test_requests_streamed_response_is_not_drained_for_downstream_body_analysis(use_session_stream):
+    """Streamed requests responses must not be read by downstream body inspection."""
+    import requests
+
+    lines = [b'{"line": 1}\n', b'{"line": 2}\n', b'{"line": 3}\n']
+    with (
+        _chunked_stream_server(lines) as (base, gates),
+        _requests_downstream_body_analysis_context() as calls,
+    ):
+        with requests.Session() if use_session_stream else contextlib.nullcontext() as session:
+            if use_session_stream:
+                session.stream = True
+                response_ctx = session.get(f"{base}/stream", timeout=5)
+            else:
+                response_ctx = requests.get(f"{base}/stream", stream=True, timeout=5)
+
+            with response_ctx as response:
+                assert not gates.first_chunk_sent.is_set(), "first chunk was read before get() returned"
+                assert not gates.stream_finished.is_set(), "stream was drained before get() returned"
+                assert response._content_consumed is False
+
+                gates.allow_first_chunk.set()
+                line_iter = response.iter_lines()
+                first_line = next(line_iter)
+                assert first_line == b'{"line": 1}'
+                assert not gates.stream_finished.is_set(), "first line arrived only after stream ended"
+
+                gates.allow_remaining_chunks.set()
+                remaining_lines = list(line_iter)
+                assert remaining_lines == [b'{"line": 2}', b'{"line": 3}']
+
+        assert gates.stream_finished.wait(timeout=5)
+
+    res_calls = [addresses for rule_type, addresses in calls if rule_type == EXPLOIT_PREVENTION.TYPE.SSRF_RES]
+    assert len(res_calls) == 1, calls
+    assert res_calls[0]["DOWN_RES_STATUS"] == "200"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["Content-Type"] == "application/json"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["X-Test-Header"] == "streamed"
+    assert "DOWN_RES_BODY" not in res_calls[0]
+
+
+def test_requests_non_streamed_json_response_sends_down_res_body():
+    """Non-streamed JSON responses must still pass DOWN_RES_BODY to the WAF."""
+    import requests
+
+    with (
+        _chunked_stream_server([]) as (base, _),
+        _requests_downstream_body_analysis_context() as calls,
+    ):
+        response = requests.get(f"{base}/json", timeout=5)
+        assert response.status_code == 200
+        assert response.json() == {"hello": "world"}
+
+    res_calls = [addresses for rule_type, addresses in calls if rule_type == EXPLOIT_PREVENTION.TYPE.SSRF_RES]
+    assert len(res_calls) == 1, calls
+    assert res_calls[0]["DOWN_RES_STATUS"] == "200"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["Content-Type"] == "application/json"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["X-Test-Header"] == "buffered"
+    assert res_calls[0]["DOWN_RES_BODY"] == {"hello": "world"}

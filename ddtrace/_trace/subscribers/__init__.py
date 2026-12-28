@@ -1,17 +1,9 @@
 """Tracing-owned activation for manually instrumented integrations."""
 
-from wrapt.importer import when_imported
-
-from ddtrace._trace._registration import MANUAL_SUBSCRIBER_BUNDLES
-from ddtrace._trace._registration import RAY_SUBSCRIBERS
 from ddtrace._trace._registration import register_subscribers
 
 
-# Preserve manual instrumentation when global tracer creation is deferred.
-# The existing initialization hook and product startup own the web and exception bundles.
-register_subscribers(MANUAL_SUBSCRIBER_BUNDLES)
-
-
-# Ray's subscribers import SDK helpers. Wait for the integration module instead
-# of loading the optional SDK during tracing startup or manual initialization.
-when_imported("ddtrace.contrib.internal.ray.patch")(lambda _: RAY_SUBSCRIBERS.register())
+# Manual instrumentation does not run the product manager, including when global tracer
+# creation is deferred, so every tracing bundle activates with this package. Error
+# notifications and web request spans are part of manual tracing.
+register_subscribers()

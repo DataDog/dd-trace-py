@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    logging: Log injection no longer overwrites ``dd.trace_id``, ``dd.span_id``, ``dd.service``, ``dd.env`` or
+    ``dd.version`` values passed explicitly through ``extra``. Only the fields the caller did not set are injected.

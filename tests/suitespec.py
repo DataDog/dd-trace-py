@@ -220,7 +220,7 @@ def _direct_imports(path: str) -> Optional[frozenset[str]]:
     package initialization drags in.
 
     >>> "ddtrace/internal/datadog/profiling/code_provenance.py" in _direct_imports(
-    ...     "ddtrace/internal/datadog/profiling/ddup/_ddup.pyx"
+    ...     "ddtrace/internal/datadog/profiling/ddup/__init__.py"
     ... )
     True
     >>> "ddtrace/llmobs/_integrations/bedrock.py" in _direct_imports("ddtrace/llmobs/_contrib/botocore/__init__.py")

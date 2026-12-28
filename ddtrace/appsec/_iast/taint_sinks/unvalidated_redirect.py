@@ -1,3 +1,8 @@
+from typing import Callable
+from typing import Iterable
+from typing import Protocol
+from typing import TypeVar
+
 from ddtrace.appsec._iast._constants import IAST
 from ddtrace.appsec._iast._constants import IAST_SPAN_TAGS
 from ddtrace.appsec._iast._iast_request_context_base import is_iast_request_enabled
@@ -18,6 +23,18 @@ from ddtrace.internal.utils import get_argument_value
 
 log = get_logger(__name__)
 
+_Result = TypeVar("_Result")
+
+
+class _LocationHeaders(Protocol):
+    def getall(self, key: str, default: tuple[str, ...], /) -> Iterable[str]: ...
+
+
+class _ResponseWithHeaders(Protocol):
+    @property
+    def headers(self) -> _LocationHeaders: ...
+
+
 UNVALIDATED_REDIRECT_ORIGIN_EXCLUSIONS = {
     OriginType.HEADER,
     OriginType.HEADER_NAME,
@@ -34,7 +51,7 @@ def get_version() -> str:
 _IS_PATCHED = False
 
 
-def patch():
+def patch() -> None:
     global _IS_PATCHED
     if _IS_PATCHED and not asm_config._iast_is_testing:
         return
@@ -60,37 +77,50 @@ def patch():
     iast_funcs.patch()
 
 
-def _unvalidated_redirect_for_django(wrapped, instance, args, kwargs):
+def _unvalidated_redirect_for_django(
+    wrapped: Callable[..., _Result], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> _Result:
     if is_iast_request_enabled():
         _iast_report_unvalidated_redirect(get_argument_value(args, kwargs, 0, "to", optional=True))
     if hasattr(wrapped, "__func__"):
-        return wrapped.__func__(instance, *args, **kwargs)
+        unbound: Callable[..., _Result] = wrapped.__func__
+        return unbound(instance, *args, **kwargs)
     return wrapped(*args, **kwargs)
 
 
-def _unvalidated_redirect_for_flask(wrapped, instance, args, kwargs):
+def _unvalidated_redirect_for_flask(
+    wrapped: Callable[..., _Result], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> _Result:
     if is_iast_request_enabled():
         _iast_report_unvalidated_redirect(get_argument_value(args, kwargs, 0, "location", optional=True))
     if hasattr(wrapped, "__func__"):
-        return wrapped.__func__(instance, *args, **kwargs)
+        unbound: Callable[..., _Result] = wrapped.__func__
+        return unbound(instance, *args, **kwargs)
     return wrapped(*args, **kwargs)
 
 
-def _unvalidated_redirect_forfastapi(wrapped, instance, args, kwargs):
+def _unvalidated_redirect_forfastapi(
+    wrapped: Callable[..., _Result], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> _Result:
     if is_iast_request_enabled():
         _iast_report_unvalidated_redirect(get_argument_value(args, kwargs, 0, "url", optional=True))
     if hasattr(wrapped, "__func__"):
-        return wrapped.__func__(instance, *args, **kwargs)
+        unbound: Callable[..., _Result] = wrapped.__func__
+        return unbound(instance, *args, **kwargs)
     return wrapped(*args, **kwargs)
 
 
-def _unvalidated_redirect_for_aiohttp(wrapped, instance, args, kwargs):
+def _unvalidated_redirect_for_aiohttp(
+    wrapped: Callable[..., _Result], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> _Result:
     if is_iast_request_enabled():
         _iast_report_unvalidated_redirect(get_argument_value(args, kwargs, 0, "location", optional=True))
     return wrapped(*args, **kwargs)
 
 
-def _unvalidated_redirect_for_aiohttp_headers(wrapped, instance, args, kwargs):
+def _unvalidated_redirect_for_aiohttp_headers(
+    wrapped: Callable[..., _Result], instance: _ResponseWithHeaders, args: tuple[object, ...], kwargs: dict[str, object]
+) -> _Result:
     result = wrapped(*args, **kwargs)
     if is_iast_request_enabled():
         try:
@@ -106,7 +136,7 @@ class UnvalidatedRedirect(VulnerabilityBase):
     secure_mark = VulnerabilityType.UNVALIDATED_REDIRECT
 
 
-def _iast_report_unvalidated_redirect(headers):
+def _iast_report_unvalidated_redirect(headers: object) -> None:
     if headers and isinstance(headers, IAST.TEXT_TYPES):
         try:
             is_tainted = UnvalidatedRedirect.is_tainted_pyobject(

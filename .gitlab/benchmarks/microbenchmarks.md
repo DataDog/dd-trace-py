@@ -37,11 +37,13 @@ Execution, once per pipeline:
    SLO template down to the matching scenarios. Nothing relevant changed means a
    `microbenchmark-noop` job and no benchmarks.
 2. `baseline:detect` resolves the comparison point, `baseline:build` produces its wheel (PyPI,
-   then S3, then a source build), and `candidate` takes the `cp312` wheel from the parent
-   pipeline.
+   then S3 — waiting for the upload if the merge-base is fresh on main — and only as a last
+   resort a biased from-source build, whose wheel is never cached), and `candidate` takes the
+   `cp312` wheel from the parent pipeline.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;
-   `benchmarks-pr-comment` posts the table on the pull request.
+   `benchmarks-upload` sends them to the Benchmarking API and `benchmarks-pr-comment` posts the
+   table on the pull request.
 
 ## Adding a benchmark
 
@@ -110,6 +112,14 @@ Execution, once per pipeline:
 6. Run `scripts/lint suitespec-check`, then push. The first pipeline compares against a baseline
    that does not contain the scenario, so there is nothing to compare; from the next commit on it
    is gated normally.
+
+   The scenario code always comes from your checkout and runs against both wheels. On a pull
+   request the baseline is the merge base with the target branch, but on `main`, release branches
+   and release tags it is an earlier final release. So a scenario that passes on its pull request
+   can still fail on `main` when it uses an API that has not been released yet. When the new API
+   is missing, fall back to an older one that does the same work, as
+   `benchmarks/telemetry_add_metric/` does. Otherwise the comparison on `main` measures something
+   else.
 
 ## Marking a benchmark as known flaky
 

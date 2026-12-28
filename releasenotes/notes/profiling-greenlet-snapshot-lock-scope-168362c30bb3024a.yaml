@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Sampling gevent applications with many greenlets or deep greenlet parent chains no longer blocks
+    greenlet switches for long periods. The stack profiler now copies names and parent chains only for the
+    greenlets it samples.

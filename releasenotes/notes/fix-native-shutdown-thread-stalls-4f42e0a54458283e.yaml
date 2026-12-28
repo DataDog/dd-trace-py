@@ -1,0 +1,4 @@
+fixes:
+  - |
+    tracing: Fixes shutdown timeouts and stalled Python threads when tracing shuts
+    down on the main thread before interpreter finalization.

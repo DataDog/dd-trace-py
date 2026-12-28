@@ -347,6 +347,10 @@ def _inject():
 
         spec = importlib.util.find_spec("ddtrace")
         if not spec:
+            # ddtrace-native is only installed alongside ddtrace. A copy without ddtrace would
+            # shadow the bundled native package, so treat it like a user-installed ddtrace.
+            spec = importlib.util.find_spec("_ddtrace_native")
+        if not spec:
             raise ModuleNotFoundError("ddtrace")
     except Exception:
         # enable safe instrumentation for ddtrace which won't patch incompatible integrations
@@ -606,19 +610,22 @@ def _inject():
                 return
     else:
         module_origin = spec.origin if spec else None
-        _log("user-installed ddtrace found: %s, aborting site-packages injection" % module_origin, level="warning")
+        package = "ddtrace-native" if spec and spec.name == "_ddtrace_native" else "ddtrace"
+        _log(
+            "user-installed %s found: %s, aborting site-packages injection" % (package, module_origin), level="warning"
+        )
         TELEMETRY_DATA.append(
             create_count_metric(
                 "library_entrypoint.abort",
                 [
-                    "reason:ddtrace_already_present",
+                    "reason:%s_already_present" % package.replace("-", "_"),
                     "runtime_name:" + PYTHON_RUNTIME,
                     "runtime_version:" + PYTHON_VERSION,
                 ],
             )
         )
         RESULT = "abort"
-        RESULT_REASON = "User-installed ddtrace found: %s, aborting site-packages injection" % module_origin
+        RESULT_REASON = "User-installed %s found: %s, aborting site-packages injection" % (package, module_origin)
         RESULT_CLASS = "already_instrumented"
 
 

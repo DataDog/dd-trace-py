@@ -67,3 +67,8 @@ and the existing CMake/test targets before changing native code.
 Use `run-tests` / `scripts/run-tests` for Python and integration validation; never run pytest
 directly. Select relevant taint propagation, sink, framework, and memory-check cases from the
 suite matrix. Follow the existing native test targets for C++-specific behavior.
+
+## Release notes
+
+Use the exact scope `Code Security` for IAST and SCA release notes (never `IAST`,
+`Code Security (IAST)`, `SCA`, or `Software Composition Analysis`). See `docs/releasenotes.rst`.

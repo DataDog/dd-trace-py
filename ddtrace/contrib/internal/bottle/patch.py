@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 import bottle
 import wrapt
 
@@ -25,7 +28,7 @@ def _supported_versions() -> dict[str, str]:
     return {"bottle": ">=0.12"}
 
 
-def patch():
+def patch() -> None:
     """Patch the bottle.Bottle class"""
     if getattr(bottle, "_datadog_patch", False):
         return
@@ -34,7 +37,7 @@ def patch():
     wrapt.wrap_function_wrapper("bottle", "Bottle.__init__", traced_init)
 
 
-def traced_init(wrapped, instance, args, kwargs):
+def traced_init(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     wrapped(*args, **kwargs)
 
     service = config._get_service(default="bottle")

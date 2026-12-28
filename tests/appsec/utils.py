@@ -1,12 +1,16 @@
 import contextlib
+import json
 import sys
 import typing
 
 from ddtrace.appsec import _asm_request_context
+from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.ext import SpanTypes
 import ddtrace.internal.core as core
+from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.trace import Span
 from ddtrace.trace import tracer as default_tracer
 from tests.utils import override_global_config
@@ -89,6 +93,18 @@ def asm_context(
         ):
             yield span
         unpatch_for_waf_addresses()
+
+
+def get_triggers(span: SpanData) -> typing.Any:
+    if asm_config._use_metastruct_for_triggers:
+        return (span._get_struct_tag(APPSEC.STRUCT) or {}).get("triggers", None)
+    json_payload = span._get_str_attribute(APPSEC.JSON)
+    if json_payload:
+        try:
+            return json.loads(json_payload).get("triggers", None)
+        except Exception:
+            return None
+    return None
 
 
 def is_blocked(span: Span) -> bool:
