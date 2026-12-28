@@ -1420,6 +1420,7 @@ class TestAPIClientGetSkippableTests:
                 },
                 headers=expected_headers,
                 telemetry=mock_telemetry.with_request_metric_names.return_value,
+                deadline=None,
             )
         ]
 

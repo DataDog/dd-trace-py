@@ -1,25 +1,136 @@
 from collections.abc import Mapping
 from collections.abc import Sequence
 import ctypes
-import ctypes.util
 from enum import Enum
 from enum import IntEnum
 from platform import system
 from typing import Any
 from typing import Callable
 from typing import Optional
+from typing import TypedDict
 from typing import Union
 
-from ddtrace.appsec._utils import _observator
-from ddtrace.appsec._utils import unpatching_popen
 from ddtrace.internal import _libddwaf_platform
-from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
 
 
 DDWafInputType = Union[None, int, float, str, Sequence["DDWafInputType"], Mapping[str, "DDWafInputType"]]
 
 DDWafOutputType = Union[None, int, float, str, list["DDWafOutputType"], dict[str, "DDWafOutputType"]]
+
+
+class _observator:
+    def __init__(self) -> None:
+        self.string_length: Optional[int] = None
+        self.container_size: Optional[int] = None
+        self.container_depth: Optional[int] = None
+
+    def set_string_length(self, length: int) -> None:
+        if self.string_length is None:
+            self.string_length = length
+        else:
+            self.string_length = max(self.string_length, length)
+
+    def set_container_size(self, size: int) -> None:
+        if self.container_size is None:
+            self.container_size = size
+        else:
+            self.container_size = max(self.container_size, size)
+
+    def set_container_depth(self, depth: int) -> None:
+        if self.container_depth is None:
+            self.container_depth = depth
+        else:
+            self.container_depth = max(self.container_depth, depth)
+
+    def __repr__(self) -> str:
+        return f"_observator(length={self.string_length}, size={self.container_size}, depth={self.container_depth})"
+
+
+class WafEvent(TypedDict, total=False):
+    rule: dict[str, Any]
+    rule_matches: list[dict[str, Any]]
+    span_id: int
+    stack_id: str
+
+
+class DDWaf_result:
+    __slots__ = [
+        "return_code",
+        "data",
+        "actions",
+        "runtime",
+        "total_runtime",
+        "timeout",
+        "truncation",
+        "meta_tags",
+        "metrics",
+        "api_security",
+        "keep",
+    ]
+
+    def __init__(
+        self,
+        return_code: int,
+        data: list[WafEvent],
+        actions: dict[str, Any],
+        runtime: float,
+        total_runtime: float,
+        timeout: bool,
+        truncation: _observator,
+        derivatives: dict[str, Any],
+        keep: bool = False,
+    ) -> None:
+        self.return_code = return_code
+        self.data = data
+        self.actions = actions
+        self.runtime = runtime
+        self.total_runtime = total_runtime
+        self.timeout = timeout
+        self.truncation = truncation
+        self.metrics: dict[str, Union[int, float]] = {}
+        self.meta_tags: dict[str, str] = {}
+        self.api_security: dict[str, str] = {}
+        for k, v in derivatives.items():
+            if k.startswith("_dd.appsec.s."):
+                self.api_security[k] = v
+            elif isinstance(v, str):
+                self.meta_tags[k] = v
+            elif isinstance(v, bool):
+                self.metrics[k] = int(v)
+            else:
+                self.metrics[k] = v
+        self.keep = keep
+
+    def __repr__(self) -> str:
+        return (
+            f"DDWaf_result(return_code: {self.return_code} data: {self.data},"
+            f" actions: {self.actions}, runtime: {self.runtime},"
+            f" total_runtime: {self.total_runtime}, timeout: {self.timeout},"
+            f" truncation: {self.truncation}, meta_tags: {self.meta_tags})"
+            f" metrics: {self.metrics}, api_security: {self.api_security}, keep: {self.keep}"
+        )
+
+
+Binding_error = DDWaf_result(-127, [], {}, 0.0, 0.0, False, _observator(), {})
+
+
+class DDWaf_info:
+    __slots__ = ["loaded", "failed", "errors", "version"]
+
+    def __init__(self, loaded: int, failed: int, errors: str, version: str) -> None:
+        self.loaded = loaded
+        self.failed = failed
+        self.errors = errors
+        self.version = version
+
+    def __repr__(self) -> str:
+        return "{loaded: %d, failed: %d, errors: %s, version: %s}" % (
+            self.loaded,
+            self.failed,
+            self.errors,
+            self.version,
+        )
 
 
 class DDWafSqlTokenizer(str, Enum):
@@ -30,19 +141,10 @@ class DDWafSqlTokenizer(str, Enum):
     SQLITE = "sqlite"
 
 
-log = get_logger(__name__)
-
 #
 # Dynamic loading of libddwaf: either the library bundled in the package, or, when the build
 # bundled none, the names the dynamic linker may resolve (see ddtrace.internal._libddwaf_platform).
 #
-
-if system() == "Linux":
-    try:
-        with unpatching_popen():
-            ctypes.CDLL(ctypes.util.find_library("rt"), mode=ctypes.RTLD_GLOBAL)
-    except Exception:  # nosec
-        pass
 
 
 def _load_libddwaf() -> ctypes.CDLL:
@@ -50,8 +152,7 @@ def _load_libddwaf() -> ctypes.CDLL:
     failures = []
     for candidate in candidates:
         try:
-            with unpatching_popen():
-                library = ctypes.CDLL(candidate)
+            library = ctypes.CDLL(candidate)
         except OSError as e:
             if len(candidates) == 1:
                 raise
@@ -163,7 +264,6 @@ class ddwaf_object(ctypes.Union):
         """Create a ddwaf_object from a JSON string as bytes."""
         obj = cls.__new__(cls)
         if not ddwaf_object_from_json(obj, data, len(data), DEFAULT_ALLOCATOR):
-            log.debug("Failed to create ddwaf_object from JSON: %s", data)
             # Free any partial allocation (no-op on the zero-initialised INVALID object).
             ddwaf_object_destroy(obj, DEFAULT_ALLOCATOR)
             return None
@@ -202,8 +302,7 @@ class ddwaf_object(ctypes.Union):
             return self.value.f64.val
         if t == DDWAF_OBJ_TYPE.DDWAF_OBJ_NULL or t == DDWAF_OBJ_TYPE.DDWAF_OBJ_INVALID:
             return None
-        log.debug("ddwaf_object struct: unknown object type: %s", repr(t))
-        return None
+        raise ValueError(f"Unknown ddwaf_object type: {t!r}")
 
     def __repr__(self) -> str:
         return repr(self.struct)
@@ -629,16 +728,6 @@ ddwaf_object_set_string: Callable[
 ddwaf_object_set_signed: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctypes._Pointer[ddwaf_object]"] = (
     ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_int64)(
         ("ddwaf_object_set_signed", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
-    )
-)
-
-ddwaf_object_set_unsigned: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_uint64)(
-        ("ddwaf_object_set_unsigned", ddwaf),
         (
             (1, "object"),
             (1, "value"),

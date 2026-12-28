@@ -95,6 +95,19 @@ def openai_stream_evaluation(langchain_openai):
 
 
 @pytest.fixture
+def openai_patched(langchain_openai):
+    """Patch OpenAI as ddtrace-run does, so its integration sees the calls ChatOpenAI makes."""
+    from ddtrace.contrib.internal.openai.patch import patch as openai_patch
+    from ddtrace.contrib.internal.openai.patch import unpatch as openai_unpatch
+
+    openai_patch()
+    try:
+        yield
+    finally:
+        openai_unpatch()
+
+
+@pytest.fixture
 def openai_url() -> str:
     """
     Use the request recording endpoint of the testagent to capture requests to OpenAI

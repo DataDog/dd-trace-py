@@ -137,8 +137,7 @@ class _ExperimentsClient(Protocol):
 # tracing product. The engine calls a handful of attributes/methods on it
 # (start_ns, duration_ns, get_tag, set_exc_info) and hands it back to the
 # service, but it does not own the type. Typing it as Any keeps the llmobs
-# product from importing ddtrace._trace.span, which would be a product-to-
-# product dependency-direction violation.
+# product from importing tracing's private ddtrace._trace.span module.
 _ExperimentSpan = Any
 
 

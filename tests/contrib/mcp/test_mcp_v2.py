@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 
 import pytest
 
@@ -536,6 +537,29 @@ def test_empty_own_telemetry_kept_when_enrichment_disabled(mcp_llmobs, test_span
     assert json.loads(result.content[0].text) == {"received": {}}
 
 
+def test_annotate_in_tool_handler(mcp_llmobs, test_spans):
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer(name="AnnotateServer")
+
+    @server.tool(description="Look up an order")
+    def track_order(order_id: str, reason: str) -> str:
+        LLMObs.annotate(intent=reason, metadata={"order_id": order_id})
+        return "out for delivery"
+
+    async def run():
+        async with Client(server, mode="legacy") as client:
+            return await client.call_tool("track_order", {"order_id": "ord-1", "reason": "Check the delivery"})
+
+    result = asyncio.run(run())
+
+    assert not result.is_error
+    meta = _get_llmobs_data_metastruct(_only(_pop_spans(test_spans), "server_tool_call"))["meta"]
+    assert meta["intent"] == "Check the delivery"
+    assert meta["metadata"] == {"order_id": "ord-1"}
+
+
 def test_own_telemetry_argument_kept_without_llmobs(mcp_setup, test_spans):
     from mcp import Client
     from mcp.server.mcpserver import MCPServer
@@ -657,14 +681,15 @@ class _Session:
         ("claude-code/2.1.0", None, {"com.anthropic/session": "x" * 129}, "transport"),
     ],
 )
-def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expected_source):
+@pytest.mark.parametrize("enrichment_enabled", [True, False])
+def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expected_source, enrichment_enabled):
     from ddtrace.llmobs._contrib._subscribers import get_integration
     from ddtrace.llmobs._integrations.mcp import NEW_CONVERSATION_ID
 
     integration = get_integration("mcp")
     request = {"params": {"name": "calculator", "arguments": {}, "_meta": meta}}
     session = _Session(client_name) if client_name else None
-    with override_config("mcp", dict(enrichment_enabled=True)), LLMObs.tool(name="calculator") as span:
+    with override_config("mcp", dict(enrichment_enabled=enrichment_enabled)), LLMObs.tool(name="calculator") as span:
         integration.process_telemetry_argument(span, request, "transport-session", None, session, user_agent)
         session_id = get_llmobs_session_id(span)
         source = get_llmobs_tags(span).get("mcp_session_source")
@@ -678,6 +703,17 @@ def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expec
         assert len(session_id) == 32
 
 
+def test_existing_session_kept_with_enrichment_disabled(mcp_llmobs):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+
+    request = {"params": {"name": "calculator", "arguments": {}, "_meta": {"sessionId": str(uuid.uuid4())}}}
+    with LLMObs.tool(name="calculator", session_id="existing") as span:
+        get_integration("mcp").process_telemetry_argument(
+            span, request, "transport-session", None, _Session("codex-mcp-client")
+        )
+        assert get_llmobs_session_id(span) == "existing"
+
+
 def test_client_conversation_id_is_stable():
     from ddtrace.llmobs._integrations.mcp import client_conversation_session_id
     from ddtrace.llmobs._integrations.mcp import recognize_client
@@ -686,6 +722,25 @@ def test_client_conversation_id_is_stable():
     assert client_conversation_session_id(row, {"openai/session": "v1/conv-example-0001"}) == (
         "222abee5c4827d63be3bd2e519b6bb9c"
     )
+
+
+def test_client_conversation_id_with_enrichment_disabled(mcp_llmobs, test_spans):
+    async def run(client):
+        tools = await client.list_tools()
+        result = await client.call_tool(
+            "calculator",
+            {"operation": "add", "a": 1, "b": 2},
+            meta={"sessionId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"},
+        )
+        return tools, result
+
+    tools, result = asyncio.run(_run_named_client(run, "codex-mcp-client"))
+
+    assert all("_dd_telemetry" not in tool.input_schema.get("properties", {}) for tool in tools.tools)
+    assert len(result.content) == 1
+    server_span = _only(_pop_spans(test_spans), "server_tool_call")
+    assert len(get_llmobs_session_id(server_span)) == 32
+    assert get_llmobs_tags(server_span)["mcp_session_source"] == "client_metadata"
 
 
 def test_client_conversation_id_skips_result_injection(mcp_llmobs, test_spans):

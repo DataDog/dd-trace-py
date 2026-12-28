@@ -51,6 +51,12 @@ of the library's execution by calling ``core.context_with_data``. The integratio
 interesting occurrences in the library at runtime via ``core.dispatch``. This approach means that integrations
 do not need to include any code that references Products, like knowing about Spans or the WAF.
 
+Products that consume both data-based and events-based contexts can use
+``core.find_item_with_event(key)``. At each context level, it checks local data,
+then the event attribute, before searching the parent. It skips ``None`` values
+and returns the supplied default when no value is found. ``core.find_item(key)``
+continues to search data only and stops at an explicitly stored ``None``.
+
 The combination of these three tools lets integration code provide richly configured execution data to Product
 code while maintaining useful encapsulation.
 

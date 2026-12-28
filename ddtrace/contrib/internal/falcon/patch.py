@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 import falcon
 import wrapt
 
@@ -35,7 +38,7 @@ def _supported_versions() -> dict[str, str]:
     return {"falcon": ">=3.0"}
 
 
-def patch():
+def patch() -> None:
     """
     Patch falcon.App to include contrib.falcon.TraceMiddleware
     by default
@@ -52,7 +55,7 @@ def patch():
         wrapt.wrap_function_wrapper("falcon", "API.__init__", traced_init)
 
 
-def _as_middleware_list(middleware):
+def _as_middleware_list(middleware: Any) -> list[Any]:
     # Same normalization as Falcon: falsy means no middleware, a non-iterable is a single component.
     if not middleware:
         return []
@@ -62,7 +65,7 @@ def _as_middleware_list(middleware):
         return [middleware]
 
 
-def traced_init(wrapped, instance, args, kwargs):
+def traced_init(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     if getattr(instance, "_ASGI", False):
         # falcon.asgi.App rejects middleware whose methods are not coroutines, which
         # TraceMiddleware's are not, so leave ASGI apps uninstrumented instead of failing to start.

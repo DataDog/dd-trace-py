@@ -30,7 +30,6 @@ suites:
         CPUCOUNT: '12'
         DD_CIVISIBILITY_ITR_ENABLED: 'false'
         DD_PROFILING_ENABLE_ASSERTS: '1'
-        DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
         PYTHONWARNINGS: ignore::UserWarning:gevent.events
         _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
       variants:
@@ -70,7 +69,6 @@ suites:
         CPUCOUNT: '12'
         DD_CIVISIBILITY_ITR_ENABLED: 'false'
         DD_PROFILING_ENABLE_ASSERTS: '1'
-        DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
         PYTHONWARNINGS: ignore::UserWarning:gevent.events
         _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
       variants:
@@ -106,7 +104,6 @@ suites:
         CPUCOUNT: '12'
         DD_CIVISIBILITY_ITR_ENABLED: 'false'
         DD_PROFILING_ENABLE_ASSERTS: '1'
-        DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
         PYTHONWARNINGS: ignore::UserWarning:gevent.events
         _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
       variants:
@@ -139,7 +136,6 @@ suites:
         CPUCOUNT: '12'
         DD_CIVISIBILITY_ITR_ENABLED: 'false'
         DD_PROFILING_ENABLE_ASSERTS: '1'
-        DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
         PYTHONWARNINGS: ignore::UserWarning:gevent.events
         # uWSGI leaves native objects in uv's shared source cache across Python builds,
         # which breaks any job that builds more than one environment.
@@ -174,7 +170,6 @@ suites:
         CPUCOUNT: '12'
         DD_CIVISIBILITY_ITR_ENABLED: 'false'
         DD_PROFILING_ENABLE_ASSERTS: '1'
-        DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
         PYTHONWARNINGS: ignore::UserWarning:gevent.events
         _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
       python: ['3.9', '3.10', '3.11', '3.12', '3.13']
@@ -201,7 +196,6 @@ suites:
         CPUCOUNT: '12'
         DD_CIVISIBILITY_ITR_ENABLED: 'false'
         DD_PROFILING_ENABLE_ASSERTS: '1'
-        DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
         PYTHONWARNINGS: ignore::UserWarning:gevent.events
         _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
       runs:

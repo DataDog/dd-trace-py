@@ -35,6 +35,34 @@ lock_outdated_packages() {
     echo "run=true" >> "$GITHUB_OUTPUT"
 }
 
+fetch_batch_commits() {
+    local attempt output status
+    for attempt in 1 2 3; do
+        if output=$(LC_ALL=C timeout --kill-after=5s 90s git fetch --depth=1 origin "$@" 2>&1); then
+            [[ -z "$output" ]] || printf '%s\n' "$output"
+            return 0
+        else
+            status=$?
+        fi
+        [[ -z "$output" ]] || printf '%s\n' "$output" >&2
+        if [[ "$attempt" -eq 3 ]]; then
+            return "$status"
+        fi
+        # A local timeout or a temporary transport error can clear on the next attempt.
+        if [[ "$status" -ne 124 ]]; then
+            case "$output" in
+                *"SSL connection timeout"*|*"Connection timed out"*|*"Operation timed out"*|\
+                *"Failed to connect to"*|*"Connection reset by peer"*|*"Could not resolve host"*|\
+                *"The requested URL returned error: 50"[234]*) ;;
+                *) return "$status" ;;
+            esac
+        fi
+        local delay=$((attempt * 5))
+        printf 'warning: git fetch failed (attempt %s of 3), retrying in %ss\n' "$attempt" "$delay" >&2
+        sleep "$delay"
+    done
+}
+
 drop_failed_bumps() {
     local pr head base
     pr=$(gh_retry pr view "$BATCH_BRANCH" --json number,state,headRefOid,statusCheckRollup) || return 0
@@ -53,7 +81,7 @@ drop_failed_bumps() {
     # Restore only the batch PR's lock files. Skip a lock that main changed since the PR branched, so main keeps
     # its change; the next nightly batch bumps it again. The registry files are regenerated afterwards.
     base=$(gh_retry_capture api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)
-    git fetch --depth=1 origin "$head" "$base"
+    fetch_batch_commits "$head" "$base"
     gh_retry_capture api --paginate "repos/$GH_REPO/pulls/$(jq .number <<<"$pr")/files" \
         --jq '.[] | select(.filename | test("^tests/requirements_locks/[^/]+\\.txt$")) | [.status, .filename] | @tsv' |
         while IFS=$'\t' read -r status path; do

@@ -880,6 +880,58 @@ def test_thread_running_before_start_is_unregistered() -> None:
         pytest.xfail(f"registered {registered} time(s), unregistered {unregistered} time(s)")
 
 
+@pytest.mark.subprocess
+def test_dummy_thread_of_periodic_thread_is_not_registered() -> None:
+    import threading
+    from unittest.mock import patch
+
+    from ddtrace.internal import threads as ddtrace_threads
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+
+    ddup.config(env="test", service="test_dummy_thread_of_periodic_thread_is_not_registered", version="my_version")
+    ddup.start()
+
+    release = threading.Event()
+    periodic_threads: list[ddtrace_threads.Thread] = []
+
+    def start_periodic_thread_with_dummy() -> int:
+        has_dummy = threading.Event()
+        idents: list[int] = []
+
+        def target() -> None:
+            # Like the exception collector or logging on a periodic thread.
+            idents.append(threading.current_thread().ident or 0)
+            has_dummy.set()
+            release.wait(5)
+
+        thread = ddtrace_threads.Thread(target)
+        periodic_threads.append(thread)
+        thread.start()
+        assert has_dummy.wait(5)
+        assert isinstance(threading._active[idents[0]], threading._DummyThread)  # type: ignore[attr-defined]
+        return idents[0]
+
+    with patch("ddtrace.internal.datadog.profiling.stack.register_thread") as register_thread:
+        try:
+            # A _DummyThread that exists when the profiler starts, and one created while it runs.
+            before_ident = start_periodic_thread_with_dummy()
+            with stack.StackCollector():
+                during_ident = start_periodic_thread_with_dummy()
+                app_thread = threading.Thread(target=lambda: None)
+                app_thread.start()
+                app_thread.join()
+        finally:
+            release.set()
+            for thread in periodic_threads:
+                thread.join(5)
+
+    registered = [c.args[0] for c in register_thread.call_args_list]
+    assert before_ident not in registered
+    assert during_ident not in registered
+    assert app_thread.ident in registered
+
+
 def test_push_non_web_span(tmp_path: Path, tracer: Tracer) -> None:
     tracer._endpoint_call_counter_span_processor.enable()
 
@@ -1458,6 +1510,75 @@ def test_gevent_cpu_time_total_accuracy() -> None:
         f"profile cpu-time total ({profile_cpu_ns / 1e9:.3f}s) does not match "
         f"actual process CPU time ({actual_cpu_ns / 1e9:.3f}s); ratio={ratio:.2f} "
         f"(expected ~1.0, bug produces ~1.6)"
+    )
+
+
+def test_idle_thread_reports_cpu_time(tmp_path: Path) -> None:
+    """Checks threads that consumed CPU between samples
+    but are idle at measurement time must still report non-zero cpu-time.
+
+    A worker thread alternates short CPU bursts (~10ms) with longer sleeps
+    (~40ms).  With the default ~10ms sample interval, most samples land while
+    the thread is sleeping. Between any two consecutive samples the thread
+    likely ran a burst, so the cpu-time delta should be positive.
+
+    The assertion checks the ratio of profiled cpu-time to the thread's actual
+    CPU consumption (measured with time.thread_time_ns inside the worker).
+    """
+    test_name = "test_idle_thread_reports_cpu_time"
+    pprof_prefix = str(tmp_path / test_name)
+    output_filename = pprof_prefix + "." + str(os.getpid())
+
+    assert ddup.is_available
+    ddup.config(env="test", service=test_name, version="my_version", output_filename=pprof_prefix)
+    ddup.start()
+    ddup.upload()
+
+    BURST_S = 0.01  # 10ms CPU burn
+    SLEEP_S = 0.04  # 40ms sleep (~80% of time is idle)
+    DURATION_S = 3.0
+
+    actual_cpu_ns_holder: list[int] = []
+
+    def burst_sleep_worker() -> None:
+        cpu_start = time.thread_time_ns()
+        deadline = time.monotonic() + DURATION_S
+        while time.monotonic() < deadline:
+            burn_until = time.monotonic() + BURST_S
+            while time.monotonic() < burn_until:
+                pass
+            time.sleep(SLEEP_S)
+        actual_cpu_ns_holder.append(time.thread_time_ns() - cpu_start)
+
+    with stack.StackCollector():
+        t = threading.Thread(target=burst_sleep_worker, name="burst-sleep", daemon=True)
+        t.start()
+        t.join(timeout=DURATION_S + 10)
+
+    ddup.upload()
+
+    assert len(actual_cpu_ns_holder) == 1, "worker did not finish"
+    actual_cpu_ns = actual_cpu_ns_holder[0]
+    assert actual_cpu_ns > 0, "thread_time_ns did not advance"
+
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    cpu_time_index = pprof_utils.get_sample_type_index(profile, "cpu-time")
+
+    thread_samples = [
+        s for s in profile.sample if pprof_utils.get_str_label(profile, s, "thread name") == "burst-sleep"
+    ]
+    assert len(thread_samples) > 0, "no samples found for the burst-sleep thread"
+
+    profiled_cpu_ns = sum(s.value[cpu_time_index] for s in thread_samples)
+    ratio = profiled_cpu_ns / actual_cpu_ns
+
+    # Ratio should be close to 1.0
+    # If idle samples report 0, ~80% of samples land during sleep and
+    # report 0, so ratio drops to ~0.1-0.3.
+    assert ratio > 0.8, (
+        f"burst-sleep thread profiled cpu-time ({profiled_cpu_ns / 1e6:.1f}ms) is only "
+        f"{ratio:.1%} of actual CPU ({actual_cpu_ns / 1e6:.1f}ms); "
+        f"idle-phase samples may be reporting 0 cpu-time"
     )
 
 

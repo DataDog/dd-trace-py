@@ -7,7 +7,13 @@ context around its model call and the provider listener calls
 is_aiguard_context_active() to decide whether to short-circuit.
 
 A claim is a shared object, so a release from another asyncio task (whose
-Context is a copy) is seen by the task that claimed it.
+Context is a copy) is seen by the task that claimed it. current_claim() returns
+the innermost live claim.
+
+A claim may name its integration (LangChain names "langchain"). A provider then
+still evaluates the provider-managed MCP calls of the claimed call in that name,
+and records the reply it evaluated on evaluated_reply, so the framework does not
+evaluate that reply again.
 """
 
 from collections.abc import Generator
@@ -15,14 +21,21 @@ import contextlib
 import contextvars
 from typing import Optional
 
+from ddtrace.aiguard._types import Message
+
 
 class _Claim:
-    """One framework claim; every copy of the Context shares this object."""
+    """One framework claim; every copy of the Context shares this object.
+    With an integration, provider integrations evaluate its provider-managed MCP calls under that name.
+    """
 
-    __slots__ = ("released",)
+    __slots__ = ("released", "integration", "evaluated_reply")
 
-    def __init__(self) -> None:
+    def __init__(self, integration: Optional[str] = None) -> None:
         self.released = False
+        self.integration = integration
+        # The reply messages the provider integration evaluated for the claimed call.
+        self.evaluated_reply: Optional[list[Message]] = None
 
 
 _CLAIMS: contextvars.ContextVar[tuple[_Claim, ...]] = contextvars.ContextVar("ai_guard_claims", default=())
@@ -36,9 +49,17 @@ def is_aiguard_context_active() -> bool:
     return False
 
 
-def set_aiguard_context_active() -> _Claim:
+def current_claim() -> Optional[_Claim]:
+    """The innermost live framework claim, or None."""
+    for claim in reversed(_CLAIMS.get()):
+        if not claim.released:
+            return claim
+    return None
+
+
+def set_aiguard_context_active(integration: Optional[str] = None) -> _Claim:
     """Mark the current execution context as under AI Guard evaluation; return the handle that releases it."""
-    claim = _Claim()
+    claim = _Claim(integration)
     # Drop claims released from another context: that release could not prune this context's copy.
     _CLAIMS.set(tuple(c for c in _CLAIMS.get() if not c.released) + (claim,))
     return claim

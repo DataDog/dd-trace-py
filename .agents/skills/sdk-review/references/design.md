@@ -25,7 +25,7 @@ Where code belongs, who owns state, and API and type shape.
 - ✅ always dispatch; the tracing product registers and unregisters its own bundles
 
 ### DES-1.4: Fix dependency direction instead of adding layer exceptions or moving code to dodge them
-- Flag: a new exception in `scripts/import-analysis/layers.json`, contrib importing `ddtrace.llmobs`, new `Span` dependencies in `ddtrace.llmobs` helpers, product code loaded from `ddtrace/contrib/__init__.py`, or a product-specific helper moved into a core module to avoid a violation. Use [dependency-direction-analysis](../../dependency-direction-analysis/SKILL.md). A new exception with a stated reason (a `//` entry and the PR description) is still reported, as acknowledged, because a human must accept it; see LA-7 in [contributing-architecture.rst](../../../../docs/contributing-architecture.rst).
+- Flag: a new exception or product dependency in `scripts/import-analysis/layers.json`, contrib importing `ddtrace.llmobs`, new `Span` dependencies in `ddtrace.llmobs` helpers, product code loaded from `ddtrace/contrib/__init__.py`, or a product-specific helper moved into a core module to avoid a violation. Use [dependency-direction-analysis](../../dependency-direction-analysis/SKILL.md). A new exception or product dependency with a stated reason (a `//` entry and the PR description) is still reported, as acknowledged, because a human must accept it; see LA-7 in [contributing-architecture.rst](../../../../docs/contributing-architecture.rst).
 - ✅ pass product data through `ddtrace.internal.core.ExecutionContext` instead of span or tracer types.
 
 ### DES-1.5: Put generic helpers in generic modules, and leave existing helpers where they are

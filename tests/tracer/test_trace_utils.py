@@ -409,6 +409,18 @@ def test_int_service(int_config, config_val, default, global_service, expected):
     assert trace_utils.int_service(None, int_config.myint, default) in [expected, "pytest"]
 
 
+@pytest.mark.parametrize(
+    "service, expected_service, expected_source",
+    [(None, "inherited", "myint"), ("", "inherited", "myint"), ("original", "mapped", "opt.service_mapping")],
+)
+def test_set_service_and_source_optional_service(int_config, service, expected_service, expected_source):
+    span = Span("myint", service="inherited")
+    with mock.patch.object(config, "service_mapping", {"original": "mapped"}):
+        trace_utils.set_service_and_source(span, service, int_config.myint)
+    assert span.service == expected_service
+    assert span.get_tag("_dd.svc_src") == expected_source
+
+
 def test_int_service_integration(int_config, tracer):
     assert trace_utils.int_service(None, int_config.myint) in ["tests.tracer", "pytest"]
 

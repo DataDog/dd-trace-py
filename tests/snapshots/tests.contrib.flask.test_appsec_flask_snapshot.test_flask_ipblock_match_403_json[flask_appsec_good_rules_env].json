@@ -22,6 +22,7 @@
       "actor.ip": "8.8.4.4",
       "appsec.blocked": "true",
       "appsec.event": "true",
+      "component": "flask",
       "http.endpoint": "/",
       "http.method": "GET",
       "http.request.headers.accept": "*/*",
@@ -35,7 +36,8 @@
       "http.url": "http://0.0.0.0:8000/",
       "http.useragent": "python-requests/2.32.3",
       "language": "python",
-      "runtime-id": "26d272133db040739c374c8ee0122d04"
+      "runtime-id": "26d272133db040739c374c8ee0122d04",
+      "span.kind": "server"
     },
     "metrics": {
       "_dd.appsec.enabled": 1.0,

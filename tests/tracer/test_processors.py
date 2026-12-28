@@ -332,6 +332,22 @@ def test_sampling_processor_discard_persists_across_partial_flush_chunks():
     assert aggr.writer.pop() == [], "later chunk of the same trace must also be dropped"
 
 
+def test_sampling_discard_allows_explicit_keep_after_trace_finishes(tracer):
+    aggregator = tracer._span_aggregator
+    aggregator.sampling_processor.sampler = DatadogSampler(rules=[TraceSamplingRule(sample_rate=0.0, discard=True)])
+    with tracer.trace("root") as root:
+        context = root.context.copy(root.trace_id, root.span_id)
+    assert aggregator.writer.pop() == []
+
+    with tracer.start_span("discarded-child", child_of=context):
+        pass
+    assert aggregator.writer.pop() == []
+
+    with tracer.start_span("kept-child", child_of=context) as child:
+        child.set_tag("manual.keep")
+    assert aggregator.writer.pop() == [child]
+
+
 def test_sampling_processor_discard_still_reaches_llmobs_processor():
     """A discarded chunk still reaches llmobs_processor: LLMObs is sampled independently of the
     APM trace and must handle a discarded chunk the same way it handles an ordinary (non-discard)

@@ -74,6 +74,7 @@ Stop conditions:
   (`ddtrace/_trace/**` or `ddtrace/trace/** -> ddtrace/contrib/**`)
 - adds a function-local import or an `if TYPE_CHECKING:` import
 - changes `scripts/import-analysis/layers.json`
+- adds or changes an event contract under `ddtrace/internal/core/events/` (the `contracts` zone, LA-10)
 - adds a product name, product attribute or product setting inside `ddtrace/internal/`,
   `ddtrace/_trace/` or `ddtrace/contrib/`
 

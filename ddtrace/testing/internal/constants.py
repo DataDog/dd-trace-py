@@ -31,6 +31,9 @@ DD_GIT_PULL_REQUEST_BASE_BRANCH_SHA = "DD_GIT_PULL_REQUEST_BASE_BRANCH_SHA"
 DD_CIVISIBILITY_GIT_UPLOAD_ENABLED = "DD_CIVISIBILITY_GIT_UPLOAD_ENABLED"
 DD_CIVISIBILITY_GIT_UNSHALLOW_ENABLED = "DD_CIVISIBILITY_GIT_UNSHALLOW_ENABLED"
 
+# JSON object that overrides the detected OS and runtime tags. Shared with ddtest.
+DD_TEST_OPTIMIZATION_RUNTIME_TAGS = "DD_TEST_OPTIMIZATION_RUNTIME_TAGS"
+
 # Bazel / offline mode environment variables
 DD_TEST_OPTIMIZATION_MANIFEST_FILE = "DD_TEST_OPTIMIZATION_MANIFEST_FILE"
 DD_TEST_OPTIMIZATION_PAYLOADS_IN_FILES = "DD_TEST_OPTIMIZATION_PAYLOADS_IN_FILES"
@@ -63,3 +66,5 @@ TEST_OPTIMIZATION_SKIPPABLE_TESTS_FILE = "skippable_tests.json"
 # Prefix of the temp directory holding a manifest cache we generated ourselves for pytest-xdist workers, as opposed to
 # one provided by an external tool such as the Bazel rule. The controller pid follows the prefix.
 XDIST_MANIFEST_DIR_PREFIX = "dd_xdist_manifest_"
+# The controller PID identifies a failed lookup inherited by its own workers.
+XDIST_SKIPPABLE_TESTS_FALLBACK = "PYTEST_XDIST_DDTRACE_SKIPPABLE_TESTS_FALLBACK"

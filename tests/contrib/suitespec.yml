@@ -1,4 +1,10 @@
 components:
+  aio_pika:
+    - ddtrace/contrib/internal/aio_pika/*
+    - ddtrace/contrib/_events/rabbitmq.py
+    - ddtrace/_trace/subscribers/rabbitmq.py
+    - ddtrace/ext/rabbitmq.py
+    - ddtrace/internal/datastreams/rabbitmq.py
   aiohttp:
     - ddtrace/contrib/aiohttp.py
     - ddtrace/contrib/internal/aiohttp/*
@@ -234,6 +240,29 @@ components:
     - ddtrace/contrib/wsgi.py
     - ddtrace/contrib/internal/wsgi/*
 suites:
+  aio_pika:
+    paths:
+      - '@bootstrap'
+      - '@contrib'
+      - '@aio_pika'
+      - '@datastreams'
+      - tests/contrib/aio_pika/*
+      - tests/snapshots/tests.contrib.aio_pika.*
+    services:
+      - rabbitmq
+    snapshot: true
+    matrix:
+      command: pytest {cmdargs} tests/contrib/aio_pika
+      variants:
+        - name: aio_pika
+          python: ['3.9']
+          dependencies: [pytest-asyncio, pytest-randomly, 'aio-pika~=9.0.0', 'setuptools<80']
+        - name: aio_pika
+          python: ['3.10']
+          dependencies: [pytest-asyncio, pytest-randomly, 'aio-pika~=9.0']
+        - name: aio_pika
+          python: ['3.11', '3.12', '3.13', '3.14']
+          dependencies: [pytest-asyncio, pytest-randomly, aio-pika]
   aiobotocore:
     venvs_per_job: 8
     paths:
@@ -376,6 +405,7 @@ suites:
     matrix:
       command: pytest {cmdargs} tests/contrib/aiokafka/
       env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
         DD_DATA_STREAMS_ENABLED: 'true'
         # Disable stats to prevent them from leaking in a snapshot session
         DD_TRACE_STATS_COMPUTATION_ENABLED: 'false'
@@ -563,6 +593,8 @@ suites:
       - tests/snapshots/tests.{suite}.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/aws_lambda
       variants:
         - name: aws_lambda
@@ -583,6 +615,8 @@ suites:
       - tests/snapshots/tests.{suite}.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/aws_durable_execution_sdk_python
       python: ['3.11', '3.12', '3.13', '3.14', '3.15']
       variants:
@@ -604,6 +638,8 @@ suites:
       - azurite
       - azurecosmosemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_cosmos
       variants:
         - name: azure_cosmos
@@ -637,6 +673,8 @@ suites:
       KUBERNETES_SERVICE_MEMORY_REQUEST: '8Gi'
       KUBERNETES_SERVICE_MEMORY_LIMIT: '8Gi'
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_eventhubs
       variants:
         - name: azure_eventhubs
@@ -663,6 +701,8 @@ suites:
   # (the one that runs from scripts/ddtest on Mac OS)
   # they can be run on OSX bare metal after `brew tap azure/functions && brew install azure-functions-core-tools@4`
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_durable_functions
       variants:
         - name: azure_durable_functions
@@ -688,6 +728,8 @@ suites:
     services:
       - azurite
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions
       variants:
         - name: azure_functions
@@ -714,6 +756,8 @@ suites:
       - azurite
       - azurecosmosemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions_cosmos
       variants:
         - name: azure_functions:cosmos
@@ -745,6 +789,8 @@ suites:
       - azurite
       - azureeventhubsemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions_eventhubs
       variants:
         - name: azure_functions:eventhubs
@@ -772,6 +818,8 @@ suites:
       - azuresqledge
       - azureservicebusemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_functions_servicebus
       variants:
         - name: azure_functions:servicebus
@@ -794,6 +842,8 @@ suites:
       - azuresqledge
       - azureservicebusemulator
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/azure_servicebus
       variants:
         - name: azure_servicebus
@@ -1473,6 +1523,8 @@ suites:
       - pubsub
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/google_cloud_pubsub
       variants:
         - name: google_cloud_pubsub
@@ -1603,6 +1655,8 @@ suites:
       - tests/snapshots/tests.contrib.gunicorn.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/gunicorn
       variants:
         - name: gunicorn
@@ -1747,6 +1801,7 @@ suites:
     matrix:
       command: pytest -n auto --dist=worksteal {cmdargs} -vv tests/contrib/kafka
       env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
         DD_DATA_STREAMS_ENABLED: 'true'
         # Disable stats to prevent them from leaking in a snapshot session
         DD_TRACE_STATS_COMPUTATION_ENABLED: 'false'
@@ -1789,6 +1844,8 @@ suites:
       - tests/contrib/logbook/*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/logbook
       variants:
         - name: logbook
@@ -1803,6 +1860,8 @@ suites:
       - tests/contrib/loguru/*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/loguru
       variants:
         - name: loguru
@@ -1879,6 +1938,8 @@ suites:
       - tests/snapshots/tests.{suite}.*
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest -n 8 --dist=worksteal {cmdargs} tests/contrib/molten
       variants:
         - name: molten
@@ -1960,7 +2021,6 @@ suites:
       command: pytest -n auto --dist=worksteal {cmdargs} tests/opentelemetry
       env:
         DD_TRACE_OTEL_ENABLED: 'true'
-      # API 1.46 removes the logging module ddtrace imports.
       variants:
         # Historical dependencies run on the oldest tested Python; latest spans all versions.
         # APIs before 1.19 import pkg_resources, removed in setuptools 82.
@@ -1975,22 +2035,27 @@ suites:
           python: ['3.10']
           dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.26.0', 'setuptools>=82']
         - name: opentelemetry
-          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-api<1.46']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-api]
         - name: opentelemetry
           python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-api<1.46']
+          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-api]
         - name: opentelemetry
           python: ['3.10']
           dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-instrumentation-flask>=0.49b0', 'opentelemetry-exporter-otlp==1.29.0', 'opentelemetry-sdk==1.29.0', 'setuptools>=82']
           env:
             SDK_EXPORTER_INSTALLED: '1'
         - name: opentelemetry
-          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp<1.46', 'opentelemetry-sdk<1.46']
+          python: ['3.10']
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp>=1.30,<1.46', 'opentelemetry-sdk>=1.30,<1.46']
+          env:
+            SDK_EXPORTER_INSTALLED: '1'
+        - name: opentelemetry
+          dependencies: [pytest-randomly, pytest-xdist, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-exporter-otlp, opentelemetry-sdk, opentelemetry-instrumentation-logging]
           env:
             SDK_EXPORTER_INSTALLED: '1'
         - name: opentelemetry
           python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp<1.46', 'opentelemetry-sdk<1.46']
+          dependencies: [pytest-randomly, pytest-xdist, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-instrumentation-flask, opentelemetry-exporter-otlp, opentelemetry-sdk, opentelemetry-instrumentation-logging]
           env:
             SDK_EXPORTER_INSTALLED: '1'
   protobuf:
@@ -2257,7 +2322,7 @@ suites:
   ray:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.
-    venvs_per_job: 4
+    venvs_per_job: 3
     paths:
       - '@contrib'
       - '@ray'
@@ -2412,7 +2477,7 @@ suites:
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, rq, 'click==7.1.2']
         - name: rq
           python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, rq]
+          dependencies: [pytest-randomly, rq]
   sanic:
     venvs_per_job: 7
     paths:
@@ -2491,6 +2556,8 @@ suites:
       - ddtrace/internal/gitmetadata.py
       - tests/sourcecode/*
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/sourcecode
       variants:
         - name: sourcecode
@@ -2804,6 +2871,8 @@ suites:
       - valkey
     snapshot: true
     matrix:
+      env:
+        DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB: 'true'
       command: pytest {cmdargs} tests/contrib/valkey
       variants:
         - name: valkey

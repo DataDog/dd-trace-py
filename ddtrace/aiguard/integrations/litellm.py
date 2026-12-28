@@ -1,6 +1,7 @@
 import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator
+from collections.abc import Mapping
 from contextvars import ContextVar
 import json
 import sys
@@ -54,6 +55,7 @@ from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._types import MCPTransport
 from ddtrace.aiguard.integrations._anthropic import _connector_mcp_servers
 from ddtrace.aiguard.integrations._anthropic import _connector_payload
+from ddtrace.aiguard.integrations._anthropic import _report_converter_error
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_messages
 from ddtrace.aiguard.integrations._anthropic import _safe_convert_response
 from ddtrace.aiguard.integrations._mcp import client_mcp_server
@@ -83,6 +85,8 @@ _CHAT_CALL_TYPES = frozenset({"completion", "acompletion", "text_completion", "a
 _ROUTE_CALL_TYPES = frozenset({"responses", "aresponses", "anthropic_messages"})
 # The hooks get these call types for a tool call of the MCP gateway. litellm 1.78 sends mcp_call.
 _MCP_TOOL_CALL_TYPES = frozenset({"mcp_call", "call_mcp_tool"})
+# The pre-call hook claims only the model calls that a post-call hook releases.
+_MODEL_CALL_TYPES = _CHAT_CALL_TYPES | _ROUTE_CALL_TYPES
 # The packages of the MCP gateway: the current one, then the one of older litellm versions.
 _MCP_GATEWAY_PACKAGES = ("litellm.proxy.mcp_server", "litellm.proxy._experimental.mcp_server")
 # From this litellm version, the hooks get the MCP server and the request context of a gateway tool call.
@@ -116,7 +120,7 @@ def _release_request() -> None:
 
 def _call_type_from_route(data: dict[str, Any]) -> Optional[CallTypesLiteral]:
     """Get the call type from the proxy route of the request."""
-    path = urlparse(str((data.get("proxy_server_request") or {}).get("url") or "")).path.rstrip("/")
+    path = urlparse(str(_get(data.get("proxy_server_request"), "url") or "")).path.rstrip("/")
     if path.endswith("/v1/messages"):
         return "anthropic_messages"
     # Only the create route ends with /responses. Retrieve, cancel, input_items and compact add a suffix.
@@ -175,7 +179,7 @@ def _anthropic_stream_events(chunks: list[Any]) -> list[Any]:
 
 
 def _answer_is_evaluated(data: dict[str, Any], call_type: Optional[str]) -> bool:
-    """Return True if the post-call hooks evaluate the answer of this proxy request."""
+    """Return True if the post-call hooks evaluate the answer of this proxy request (read by the LiteLLM SDK hook)."""
     if call_type in _CHAT_CALL_TYPES:
         return True
     if call_type not in _ROUTE_CALL_TYPES:
@@ -258,8 +262,11 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         fc_counter = 0
 
         for msg in messages:
-            role = msg.get("role", "user")
-            content = msg.get("content")
+            # SDK callers can send back message objects; anything else is not a message.
+            if not isinstance(msg, Mapping) and not hasattr(msg, "role"):
+                raise TypeError("not a chat message: %s" % type(msg).__name__)
+            role = _get(msg, "role", "user")
+            content = _get(msg, "content")
 
             api_msg = Message(role=role)
             if isinstance(content, list):
@@ -281,7 +288,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 api_msg["content"] = content if isinstance(content, str) else str(content)
 
             if role == "tool":
-                tool_call_id = msg.get("tool_call_id")
+                tool_call_id = _get(msg, "tool_call_id")
                 if tool_call_id:
                     api_msg["tool_call_id"] = str(tool_call_id)
             elif role == "function":
@@ -291,22 +298,24 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 api_msg["tool_call_id"] = pending_fc_ids.popleft() if pending_fc_ids else ""
             elif role == "assistant":
                 api_tool_calls = []
-                tool_calls = msg.get("tool_calls")
+                tool_calls = _get(msg, "tool_calls")
                 if tool_calls and isinstance(tool_calls, list):
                     for tc in tool_calls:
-                        if isinstance(tc, dict):
-                            function_info = tc.get("function", {})
-                            api_tool_calls.append(
-                                ToolCall(
-                                    id=tc.get("id") or "",
-                                    function=Function(
-                                        name=function_info.get("name") or "",
-                                        arguments=function_info.get("arguments") or "{}",
-                                    ),
-                                )
+                        # SDK calls can send back the tool call objects of an earlier answer.
+                        if not isinstance(tc, Mapping) and not hasattr(tc, "function"):
+                            continue
+                        function_info = _get(tc, "function") or {}
+                        api_tool_calls.append(
+                            ToolCall(
+                                id=_get(tc, "id") or "",
+                                function=Function(
+                                    name=_get(function_info, "name") or "",
+                                    arguments=_get(function_info, "arguments") or "{}",
+                                ),
                             )
-                function_call = msg.get("function_call")
-                if function_call and isinstance(function_call, dict):
+                        )
+                function_call = _get(msg, "function_call")
+                if function_call and (isinstance(function_call, Mapping) or hasattr(function_call, "name")):
                     synthetic_id = f"fc_{fc_counter}"
                     fc_counter += 1
                     pending_fc_ids.append(synthetic_id)
@@ -314,8 +323,8 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                         ToolCall(
                             id=synthetic_id,
                             function=Function(
-                                name=function_call.get("name") or "",
-                                arguments=function_call.get("arguments") or "{}",
+                                name=_get(function_call, "name") or "",
+                                arguments=_get(function_call, "arguments") or "{}",
                             ),
                         )
                     )
@@ -481,7 +490,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         return mcp_event_type is not None and self.should_run_guardrail(data=data, event_type=mcp_event_type)
 
     async def _on_request(
-        self, data: dict[str, Any], call_type: CallTypesLiteral, claim: bool = False
+        self, data: dict[str, Any], call_type: CallTypesLiteral
     ) -> Optional[Union[Exception, str, dict[str, Any]]]:
         dynamic_params = self.get_guardrail_dynamic_request_body_params(request_data=data)
 
@@ -510,9 +519,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         if request_call_type == CallTypes.anthropic_messages:
             # litellm returns the Anthropic messages unconverted here, and the system prompt is a separate field.
             mcp_servers = _proxy_connector_servers(data)
-            messages, exact = self._anthropic_prompt(data, mcp_servers)
-            # After the chat conversion, do not claim, so that the provider listeners also check the model call.
-            claim = claim and exact
+            messages = self._anthropic_prompt(data, mcp_servers)
         else:
             messages = None
             if request_call_type in (CallTypes.responses, CallTypes.aresponses):
@@ -522,16 +529,13 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
                 request_messages = self.get_guardrails_messages_for_call_type(call_type=request_call_type, data=data)
                 if not request_messages and call_type in ("text_completion", "atext_completion"):
                     request_messages = self._convert_text_prompt(data.get("prompt"))
-                messages = self._convert_request_messages(request_messages) if request_messages else None
+                messages = self._chat_prompt(request_messages) if request_messages else None
         if not messages:
             verbose_proxy_logger.debug("Datadog AI Guard: not running guardrail. No messages found in request")
             return data
 
         mcp_payload = _connector_payload(messages, mcp_servers)
-        completed = await self._run_ai_guard_check(messages, dynamic_params, mcp_servers=mcp_payload)
-        # After an AI Guard error, do not claim: the provider listeners then evaluate the prompt again.
-        if claim and completed:
-            _claim_request()
+        await self._run_ai_guard_check(messages, dynamic_params, mcp_servers=mcp_payload)
 
         # Some litellm versions record the applied guardrail only in a metadata dict that is not empty.
         if not data.get("metadata"):
@@ -630,10 +634,19 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         The client controls the request metadata, so the prompt never comes from there.
         """
         if route == "anthropic_messages":
-            return self._anthropic_prompt(data, mcp_servers)[0]
+            return self._anthropic_prompt(data, mcp_servers)
         if route == "aresponses":
             return self._responses_prompt(data, mcp_servers)
-        return self._convert_request_messages(data.get("messages") or self._convert_text_prompt(data.get("prompt")))
+        return self._chat_prompt(data.get("messages") or self._convert_text_prompt(data.get("prompt")))
+
+    def _chat_prompt(self, messages: Any) -> Optional[list[Message]]:
+        """Convert chat messages, or return None if any of them cannot be read: no part of them is evaluated."""
+        try:
+            return self._convert_request_messages(messages)
+        except Exception as e:
+            verbose_proxy_logger.debug("Datadog AI Guard: cannot convert the chat request", exc_info=True)
+            _report_converter_error("AI Guard litellm: chat request not evaluated, cannot convert it", e)
+            return None
 
     def _responses_prompt(
         self, data: dict[str, Any], mcp_servers: Optional[dict[str, MCPServer]] = None
@@ -651,10 +664,10 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
 
     def _anthropic_prompt(
         self, data: dict[str, Any], mcp_servers: Optional[dict[str, MCPServer]]
-    ) -> tuple[Optional[list[Message]], bool]:
-        """Return the AI Guard messages of a Messages request, and True if the Anthropic converter read the body.
+    ) -> Optional[list[Message]]:
+        """Return the AI Guard messages of a Messages request.
 
-        Otherwise return the chat conversion of the messages and False, or (None, False) if it also fails.
+        If the Anthropic converter cannot read the body, return the chat conversion of the messages, or None.
         """
         messages = data.get("messages")
         if isinstance(messages, list):
@@ -662,14 +675,14 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             messages = [_message_text_blocks(message) for message in messages]
         converted = _safe_convert_messages(_text_blocks(data.get("system")), messages, mcp_servers)
         if converted is not None:
-            return converted, True
+            return converted
         # The Anthropic converter cannot read this body. The chat conversion still checks the text of its messages,
         # but it misses the system prompt and the tool, image, document and thinking blocks.
         try:
-            return self._convert_request_messages(data.get("messages") or []), False
+            return self._convert_request_messages(data.get("messages") or [])
         except Exception:
             verbose_proxy_logger.debug("Datadog AI Guard: cannot convert the Messages request", exc_info=True)
-            return None, False
+            return None
 
     async def async_pre_call_hook(
         self, user_api_key_dict: UserAPIKeyAuth, cache: "DualCache", data: dict[str, Any], call_type: CallTypesLiteral
@@ -680,14 +693,23 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         event_type: GuardrailEventHooks = GuardrailEventHooks.pre_call
         if not self._should_run(data, event_type, "pre_mcp_call", call_type):
             return data
-        # Claim only proxy requests whose answer the post-call hooks also evaluate.
-        # Other callers run this hook in their own task, where a claim stays.
-        claim = (
-            "proxy_server_request" in data
-            and _answer_is_evaluated(data, call_type)
+        # The provider listeners skip a checked proxy request. Claim it only when a post-call hook releases it;
+        # otherwise the LiteLLM integration claims the model call.
+        claimed = (
+            bool(data.get("proxy_server_request"))
+            and call_type in _MODEL_CALL_TYPES
+            and not is_aiguard_context_active()
             and self.should_run_guardrail(data=data, event_type=GuardrailEventHooks.post_call) is True
         )
-        return await self._on_request(data, call_type, claim=claim)
+        if claimed:
+            _claim_request()
+        try:
+            return await self._on_request(data, call_type)
+        except BaseException:
+            # No model call runs after a blocked or failed check.
+            if claimed:
+                _release_request()
+            raise
 
     async def async_moderation_hook(
         self, data: dict[str, Any], user_api_key_dict: UserAPIKeyAuth, call_type: CallTypesLiteral

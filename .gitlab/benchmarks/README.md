@@ -150,7 +150,7 @@ hardware is large enough to swamp the regressions these gates exist to catch.
 | Suite | Image | Why |
 |-------|-------|-----|
 | Microbenchmarks | `MICROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-<pipeline id>` on `registry.ddbuild.io` | Built in this repo from `.gitlab/benchmarks/container/` by the manual `build-benchmark-ci-images` job; carries the `bp-runner` tooling plus the Python versions the scenarios need. See [microbenchmarks.md](microbenchmarks.md) for rebuilding and repinning. |
-| Microbenchmark wheel builds | `PACKAGE_IMAGE` — `pypa/manylinux2014_x86_64` | `baseline:build` and `candidate` only need a manylinux toolchain, so they use the same image as the release wheel builds instead of the heavier benchmarking image. |
+| Microbenchmark wheel builds | `PACKAGE_IMAGE` — `dd-trace-py` `manylinux2014_x86_64` | `baseline:build` and `candidate` only need a manylinux toolchain, so they use the same image as the release wheel builds instead of the heavier benchmarking image. |
 | Baseline detection | `GITHUB_CLI_IMAGE` — `dd-octo-sts-ci-base` | `baseline:detect` needs `dd-octo-sts` to mint a GitHub token, and nothing else. |
 | Macrobenchmarks | `MACROBENCHMARKS_CI_IMAGE` — `ci/benchmarking-platform:dd-trace-py-macrobenchmarks` | Separate image because it bundles the Flask and Django applications under test and their load-generation harness. |
 | SLO gates | `benchmarking-platform-tools-ubuntu`, pinned by tag | Supplied by the `benchmarking-platform-tools` template; both pipelines pin a tag as a temporary override. |
@@ -214,9 +214,8 @@ Two options. Pick deliberately; do not bypass because the gate is in the way.
 
 1. Read the gate log to find which scenario and metric moved, and by how much.
 2. Look at the scenario's history on the
-   [APM SDKs Perf SLOs (with microbenchmarks) dashboard](https://app.datadoghq.com/dashboard/9yr-fpq-4v7)
-   or, for macrobenchmarks, the
-   [APM SDKs Perf SLOs dashboard](https://app.datadoghq.com/dashboard/w6a-xc3-kyz). A step change
+   [APM SDK Perf SLOs dashboard](https://app.datadoghq.com/dashboard/w6a-xc3-kyz) (covers both
+   microbenchmarks and macrobenchmarks). A step change
    points at one commit; a slope points at accumulation. The
    [Benchmarking Platform trends](https://benchmarking.us1.prod.dog/trends) view gives the same
    data per commit.

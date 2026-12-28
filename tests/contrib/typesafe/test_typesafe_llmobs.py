@@ -190,13 +190,24 @@ class _RecordingTransport(httpx2.BaseTransport):
         return httpx2.Response(200, headers={"content-type": "application/json"}, content=STUB_RESPONSE.encode())
 
 
+def _decompress_zstd(data):
+    try:
+        from compression.zstd import decompress
+    except ImportError:
+        from backports.zstd import decompress
+    return decompress(data)
+
+
 def _sent_json_body(request):
     """Return the JSON body the SDK sent, which is the "request" part of a multipart body when images are attached."""
+    content = request.content
+    if request.headers.get("content-encoding") == "zstd":
+        content = _decompress_zstd(content)
     content_type = request.headers["content-type"]
     if not content_type.startswith("multipart/form-data"):
-        return json.loads(request.content)
+        return json.loads(content)
     boundary = content_type.split("boundary=")[1].encode()
-    for part in request.content.split(b"--" + boundary):
+    for part in content.split(b"--" + boundary):
         headers, _, body = part.partition(b"\r\n\r\n")
         if b'name="request"' in headers:
             return json.loads(body.rstrip(b"\r\n"))

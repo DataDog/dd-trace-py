@@ -1,0 +1,20 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where the Claude Agent SDK agent manifest showed no tools and no MCP servers.
+  - |
+    LLM Observability: Fixes an issue where the Claude Agent SDK agent span output included session configuration
+    messages, such as the working directory and loaded plugins.
+  - |
+    LLM Observability: Fixes an issue where the final answer appeared twice in the Claude Agent SDK agent span output.
+  - |
+    LLM Observability: Fixes an issue where Claude Agent SDK LLM spans showed an empty assistant reply when the
+    model's thinking text was omitted.
+  - |
+    LLM Observability: Fixes an issue where the estimated cost of Claude Agent SDK spans was too low when the session
+    wrote 1-hour prompt cache entries.
+  - |
+    LLM Observability: Fixes an issue where Claude Agent SDK spans did not report reasoning output tokens.
+  - |
+    LLM Observability: Fixes an issue where Claude Agent SDK context usage percentages were reported as 0 when the
+    context window size was missing from the ``/context`` output.

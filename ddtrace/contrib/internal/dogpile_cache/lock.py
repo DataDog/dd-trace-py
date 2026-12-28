@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 import dogpile
 
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
@@ -5,16 +8,16 @@ from ddtrace.internal.utils.formats import asbool
 from ddtrace.trace import tracer
 
 
-def _wrap_lock_ctor(func, instance, args, kwargs):
+def _wrap_lock_ctor(func: Callable[..., None], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     """
     This seems rather odd. But to track hits, we need to patch the wrapped function that
     dogpile passes to the region and locks. Unfortunately it's a closure defined inside
     the get_or_create* methods themselves, so we can't easily patch those.
     """
     func(*args, **kwargs)
-    ori_backend_fetcher = instance.value_and_created_fn
+    ori_backend_fetcher: Callable[[], tuple[Any, float]] = instance.value_and_created_fn
 
-    def wrapped_backend_fetcher():
+    def wrapped_backend_fetcher() -> tuple[Any, float]:
         # TODO: remove when switching to core API
         if not is_tracing_enabled():
             return ori_backend_fetcher()

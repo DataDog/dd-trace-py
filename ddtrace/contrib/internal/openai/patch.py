@@ -18,7 +18,7 @@ from ddtrace.contrib.trace_utils import unwrap
 from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import deep_getattr
@@ -271,6 +271,19 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
             ctx.dispatch_ended_event()
 
 
+def _after_event_response(resp):
+    """The parsed object of a with_raw_response reply, whose body is already read; parse() caches it for the caller.
+    Any other response, or one that fails to parse, is returned unchanged.
+    """
+    if hasattr(resp, "read") or not (hasattr(resp, "parse") and hasattr(resp, "http_response")):
+        return resp
+    try:
+        return resp.parse()
+    except Exception:
+        log.debug("Failed to parse the openai raw response", exc_info=True)
+        return resp
+
+
 def _request_event_name(patch_hook):
     """The core event dispatched around this endpoint's request (AppSec, AI Guard), or "" for none."""
     if patch_hook in _CHAT_COMPLETION_HOOKS:
@@ -360,7 +373,7 @@ def _patched_endpoint(patch_hook):
             else:
                 resp = func(*args, **kwargs)
             if event and not kwargs.get("stream") and resp is not None:
-                core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
+                core.dispatch(f"{event}.after", (kwargs, _after_event_response(resp)), allow_raise=True)
         except BaseException as e:
             err = e
             raise
@@ -537,7 +550,7 @@ def _patched_endpoint_async(patch_hook):
                 else:
                     resp = await result
                 if event and not kwargs.get("stream") and resp is not None:
-                    core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
+                    core.dispatch(f"{event}.after", (kwargs, _after_event_response(resp)), allow_raise=True)
             except BaseException as e:
                 err = e
                 raise

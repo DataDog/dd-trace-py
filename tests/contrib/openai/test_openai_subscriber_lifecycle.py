@@ -6,7 +6,7 @@ from unittest import mock
 import pytest
 
 from ddtrace.internal import core
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs._subscribers import integration_for

@@ -31,6 +31,28 @@ attachments. Audio usage is recorded as ``input_audio_tokens`` and
 totals and enable separate text/audio cost estimates. Missing or invalid
 breakdowns are omitted.
 
+Tool invocations
+~~~~~~~~~~~~~~~~
+
+Each observed application-side tool invocation can produce a direct ``tool``
+child of the requesting turn, named for the tool. Its duration is the
+request-to-result latency observed by the Python SDK, from consuming
+``toolUse`` to successfully sending the matching ``toolResult``. This includes
+application scheduling, tool work, result preparation, and the SDK send.
+Use an application-level span to measure exact handler runtime.
+
+The tool span records ``tool_use_id`` and ``tool_status``. A status of
+``result_sent`` means the SDK accepted the result. The application determines
+whether the payload represents success. ``incomplete`` records elapsed time
+through stream termination and can be excluded from completed-call latency.
+Tool arguments and results continue to appear on the LLM span.
+
+The requesting turn can export while its tool is still running. A late result
+uses that turn as its parent, even if the application has started another turn.
+
+Speech timing
+~~~~~~~~~~~~~
+
 Input clips use provider speech offsets across input content containers.
 The initial latency boundary matches OpenAI Realtime: receipt of the speech-end
 notification to receipt of the first output audio. It excludes speech-end

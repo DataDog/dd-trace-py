@@ -17,5 +17,5 @@ pytest-asyncio==0.23.7
 pytest-cov==7.1.0
 pytest-mock==3.17.0
 pytest-randomly==5.1.0
-redis==8.2.0
+redis==8.2.1
 sortedcontainers==2.4.0

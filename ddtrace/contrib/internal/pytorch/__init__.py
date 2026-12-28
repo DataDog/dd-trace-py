@@ -38,7 +38,7 @@ Global configuration
 from ddtrace import config
 
 
-config._add(  # type: ignore[no-untyped-call]
+config._add(
     "pytorch",
     {
         "_default_service": "pytorch",

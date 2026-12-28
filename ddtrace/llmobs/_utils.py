@@ -49,6 +49,7 @@ from ddtrace.llmobs._constants import GEN_AI_USAGE_INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import GEN_AI_USAGE_OUTPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import GEN_AI_USAGE_REASONING_OUTPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import GEN_AI_USAGE_TOTAL_TOKENS_METRIC_KEY
+from ddtrace.llmobs._constants import GUARDRAIL_SPAN_CTX_KEY
 from ddtrace.llmobs._constants import INPUT_PROMPT
 from ddtrace.llmobs._constants import INPUT_TOKENS_METRIC_KEY
 from ddtrace.llmobs._constants import INTERNAL_CONTEXT_VARIABLE_KEYS
@@ -305,6 +306,31 @@ def _get_nearest_llmobs_ancestor(span: _LLMObsSpan) -> Optional[_LLMObsSpan]:
             return parent
         parent = parent._parent
     return None
+
+
+def _is_inside_guardrail(span: _LLMObsSpan) -> bool:
+    """Whether a span runs inside a guardrail span, as the model call of a guardrail that validates with a model."""
+    ancestor = _get_nearest_llmobs_ancestor(span)
+    while ancestor is not None:
+        if ancestor._get_ctx_item(GUARDRAIL_SPAN_CTX_KEY):
+            return True
+        ancestor = _get_nearest_llmobs_ancestor(ancestor)
+    return False
+
+
+def _guardrail_covers_llm_span(guardrail_span: _LLMObsSpan, llm_span: _LLMObsSpan) -> bool:
+    """Whether a guardrail checks the input or output of an LLM span outside any guardrail.
+
+    The guardrail's parent must be the LLM span's parent or one of its ancestors, so a guardrail run at the agent
+    level still covers model calls nested in that agent's turns.
+    """
+    guardrail_scope = _get_nearest_llmobs_ancestor(guardrail_span)
+    ancestor = _get_nearest_llmobs_ancestor(llm_span)
+    while ancestor is not None:
+        if ancestor is guardrail_scope:
+            return True
+        ancestor = _get_nearest_llmobs_ancestor(ancestor)
+    return guardrail_scope is None
 
 
 _MAX_NESTED_META_DEPTH = 12
@@ -820,6 +846,7 @@ def _annotate_llmobs_span_data(
     dd_sampling_decision: Optional[str] = None,
     dd_ab_base_model: Optional[str] = None,
     dd_ab_error: Optional[str] = None,
+    dd_ab_experiment_id: Optional[str] = None,
 ) -> None:
     """Annotate llmobs data on span meta_struct field.
 
@@ -944,6 +971,8 @@ def _annotate_llmobs_span_data(
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_BASE_MODEL] = str.__str__(dd_ab_base_model)
         if dd_ab_error is not None:
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_ERROR] = str(dd_ab_error)
+        if dd_ab_experiment_id is not None:
+            llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_EXPERIMENT_ID] = dd_ab_experiment_id
     except Exception as e:
         log.warning("Error auto-annotating llmobs data: %s", e)
     finally:
@@ -1097,11 +1126,13 @@ class LinkTracker:
         Called when an LLM span event is created. If the LLM span is the first LLM span,
         it will consume all active guardrail links.
         """
+        # A guardrail may call a model to validate; that call is neither checked by a guardrail nor the agent's output.
+        if _is_inside_guardrail(span):
+            return
         self._last_llm_span = span
         spans_to_remove = set()
         for guardrail_span in self._active_guardrail_spans:
-            # some guardrail spans may have LLM spans as children which we don't want to link to
-            if _get_nearest_llmobs_ancestor(guardrail_span) == _get_nearest_llmobs_ancestor(span):
+            if _guardrail_covers_llm_span(guardrail_span, span):
                 add_span_link(
                     span,
                     str(guardrail_span.span_id),
@@ -1117,10 +1148,9 @@ class LinkTracker:
         Called when a guardrail span starts. This is used to track the active guardrail
         spans and link the output of the last LLM span to the input of the guardrail span.
         """
+        span._set_ctx_item(GUARDRAIL_SPAN_CTX_KEY, True)
         self._active_guardrail_spans.add(span)
-        if self._last_llm_span is not None and _get_nearest_llmobs_ancestor(span) == _get_nearest_llmobs_ancestor(
-            self._last_llm_span
-        ):
+        if self._last_llm_span is not None and _guardrail_covers_llm_span(span, self._last_llm_span):
             add_span_link(
                 span,
                 str(self._last_llm_span.span_id),

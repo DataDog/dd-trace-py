@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 import loguru
 from wrapt import wrap_function_wrapper as _w
 
@@ -20,7 +23,7 @@ def _supported_versions() -> dict[str, str]:
     return {"loguru": ">=0.4.0"}
 
 
-def _tracer_injection(event_dict):
+def _tracer_injection(event_dict: dict[str, Any]) -> dict[str, Any]:
     if not config._logs_injection:
         # log injection is opt-out for structured logging
         return event_dict
@@ -29,14 +32,14 @@ def _tracer_injection(event_dict):
     return event_dd_attributes
 
 
-def _w_configure(func, instance, args, kwargs):
+def _w_configure(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     original_patcher = kwargs.get("patcher", None)
     instance._dd_original_patcher = original_patcher
     if not original_patcher:
         # no patcher, we do not need to worry about ddtrace fields being overridden
         return func(*args, **kwargs)
 
-    def _wrapped_patcher(record):
+    def _wrapped_patcher(record: dict[str, Any]) -> None:
         original_patcher(record)
         record.update(_tracer_injection(record["extra"]))
 
@@ -44,7 +47,7 @@ def _w_configure(func, instance, args, kwargs):
     return func(*args, **kwargs)
 
 
-def patch():
+def patch() -> None:
     """
     Patch ``loguru`` module for injection of tracer information
     by appending a patcher before the add function ``loguru.add``
@@ -58,7 +61,7 @@ def patch():
     _w(loguru.logger, "configure", _w_configure)
 
 
-def unpatch():
+def unpatch() -> None:
     if getattr(loguru, "_datadog_patch", False):
         loguru._datadog_patch = False
 

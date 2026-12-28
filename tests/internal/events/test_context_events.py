@@ -47,6 +47,37 @@ def test_basic_context_event():
     )
 
 
+@pytest.mark.parametrize(
+    "data_value,event_value,parent_value,expected",
+    [
+        ("data", "event", "parent", "data"),
+        (None, "event", "parent", "event"),
+        (None, None, "parent", "parent"),
+        (False, "event", "parent", False),
+        (None, False, "parent", False),
+        (None, None, None, "default"),
+    ],
+)
+def test_find_item_with_event_precedence(data_value, event_value, parent_value, expected) -> None:
+    @dataclass
+    class ContextEvent(Event):
+        event_name = "test.event.lookup"
+        value: Any = event_field(default=None)
+
+    with core.context_with_data("test.parent", value=parent_value):
+        with core.context_with_event(ContextEvent(value=event_value)) as ctx:
+            ctx.set_item("value", data_value)
+            assert core.find_item_with_event("value", default="default") == expected
+            # The data-only accessor still treats an explicit None as a found value.
+            assert core.find_item("value") is data_value
+
+
+def test_find_item_with_event_missing_value() -> None:
+    with core.context_with_data("test.data_only") as ctx:
+        assert ctx.find_item_with_event("missing") is None
+        assert core.find_item_with_event("missing", default="default") == "default"
+
+
 def test_context_event_is_released_after_ended_dispatch():
     """The event remains available to ended listeners but not to retained context snapshots."""
 
@@ -237,3 +268,29 @@ def test_context_with_event_dispatch_end_event_false_no_auto_end():
     assert called == ["started"], (
         "suppressed context_with_event should dispatch started but not auto-dispatch ended; got %r" % (called,)
     )
+
+
+def test_get_current_event_returns_current_event_or_none():
+    """get_current_event returns the current context's event or None without traversing parents or raising."""
+
+    @dataclass
+    class ContextEvent(Event):
+        event_name = "test.event.get_current_event"
+
+    assert core.get_current_event() is None
+
+    with core.context_with_data("test.no_event"):
+        assert core.get_current_event() is None
+
+    event = ContextEvent()
+    with core.context_with_event(event):
+        retained_context = contextvars.copy_context()
+        assert core.get_current_event() is event
+
+        # A child context without an event does not inherit its parent's event.
+        with core.context_with_data("test.child_no_event"):
+            assert core.get_current_event() is None
+
+    # After ended dispatch the event is cleared on the context and any retained snapshot.
+    assert retained_context.run(core.get_current_event) is None
+    assert core.get_current_event() is None

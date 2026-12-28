@@ -31,6 +31,7 @@ from ddtrace.appsec._contrib.subprocess.patch import patch as patch_subprocess_f
 from ddtrace.appsec._contrib.subprocess.patch import unpatch as unpatch_subprocess_for_appsec
 from ddtrace.appsec._contrib.webbrowser.patch import patch as patch_webbrowser_for_appsec
 from ddtrace.appsec._contrib.webbrowser.patch import unpatch as unpatch_webbrowser_for_appsec
+from ddtrace.appsec._http_utils import get_content_type
 from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._rasp import _must_block
 from ddtrace.appsec._rasp import get_rasp_capability
@@ -119,7 +120,7 @@ def _build_headers(lst: Iterable[tuple[str, str]]) -> dict[str, Union[str, list[
 
 def _parse_http_response_body(response):
     try:
-        if response.length and response.headers.get("content-type", None) == "application/json":
+        if response.length and classify_media_type(response.headers.get("content-type", None)) is MediaType.JSON:
             length = response.length
             body = response.read()
             response.fp = io.BytesIO(body)
@@ -375,8 +376,7 @@ class _SsrfHttpConnectionRequest(_RaspContext):
                 "DOWN_REQ_METHOD": method,
                 "DOWN_REQ_HEADERS": headers,
             }
-            content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-            if use_body and content_type == "application/json":
+            if use_body and classify_media_type(get_content_type(headers)) is MediaType.JSON:
                 try:
                     addresses["DOWN_REQ_BODY"] = json.loads(body)
                 except Exception:
@@ -505,8 +505,7 @@ class _SsrfUrllib3MakeRequest(_ScopedRaspContext):
             "DOWN_REQ_METHOD": self._arg("method"),
             "DOWN_REQ_HEADERS": headers,
         }
-        content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-        if core.find_item("use_body", False) and content_type == "application/json":
+        if core.find_item("use_body", False) and classify_media_type(get_content_type(headers)) is MediaType.JSON:
             try:
                 addresses["DOWN_REQ_BODY"] = json.loads(self._arg("body"))
             except Exception:
@@ -742,7 +741,8 @@ def wrapped_request_D8CB81E472AF98A2(
                             "DOWN_RES_STATUS": str(response.status_code),
                             "DOWN_RES_HEADERS": dict(response.headers),
                         }
-                        if use_body:
+                        # Avoid reading an unread streamed body, which drains the socket and alters caller behavior.
+                        if use_body and getattr(response, "_content_consumed", True):
                             try:
                                 addresses["DOWN_RES_BODY"] = response.json()
                             except Exception:

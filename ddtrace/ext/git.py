@@ -10,7 +10,6 @@ import os
 import random
 import re
 from shutil import which
-import subprocess
 from tempfile import TemporaryDirectory
 from typing import NamedTuple  # noqa:F401
 from typing import Optional  # noqa:F401
@@ -19,6 +18,7 @@ from typing import Union  # noqa:F401
 
 from ddtrace.internal import compat
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native import run_command
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.cache import cached
 from ddtrace.internal.utils.time import StopWatch
@@ -102,6 +102,9 @@ CI_MERGE_COMMIT_SHA = "ci.git.merge_commit_sha"
 
 # Python main package
 MAIN_PACKAGE = "python_main_package"
+
+_GIT_TIMEOUT = 30.0
+_GIT_LONG_TIMEOUT = 300.0
 
 _RE_REFS = re.compile(r"^refs/(heads/)?")
 _RE_ORIGIN = re.compile(r"^origin/")
@@ -230,7 +233,11 @@ def _get_executable_path(executable_name: str) -> Optional[str]:
 
 
 def _git_subprocess_cmd_with_details(
-    *cmd: str, cwd: Optional[str] = None, std_in: Optional[bytes] = None, local_only: bool = False
+    *cmd: str,
+    cwd: Optional[str] = None,
+    std_in: Optional[bytes] = None,
+    local_only: bool = False,
+    timeout: float = _GIT_TIMEOUT,
 ) -> _GitSubprocessDetails:
     """Helper for invoking the git CLI binary
 
@@ -249,21 +256,24 @@ def _git_subprocess_cmd_with_details(
     log.debug("Executing git command: %s", git_cmd)
 
     with StopWatch() as stopwatch:
-        process = subprocess.Popen(
-            git_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE,
-            cwd=cwd,
-            env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""} if local_only else None,
-        )
-        stdout, stderr = process.communicate(input=std_in)
+        try:
+            returncode, stdout, stderr = run_command(
+                git_cmd,
+                timeout=timeout,
+                cwd=cwd,
+                input=std_in,
+                env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""} if local_only else None,
+            )
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            returncode, stdout, stderr = -1, b"", str(e).encode()
 
     return _GitSubprocessDetails(
         compat.ensure_text(stdout).strip(),
         compat.ensure_text(stderr).strip(),
         stopwatch.elapsed() * 1000,  # StopWatch measures elapsed time in seconds
-        process.returncode,
+        returncode,
     )
 
 
@@ -371,7 +381,7 @@ def _unshallow_repository_with_details(
     if refspec is not None:
         cmd.append(refspec)
 
-    return _git_subprocess_cmd_with_details(*cmd, cwd=cwd)
+    return _git_subprocess_cmd_with_details(*cmd, cwd=cwd, timeout=_GIT_LONG_TIMEOUT)
 
 
 def _unshallow_repository(
@@ -483,8 +493,8 @@ def _get_rev_list_with_details(
         inclusions = ["%s" % sha for sha in included_commit_shas]
         command.extend(inclusions)
     if not commit_sha:
-        return _git_subprocess_cmd_with_details(*command, cwd=cwd)
-    result = _git_subprocess_cmd_with_details(*command, cwd=cwd)
+        return _git_subprocess_cmd_with_details(*command, cwd=cwd, timeout=_GIT_LONG_TIMEOUT)
+    result = _git_subprocess_cmd_with_details(*command, cwd=cwd, timeout=_GIT_LONG_TIMEOUT)
     excluded = {sha.lower() for sha in excluded_commit_shas or []}
     objects = {line.split(" ", 1)[0].lower() for line in result.stdout.splitlines()}
     if result.returncode == 0 and commit_sha.lower() not in excluded and commit_sha.lower() not in objects:
@@ -496,6 +506,7 @@ def _get_rev_list_with_details(
             "--no-walk=unsorted",
             commit_sha,
             cwd=cwd,
+            timeout=_GIT_LONG_TIMEOUT,
         )
         if selected.returncode != 0:
             return selected
@@ -666,6 +677,7 @@ def _build_git_packfiles_with_details(revisions: str, cwd: Optional[str] = None,
             prefix,
             cwd=cwd,
             std_in=revisions.encode("utf-8"),
+            timeout=_GIT_LONG_TIMEOUT,
         )
         yield prefix, process_details
     finally:

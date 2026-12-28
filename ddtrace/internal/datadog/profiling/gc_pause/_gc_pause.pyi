@@ -47,10 +47,11 @@ def start(threshold_ns: Optional[int]) -> None:
     ...
 
 def stop() -> None:
-    """Stop recording and remove the callback. Does nothing when the tracker is stopped.
+    """Stop recording and leave the callback registered but inert.
 
-    The window stays for a last drain(). If the removal raises, the callback stays registered
-    but records nothing, and the next start() reuses it.
+    Does nothing when the tracker is already stopped. The window stays for a last drain().
+    Leaving the callback in place avoids shifting gc.callbacks while CPython walks it by
+    index; the next start() reuses the same entry.
     """
     ...
 

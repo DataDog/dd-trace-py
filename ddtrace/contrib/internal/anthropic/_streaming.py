@@ -4,7 +4,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal import core
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import _get_attr
@@ -107,19 +107,19 @@ class AnthropicAsyncStreamHandler(BaseAnthropicStreamHandler, AsyncStreamHandler
         self.chunks.append(chunk)
 
 
-def _construct_message(streamed_chunks):
+def _construct_message(streamed_chunks: list[Any]) -> dict[str, Any]:
     """Iteratively build up a response message from streamed chunks.
 
     The resulting message dictionary is of form:
       {"content": [{"type": [TYPE], "text": "[TEXT]"}], "role": "...", "finish_reason": "...", "usage": ...}
     """
-    message = {"content": []}
+    message: dict[str, Any] = {"content": []}
     for chunk in streamed_chunks:
         message = _extract_from_chunk(chunk, message)
     return message
 
 
-def _extract_from_chunk(chunk, message) -> tuple[dict[str, str], bool]:
+def _extract_from_chunk(chunk: Any, message: dict[str, Any]) -> dict[str, Any]:
     """Constructs a chat message dictionary from streamed chunks given chunk type"""
     TRANSFORMATIONS_BY_BLOCK_TYPE = {
         "message_start": _on_message_start_chunk,
@@ -262,7 +262,7 @@ def _on_message_delta_chunk(chunk, message):
     return message
 
 
-def _on_error_chunk(chunk, message):
+def _on_error_chunk(chunk: Any, message: dict[str, Any]) -> dict[str, Any]:
     error = _get_attr(chunk, "error", None)
     if error:
         message["error"] = {key: value for key in ("type", "message") if (value := _get_attr(error, key, None))}

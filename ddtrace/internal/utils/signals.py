@@ -40,7 +40,7 @@ def handle_signal(sig, f):
         # This ensures handlers registered later run before handlers registered earlier,
         # so the base exit handler (registered first) runs last (after all cleanup).
         f(*args, **kwargs)
-        if old_signal is not None:
+        if callable(old_signal):
             old_signal(*args, **kwargs)
 
     # Return the incoming signal if any of the following cases happens:

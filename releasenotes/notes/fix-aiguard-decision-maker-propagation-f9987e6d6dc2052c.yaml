@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where traces kept by AI Guard report the manual ingestion reason instead of
+    AI Guard in downstream services and in partially flushed spans.

@@ -71,8 +71,7 @@ processes. Correctness, fork and thread safety, and startup cost come before spe
 Tracing is in `ddtrace/_trace/` (public exports in `ddtrace/trace/`), startup in
 `ddtrace/bootstrap/`, contrib patch modules in `ddtrace/contrib/internal/`, LLMObs extraction in
 `ddtrace/llmobs/_integrations/`, event dispatch in `ddtrace/internal/core/` (tracing subscribers in
-`ddtrace/_trace/subscribers/`), configuration in `ddtrace/internal/settings/`, Rust in
-`src/native/`, and the profiler in `ddtrace/profiling/`, `ddtrace/internal/profiling/` and
+`ddtrace/_trace/subscribers/`), configuration in `ddtrace/internal/settings/`, the Rust extension in `ddtrace-native`, and the Python profiler in `ddtrace/profiling/`, `ddtrace/internal/profiling/` and
 `ddtrace/internal/datadog/profiling/`.
 
 ## Guidance on demand

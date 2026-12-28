@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where the model response of OpenAI Chat Completions and Responses calls made with
+    ``with_raw_response`` was not evaluated, so a blocking decision on the response did not stop the call.
