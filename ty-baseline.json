@@ -627,14 +627,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_iast/_handlers.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 0,
-        "endColumn": 46,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/_metrics.py": [
       {
         "rule": "missing-attribute",

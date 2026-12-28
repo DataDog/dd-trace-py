@@ -1,7 +1,18 @@
+from collections.abc import Awaitable
+from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import MutableMapping
+from collections.abc import Sequence
 import functools
 from types import ModuleType
+from types import TracebackType
+from typing import TYPE_CHECKING
 from typing import Any
+from typing import Callable
+from typing import Optional
+from typing import TypedDict
+from typing import TypeVar
+from typing import Union
 
 from ddtrace.appsec._iast._constants import IAST
 from ddtrace.appsec._iast._iast_request_context_base import get_iast_stacktrace_reported
@@ -26,7 +37,20 @@ from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.span_bus import span_from_context
 
 
-MessageMapContainer = None
+if TYPE_CHECKING:
+    from aiohttp.web_request import BaseRequest
+    from aiohttp.web_response import StreamResponse
+
+
+_Result = TypeVar("_Result")
+
+
+class _StarletteScope(TypedDict, total=False):
+    method: str
+    path_params: dict[str, Any]
+
+
+MessageMapContainer: Optional[type[MutableMapping[object, object]]] = None
 
 
 # Only capture MessageMapContainer if the application (or another dependency)
@@ -43,7 +67,9 @@ def _(module: ModuleType) -> None:
 log = get_logger(__name__)
 
 
-def _on_request_init(wrapped, instance, args, kwargs):
+def _on_request_init(
+    wrapped: Callable[..., None], instance: Any, args: tuple[object, ...], kwargs: dict[str, object]
+) -> None:
     wrapped(*args, **kwargs)
     if is_iast_request_enabled():
         try:
@@ -63,7 +89,7 @@ def _on_request_init(wrapped, instance, args, kwargs):
             iast_propagation_listener_log_log("Unexpected exception while tainting pyobject", exc_info=True)
 
 
-def _on_flask_patch(flask_version):
+def _on_flask_patch(flask_version: tuple[int, int, int]) -> None:
     """Handle Flask framework patch event.
 
     Args:
@@ -143,7 +169,7 @@ def _on_flask_patch(flask_version):
             iast_instrumentation_wrapt_debug_log("Unexpected exception while patching Flask", exc_info=True)
 
 
-def _iast_on_wrapped_view(kwargs):
+def _iast_on_wrapped_view(kwargs: dict[str, Any]) -> dict[str, object]:
     # If IAST is enabled, taint the Flask function kwargs (path parameters)
     if kwargs and asm_config._iast_enabled:
         if not is_iast_request_enabled():
@@ -158,14 +184,16 @@ def _iast_on_wrapped_view(kwargs):
     return kwargs
 
 
-def _on_wsgi_environ(wrapped, _instance, args, kwargs):
+def _on_wsgi_environ(
+    wrapped: Callable[..., _Result], _instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> _Result:
     if is_iast_request_enabled():
         return wrapped(*((taint_structure(args[0], OriginType.HEADER_NAME, OriginType.HEADER),) + args[1:]), **kwargs)
 
     return wrapped(*args, **kwargs)
 
 
-def _on_django_patch():
+def _on_django_patch() -> None:
     """Handle Django framework patch event."""
     if asm_config._iast_enabled:
         try:
@@ -195,27 +223,28 @@ def _on_django_patch():
             iast_instrumentation_wrapt_debug_log("Unexpected exception while patching Django", exc_info=True)
 
 
-def _on_django_middleware(ctx: core.ExecutionContext, call_trace: bool = True, **kwargs) -> None:
+def _on_django_middleware(ctx: core.ExecutionContext[core.Event], call_trace: bool = True, **kwargs: object) -> None:
     if not asm_config._iast_enabled or not is_iast_request_enabled():
         return
 
     request = ctx.find_item("request")
     if request:
-        args = (request,)
-        _taint_django_func_call(request, args, {})
+        _taint_django_func_call(request, {})
 
 
-def _on_django_func_wrapped(fn_args, fn_kwargs, first_arg_expected_type, *_):
+def _on_django_func_wrapped(
+    fn_args: tuple[object, ...], fn_kwargs: dict[str, Any], first_arg_expected_type: type[object], *_: object
+) -> None:
     # If IAST is enabled, and we're wrapping a Django view call, taint the kwargs (view's
     # path parameters)
     if asm_config._iast_enabled and fn_args and isinstance(fn_args[0], first_arg_expected_type):
         if not is_iast_request_enabled():
             return
 
-        _taint_django_func_call(fn_args[0], fn_args, fn_kwargs)
+        _taint_django_func_call(fn_args[0], fn_kwargs)
 
 
-def _taint_django_func_call(http_req: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+def _taint_django_func_call(http_req: Any, kwargs: dict[str, Any]) -> None:
     resolver_match = getattr(http_req, "resolver_match", None)
     if resolver_match is not None:
         set_iast_request_endpoint(http_req.method, resolver_match.route)
@@ -286,8 +315,9 @@ def _taint_django_func_call(http_req: Any, args: tuple[Any, ...], kwargs: dict[s
             iast_propagation_listener_log_log("Unexpected exception while tainting path parameters", exc_info=True)
 
 
-def _custom_protobuf_getattribute(self, name):
-    ret = type(self).__saved_getattr(self, name)
+def _custom_protobuf_getattribute(self: object, name: str) -> object:
+    saved_getattribute: Callable[[object, str], object] = getattr(type(self), "__saved_getattr")
+    ret = saved_getattribute(self, name)
     if isinstance(ret, IAST.TEXT_TYPES):
         ret = taint_pyobject(
             pyobject=ret,
@@ -307,12 +337,12 @@ def _custom_protobuf_getattribute(self, name):
     return ret
 
 
-_custom_protobuf_getattribute.__datadog_custom = True  # type: ignore[attr-defined]
+setattr(_custom_protobuf_getattribute, "__datadog_custom", True)
 
 
 # Used to replace the Protobuf message class "getattribute" with a custom one that taints the return
 # of the original __getattribute__ method
-def _patch_protobuf_class(cls):
+def _patch_protobuf_class(cls: type[object]) -> None:
     getattr_method = getattr(cls, "__getattribute__")
     if not getattr_method:
         return
@@ -321,8 +351,8 @@ def _patch_protobuf_class(cls):
         try:
             # Replace the class __getattribute__ method with our custom one
             # (replacement is done at the class level because it would incur on a recursive loop with the instance)
-            cls.__saved_getattr = getattr_method
-            cls.__getattribute__ = _custom_protobuf_getattribute
+            setattr(cls, "__saved_getattr", getattr_method)
+            setattr(cls, "__getattribute__", _custom_protobuf_getattribute)
         except TypeError:
             # Avoid failing on Python 3.12 while patching immutable types
             pass
@@ -334,7 +364,13 @@ def _on_grpc_response(message: object) -> None:
         _patch_protobuf_class(msg_cls)
 
 
-def if_iast_taint_yield_tuple_for(origins, wrapped, instance, args, kwargs):
+def if_iast_taint_yield_tuple_for(
+    origins: tuple[OriginType, OriginType],
+    wrapped: Callable[..., Iterable[tuple[str, str]]],
+    instance: object,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+) -> Iterator[tuple[str, str]]:
     if is_iast_request_enabled():
         try:
             for key, value in wrapped(*args, **kwargs):
@@ -350,7 +386,14 @@ def if_iast_taint_yield_tuple_for(origins, wrapped, instance, args, kwargs):
             yield key, value
 
 
-def if_iast_taint_returned_object_for(origin, override_pyobject_tainted, wrapped, instance, args, kwargs):
+def if_iast_taint_returned_object_for(
+    origin: OriginType,
+    override_pyobject_tainted: bool,
+    wrapped: Callable[..., Any],
+    instance: object,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+) -> object:
     value = wrapped(*args, **kwargs)
     if is_iast_request_enabled():
         try:
@@ -364,7 +407,13 @@ def if_iast_taint_returned_object_for(origin, override_pyobject_tainted, wrapped
     return value
 
 
-def if_iast_taint_starlette_datastructures(origin, wrapped, instance, args, kwargs):
+def if_iast_taint_starlette_datastructures(
+    origin: OriginType,
+    wrapped: Callable[..., Iterable[str]],
+    instance: object,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+) -> Iterable[str]:
     value = wrapped(*args, **kwargs)
     if is_iast_request_enabled():
         try:
@@ -387,7 +436,7 @@ def if_iast_taint_starlette_datastructures(origin, wrapped, instance, args, kwar
     return value
 
 
-def _on_iast_fastapi_patch():
+def _on_iast_fastapi_patch() -> None:
     if not asm_config._iast_enabled:
         return
     try:
@@ -474,7 +523,9 @@ def _on_iast_fastapi_patch():
         iast_propagation_listener_log_log("Unexpected exception while tainting pyobject", exc_info=True)
 
 
-def _on_aiohttp_request_start(ctx, request, max_body_size):
+def _on_aiohttp_request_start(
+    ctx: core.ExecutionContext[core.Event], request: "BaseRequest", max_body_size: int
+) -> None:
     if not is_iast_request_enabled():
         return
     try:
@@ -492,7 +543,7 @@ def _aiohttp_response_sends_body(method: str, status: int) -> bool:
     return not (method == "CONNECT" and 200 <= status < 300)
 
 
-def _on_aiohttp_response(request, response):
+def _on_aiohttp_response(request: "BaseRequest", response: "StreamResponse") -> None:
     if not is_iast_request_enabled() or get_iast_stacktrace_reported():
         return
     try:
@@ -511,12 +562,12 @@ def _on_aiohttp_response(request, response):
         )
 
 
-def _on_pre_tracedrequest_iast(ctx):
+def _on_pre_tracedrequest_iast(ctx: core.ExecutionContext[core.Event]) -> None:
     current_span = span_from_context(ctx)
     _on_set_request_tags_iast(ctx.get_item("flask_request"), current_span, ctx.get_item("flask_config"))
 
 
-def _on_set_request_tags_iast(request, span, flask_config):
+def _on_set_request_tags_iast(request: Any, span: object, flask_config: object) -> None:
     if is_iast_request_enabled():
         try:
             if request.url_rule is not None:
@@ -545,7 +596,9 @@ def _on_set_request_tags_iast(request, span, flask_config):
             iast_propagation_listener_log_log("Unexpected exception while tainting Flask request", exc_info=True)
 
 
-def _on_django_finalize_response_pre(ctx, after_request_tags, request, response):
+def _on_django_finalize_response_pre(
+    ctx: core.ExecutionContext[core.Event], after_request_tags: object, request: object, response: Any
+) -> None:
     if not response or not is_iast_request_enabled() or get_iast_stacktrace_reported():
         return
 
@@ -558,8 +611,14 @@ def _on_django_finalize_response_pre(ctx, after_request_tags, request, response)
         iast_propagation_listener_log_log("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
-def _on_django_technical_500_response(request, response, exc_type, exc_value, tb):
-    if not exc_value or not asm_config._iast_enabled or not is_iast_request_enabled():
+def _on_django_technical_500_response(
+    request: object,
+    response: object,
+    exc_type: type[BaseException],
+    exc_value: Optional[BaseException],
+    tb: Optional[TracebackType],
+) -> None:
+    if not exc_value or tb is None or not asm_config._iast_enabled or not is_iast_request_enabled():
         return
 
     try:
@@ -574,22 +633,22 @@ def _on_django_technical_500_response(request, response, exc_type, exc_value, tb
         )
 
 
-def _on_flask_finalize_request_post(response, _):
+def _on_flask_finalize_request_post(response: Optional[Sequence[Union[bytes, bytearray, str]]], _: object) -> None:
     if not response or not is_iast_request_enabled() or get_iast_stacktrace_reported():
         return
 
     try:
         from .taint_sinks.stacktrace_leak import iast_check_stacktrace_leak
 
-        content = response[0].decode("utf-8", errors="ignore")
-
-        iast_check_stacktrace_leak(content)
+        chunk = response[0]
+        if isinstance(chunk, (bytes, bytearray)):
+            iast_check_stacktrace_leak(chunk.decode("utf-8", errors="ignore"))
     except Exception:
         log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
-def _on_asgi_finalize_response(body, *_):
-    if not body or not is_iast_request_enabled():
+def _on_asgi_finalize_response(body: Optional[Union[bytes, bytearray, str]], *_: object) -> None:
+    if not body or not is_iast_request_enabled() or not isinstance(body, (bytes, bytearray)):
         return
 
     try:
@@ -601,7 +660,7 @@ def _on_asgi_finalize_response(body, *_):
         log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
-def _on_werkzeug_render_debugger_html(html):
+def _on_werkzeug_render_debugger_html(html: Optional[str]) -> None:
     # we don't check is_iast_request_enabled() due to werkzeug.render_debugger_html works outside the request
     if not html or not asm_config._iast_enabled:
         return
@@ -615,11 +674,13 @@ def _on_werkzeug_render_debugger_html(html):
         log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
-def _iast_instrument_starlette_request(wrapped, instance, args, kwargs):
-    def receive(self):
+def _iast_instrument_starlette_request(
+    wrapped: Callable[..., None], instance: Any, args: tuple[object, ...], kwargs: dict[str, object]
+) -> None:
+    def receive(self: Any) -> Callable[[], Awaitable[object]]:
         """This pattern comes from a Request._receive property, which returns a callable"""
 
-        async def wrapped_property_call():
+        async def wrapped_property_call() -> object:
             body = await self._receive()
             return taint_structure(body, OriginType.BODY, OriginType.BODY, override_pyobject_tainted=True)
 
@@ -630,7 +691,9 @@ def _iast_instrument_starlette_request(wrapped, instance, args, kwargs):
     instance.__class__.receive = property(receive)
 
 
-async def _iast_instrument_starlette_request_body(wrapped, instance, args, kwargs):
+async def _iast_instrument_starlette_request_body(
+    wrapped: Callable[..., Awaitable[bytes]], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> bytes:
     result = await wrapped(*args, **kwargs)
 
     return taint_pyobject(
@@ -638,25 +701,29 @@ async def _iast_instrument_starlette_request_body(wrapped, instance, args, kwarg
     )
 
 
-def _iast_instrument_starlette_scope(scope, route):
+def _iast_instrument_starlette_scope(scope: _StarletteScope, route: Optional[str]) -> None:
     try:
         if is_iast_request_enabled():
             set_iast_request_endpoint(scope.get("method"), route)
-            if scope.get("path_params"):
-                for k, v in scope["path_params"].items():
-                    scope["path_params"][k] = taint_pyobject(
+            path_params = scope.get("path_params")
+            if path_params:
+                for k, v in path_params.items():
+                    path_params[k] = taint_pyobject(
                         v, source_name=k, source_value=v, source_origin=OriginType.PATH_PARAMETER
                     )
     except Exception:
         iast_propagation_listener_log_log("Unexpected exception while tainting path parameters", exc_info=True)
 
 
-def _iast_instrument_starlette_url(wrapped, instance, args, kwargs):
-    def path(self) -> str:
+def _iast_instrument_starlette_url(
+    wrapped: Callable[..., None], instance: Any, args: tuple[object, ...], kwargs: dict[str, object]
+) -> None:
+    def path(self: Any) -> str:
+        url_path: str = self.components.path
         return taint_pyobject(
-            self.components.path,
+            url_path,
             source_name=origin_to_str(OriginType.PATH),
-            source_value=self.components.path,
+            source_value=url_path,
             source_origin=OriginType.PATH,
         )
 
