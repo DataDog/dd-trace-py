@@ -200,8 +200,12 @@ def traced_next(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], 
     return record
 
 
+def _is_iterator_internal_poll_already_traced_by_next(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    return get_argument_value(args, kwargs, 2, "update_offsets", optional=True) is False
+
+
 def traced_poll(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-    if not is_tracing_enabled() or get_argument_value(args, kwargs, 2, "update_offsets", optional=True) is False:
+    if not is_tracing_enabled() or _is_iterator_internal_poll_already_traced_by_next(args, kwargs):
         return func(*args, **kwargs)
 
     start_ns = time_ns()
