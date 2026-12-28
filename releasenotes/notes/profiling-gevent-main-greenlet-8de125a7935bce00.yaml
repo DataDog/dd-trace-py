@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue with gevent where the CPU and wall time spent on a thread's main greenlet were
+    attributed to the stack of the gevent hub. This time now appears under the main greenlet, as the ``MainGreenlet``
+    task.

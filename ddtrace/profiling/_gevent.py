@@ -36,6 +36,8 @@ _parent_greenlet_children: dict[int, set[int]] = {}
 
 FRAME_NOT_SET: bool = False  # Sentinel for when the frame is not set
 
+MAIN_GREENLET_NAME = "MainGreenlet"
+
 
 @forksafe.register
 def _reset_after_fork() -> None:
@@ -56,12 +58,25 @@ class GreenletTrackingError(Exception):
     pass
 
 
+def _get_greenlet_name(gl: _Greenlet) -> str:
+    try:
+        return gl.name or type(gl).__qualname__
+    except AttributeError:
+        # A raw greenlet without a parent is the main greenlet of its thread. It must be tracked: otherwise, while
+        # it runs, no tracked greenlet is on CPU and its work is charged to another greenlet, such as the hub.
+        # It cannot be linked for untracking and never finishes while its thread runs, so it stays tracked after
+        # its thread exits: one entry remains for each thread whose main greenlet was tracked.
+        if gl.parent is None:
+            return MAIN_GREENLET_NAME
+        raise
+
+
 def track_gevent_greenlet(gl: _Greenlet, _from_tracer: bool = False) -> _Greenlet:
     greenlet_id: int = thread.get_ident(gl)
     frame: t.Union[FrameType, bool, None] = FRAME_NOT_SET
 
     try:
-        stack.track_greenlet(greenlet_id, gl.name or type(gl).__qualname__, frame)
+        stack.track_greenlet(greenlet_id, _get_greenlet_name(gl), frame)
     except AttributeError as e:
         raise GreenletTrackingError("Cannot track greenlet with no name attribute") from e
     except Exception as e:
