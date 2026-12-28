@@ -6,7 +6,8 @@ itself be waiting for that thread, e.g. to join it before a fork. Records logged
 instead, and a single greenlet on the main hub handles them in order.
 
 The ddtrace loggers are patched per instance, wherever they are created, so that nothing changes the class of a logger
-and loggers of the application are left alone.
+and loggers of the application are left alone. The exception is the logger of logging.captureWarnings, which also gets
+the warnings that ddtrace threads emit: only the records of those threads are queued there.
 """
 
 import logging
@@ -22,9 +23,13 @@ from ddtrace.internal import forksafe
 from ddtrace.internal import threads
 from ddtrace.internal.locks import RLock
 from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.native._threads import periodic_threads
 
 
 get_ident = threads.get_ident  # Not the one of gevent, which is greenlet-based once it patches _thread.
+
+# logging.captureWarnings sends the warnings of all threads to this logger, which the application shares with ddtrace.
+WARNINGS_LOGGER = "py.warnings"
 
 
 class MainHubLogging:
@@ -155,7 +160,7 @@ class MainHubLogging:
 
         def getLogger(manager: logging.Manager, name: str) -> logging.Logger:
             logger = get_logger(manager, name)
-            if _is_ddtrace(name):
+            if _gets_ddtrace_records(name):
                 self._patch_logger(logger)
             return logger
 
@@ -203,6 +208,7 @@ class MainHubLogging:
     def _patch_logger(self, logger: logging.Logger) -> None:
         """Hand the records of a ddtrace logger to the main hub when they are logged off the main thread."""
         cls = type(logger)
+        shared = logger.name == WARNINGS_LOGGER
         names = []
 
         # The two patches are independent: handle keeps the thread off the handler locks, and has to be there even
@@ -210,7 +216,8 @@ class MainHubLogging:
         if "handle" not in vars(logger):
 
             def handle(record: logging.LogRecord) -> None:
-                if self.runs_inline() or not self.put(logger, record):
+                inline = self.runs_inline() or (shared and get_ident() not in periodic_threads)
+                if inline or not self.put(logger, record):
                     cls.handle(logger, record)
 
             logger.handle = handle  # type: ignore[method-assign]
@@ -237,13 +244,13 @@ class MainHubLogging:
             self._patched[logger] = tuple(names)
 
 
-def _is_ddtrace(name: str) -> bool:
-    return name == "ddtrace" or name.startswith("ddtrace.")
+def _gets_ddtrace_records(name: str) -> bool:
+    return name == "ddtrace" or name.startswith("ddtrace.") or name == WARNINGS_LOGGER
 
 
 def _loggers() -> list[logging.Logger]:
     return [
         logger
         for logger in list(logging.Logger.manager.loggerDict.values())
-        if isinstance(logger, logging.Logger) and _is_ddtrace(logger.name)
+        if isinstance(logger, logging.Logger) and _gets_ddtrace_records(logger.name)
     ]

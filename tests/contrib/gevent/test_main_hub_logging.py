@@ -580,6 +580,66 @@ def test_ddtrace_loggers_do_not_wait_for_greenlet_holding_handler_lock():
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
+def test_captured_warning_of_ddtrace_thread_does_not_wait_for_greenlet_holding_handler_lock():
+    """logging.captureWarnings sends the warnings of ddtrace threads to a logger of the application. Only those are
+    queued for the main hub: the warnings of the application's own threads are still handled inline.
+    """
+    import gevent.monkey
+
+    import ddtrace.auto  # noqa:F401
+
+    gevent.monkey.patch_all()
+
+    import logging
+    import warnings
+
+    import gevent
+    import gevent.event
+
+    from ddtrace.internal import threads
+
+    logging.captureWarnings(True)
+    warnings.simplefilter("always")
+    messages = []
+
+    class ListHandler(logging.Handler):
+        def emit(self, record):
+            messages.append(record.getMessage())
+
+    handler = ListHandler()
+    logging.getLogger("py.warnings").addHandler(handler)
+    gevent.sleep(0)  # Creates the main hub.
+
+    start_new_thread, allocate_lock = gevent.monkey.get_original("_thread", ["start_new_thread", "allocate_lock"])
+    done = allocate_lock()
+    done.acquire()
+    start_new_thread(lambda: (warnings.warn("from the application"), done.release()), ())
+    done.acquire()
+    # The hub has not run since the thread started.
+    assert len(messages) == 1 and "from the application" in messages[0], messages
+
+    release = gevent.event.Event()
+
+    def hold_handler_lock():
+        with handler.lock:
+            release.wait()
+
+    holder = gevent.spawn(hold_handler_lock)
+    gevent.sleep(0)
+    thread = threads.Thread(target=lambda: warnings.warn("from ddtrace"), name="test-warner")
+    thread.start()
+    thread.join()
+
+    release.set()
+    holder.join()
+    for _ in range(1000):
+        if len(messages) == 2:
+            break
+        gevent.sleep(0.01)
+    assert len(messages) == 2 and "from ddtrace" in messages[1], messages
+
+
+@pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
 def test_main_hub_created_before_ddtrace_is_used():
     import gevent
 
