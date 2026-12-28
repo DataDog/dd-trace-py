@@ -183,3 +183,46 @@ def test_iterator_error_records_consume_span(test_spans):
     assert span.error == 1
     assert span.get_tag("error.type") == "kafka.errors.KafkaError"
     assert "fetch failed" in span.get_tag("error.message")
+
+
+@pytest.mark.parametrize("read", [iterate_records, poll_records])
+@pytest.mark.parametrize("distributed_tracing", [True, False])
+def test_trace_propagation(test_spans, tracer, read, distributed_tracing):
+    from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
+    from tests.utils import override_config
+
+    topic = create_topic("trace_propagation")
+    with override_config("kafka_python", dict(distributed_tracing_enabled=distributed_tracing)):
+        producer = make_producer()
+        try:
+            with tracer.trace("caller.work"):
+                producer.send(topic, value=PAYLOAD, headers=[("x-datadog-trace-id", b"1")]).get(timeout=30)
+        finally:
+            producer.close()
+
+        consumer = make_consumer(topic)
+        try:
+            (record,) = read(consumer, 1)
+        finally:
+            consumer.close(autocommit=False)
+
+    header_keys = [key for key, _ in record.headers if key != PROPAGATION_KEY_BASE_64]
+    spans = test_spans.pop()
+    (produce_span,) = [span for span in spans if span.name == "kafka.produce"]
+    (consume_span,) = [
+        span for span in spans if span.name == "kafka.consume" and span.get_tag("kafka.received_message") == "True"
+    ]
+
+    if not distributed_tracing:
+        assert header_keys == ["x-datadog-trace-id"]
+        assert consume_span.trace_id != produce_span.trace_id
+        return
+
+    assert header_keys.count("x-datadog-trace-id") == 1
+    assert dict(record.headers)["x-datadog-trace-id"] != b"1"
+    if read is iterate_records:
+        assert consume_span.trace_id == produce_span.trace_id
+        assert consume_span.parent_id == produce_span.span_id
+    else:
+        links = consume_span._get_links()
+        assert [(link.trace_id, link.span_id) for link in links] == [(produce_span.trace_id, produce_span.span_id)]

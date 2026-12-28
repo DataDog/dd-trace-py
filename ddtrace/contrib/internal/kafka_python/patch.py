@@ -110,7 +110,7 @@ def traced_send(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], 
 
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         core.set_item("kafka_cluster_id", cluster_id)
-        new_headers = list(headers) if inject and headers else []
+        new_headers = [header for header in headers if header[0] not in tracing_headers] if inject and headers else []
         new_headers.extend((k, v.encode("utf-8")) for k, v in tracing_headers.items())
         core.dispatch("kafka_python.send.start", (topic, value, key, new_headers, ctx))
         if inject and new_headers:

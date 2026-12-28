@@ -271,3 +271,43 @@ def test_payload_size_uses_serialized_sizes_with_deserializer(dsm_processor):
     for (tags, _, _), stat in stats.items():
         assert stat.payload_size.count == 1
         assert stat.payload_size.to_proto() == expected_sketch.to_proto()
+
+
+def test_forwarded_record_keeps_one_pathway_header(dsm_processor):
+    source = create_topic("forward_source")
+    sink = create_topic("forward_sink")
+    producer = make_producer()
+    try:
+        producer.send(source, value=PAYLOAD, headers=[("custom", b"value")]).get(timeout=30)
+        consumer = make_consumer(source)
+        try:
+            (record,) = iterate_records(consumer, 1)
+        finally:
+            consumer.close(autocommit=False)
+        producer.send(sink, value=record.value, headers=record.headers).get(timeout=30)
+    finally:
+        producer.close()
+
+    consumer = make_consumer(sink)
+    try:
+        (forwarded,) = iterate_records(consumer, 1)
+    finally:
+        consumer.close(autocommit=False)
+
+    header_keys = [key for key, _ in forwarded.headers]
+    assert header_keys.count(PROPAGATION_KEY_BASE_64) == 1
+    assert header_keys.count("custom") == 1
+
+
+@pytest.mark.subprocess(env=dict(DD_DATA_STREAMS_ENABLED="false"))
+def test_dsm_listeners_registered_while_disabled():
+    from ddtrace.internal import core
+    import ddtrace.internal.datastreams.kafka_python  # noqa: F401
+
+    for event in (
+        "kafka_python.send.start",
+        "kafka_python.send.completed",
+        "kafka_python.consume.message",
+        "kafka_python.commit",
+    ):
+        assert core.has_listeners(event), event

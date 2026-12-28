@@ -4,7 +4,6 @@ import time
 from typing import Any
 from typing import Optional
 
-from ddtrace import config
 from ddtrace.internal import core
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
@@ -54,6 +53,7 @@ def dsm_kafka_python_send_start(
 
     dsm_headers: dict[str, str] = {}
     DsmPathwayCodec.encode(ctx, dsm_headers)
+    headers[:] = [header for header in headers if header[0] not in dsm_headers]
     headers.extend((header_key, header_value.encode("utf-8")) for header_key, header_value in dsm_headers.items())
 
 
@@ -123,8 +123,7 @@ def dsm_kafka_python_commit(group_id: Optional[str], offsets: dict[Any, Any], cl
         )
 
 
-if config._data_streams_enabled:
-    core.on("kafka_python.send.start", dsm_kafka_python_send_start)
-    core.on("kafka_python.send.completed", dsm_kafka_python_send_completed)
-    core.on("kafka_python.consume.message", dsm_kafka_python_message_consume)
-    core.on("kafka_python.commit", dsm_kafka_python_commit)
+core.on("kafka_python.send.start", dsm_kafka_python_send_start)
+core.on("kafka_python.send.completed", dsm_kafka_python_send_completed)
+core.on("kafka_python.consume.message", dsm_kafka_python_message_consume)
+core.on("kafka_python.commit", dsm_kafka_python_commit)
