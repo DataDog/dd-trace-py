@@ -2441,44 +2441,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/logging/patch.py": [
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 4,
-        "endColumn": 13,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 72,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 70,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 12,
-        "endColumn": 21,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 8,
-        "endColumn": 30,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/mariadb/patch.py": [
       {
         "rule": "no-matching-overload",
