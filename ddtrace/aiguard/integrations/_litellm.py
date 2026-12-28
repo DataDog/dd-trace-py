@@ -2,6 +2,8 @@
 The guardrail of the LiteLLM proxy is in litellm.py.
 """
 
+from collections import deque
+from collections.abc import Sequence
 import sys
 from types import TracebackType
 from typing import Any
@@ -37,6 +39,15 @@ _PROXY = "ai_guard_proxy_request"
 # The prompt of a proxy call with fallbacks, which the guardrail checks; its fallback attempts compare with it.
 _CHECKED_PROMPT = "ai_guard_checked_prompt"
 _ASYNC_OPERATIONS = frozenset(("acompletion", "atext_completion"))
+_CHAT_OPERATIONS = frozenset(("completion", "acompletion"))
+# Iterators of the built-in containers: litellm accepts them, and reading them cannot fail.
+_CONTAINER_ITERATORS: tuple[type, ...] = (
+    type(iter([])),
+    type(reversed([])),
+    type(iter(())),
+    type(iter(deque())),
+    type(reversed(deque())),
+)
 _GUARDRAIL_MODULE = "ddtrace.aiguard.integrations.litellm"
 
 
@@ -171,7 +182,11 @@ def _evaluate(client: AIGuardClient, convert: Callable[..., list[Message]], bloc
 
 def _chat_prompt(args: tuple[Any, ...], kwargs: dict[str, Any]) -> list[Message]:
     messages = get_argument_value(args, kwargs, 1, "messages", optional=True)
-    return _convert_openai_messages(messages) if isinstance(messages, (list, tuple)) else []
+    # Read a sequence, such as a deque, in place; on_started lists a keyword iterator of a built-in container. Other
+    # iterables stay unread, so that a single-use one still reaches litellm in full.
+    if isinstance(messages, Sequence) and not isinstance(messages, (str, bytes, bytearray)):
+        return _convert_openai_messages(messages)
+    return []
 
 
 def _chat_prompt_to_evaluate(args: tuple[Any, ...], kwargs: dict[str, Any]) -> list[Message]:
@@ -245,6 +260,10 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
                 ctx.set_item(_PROXY, True)
                 _claim_call(ctx)
             return
+        if event.operation in _CHAT_OPERATIONS and isinstance(kwargs.get("messages"), _CONTAINER_ITERATORS):
+            # Even for unclaimed calls: the Datadog guardrail reads them too, before litellm copies them for fallbacks.
+            # Reading other iterables can fail, and the dispatcher would drop an error raised in on_started.
+            kwargs["messages"] = list(kwargs["messages"])
         if not _can_claim(kwargs):
             return
         pre, post = _requested_guardrails(event.operation, kwargs)

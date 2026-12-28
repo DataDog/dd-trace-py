@@ -32,6 +32,7 @@ from ddtrace.internal.settings.aiguard import AIGuardConfig
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.telemetry import TELEMETRY_NAMESPACE
 from ddtrace.internal.threads import Thread
+from ddtrace.internal.utils.http import Response
 from ddtrace.internal.utils.time import HourGlass
 from tests.aiguard.utils import assert_ai_guard_span
 from tests.aiguard.utils import assert_mock_execute_request_call
@@ -290,6 +291,31 @@ def test_evaluate_invalid_json_error_status(mock_execute_request, telemetry_mock
     )
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"Bad Gateway", id="plain text"),
+        pytest.param(b"502", id="plain text number"),
+        pytest.param(b'"gateway errors"', id="json string"),
+        pytest.param(b'["errors"]', id="json list"),
+    ],
+)
+@patch("ddtrace.internal.telemetry.telemetry_writer.add_count_metric")
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_evaluate_http_error_non_object_body(mock_execute_request, telemetry_mock, ai_guard_client, body):
+    """A gateway error body that is not a JSON object is still a bad status, not a TypeError."""
+    mock_execute_request.return_value = _TransportResponse(Response(status=502, body=body))
+
+    with pytest.raises(AIGuardClientError) as exc_info:
+        ai_guard_client.evaluate(TOOL_CALL)
+
+    assert str(exc_info.value) == "AI Guard service call failed, status: 502"
+    assert exc_info.value.status == 502
+    assert exc_info.value.errors == []
+    assert_telemetry(telemetry_mock, "requests", (("error", "true"),))
+    assert_telemetry(telemetry_mock, "error", (("type", "bad_status"),), extra=(("http_status", "502"),))
+
+
 @patch("ddtrace.internal.telemetry.telemetry_writer.add_count_metric")
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_evaluate_transport_failure(mock_execute_request, telemetry_mock, ai_guard_client):
@@ -348,6 +374,28 @@ def test_evaluate_invalid_action(mock_execute_request, telemetry_mock, ai_guard_
         str(exc_info.value)
         == "AI Guard service returned unrecognized action: 'GO_TO_SLEEP'. Expected ['ALLOW', 'DENY', 'ABORT']"
     )
+    assert_telemetry(telemetry_mock, "requests", (("error", "true"),))
+    assert_telemetry(telemetry_mock, "error", (("type", "bad_response"),))
+
+
+@pytest.mark.parametrize("flag", ["false", "true", 1, None])
+@patch("ddtrace.internal.telemetry.telemetry_writer.add_count_metric")
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_evaluate_non_boolean_blocking_flag_is_a_bad_response(
+    mock_execute_request, telemetry_mock, ai_guard_client, test_spans, flag
+):
+    """A DENY with a non-boolean is_blocking_enabled is reported as a bad response and never blocks."""
+    mock_execute_request.return_value = mock_evaluate_response("DENY", "Nope", ["deny_everything"], block=flag)
+
+    with pytest.raises(AIGuardClientError) as exc_info:
+        ai_guard_client.evaluate(TOOL_CALL)
+
+    assert str(exc_info.value) == "AI Guard service returned a non-boolean is_blocking_enabled value"
+    assert exc_info.value.status == 200
+    span = find_ai_guard_span(test_spans)
+    assert span.error == 1
+    assert span.get_tag(AI_GUARD.ACTION_TAG) is None
+    assert span.get_tag(AI_GUARD.BLOCKED_TAG) is None
     assert_telemetry(telemetry_mock, "requests", (("error", "true"),))
     assert_telemetry(telemetry_mock, "error", (("type", "bad_response"),))
 

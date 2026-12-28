@@ -140,7 +140,16 @@ class TracedCursor(wrapt.ObjectProxy):
             )
         ) as ctx:
             # Security and IAST validations run against the original query.
-            core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
+            core.dispatch(
+                "db_query_check",
+                (
+                    args,
+                    kwargs,
+                    self._self_config.integration_name,
+                    method,
+                    None if self._self_db_system == sql._DEFAULT_DB_SYSTEM else self._self_db_system,
+                ),
+            )
 
             if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
                 prepare = DatabaseQueryPrepareEvent(

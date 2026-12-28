@@ -40,7 +40,7 @@ exactly once per process (``Once`` / ``std::call_once``) because subinterpreters
 extension modules, and may rely on running before every Python after-fork hook, including on
 C-level forks that bypass ``os.register_at_fork``. Anything that needs Python code or ordered
 coordination with other ddtrace hooks still goes through ``forksafe``.
-``src/native/rand.rs`` (the RNG reseed) is the reference implementation.
+The RNG reseed in ``ddtrace-native`` is the reference implementation.
 
 .. _FS-2:
 
@@ -177,7 +177,7 @@ FS-10 Application threads never wait on ddtrace threads
 Code that runs on application threads while the application is serving work
 (instrumentation, tracer API calls such as starting and finishing spans, probes) hands work over
 without blocking: ``awake()`` is non-blocking by contract (see ``PeriodicThread_awake`` in
-``ddtrace/internal/native/_threads.cpp``), queues are unbounded or drop on overflow, and nothing calls
+``ext/_threads.cpp`` in the ``ddtrace-native`` producer), queues are unbounded or drop on overflow, and nothing calls
 ``join()`` or waits on an event owned by a ddtrace thread. A blocked application thread can also
 be the thread that forks, which deadlocks the fork.
 

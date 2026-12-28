@@ -101,6 +101,8 @@ The scenario class inherits from ``bm.Scenario`` and includes the configurable v
 
 Remember that the ``name: str`` attribute is inherited from ``bm.Scenario``, and keep in mind we use ``dataclasses`` underneath now instead of ``attrs``.
 
+The scenario runs against both the baseline and the candidate ``ddtrace``, and the baseline can be a release that predates the API the scenario measures. When the new API is missing, fall back to an older one that does the same work, so the comparison stays meaningful.
+
 Example
 ~~~~~~~
 

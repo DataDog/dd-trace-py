@@ -37,6 +37,7 @@ Parameters:
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 
@@ -92,6 +93,13 @@ _CLAIM_KEY_PREFIX = "_dd_ai_guard_ctx"
 def _claim_key(event: _BeforeModelCallEvent | _AfterInvocationEvent) -> str:
     """Key of the agent's claim handle: parallel Graph nodes share one invocation_state, each with its own agent."""
     return f"{_CLAIM_KEY_PREFIX}:{id(event.agent)}"
+
+
+def _claim(event: _BeforeModelCallEvent) -> None:
+    """Claim the AI Guard context at the first model call of the invocation."""
+    key = _claim_key(event)
+    if key not in event.invocation_state:
+        event.invocation_state[key] = set_aiguard_context_active()
 
 
 # Keys handled elsewhere (tool plumbing) or control-only (caching/reasoning);
@@ -236,15 +244,7 @@ def _convert_strands_messages(
 
 
 class AIGuardStrandsIntegration:
-    """Shared AI Guard evaluation logic for Strands Agents.
-
-    ``AIGuardStrandsPlugin`` (Plugin API) and ``AIGuardStrandsHookProvider``
-    (legacy HookProvider API) are thin wrappers that wire lifecycle events
-    to the ``_on_*_base`` methods defined here.
-
-    Subclasses only need to forward Strands lifecycle events to the
-    ``_on_*_base`` methods.  This class is **not** intended for direct use.
-    """
+    """Shared AI Guard evaluation logic for the Strands plugin and hook provider; not intended for direct use."""
 
     def __init__(self, *, detailed_error: bool = False, raise_error_on_tool_calls: bool = False):
         self._client: AIGuardClient = new_ai_guard_client()
@@ -283,9 +283,10 @@ class AIGuardStrandsIntegration:
         """
         # structured_output_async fires no model-call events, so it holds no claim and the
         # provider integrations evaluate that call.
-        key = _claim_key(event)
-        if key not in event.invocation_state:
-            event.invocation_state[key] = set_aiguard_context_active()
+        _claim(event)
+        self._evaluate_prompt(event)
+
+    def _evaluate_prompt(self, event: _BeforeModelCallEvent) -> None:
         try:
             messages = event.agent.messages
             system_prompt = event.agent.system_prompt
@@ -408,6 +409,22 @@ class AIGuardStrandsIntegration:
         except Exception:
             logger.debug("Failed to evaluate tool result", exc_info=True)
 
+    # Each evaluation is a blocking HTTP call: the async hooks run it in a worker thread, off the
+    # event loop of invoke_async and stream_async (contextvars are copied).
+    async def _on_before_model_call_async(self, event: _BeforeModelCallEvent) -> None:
+        # Claim on the event loop: a claim taken in the worker thread would stay in its copy of the context.
+        _claim(event)
+        await asyncio.to_thread(self._evaluate_prompt, event)
+
+    async def _on_after_model_call_async(self, event: _AfterModelCallEvent) -> None:
+        await asyncio.to_thread(self._on_after_model_call_base, event)
+
+    async def _on_before_tool_call_async(self, event: _BeforeToolCallEvent) -> None:
+        await asyncio.to_thread(self._on_before_tool_call_base, event)
+
+    async def _on_after_tool_call_async(self, event: _AfterToolCallEvent) -> None:
+        await asyncio.to_thread(self._on_after_tool_call_base, event)
+
 
 if _HAS_PLUGIN_API:
 
@@ -439,20 +456,20 @@ if _HAS_PLUGIN_API:
             self._on_after_invocation_base(event)
 
         @hook  # type: ignore[misc]
-        def on_before_model_call(self, event: _BeforeModelCallEvent) -> None:
-            self._on_before_model_call_base(event)
+        async def on_before_model_call(self, event: _BeforeModelCallEvent) -> None:
+            await self._on_before_model_call_async(event)
 
         @hook  # type: ignore[misc]
-        def on_after_model_call(self, event: _AfterModelCallEvent) -> None:
-            self._on_after_model_call_base(event)
+        async def on_after_model_call(self, event: _AfterModelCallEvent) -> None:
+            await self._on_after_model_call_async(event)
 
         @hook  # type: ignore[misc]
-        def on_before_tool_call(self, event: _BeforeToolCallEvent) -> None:
-            self._on_before_tool_call_base(event)
+        async def on_before_tool_call(self, event: _BeforeToolCallEvent) -> None:
+            await self._on_before_tool_call_async(event)
 
         @hook  # type: ignore[misc]
-        def on_after_tool_call(self, event: _AfterToolCallEvent) -> None:
-            self._on_after_tool_call_base(event)
+        async def on_after_tool_call(self, event: _AfterToolCallEvent) -> None:
+            await self._on_after_tool_call_async(event)
 
 else:
 
@@ -484,10 +501,18 @@ if _HAS_STRANDS:
             """Register AI Guard callbacks for agent lifecycle events."""
             registry.add_callback(_BeforeInvocationEvent, self._on_before_invocation_base)
             registry.add_callback(_AfterInvocationEvent, self._on_after_invocation_base)
-            registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_base)
-            registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_base)
-            registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_base)
-            registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_base)
+            if hasattr(registry, "invoke_callbacks_async"):
+                registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_async)
+                registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_async)
+                registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_async)
+                registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_async)
+            else:
+                # Before strands-agents 1.16 a coroutine callback is never awaited, so it would evaluate nothing;
+                # those versions get the synchronous callbacks.
+                registry.add_callback(_BeforeModelCallEvent, self._on_before_model_call_base)
+                registry.add_callback(_AfterModelCallEvent, self._on_after_model_call_base)
+                registry.add_callback(_AfterToolCallEvent, self._on_after_tool_call_base)
+                registry.add_callback(_BeforeToolCallEvent, self._on_before_tool_call_base)
 
 else:
 

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import sysconfig
 import tempfile
@@ -29,8 +29,8 @@ class UnsafeRestore(Exception):
 def compatibility_key() -> bytes:
     # Hash tracked build inputs and require an unmodified checkout. Regular Python
     # modules installed by the wheel can vary across revisions.
-    subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ext_cache.ROOT, check=True)
-    tracked = subprocess.check_output(
+    subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ext_cache.ROOT, check=True)  # nosec B603, B607
+    tracked = subprocess.check_output(  # nosec B603, B607
         ["git", "ls-files", "--stage", "-z", "--", ".", ":(exclude)docs/**", ":(exclude)releasenotes/**"],
         cwd=ext_cache.ROOT,
     )
@@ -43,7 +43,7 @@ def compatibility_key() -> bytes:
         digest.update(record + b"\0")
 
     tool_versions = [
-        subprocess.check_output(command, text=True).strip()
+        subprocess.check_output(command, text=True).strip()  # nosec B603
         for command in (
             ["sw_vers", "-buildVersion"],
             ["xcrun", "--sdk", "macosx", "--show-sdk-version"],
@@ -80,11 +80,9 @@ def compatibility_key() -> bytes:
         "DD_CYTHONIZE",
         "DD_SETUP_FORCE_CYTHONIZE",
         "DD_SERVERLESS_BUILD",
-        "DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY",
         "DD_PROFILING_NATIVE_HEAP_ENABLED",
         "DD_PROFILING_NATIVE_HEAP_TEST_SUPPORT",
         "DD_CMAKE_INCREMENTAL_BUILD",
-        "_DD_NATIVE_CARGO_TARGET_DIR",
     )
     env = {
         name: value
@@ -95,7 +93,7 @@ def compatibility_key() -> bytes:
     inputs = {
         "tools": tool_versions,
         "python": [sys.version, platform.machine(), sysconfig.get_config_var("SOABI")],
-        "dependencies": {name: version(name) for name in ("setuptools", "Cython", "setuptools-rust", "cmake")},
+        "dependencies": {name: version(name) for name in ("setuptools", "Cython", "cmake")},
         "flags": env,
         "cargo_config": [
             hashlib.sha256(path.read_bytes()).hexdigest()
@@ -107,20 +105,17 @@ def compatibility_key() -> bytes:
     return digest.hexdigest().encode()
 
 
-def wheel_inputs() -> list[tuple[str, Path, Path | None]]:
+def wheel_inputs() -> list[tuple[str, Path, Path]]:
     ext_cache.INPLACE = False
     entries, _ = ext_cache.invoke_ext_hashes()
     inputs = []
     for name, source_hash, destination in entries:
         target = Path(destination)
-        bundle: Path | None
         if target.suffix == ".so":
             build_lib, *parts = target.relative_to(ext_cache.ROOT / "build").parts
             if not build_lib.startswith("lib.") or not parts or parts[0] != "ddtrace":
                 raise CacheMiss(f"Unexpected wheel library path for {name}")
             bundle = Path(*parts).with_suffix(".dSYM")
-        elif target == ext_cache.ROOT / "src/native/target3.12/include/datadog" / target.name and target.suffix == ".h":
-            bundle = None
         else:
             raise CacheMiss(f"Unsupported cache entry for {name}")
 
@@ -128,7 +123,7 @@ def wheel_inputs() -> list[tuple[str, Path, Path | None]]:
             raise CacheMiss(f"Unexpected resolved build path for {name}")
         inputs.append((f"extensions/{name}/{source_hash}/{target.name}", target, bundle))
 
-    if not any(bundle is not None for _, _, bundle in inputs):
+    if not inputs:
         raise CacheMiss("No compiled extensions found")
     return inputs
 
@@ -140,7 +135,7 @@ def save(archive_path: Path, symbols_zip: Path) -> None:
         symbols_dir = Path(tmp)
         symbols.extractall(symbols_dir)
         for _, target, bundle in inputs:
-            if bundle is not None and not dsym_matches(target, symbols_dir / bundle):
+            if not dsym_matches(target, symbols_dir / bundle):
                 raise CacheMiss(f"Missing or mismatched dSYM for {target.name}")
 
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
@@ -163,7 +158,7 @@ def restore(archive_path: Path, staging: Path) -> None:
             if target.exists() or target.is_symlink():
                 raise CacheMiss(f"Build output already exists for {target.name}")
             cached = Path(archive.extract(member, staging))
-            if bundle is not None and not dsym_matches(cached, staging / "symbols" / bundle):
+            if not dsym_matches(cached, staging / "symbols" / bundle):
                 raise CacheMiss(f"Missing or mismatched dSYM for {target.name}")
             files.append((cached, target))
 

@@ -1,5 +1,6 @@
 """AIGuardClient._evaluate_policies: the policy evaluation of one target, such as an MCP server connection."""
 
+import json
 import logging
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -9,6 +10,7 @@ import pytest
 from ddtrace import config
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClientError
+from ddtrace.aiguard import MCPPolicyTarget
 from ddtrace.aiguard import Options
 from ddtrace.aiguard import middleware
 from ddtrace.aiguard._api_client import AIGuardClient
@@ -35,7 +37,9 @@ from tests.aiguard.utils import mock_evaluate_response
 
 EXECUTE_REQUEST = "ddtrace.aiguard._api_client.AIGuardClient._execute_request"
 ADD_COUNT_METRIC = "ddtrace.internal.telemetry.telemetry_writer.add_count_metric"
-TARGET = {
+TARGET = MCPPolicyTarget(transport="sse", name="atlassian", url="https://mcp.example.com")
+# TARGET as the request sends it.
+SENT_TARGET = {
     "type": "mcp_server",
     "mcp_server": {
         "operation": "connect",
@@ -91,12 +95,43 @@ def test_request_is_the_rfc_payload_sent_to_the_policies_endpoint(mock_execute_r
     # One target per request and the meta of evaluate with the default profile; never the /evaluate endpoint.
     mock_execute_request.assert_called_once_with(
         "https://api.example.com/ai-guard/policies/evaluate",
-        {"data": {"attributes": {"targets": [TARGET], "meta": {**META, "profile": "custom_agents"}}}},
+        {"data": {"attributes": {"targets": [SENT_TARGET], "meta": {**META, "profile": "custom_agents"}}}},
     )
     # Only this request has the profile: evaluate keeps sending its meta without it.
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     ai_guard_client.evaluate([{"role": "user", "content": "hello"}])
     assert mock_execute_request.call_args.args[1]["data"]["attributes"]["meta"] == META
+
+
+@pytest.mark.parametrize(
+    "target,expected",
+    [
+        pytest.param(
+            MCPPolicyTarget(transport="stdio", command="uvx", args=["mcp-server-fetch"]),
+            {
+                "operation": "connect",
+                "managed_by": "client",
+                "transport": "stdio",
+                "command": "uvx",
+                "args": ["mcp-server-fetch"],
+            },
+            id="local server",
+        ),
+        pytest.param(
+            MCPPolicyTarget(transport="unknown", name="docs", managed_by="provider"),
+            {"operation": "connect", "managed_by": "provider", "transport": "unknown", "name": "docs"},
+            id="provider-managed server",
+        ),
+    ],
+)
+@patch(EXECUTE_REQUEST)
+def test_mcp_target_sends_the_fields_that_are_set(mock_execute_request, ai_guard_client, target, expected):
+    mock_execute_request.return_value = mock_evaluate_policies_response("ALLOW")
+
+    ai_guard_client._evaluate_policies(target)
+
+    attributes = mock_execute_request.call_args.args[1]["data"]["attributes"]
+    assert attributes["targets"] == [{"type": "mcp_server", "mcp_server": expected}]
 
 
 @pytest.mark.parametrize(
@@ -204,10 +239,8 @@ def test_missing_remote_blocking_setting_does_not_block(mock_execute_request, ai
 
 @patch(EXECUTE_REQUEST)
 def test_span_identifies_the_connection_evaluation(mock_execute_request, ai_guard_client, tracer, test_spans):
-    target = {
-        "type": "mcp_server",
-        "mcp_server": {"operation": "connect", "managed_by": "client", "transport": "stdio", "command": "uvx"},
-    }
+    args = ["mcp-server-fetch"]
+    target = MCPPolicyTarget(transport="stdio", command="uvx", args=args)
     mock_execute_request.return_value = mock_evaluate_policies_response(
         "DENY", reason="MCP server denied by policy", policy={"id": "policy_123", "version": "42"}
     )
@@ -217,7 +250,7 @@ def test_span_identifies_the_connection_evaluation(mock_execute_request, ai_guar
             ai_guard_client._evaluate_policies(
                 target, Options(block=True), source=AI_GUARD.SOURCE_AUTO, integration=AI_GUARD.INTEGRATION_OPENAI_AGENTS
             )
-    target["mcp_server"]["command"] = "changed after the evaluation"
+    args.append("changed after the evaluation")
 
     (span,) = [span for span in test_spans.spans if span.name == AI_GUARD.RESOURCE_TYPE]
     assert {key: value for key, value in span.get_tags().items() if key.startswith("ai_guard.")} == {
@@ -236,7 +269,13 @@ def test_span_identifies_the_connection_evaluation(mock_execute_request, ai_guar
         "targets": [
             {
                 "type": "mcp_server",
-                "mcp_server": {"operation": "connect", "managed_by": "client", "transport": "stdio", "command": "uvx"},
+                "mcp_server": {
+                    "operation": "connect",
+                    "managed_by": "client",
+                    "transport": "stdio",
+                    "command": "uvx",
+                    "args": ["mcp-server-fetch"],
+                },
             }
         ]
     }
@@ -553,8 +592,10 @@ def test_agent_path_sends_policies_to_the_proxy_route(agent_connection, tracer):
 
     agent_connection.assert_called_once()
     assert agent_connection.call_args.args[0] == "http://agent:8126"
-    method, path, _, headers = agent_connection.return_value.request.call_args.args
+    method, path, body, headers = agent_connection.return_value.request.call_args.args
     assert (method, path) == ("POST", "/ai_guard/proxy/api/v2/ai-guard/policies/evaluate")
+    # The encoder writes an object that it does not know as a string, so the target must reach it as a dict.
+    assert json.loads(body)["data"]["attributes"]["targets"] == [SENT_TARGET]
     assert "DD-API-KEY" not in headers
     assert "DD-APPLICATION-KEY" not in headers
 

@@ -27,10 +27,6 @@ variables:
   rules:
     - when: never
 
-deploy_to_reliability_env:
-  rules:
-    - when: never
-
 # The root .gitlab-ci.yml overrides this job's rules (root takes priority over
 # includes), so this `when: never` is a safety net in case that override is removed.
 speedlab-python-synthetic-profiling-pr-comment:

@@ -16,6 +16,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal import service
 from ddtrace.internal import uwsgi
 from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings import env as _env
@@ -26,6 +27,7 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.profiling import collector
 from ddtrace.profiling import scheduler
 from ddtrace.profiling.collector import exception
+from ddtrace.profiling.collector import gc as gc_collector
 from ddtrace.profiling.collector import memalloc
 from ddtrace.profiling.collector import pytorch
 from ddtrace.profiling.collector import stack
@@ -221,6 +223,7 @@ class _ProfilerInstance(service.Service):
         _exception_profiling_enabled: Optional[bool] = None,
         enable_code_provenance: Optional[bool] = None,
         endpoint_collection_enabled: Optional[bool] = None,
+        _gc_collector_enabled: Optional[bool] = None,
     ) -> None:
         super().__init__()
         # User-supplied values
@@ -239,6 +242,9 @@ class _ProfilerInstance(service.Service):
         )
         self._lock_collector_enabled: bool = (
             _lock_collector_enabled if _lock_collector_enabled is not None else profiling_config.lock.enabled
+        )
+        self._gc_collector_enabled: bool = (
+            _gc_collector_enabled if _gc_collector_enabled is not None else profiling_config.gc_time.enabled
         )
         self._pytorch_collector_enabled: bool = (
             _pytorch_collector_enabled if _pytorch_collector_enabled is not None else profiling_config.pytorch.enabled
@@ -283,13 +289,20 @@ class _ProfilerInstance(service.Service):
         if self._lambda_function_name is not None:
             self.tags.update({"functionname": self._lambda_function_name})
 
-        # Build the list of enabled Profiling features and send along as a tag
-        profiler_config = config_str(profiling_config)
+        # Build the list of enabled Profiling features and send along as a tag.
+        # Reflect this instance's GC choice: remote all-off can suppress bootstrap GC
+        # without clearing the env opt-in that config_str reads.
+        profiler_config: str = config_str(profiling_config)
+        if not self._gc_collector_enabled:
+            features: list[str] = [f for f in profiler_config.split("_") if f != "gctime"]
+            profiler_config = "_".join(features)
         self.tags.update({"profiler_config": profiler_config})
 
         if self.endpoint_collection_enabled:
             self.tracer._endpoint_call_counter_span_processor.enable()
 
+        # GC sample types sit in SampleType::All (like GPU): empty columns when the
+        # collector is off; no late add_type / reserve path.
         ddup.config(
             env=self.env,
             service=self.service,
@@ -309,12 +322,16 @@ class _ProfilerInstance(service.Service):
         # snapshot at startup; runtime-mutable values (e.g. the adaptive
         # sampling interval) are already exposed via ProfilerStats fields.
         try:
-            settings = profiling_config.dump_settings()
+            settings: dict[str, Any] = profiling_config.dump_settings()
             # Drop `tags`: user/process tags already ride on the upload event's
             # dedicated tag channel and would otherwise be duplicated into
             # `info.profiler.settings.tags.*` for no extra signal.
             settings.pop("tags", None)
-            info_payload = {"profiler": {"settings": settings}}
+            # Match profiler_config: remote suppress can leave the env opt-in true
+            # while this instance has no GC collector.
+            if not self._gc_collector_enabled:
+                settings["gc_time.enabled"] = False
+            info_payload: dict[str, Any] = {"profiler": {"settings": settings}}
             ddup.set_profiler_settings_json(json.dumps(info_payload))
         except Exception:
             LOG.debug("[profiling] Failed to publish profiler settings to info channel", exc_info=True)
@@ -327,6 +344,18 @@ class _ProfilerInstance(service.Service):
                 LOG.debug("[profiling] Profiling ExceptionCollector initialized")
             except Exception:
                 LOG.error("[profiling] Failed to start ExceptionCollector, disabling.", exc_info=True)
+
+        if self._gc_collector_enabled and not gc_pause.is_available:
+            LOG.debug("[profiling] GCCollector unavailable: %s", gc_pause.failure_msg)
+            self._gc_collector_enabled = False
+
+        if self._gc_collector_enabled:
+            LOG.debug("[profiling] Profiling GCCollector enabled")
+            try:
+                self._collectors.append(gc_collector.GCCollector())
+                LOG.debug("[profiling] Profiling GCCollector initialized")
+            except Exception:
+                LOG.error("[profiling] Failed to start GCCollector, disabling.", exc_info=True)
 
         if self._stack_collector_enabled:
             LOG.debug("[profiling] Profiling StackCollector enabled")
@@ -479,6 +508,7 @@ class _ProfilerInstance(service.Service):
         "_memory_collector_enabled",
         "_stack_collector_enabled",
         "_lock_collector_enabled",
+        "_gc_collector_enabled",
         "_pytorch_collector_enabled",
         "_exception_profiling_enabled",
     )

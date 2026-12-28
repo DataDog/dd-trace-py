@@ -128,8 +128,8 @@ def test_httplib_patched_request_is_blocked_through_both_wrappers(test_spans):
     from ddtrace.appsec._common_module_patches import patch_common_modules
     from ddtrace.appsec._common_module_patches import unpatch_common_modules
     from ddtrace.appsec._constants import WAF_ACTIONS
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
     from ddtrace.contrib.internal.httplib.patch import _wrap_request as httplib_wrap_request
     from ddtrace.contrib.internal.httplib.patch import patch
     from ddtrace.contrib.internal.httplib.patch import unpatch

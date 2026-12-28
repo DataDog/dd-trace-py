@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes evaluations failing, or MCP servers being left out of an evaluation, when an MCP server's
+    URL, name, or stdio command cannot be accepted by the AI Guard API (such as a non-HTTP URL, an unsupported
+    host, a blank name, or an invalid stdio command). The tool calls of such a server are now evaluated without
+    MCP policies.

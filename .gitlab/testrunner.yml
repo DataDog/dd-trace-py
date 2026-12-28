@@ -23,6 +23,7 @@ variables:
     PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
     PIP_RETRIES: "10"
     PIP_DEFAULT_TIMEOUT: "60"
+    PYTEST_ADDOPTS: "-o ddtrace_skippable_tests_timeout_seconds=15"
   artifacts:
     when: always
     paths:

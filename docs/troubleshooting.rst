@@ -100,8 +100,8 @@ Build failures when installing ddtrace locally
 ==============================================
 
 When installing ddtrace from source locally (e.g. ``pip install -e .``), you may encounter build failures,
-CMake errors, or stale native extension issues. Build requires Rust, cmake, Cython, and setuptools-rust—see
-:doc:`build_system` for installation. Run a full clean to remove cached artifacts before reinstalling:
+CMake errors, or stale native extension issues. See :doc:`build_system` for build dependencies
+and how to install the pinned ``ddtrace-native`` wheel. Run a full clean to remove cached artifacts before reinstalling:
 
 **Preferred: scripts/clean** (creates a venv with build deps via uv, no global install needed):
 

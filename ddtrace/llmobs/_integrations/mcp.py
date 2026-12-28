@@ -416,6 +416,8 @@ class MCPIntegration(BaseLLMIntegration):
         """
         if not self.llmobs_enabled:
             return
+        # Set now so that LLMObs.annotate() works in the tool handler
+        self._set_call_tool_request_overrides(span, request, None)
 
         params = _get_attr(request, "params", None)
         arguments = _get_attr(params, "arguments", None)

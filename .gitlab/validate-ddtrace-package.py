@@ -27,6 +27,7 @@ from pathlib import Path
 import sys
 from zipfile import ZipFile
 
+from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.utils import parse_sdist_filename
 from packaging.utils import parse_wheel_filename
@@ -147,6 +148,38 @@ def read_wheel_metadata(wheel: ZipFile, name: str, version: Version) -> Message:
     return metadata
 
 
+def check_native_dependency(wheel: ZipFile, metadata: Message, flavor: str) -> None:
+    expected = "ddtrace-native-serverless" if flavor == "_serverless" else "ddtrace-native"
+    requirements = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
+    native = [req for req in requirements if req.name in {"ddtrace-native", "ddtrace-native-serverless"}]
+    if len(native) != 1 or native[0].name != expected or native[0].marker is not None:
+        raise ValueError(f"expected an unconditional dependency on {expected}, found {native}")
+    specs = list(native[0].specifier)
+    if len(specs) != 1 or specs[0].operator != "==" or specs[0].version.endswith(".*"):
+        raise ValueError(f"expected an exact pin for {expected}, found {native}")
+
+    moved_extensions = (
+        "ddtrace/internal/native/_native.",
+        "ddtrace/internal/native/_threads.",
+        "ddtrace/internal/native/_msgpack.",
+        "ddtrace/internal/datadog/profiling/ddup/_ddup.",
+        "ddtrace/internal/datadog/profiling/stack/_stack.",
+        "ddtrace/internal/datadog/profiling/gc_pause/_gc_pause.",
+        "ddtrace/profiling/collector/_memalloc.",
+    )
+    bundled = [
+        path
+        for path in wheel.namelist()
+        if path.startswith("_ddtrace_native/")
+        or (
+            Path(path).suffix in {".so", ".dylib", ".pyd", ".dll"}
+            and (path.startswith(moved_extensions) or Path(path).name.startswith(("libdd_wrapper", "_profiling_ffi")))
+        )
+    ]
+    if bundled:
+        raise ValueError(f"contains artifacts owned by {expected}: {bundled}")
+
+
 def parse_actual_wheels(
     wheels_dir: str,
 ) -> tuple[set[tuple[str, str, str, str]], list[str], int]:
@@ -175,9 +208,10 @@ def parse_actual_wheels(
             else:
                 raise ValueError(f"Cannot parse platform from {wheel_file.name} - searched for marker {marker}")
 
-            with ZipFile(wheel_file) as wheel:
-                read_wheel_metadata(wheel, name, version)
             flavor = name.replace("ddtrace", "").replace("-", "_")
+            with ZipFile(wheel_file) as wheel:
+                metadata = read_wheel_metadata(wheel, name, version)
+                check_native_dependency(wheel, metadata, flavor)
             actual.add((str(version), py_tag, platform, flavor))
         except Exception as e:
             errors.append(f"{wheel_file.name}: {e}")

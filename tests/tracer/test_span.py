@@ -22,6 +22,16 @@ from tests.utils import TracerTestCase
 from tests.utils import override_global_config
 
 
+class _UserClient:
+    class Error(Exception):
+        pass
+
+
+class _OrderClient:
+    class Error(Exception):
+        pass
+
+
 class SpanTestCase(TracerTestCase):
     def test_ids(self):
         s = Span(name="span.test")
@@ -433,6 +443,17 @@ class SpanTestCase(TracerTestCase):
         span.assert_span_event_count(1)
         span.assert_span_event_attributes(0, {"exception.type": "builtins.RuntimeError", "exception.message": "bim"})
 
+    def test_span_record_exception_nested_class(self):
+        span = self.start_span("span")
+        try:
+            raise _UserClient.Error("request failed")
+        except _UserClient.Error as e:
+            span.record_exception(e)
+        span.finish()
+
+        span.assert_span_event_count(1)
+        span.assert_span_event_attributes(0, {"exception.type": "tests.tracer.test_span._UserClient.Error"})
+
     def test_span_record_multiple_exceptions(self):
         span = self.start_span("span")
         try:
@@ -683,7 +704,32 @@ def test_set_exc_info_with_str_override():
     span.finish()
     assert span.get_tag(ERROR_MSG) == "CustomException"
     assert span.get_tag(ERROR_STACK) is not None
-    assert span.get_tag(ERROR_TYPE) == "tests.tracer.test_span.CustomException"
+    assert (
+        span.get_tag(ERROR_TYPE)
+        == "tests.tracer.test_span.test_set_exc_info_with_str_override.<locals>.CustomException"
+    )
+
+
+def _error_type_of(exc):
+    span = Span("span")
+    try:
+        raise exc
+    except Exception:
+        span.set_exc_info(*sys.exc_info())
+    span.finish()
+    return span.get_tag(ERROR_TYPE)
+
+
+def test_set_exc_info_nested_exception_classes_are_distinct():
+    user_error_type = _error_type_of(_UserClient.Error("request failed"))
+    order_error_type = _error_type_of(_OrderClient.Error("request failed"))
+
+    assert user_error_type == "tests.tracer.test_span._UserClient.Error"
+    assert order_error_type == "tests.tracer.test_span._OrderClient.Error"
+
+
+def test_set_exc_info_builtin_exception_type():
+    assert _error_type_of(ValueError("bad value")) == "builtins.ValueError"
 
 
 def test_set_exc_info_with_systemexit():

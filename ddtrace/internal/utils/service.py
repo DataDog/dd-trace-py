@@ -92,12 +92,12 @@ def ext_service(
 
 def set_service_and_source(
     span: _SpanLike,
-    service: str,
+    service: Optional[str],
     int_config: Union["IntegrationConfig", "dict[str, Any]"],
     default_service_key: str = "_default_service",
 ) -> None:
     service_source = ""
-    mapped_service = config.service_mapping.get(service, service)
+    mapped_service = config.service_mapping.get(service, service) if service is not None else None
     if service != mapped_service:
         service_source = "opt.service_mapping"
         service = mapped_service

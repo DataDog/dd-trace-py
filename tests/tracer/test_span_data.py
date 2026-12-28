@@ -1362,13 +1362,14 @@ def test_span_event_string_attribute_value_cycle_is_collectable():
     `__traverse__` was added on the key/key-only path.
     """
     import gc
+    import weakref
 
     from ddtrace.internal.native._native import SpanData
 
     class CycleStr(str):
         pass
 
-    initial = _count_objects_of_type("SpanData")
+    refs: list[weakref.ReferenceType] = []
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
@@ -1378,12 +1379,13 @@ def test_span_event_string_attribute_value_cycle_is_collectable():
             value = CycleStr("v")
             value.span = span
             span._add_event("evt", attributes={"k": value})
+            refs.append(weakref.ref(value))
             del span
             del value
-        assert _count_objects_of_type("SpanData") - initial == N
+        assert sum(1 for ref in refs if ref() is not None) == N
         freed = gc.collect()
         assert freed > 0, "gc.collect freed nothing — span event attribute values are not visited"
-        assert _count_objects_of_type("SpanData") == initial
+        assert sum(1 for ref in refs if ref() is not None) == 0
     finally:
         if gc_was_enabled:
             gc.enable()
@@ -1395,13 +1397,14 @@ def test_span_event_string_attribute_value_in_array_cycle_is_collectable():
     traversal.
     """
     import gc
+    import weakref
 
     from ddtrace.internal.native._native import SpanData
 
     class CycleStr(str):
         pass
 
-    initial = _count_objects_of_type("SpanData")
+    refs: list[weakref.ReferenceType] = []
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
@@ -1411,12 +1414,13 @@ def test_span_event_string_attribute_value_in_array_cycle_is_collectable():
             value = CycleStr("v")
             value.span = span
             span._add_event("evt", attributes={"k": [value, value]})
+            refs.append(weakref.ref(value))
             del span
             del value
-        assert _count_objects_of_type("SpanData") - initial == N
+        assert sum(1 for ref in refs if ref() is not None) == N
         freed = gc.collect()
         assert freed > 0, "gc.collect freed nothing — array value branch not visited"
-        assert _count_objects_of_type("SpanData") == initial
+        assert sum(1 for ref in refs if ref() is not None) == 0
     finally:
         if gc_was_enabled:
             gc.enable()

@@ -25,6 +25,7 @@ _PUBLIC_SYMBOLS = [
     "Function",
     "ImageURL",
     "MCP",
+    "MCPPolicyTarget",
     "MCPServer",
     "Message",
     "Options",
