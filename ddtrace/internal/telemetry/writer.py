@@ -2,7 +2,6 @@ from collections import deque
 import itertools
 import logging
 import os
-import sys
 import traceback
 from types import CodeType
 from types import FrameType
@@ -18,6 +17,7 @@ from ddtrace.internal import atexit
 from ddtrace.internal import excepthook
 from ddtrace.internal import forksafe
 from ddtrace.internal import threads
+from ddtrace.internal import uwsgi
 from ddtrace.internal.endpoints import HttpEndPoint
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.logger import get_logger
@@ -563,7 +563,7 @@ class TelemetryWriter:
         else:
             self._disable_without_lock()
 
-    def _disable_without_lock(self) -> None:
+    def _disable_without_lock(self, *, stop_native_off_thread: bool = False) -> None:
         self._enabled = False
         if self._identity_refresh_enabled:
             remove_runtime_identity_refresh(self._refresh_runtime_identity)
@@ -576,13 +576,31 @@ class TelemetryWriter:
                 log.debug("Failed to stop the telemetry dependency collector", exc_info=True)
             self._deps_collector = None
         if self._worker is not None:
-            try:
-                # NOTE: send_app_closing is currently ignored by the native worker
-                # (it always emits app-closing in the origin process); see
-                # TelemetryWorker.stop in ddtrace/internal/native/_native.pyi.
-                self._worker.stop(send_app_closing=get_parent_runtime_id() is None)
-            except Exception:
-                log.debug("Failed to stop the native telemetry worker", exc_info=True)
+            if stop_native_off_thread and uwsgi._get_uwsgi() is not None:
+                # Under uWSGI the exiting thread's Tokio context is destroyed before Python
+                # atexit handlers run (#22457), so stop() would panic there. Offload only the
+                # native worker stop() to a background thread; keep Python-side coordination
+                # (_deps_collector.stop(), identity refresh, endpoints) on the calling thread to
+                # avoid an FS-6 violation. Wait boundedly so the flush completes before returning.
+                worker = self._worker
+
+                def _stop_native() -> None:
+                    try:
+                        worker.stop(send_app_closing=get_parent_runtime_id() is None)
+                    except Exception:
+                        log.debug("Failed to stop the native telemetry worker", exc_info=True)
+
+                thread = threads.Thread(target=_stop_native, name="ddtrace-telemetry-stop")
+                thread.start()
+                thread.join(timeout=5.0)
+            else:
+                try:
+                    # NOTE: send_app_closing is currently ignored by the native worker
+                    # (it always emits app-closing in the origin process); see
+                    # TelemetryWorker.stop in ddtrace/internal/native/_native.pyi.
+                    self._worker.stop(send_app_closing=get_parent_runtime_id() is None)
+                except Exception:
+                    log.debug("Failed to stop the native telemetry worker", exc_info=True)
             self._worker = None
             self.started = False
             _unbind_metric_recorders(self)
@@ -1114,32 +1132,24 @@ class TelemetryWriter:
     def app_shutdown(self) -> None:
         """Shut down the telemetry writer and flush the final app-closing event.
 
-        Runs ``periodic(force_flush=False)`` and ``disable()`` on a background thread under uWSGI
-        so they do not execute on the exiting thread whose Tokio context thread-local has been
-        destroyed by glibc TLS destructors before Python's atexit handlers run
-        (issue #22457). ``NativeRuntime.shutdown()`` applies the same treatment to the shared
-        runtime itself (#19086). Outside uWSGI the shutdown runs inline on the calling thread as
-        before.
+        Runs ``periodic(force_flush=False)`` and Python-side disable coordination
+        (dependency collector, identity refresh, endpoints) on the calling thread.
+        Under uWSGI, only the native ``worker.stop()`` is offloaded to a background
+        thread, because glibc destroys the exiting thread's Tokio context TLS before
+        Python atexit handlers run (#22457). Offloading only the native stop -- not
+        ``_deps_collector.stop()`` -- avoids an FS-6 violation (one ddtrace thread
+        stopping another). The join is bounded (FS-7 / FS-10).
         """
-        def _shutdown():
+        if self._worker is not None:
             # The native stop() unconditionally drains the buffer and sends an
             # app-closing event, so there's no need for an additional flush
             # here (which would incur a heartbeat and an additional separate
             # request for the final stop).
-            if self._worker is not None:
-                self.periodic(force_flush=False)
-            self.disable()
+            self.periodic(force_flush=False)
 
-        if "uwsgi" in sys.modules:
-            # Run off the exiting thread: under uWSGI glibc destroys the thread's
-            # Tokio context TLS before Python atexit handlers run, so stop() would
-            # panic on that thread (#22457). Wait boundedly so the flush completes
-            # before app_shutdown() returns.
-            thread = threads.Thread(target=_shutdown, name="ddtrace-telemetry-shutdown")
-            thread.start()
-            thread.join(timeout=5.0)
-            return
-        _shutdown()
+        # Python-side shutdown coordination stays on the calling thread; only the
+        # native worker stop() is offloaded under uWSGI (see #22457).
+        self._disable_without_lock(stop_native_off_thread=uwsgi._get_uwsgi() is not None)
 
     def set_test_session_token(self, token: Optional[str]) -> None:
         """Test-only: tag telemetry with an X-Datadog-Test-Session-Token header.

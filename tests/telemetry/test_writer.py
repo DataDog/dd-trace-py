@@ -429,68 +429,79 @@ def test_app_shutdown_sends_a_single_closing_flush(telemetry_writer, test_agent_
     assert batches == [["app-started"], ["app-dependencies-loaded", "app-closing"]], batches
 
 
-def test_app_shutdown_runs_stop_off_exiting_thread_under_uwsgi(monkeypatch):
-    """Under uWSGI the exiting thread's Tokio context is destroyed by glibc TLS destructors
-    before Python atexit handlers run, so worker.stop() on that thread panics (issue #22457).
-    app_shutdown must therefore run ``periodic``/``disable`` on a background thread under uWSGI,
-    like NativeRuntime.shutdown() (#19086), and wait boundedly so the flush completes before
-    app_shutdown() returns.
-
-    A bare writer is used; we record which OS thread calls ``periodic`` and ``disable``.
+def test_app_shutdown_stops_native_worker_off_thread_under_uwsgi(monkeypatch):
+    """Under uWSGI, only native ``worker.stop()`` runs off the calling thread;
+    ``periodic()`` and Python-side disable (collector, identity, endpoints) stay
+    on the calling thread (FS-6). ``app_shutdown()`` waits boundedly so the
+    flush completes before returning (#22457).
     """
     import types
 
     monkeypatch.setitem(sys.modules, "uwsgi", types.SimpleNamespace())
 
     writer = TelemetryWriter.__new__(TelemetryWriter)
-    writer._worker = object()
+    fake_worker = _FakeTelemetryWorker()
+    writer._worker = fake_worker
     writer._enabled = True
-    done = threading.Event()
-    idents = []
+    writer._identity_refresh_enabled = False
+    writer._deps_collector = None
+    writer._worker_subscribers = []
+
+    periodic_idents = []
 
     def _record_periodic(force_flush=False):
-        idents.append(("periodic", threading.get_ident()))
-        if force_flush:
-            pass
-
-    def _record_disable():
-        idents.append(("disable", threading.get_ident()))
-        done.set()
+        periodic_idents.append(threading.get_ident())
 
     writer.periodic = _record_periodic
-    writer.disable = _record_disable
 
     calling_ident = threading.get_ident()
     writer.app_shutdown()
 
-    # app_shutdown() joins the background thread, so periodic/disable are complete on return.
-    assert done.is_set(), "shutdown did not complete before app_shutdown() returned"
-    assert len(idents) == 2
-    assert idents[0][0] == "periodic" and idents[1][0] == "disable"
-    assert all(ident != calling_ident for _, ident in idents)
+    # periodic() ran inline on the calling thread
+    assert periodic_idents == [calling_ident]
+    # native worker.stop() ran off-thread on a background thread
+    assert len(fake_worker.stop_idents) == 1
+    assert fake_worker.stop_idents[0] != calling_ident
+    # worker handle cleared after stop
+    assert writer._worker is None
 
 
-def test_app_shutdown_runs_inline_without_uwsgi(monkeypatch):
-    """Outside uWSGI the shutdown keeps running on the calling thread (no thread hop)."""
+def test_app_shutdown_stops_native_worker_inline_without_uwsgi(monkeypatch):
+    """Without uWSGI, everything runs inline on the calling thread (no thread hop)."""
     monkeypatch.delitem(sys.modules, "uwsgi", raising=False)
 
     writer = TelemetryWriter.__new__(TelemetryWriter)
-    writer._worker = object()
+    fake_worker = _FakeTelemetryWorker()
+    writer._worker = fake_worker
     writer._enabled = True
-    idents = []
+    writer._identity_refresh_enabled = False
+    writer._deps_collector = None
+    writer._worker_subscribers = []
+
+    periodic_idents = []
 
     def _record_periodic(force_flush=False):
-        idents.append(("periodic", threading.get_ident()))
-
-    def _record_disable():
-        idents.append(("disable", threading.get_ident()))
+        periodic_idents.append(threading.get_ident())
 
     writer.periodic = _record_periodic
-    writer.disable = _record_disable
 
+    calling_ident = threading.get_ident()
     writer.app_shutdown()
 
-    assert idents == [("periodic", threading.get_ident()), ("disable", threading.get_ident())]
+    assert periodic_idents == [calling_ident]
+    assert len(fake_worker.stop_idents) == 1
+    assert fake_worker.stop_idents[0] == calling_ident
+    assert writer._worker is None
+
+
+class _FakeTelemetryWorker:
+    """Stand-in for the native TelemetryWorker; records which thread calls stop()."""
+
+    def __init__(self):
+        self.stop_idents = []
+
+    def stop(self, send_app_closing=True):
+        self.stop_idents.append(threading.get_ident())
 
 
 def test_add_integration(telemetry_writer, test_agent_session, mock_time):
