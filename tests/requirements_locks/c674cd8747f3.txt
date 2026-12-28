@@ -11,8 +11,8 @@ iniconfig==2.3.1
 mock==5.2.0
 packaging==26.4
 pluggy==1.7.0
-psycopg==3.3.10
-pygments==2.21.0
+psycopg==3.3.11
+pygments==2.21.1
 pytest==8.4.2
 pytest-asyncio==0.23.7
 pytest-cov==7.1.0
