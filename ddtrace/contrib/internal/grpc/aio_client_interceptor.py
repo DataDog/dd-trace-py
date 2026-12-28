@@ -1,6 +1,9 @@
 import asyncio
+from collections.abc import Awaitable
 import functools
 from typing import Callable
+from typing import Optional
+from typing import TypeVar
 from typing import Union
 
 import grpc
@@ -32,6 +35,8 @@ from ddtrace.trace import tracer
 
 log = get_logger(__name__)
 
+_UnaryResponseCallT = TypeVar("_UnaryResponseCallT", aio.StreamUnaryCall, aio.UnaryUnaryCall)
+
 
 def create_aio_client_interceptors(host: str, port: int) -> tuple[aio.ClientInterceptor, ...]:
     return (
@@ -42,7 +47,7 @@ def create_aio_client_interceptors(host: str, port: int) -> tuple[aio.ClientInte
     )
 
 
-def _handle_add_callback(call, callback):
+def _handle_add_callback(call: aio.Call, callback: Callable[[aio.Call], None]) -> None:
     try:
         call.add_done_callback(callback)
     except NotImplementedError:
@@ -67,6 +72,8 @@ def _done_callback_unary(span: Span, code: grpc.StatusCode, details: str) -> Cal
 
 
 _GRPC_AIO_ERROR_HANDLED = "_dd.grpc_aio.error_handled"
+_GRPC_AIO_STREAM_ACTIVE = "_dd.grpc_aio.stream_active"
+_GRPC_AIO_TERMINAL_PENDING = "_dd.grpc_aio.terminal_pending"
 
 
 def _claim_stream_error(span: Span) -> bool:
@@ -82,6 +89,9 @@ async def _finish_stream_terminal_state(
     fallback_code: Union[grpc.StatusCode, None],
     fallback_details: Union[str, None],
 ) -> None:
+    if span._get_ctx_item(_GRPC_AIO_STREAM_ACTIVE):
+        span._set_ctx_item(_GRPC_AIO_TERMINAL_PENDING, True)
+        return
     if not _claim_stream_error(span):
         return
     try:
@@ -130,6 +140,13 @@ def _done_callback_stream(span: Span) -> Callable[[aio.Call], None]:
         except ValueError:
             code, _details = None, None
         if code != grpc.StatusCode.OK:
+            if span._get_ctx_item(_GRPC_AIO_STREAM_ACTIVE):
+                # The iterator owns finalization while it is consuming the stream.
+                # gRPC can invoke this callback before that iterator receives its
+                # final AioRpcError, so remember the terminal state instead of
+                # flushing a transient transport error from this callback.
+                span._set_ctx_item(_GRPC_AIO_TERMINAL_PENDING, True)
+                return
             # A stream may never be consumed, so no iterator-side handler may run.
             # Use async accessors for authoritative terminal details and let the
             # ctx flag prevent a race with iterator-side error handling.
@@ -210,6 +227,8 @@ async def _handle_stream_rpc_error(span: Span, call: aio.Call, rpc_error: aio.Ai
             details = rpc_error.details()
         if isinstance(details, bytes):
             details = details.decode("utf-8", errors="ignore")
+        else:
+            details = str(details)
         _set_error_attrs(span, str(code), details)
     finally:
         span.finish()
@@ -243,7 +262,7 @@ class _ClientInterceptor:
         span._set_attribute(constants.GRPC_SPAN_KIND_KEY, constants.GRPC_SPAN_KIND_VALUE_CLIENT)
 
         # propagate distributed tracing headers if available
-        headers = {}
+        headers: dict[str, str] = {}
         if config.grpc_aio_client.distributed_tracing_enabled:
             HTTPPropagator.inject(span.context, headers)
 
@@ -269,9 +288,16 @@ class _ClientInterceptor:
         call: Union[aio.StreamStreamCall, aio.UnaryStreamCall],
         span: Span,
     ) -> ResponseIterableType:
+        span._set_ctx_item(_GRPC_AIO_STREAM_ACTIVE, True)
         try:
             async for response in call:
+                # Consumers may stop iterating without closing the generator, so the
+                # done callback must be able to finish the span while it is suspended.
+                span._set_ctx_item(_GRPC_AIO_STREAM_ACTIVE, False)
+                if span._get_ctx_item(_GRPC_AIO_TERMINAL_PENDING) and not span._get_ctx_item(_GRPC_AIO_ERROR_HANDLED):
+                    await _finish_stream_terminal_state(call, span, None, None)
                 yield response
+                span._set_ctx_item(_GRPC_AIO_STREAM_ACTIVE, True)
         except StopAsyncIteration:
             # Callback will handle span finishing
             raise
@@ -286,14 +312,18 @@ class _ClientInterceptor:
             # because they cannot handle awaitable functions.
             await _handle_cancelled_error(call, span)
             raise
+        finally:
+            span._set_ctx_item(_GRPC_AIO_STREAM_ACTIVE, False)
+            if span._get_ctx_item(_GRPC_AIO_TERMINAL_PENDING) and not span._get_ctx_item(_GRPC_AIO_ERROR_HANDLED):
+                await _finish_stream_terminal_state(call, span, None, None)
 
     # NOTE: `continuation` must be called inside of this function to catch exceptions.
     async def _wrap_unary_response(
         self,
-        continuation: Callable[[], Union[aio.StreamUnaryCall, aio.UnaryUnaryCall]],
+        continuation: Callable[[], Awaitable[_UnaryResponseCallT]],
         span: Span,
-    ) -> Union[aio.StreamUnaryCall, aio.UnaryUnaryCall]:
-        call = None
+    ) -> _UnaryResponseCallT:
+        call: Optional[_UnaryResponseCallT] = None
         try:
             call = await continuation()
             code = await call.code()
@@ -319,10 +349,10 @@ class _ClientInterceptor:
             raise
 
 
-class _UnaryUnaryClientInterceptor(aio.UnaryUnaryClientInterceptor, _ClientInterceptor):
+class _UnaryUnaryClientInterceptor(aio.UnaryUnaryClientInterceptor, _ClientInterceptor):  # type: ignore[misc]
     async def intercept_unary_unary(
         self,
-        continuation: Callable[[aio.ClientCallDetails, RequestType], aio.UnaryUnaryCall],
+        continuation: Callable[[aio.ClientCallDetails, RequestType], Awaitable[aio.UnaryUnaryCall]],
         client_call_details: aio.ClientCallDetails,
         request: RequestType,
     ) -> Union[aio.UnaryUnaryCall, ResponseType]:
@@ -337,10 +367,11 @@ class _UnaryUnaryClientInterceptor(aio.UnaryUnaryClientInterceptor, _ClientInter
         return await self._wrap_unary_response(continuation_with_args, span)
 
 
-class _UnaryStreamClientInterceptor(aio.UnaryStreamClientInterceptor, _ClientInterceptor):
-    async def intercept_unary_stream(
+class _UnaryStreamClientInterceptor(aio.UnaryStreamClientInterceptor, _ClientInterceptor):  # type: ignore[misc]
+    # grpc annotates `continuation` as returning the call, but it returns an awaitable of the call.
+    async def intercept_unary_stream(  # ty: ignore[incompatible-method-override]
         self,
-        continuation: Callable[[aio.ClientCallDetails, RequestType], aio.UnaryStreamCall],
+        continuation: Callable[[aio.ClientCallDetails, RequestType], Awaitable[aio.UnaryStreamCall]],
         client_call_details: aio.ClientCallDetails,
         request: RequestType,
     ) -> Union[aio.UnaryStreamCall, ResponseIterableType]:
@@ -353,10 +384,11 @@ class _UnaryStreamClientInterceptor(aio.UnaryStreamClientInterceptor, _ClientInt
         return self._wrap_stream_response(call, span)
 
 
-class _StreamUnaryClientInterceptor(aio.StreamUnaryClientInterceptor, _ClientInterceptor):
-    async def intercept_stream_unary(
+class _StreamUnaryClientInterceptor(aio.StreamUnaryClientInterceptor, _ClientInterceptor):  # type: ignore[misc]
+    # grpc annotates `continuation` as returning the call, but it returns an awaitable of the call.
+    async def intercept_stream_unary(  # ty: ignore[incompatible-method-override]
         self,
-        continuation: Callable[[aio.ClientCallDetails, RequestType], aio.StreamUnaryCall],
+        continuation: Callable[[aio.ClientCallDetails, RequestIterableType], Awaitable[aio.StreamUnaryCall]],
         client_call_details: aio.ClientCallDetails,
         request_iterator: RequestIterableType,
     ) -> aio.StreamUnaryCall:
@@ -368,10 +400,11 @@ class _StreamUnaryClientInterceptor(aio.StreamUnaryClientInterceptor, _ClientInt
         return await self._wrap_unary_response(continuation_with_args, span)
 
 
-class _StreamStreamClientInterceptor(aio.StreamStreamClientInterceptor, _ClientInterceptor):
-    async def intercept_stream_stream(
+class _StreamStreamClientInterceptor(aio.StreamStreamClientInterceptor, _ClientInterceptor):  # type: ignore[misc]
+    # grpc annotates `continuation` as returning the call, but it returns an awaitable of the call.
+    async def intercept_stream_stream(  # ty: ignore[incompatible-method-override]
         self,
-        continuation: Callable[[aio.ClientCallDetails, RequestType], aio.StreamStreamCall],
+        continuation: Callable[[aio.ClientCallDetails, RequestIterableType], Awaitable[aio.StreamStreamCall]],
         client_call_details: aio.ClientCallDetails,
         request_iterator: RequestIterableType,
     ) -> Union[aio.StreamStreamCall, ResponseIterableType]:

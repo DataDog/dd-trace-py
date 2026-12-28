@@ -1,3 +1,5 @@
+from typing import Any
+from typing import Callable
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -39,7 +41,7 @@ def _supported_versions() -> dict[str, str]:
     return {"molten": ">=1.0"}
 
 
-def patch():
+def patch() -> None:
     if getattr(molten, "_datadog_patch", False):
         return
     molten._datadog_patch = True
@@ -48,7 +50,7 @@ def patch():
     _w(molten.App, "__call__", patch_app_call)
 
 
-def unpatch():
+def unpatch() -> None:
     if getattr(molten, "_datadog_patch", False):
         molten._datadog_patch = False
 
@@ -64,7 +66,7 @@ def _parse_status_code(status: str) -> Optional[int]:
         return None
 
 
-def patch_app_call(wrapped, instance, args, kwargs):
+def patch_app_call(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     if not getattr(molten, "_datadog_patch", False) or not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
@@ -104,7 +106,7 @@ def patch_app_call(wrapped, instance, args, kwargs):
     with core.context_with_event(event) as ctx:
         ctx.set_item(MOLTEN_REQUEST_CONTEXT_KEY, ctx)
 
-        def traced_start_response(status, response_headers, exc_info=None):
+        def traced_start_response(status: str, response_headers: list[tuple[str, str]], exc_info: Any = None) -> Any:
             event.response_status_code = _parse_status_code(status)
 
             if event.set_resource:
@@ -115,7 +117,7 @@ def patch_app_call(wrapped, instance, args, kwargs):
         return wrapped(environ, traced_start_response, **kwargs)
 
 
-def patch_app_init(wrapped, instance, args, kwargs):
+def patch_app_init(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     # allow instance to be initialized before wrapping them
     wrapped(*args, **kwargs)
 

@@ -341,22 +341,54 @@ def get_content_from_langchain_message(message: Any) -> Union[str, tuple[str, st
         return str(message)
 
 
+# Fetched page text is replayed on every later turn; an oversized span event drops all input and output.
+_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS = 4096
+
+
+def _summarize_web_fetch(content: dict[str, Any]) -> dict[str, Any]:
+    """Keep what identifies a fetched page; a PDF or other binary source is replaced by a marker."""
+    summary = {k: content[k] for k in ("url", "retrieved_at") if content.get(k)}
+    document = content.get("content")
+    document = document if isinstance(document, dict) else {}
+    if document.get("title"):
+        summary["title"] = document["title"]
+    source = document.get("source")
+    if isinstance(source, dict):
+        if source.get("type") == "text":
+            summary["text"] = str(source.get("data", ""))[:_ANTHROPIC_WEB_FETCH_TEXT_MAX_CHARS]
+        else:
+            summary["document"] = "[document omitted: {}]".format(source.get("media_type", "unknown"))
+    return summary
+
+
 def format_anthropic_tool_result_content(content: Any) -> str:
     """Flatten the `content` field of an Anthropic `tool_result` block into a string."""
     if isinstance(content, str):
         return content
     elif isinstance(content, dict):
+        if content.get("type") == "web_fetch_result":
+            return safe_json(_summarize_web_fetch(content)) or ""
         # safe_json returns None on serialization failure; preserve that.
         serialized: str = safe_json(content)
         return serialized
     elif isinstance(content, Iterable):
         formatted_content = []
+        sources = []
         for tool_result_block in content:
-            if _get_attr(tool_result_block, "text", "") != "":
+            if _get_attr(tool_result_block, "type", None) == "web_search_result":
+                # Keep only url and title: encrypted_content is a large opaque blob.
+                source = {"url": _get_attr(tool_result_block, "url", "")}
+                title = _get_attr(tool_result_block, "title", None)
+                if title:
+                    source["title"] = title
+                sources.append(source)
+            elif _get_attr(tool_result_block, "text", "") != "":
                 formatted_content.append(_get_attr(tool_result_block, "text", ""))
             elif _get_attr(tool_result_block, "type", None) == "image":
                 # Store a placeholder for potentially enormous binary image data.
                 formatted_content.append(IMAGE_DETECTED_MARKER)
+        if sources:
+            return safe_json({"sources": sources}) or ""
         return ",".join(formatted_content)
     return str(content)
 
@@ -381,6 +413,23 @@ def get_tool_definitions_from_anthropic_tools(tools: Optional[Any]) -> list[Tool
             )
         )
     return tool_definitions
+
+
+def anthropic_cache_write_split(usage: Any, cache_write_tokens: int) -> tuple[int, int]:
+    """Split an Anthropic usage block's cache write tokens into (1h TTL, 5m TTL) counts.
+
+    The breakdown comes from usage.cache_creation. Cache writes not covered by the breakdown count as 5m TTL
+    writes. This covers legacy responses without a breakdown, and streamed responses, where the breakdown comes
+    from message_start but the total comes from message_delta and also counts server tool (e.g. web search)
+    result writes made later in the agentic loop. The API always writes those with the 5m TTL.
+    """
+    cache_creation_breakdown = _get_attr(usage, "cache_creation", {}) or {}
+    cache_creation_1h_tokens = _get_attr(cache_creation_breakdown, "ephemeral_1h_input_tokens", None) or 0
+    cache_creation_5m_tokens = _get_attr(cache_creation_breakdown, "ephemeral_5m_input_tokens", None) or 0
+    uncovered_cache_write_tokens = cache_write_tokens - cache_creation_1h_tokens - cache_creation_5m_tokens
+    if uncovered_cache_write_tokens > 0:
+        cache_creation_5m_tokens += uncovered_cache_write_tokens
+    return cache_creation_1h_tokens, cache_creation_5m_tokens
 
 
 def anthropic_tool_call_from_block(block: Any) -> ToolCall:
@@ -1734,6 +1783,12 @@ class OaiSpanAdapter:
         if hasattr(self._raw_oai_span, "span_data") and hasattr(self._raw_oai_span.span_data, "name"):
             name: str = self._raw_oai_span.span_data.name
             return name
+        if self.span_type == "turn":
+            # Turn spans carry no name: name them after the agent and the turn number.
+            agent_name = getattr(self._raw_oai_span.span_data, "agent_name", None)
+            turn = getattr(self._raw_oai_span.span_data, "turn", None)
+            if agent_name and turn is not None:
+                return f"{agent_name} turn {turn}"
         return f"openai_agents.{self.span_type.lower()}"
 
     @property
@@ -1753,8 +1808,16 @@ class OaiSpanAdapter:
             "response": "llm",
             "guardrail": "task",
             "custom": "task",
+            # One Runner run, and one turn of its agent loop (openai-agents >= 0.14).
+            "task": "workflow",
+            "turn": "task",
         }
         return kind_mapping.get(self.span_type)
+
+    @property
+    def is_runner_span(self) -> bool:
+        """Whether this is a task or turn span, which the SDK nests between the trace, agents and model calls."""
+        return self.span_type in ("task", "turn")
 
     @property
     def input(self) -> Union[str, list[Any]]:
@@ -1897,6 +1960,22 @@ class OaiSpanAdapter:
             custom_data = getattr(self._raw_oai_span.span_data, "data", None)
             if custom_data:
                 metadata.update(custom_data)
+
+        if self.is_runner_span:
+            span_data = self._raw_oai_span.span_data
+            if self.span_type == "turn":
+                for field in ("turn", "agent_name"):
+                    value = getattr(span_data, field, None)
+                    if value is not None:
+                        metadata[field] = value
+            # Aggregate token usage of the run or turn. It goes in metadata rather than metrics, since the model
+            # call spans below already report these tokens and metrics on both would count them twice.
+            usage = getattr(span_data, "usage", None)
+            if isinstance(usage, dict) and usage:
+                metadata["usage"] = usage
+            extra_metadata = getattr(span_data, "metadata", None)
+            if isinstance(extra_metadata, dict):
+                metadata.update({key: value for key, value in extra_metadata.items() if key not in metadata})
 
         return metadata if metadata else None
 

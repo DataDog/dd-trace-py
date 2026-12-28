@@ -17,6 +17,7 @@ from ddtrace import config
 import ddtrace.constants
 from ddtrace.contrib.internal.aiohttp.middlewares import trace_app
 from ddtrace.trace import tracer
+from tests.appsec.contrib_appsec.encoded_response import encode_json_body
 
 
 DOWNSTREAM_HTTP_TIMEOUT = 2.0
@@ -91,6 +92,12 @@ async def _asm_response(request: web.Request, path_params: dict) -> web.Response
             response_headers[vk[0]] = vk[1]
     # json_response rejects an explicit Content-Type header, so pass an override as content_type.
     content_type = response_headers.pop("Content-Type", "application/json")
+    coding = query_params.get("compress")
+    if coding:
+        response_headers["Content-Encoding"] = coding
+        return web.Response(
+            body=encode_json_body(body, coding), status=status, headers=response_headers, content_type=content_type
+        )
     return web.json_response(body, status=status, headers=response_headers, content_type=content_type)
 
 

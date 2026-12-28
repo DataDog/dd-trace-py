@@ -30,15 +30,18 @@ def _restore_coverage_tool_state():
     orig_tool_id = m._DD_TOOL_ID
     orig_use_disable = m._use_disable_optimization
     orig_hooks = dict(m._CODE_HOOKS)
+    orig_branch_hooks = dict(m._BRANCH_HOOKS)
     orig_datadog_slot = _datadog_slot()
 
     try:
         yield
     finally:
-        # Restore module globals. _CODE_HOOKS is restored in place because the live plugin holds a
-        # reference to this same dict object.
+        # Restore module globals. _CODE_HOOKS and _BRANCH_HOOKS are restored in place because
+        # the live plugin holds references to these same dict objects.
         m._CODE_HOOKS.clear()
         m._CODE_HOOKS.update(orig_hooks)
+        m._BRANCH_HOOKS.clear()
+        m._BRANCH_HOOKS.update(orig_branch_hooks)
         m._use_disable_optimization = orig_use_disable
         m._DD_TOOL_ID = orig_tool_id
 
@@ -50,6 +53,18 @@ def _restore_coverage_tool_state():
             if orig_datadog_slot is not None:
                 sys.monitoring.use_tool_id(orig_datadog_slot, "datadog")
                 sys.monitoring.register_callback(orig_datadog_slot, m.EVENT, m._event_handler)
+                if m._USE_FILE_LEVEL_COVERAGE:
+                    if m._HAS_SPLIT_BRANCH_EVENTS:
+                        sys.monitoring.register_callback(
+                            orig_datadog_slot, m._BRANCH_LEFT_EVENT, m._branch_left_handler
+                        )
+                        sys.monitoring.register_callback(
+                            orig_datadog_slot, m._BRANCH_RIGHT_EVENT, m._branch_right_handler
+                        )
+                    else:
+                        sys.monitoring.register_callback(
+                            orig_datadog_slot, sys.monitoring.events.BRANCH, m._branch_event_handler
+                        )
                 # Re-arm local events on the restored code objects so per-test coverage still fires.
                 m._rearm_all_events()
 
@@ -450,3 +465,51 @@ def test_event_handler_returns_none_when_other_tool_present():
             sys.monitoring.free_tool_id(m._DD_TOOL_ID)
         m._DD_TOOL_ID = None
         m._use_disable_optimization = True
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Python 3.12+ monitoring API only")
+def test_rearm_all_events_preserves_branch_events_on_guarded_modules():
+    """_rearm_all_events() restores only the required branch events for guarded module code objects."""
+    import sys
+
+    import ddtrace.internal.coverage.instrumentation_py3_12 as m
+
+    if not m._USE_FILE_LEVEL_COVERAGE:
+        pytest.skip("Branch-guarded conditional import tracking is file-level only")
+
+    if m._DD_TOOL_ID is None or sys.monitoring.get_tool(m._DD_TOOL_ID) != "datadog":
+        m._DD_TOOL_ID = None
+        m._ensure_registered()
+
+    left_only_code = compile("if flag:\n    import os\n", "<left_only>", "exec")
+    both_sides_code = compile("if flag:\n    import os\nelse:\n    import sys\n", "<both_sides>", "exec")
+    fn_code = compile("def f():\n    return 1\n", "<plain_fn>", "exec").co_consts[0]
+    dummy_import = ("", ("os",))
+    m._CODE_HOOKS[left_only_code] = (lambda info: None, "/test/left.py", {}, None, None, None)
+    m._BRANCH_HOOKS[left_only_code] = (lambda info: None, "/test/left.py", {0: (2, (dummy_import,), ())}, None)
+    m._CODE_HOOKS[both_sides_code] = (lambda info: None, "/test/both.py", {}, None, None, None)
+    m._BRANCH_HOOKS[both_sides_code] = (
+        lambda info: None,
+        "/test/both.py",
+        {0: (2, (dummy_import,), (dummy_import,))},
+        None,
+    )
+    m._CODE_HOOKS[fn_code] = (lambda info: None, "/test/plain.py", {}, None, None, None)
+
+    try:
+        m._rearm_all_events()
+        expected_left = m.EVENT | (m._BRANCH_LEFT_EVENT if m._HAS_SPLIT_BRANCH_EVENTS else sys.monitoring.events.BRANCH)
+        expected_both = m.EVENT | (
+            (m._BRANCH_LEFT_EVENT | m._BRANCH_RIGHT_EVENT)
+            if m._HAS_SPLIT_BRANCH_EVENTS
+            else sys.monitoring.events.BRANCH
+        )
+        assert sys.monitoring.get_local_events(m._DD_TOOL_ID, left_only_code) == expected_left
+        assert sys.monitoring.get_local_events(m._DD_TOOL_ID, both_sides_code) == expected_both
+        assert sys.monitoring.get_local_events(m._DD_TOOL_ID, fn_code) == m.EVENT
+    finally:
+        m._CODE_HOOKS.pop(left_only_code, None)
+        m._BRANCH_HOOKS.pop(left_only_code, None)
+        m._CODE_HOOKS.pop(both_sides_code, None)
+        m._BRANCH_HOOKS.pop(both_sides_code, None)
+        m._CODE_HOOKS.pop(fn_code, None)

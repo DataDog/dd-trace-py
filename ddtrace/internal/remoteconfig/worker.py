@@ -187,7 +187,8 @@ class RemoteConfigPoller(periodic.AwakeablePeriodicService):
             log.debug("Cannot switch remote configuration to agentless mode: no Datadog API key found")
             return False
 
-        self._client.switch_to_agentless()
+        if not self._client.switch_to_agentless():
+            return False
         # There is no agent left to negotiate the v0.7/config endpoint with.
         self._state = self._online
         log.debug("Remote configuration switched to the intake")

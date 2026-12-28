@@ -36,6 +36,7 @@ def test_vulnerability_type_mapping():
         "SQLI",  # Alias
         "SSRF",
         "STACKTRACE_LEAK",
+        "UNTRUSTED_DESERIALIZATION",
         "WEAK_CIPHER",
         "WEAK_HASH",
         "WEAK_RANDOMNESS",
@@ -56,6 +57,16 @@ def test_parse_vulnerability_types_single():
 def test_parse_vulnerability_types_cmdi_alias():
     """Test parsing the documented CMDI alias for COMMAND_INJECTION."""
     assert parse_vulnerability_types("CMDI") == [VulnerabilityType.COMMAND_INJECTION]
+
+
+def test_parse_vulnerability_types_untrusted_deserialization():
+    """Test parsing UNTRUSTED_DESERIALIZATION, the name the untrusted deserialization sink reports under."""
+    assert parse_vulnerability_types("UNTRUSTED_DESERIALIZATION") == [VulnerabilityType.UNTRUSTED_SERIALIZATION]
+
+
+def test_parse_vulnerability_types_all_covers_every_vulnerability_type():
+    """Test that '*' secures every vulnerability type a taint sink can check."""
+    assert set(parse_vulnerability_types("*")) == set(VulnerabilityType.__members__.values())
 
 
 def test_parse_vulnerability_types_multiple():

@@ -102,7 +102,7 @@ def _on_set_http_meta_for_normalized_route(
     asm_env = get_active_asm_context()
     if asm_env is None or asm_env.normalized_route_emitted:
         return
-    integration_config = core.find_item("integration_config")
+    integration_config = core.find_item_with_event("integration_config")
     integration_name = getattr(integration_config, "integration_name", None)
     if not isinstance(integration_name, str):
         return

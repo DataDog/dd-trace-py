@@ -26,6 +26,7 @@ from ddtrace.internal.settings.third_party import config as tp_config
 from ddtrace.internal.threads import Thread
 from ddtrace.internal.threads import local
 from ddtrace.internal.utils.cache import callonce
+from ddtrace.internal.utils.entry_points import FIRST_PARTY_DISTRIBUTIONS
 from ddtrace.internal.utils.paths import deepest_containing_root
 from ddtrace.internal.utils.paths import is_contained
 from ddtrace.internal.utils.paths import relative_parts
@@ -830,6 +831,9 @@ def _third_party_packages() -> set:
         # The data file ships next to this module, so resolve it from the module's own package, which is
         # ddtrace.internal here and the ddtrace-internal package once the module moves there.
         set(decompress(read_binary(__name__.rpartition(".")[0], "third-party.tar.gz")).decode("utf-8").splitlines())
+        # The data file lists ddtrace itself but not the packages split out of it, whose frames are ddtrace
+        # code too, not user code.
+        | set(FIRST_PARTY_DISTRIBUTIONS)
         | tp_config.includes
     ) - tp_config.excludes
 

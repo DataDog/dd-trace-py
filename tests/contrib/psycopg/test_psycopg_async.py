@@ -34,7 +34,7 @@ class PsycopgCore(AsyncioTestCase):
     async def test_byte_query_uses_connection_encoding(self):
         for encoding, codec in (("UTF8", "utf-8"), ("WIN1252", "cp1252")):
             async with await psycopg.AsyncConnection.connect(**POSTGRES_CONFIG, client_encoding=encoding) as connection:
-                await shared_tests_async._test_byte_query_event(connection.cursor(), codec, "postgres")
+                await shared_tests_async._test_byte_query_event(connection.cursor(), codec, "postgresql")
 
     async def test_patch_unpatch(self):
         # Test patch idempotence

@@ -828,29 +828,29 @@ class CeleryDistributedTracingIntegrationTask(CeleryBaseTestCase):
                 DD_RUNTIME_METRICS_ENABLED="true",
             )
         ):
-            celery_proc = subprocess.Popen(
-                ["ddtrace-run", "celery", "--app=tests.contrib.celery.tasks", "worker", "--beat", "--loglevel=info"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-            )
-            sleep(5)
-            celery_proc.terminate()
-            try:
-                output, stderr = celery_proc.communicate(timeout=60)
-            except subprocess.TimeoutExpired:
-                os.killpg(celery_proc.pid, signal.SIGKILL)
-                output, stderr = celery_proc.communicate()
-                print(
-                    "WARNING: celery beat process did not terminate within 60s.\n"
-                    f"stdout: {output!r}\nstderr: {stderr!r}",
-                    file=sys.stderr,
+            with tempfile.TemporaryFile() as worker_output:
+                celery_proc = subprocess.Popen(
+                    [
+                        "ddtrace-run",
+                        "celery",
+                        "--app=tests.contrib.celery.tasks",
+                        "worker",
+                        "--beat",
+                        "--loglevel=info",
+                    ],
+                    stdout=worker_output,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
                 )
+                try:
+                    sleep(5)
+                finally:
+                    # Reap the whole process group so no worker stays on the default queue.
+                    terminate_process_group(celery_proc, timeout=30)
+                worker_output.seek(0)
+                output = worker_output.read()
             # Check for panics in the output
-            full_output = output + stderr
-            assert b"panic" not in full_output.lower(), (
-                f"Found panic in celery beat output:\nstdout:\n{output}\nstderr:\n{stderr}"
-            )
+            assert b"panic" not in output.lower(), f"Found panic in celery beat output:\n{output!r}"
 
     def test_celery_beat_keeps_sockets_after_closing_fds(self):
         """Test that the native runtime does not use stale fds in the beat process.

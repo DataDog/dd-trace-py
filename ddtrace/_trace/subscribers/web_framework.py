@@ -6,15 +6,21 @@ from ddtrace._trace._inferred_proxy import _set_inferred_proxy_tags
 from ddtrace._trace.http_meta import set_http_meta
 from ddtrace._trace.http_tags import is_otel_non_error_status
 from ddtrace._trace.http_tags import set_instrumentation_resource
+from ddtrace._trace.otel.http.resource import INSTRUMENTATION_HTTP_ROUTE
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
+from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
+from ddtrace._trace.wsgi import WSGIRequestEvent
+from ddtrace.ext import http
 from ddtrace.internal import core
+from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.otel_semantics import http as otel_http
+from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
 
 
@@ -24,7 +30,7 @@ log = get_logger(__name__)
 class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent]):
     """Shared tracing logic for web framework integrations."""
 
-    event_names = (WebFrameworkRequestEvent.event_name,)
+    event_names = (WebFrameworkRequestEvent.event_name, WSGIRequestEvent.event_name)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
@@ -47,6 +53,10 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
                 set_http_meta(
                     span=span_from_context(ctx),
                     integration_config=event.integration_config,
+                    method=event.request_method or None,
+                    url=event.request_url or None,
+                    query=event.query,
+                    trace_query_string=event.trace_query_string,
                     request_headers=event.request_headers,
                     headers_are_case_sensitive=event.headers_case_sensitive,
                     peer_ip=event.peer_ip,
@@ -63,7 +73,6 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         event: WebFrameworkRequestEvent = ctx.event
         status_code = event.response_status_code
         method = event.request_method
-        res_headers = event.response_headers
 
         span: Span = span_from_context(ctx)
 
@@ -82,31 +91,84 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         elif event.set_resource and status_code is not None:
             set_instrumentation_resource(span, f"{method} {status_code}")
 
-        try:
-            response_headers = dict(res_headers) if res_headers is not None else None
-        except Exception:
-            log.debug("%s: error reading response headers", event.integration_config.integration_name, exc_info=True)
-            response_headers = None
+        if event.tag_http_meta_on_end:
+            # Response metadata tagged when the response started is not tagged again either. Paths that
+            # skip the response-start event (errors, fallbacks) are tagged here from the final values.
+            response_tagged = event.response_tagged_on_start
+            res_headers = None if response_tagged else event.response_headers
+            try:
+                response_headers = dict(res_headers) if res_headers is not None else None
+            except Exception:
+                log.debug(
+                    "%s: error reading response headers", event.integration_config.integration_name, exc_info=True
+                )
+                response_headers = None
 
-        request_tagged = event.tag_request_on_start
-        try:
-            set_http_meta(
-                span=span,
-                integration_config=event.integration_config,
-                method=method,
-                url=event.request_url,
-                query=event.query,
-                trace_query_string=event.trace_query_string,
-                status_code=status_code,
-                request_headers=None if request_tagged else event.request_headers,
-                response_headers=response_headers,
-                headers_are_case_sensitive=event.headers_case_sensitive,
-                route=event.request_route,
-                peer_ip=None if request_tagged else event.peer_ip,
+            # Request attributes tagged at start are not tagged again, so later changes survive.
+            request_tagged = event.tag_request_on_start
+            try:
+                set_http_meta(
+                    span=span,
+                    integration_config=event.integration_config,
+                    method=None if request_tagged else method,
+                    url=None if request_tagged else event.request_url,
+                    query=None if request_tagged else event.query,
+                    trace_query_string=event.trace_query_string,
+                    status_code=None if response_tagged else status_code,
+                    request_headers=None if request_tagged else event.request_headers,
+                    response_headers=response_headers,
+                    headers_are_case_sensitive=event.headers_case_sensitive,
+                    route=event.request_route,
+                    peer_ip=None if request_tagged else event.peer_ip,
+                )
+            except Exception:
+                log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
+
+        if (
+            method
+            and config._otel_trace_semantics_enabled
+            and (event.tag_request_on_start or not event.tag_http_meta_on_end)
+        ):
+            # set_http_meta derives the OTel resource from the method. When completion does not pass
+            # the method to it, reapply that resource over the instrumentation resource set above.
+            route = (
+                event.request_route
+                or span._get_str_attribute(http.ROUTE)
+                or span._get_ctx_item(INSTRUMENTATION_HTTP_ROUTE)
             )
-        except Exception:
-            log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
+            set_otel_resource_for_method(span, method, route)
 
         _set_inferred_proxy_tags(span, status_code)
         for tk, tv in event.additional_tags.items():
             span._set_attribute(tk, tv)
+
+
+class WebFrameworkResponseStartedSubscriber(Subscriber):
+    """Tag the request span when the response starts, for events with tag_response_on_start."""
+
+    event_names = (WebFrameworkResponseStartedEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: WebFrameworkResponseStartedEvent) -> None:
+        ctx = event_instance.context
+        event: WebFrameworkRequestEvent = ctx.event
+        if not event.tag_response_on_start:
+            # Integrations that did not opt in are tagged at completion only.
+            return
+        span = find_span_on_context(ctx)
+        if span is None:
+            return
+        try:
+            # The response may start while another request's context is current (deferred or
+            # interleaved responses). Tag in the owning context so client IP lookup and AppSec
+            # listeners see this request's state, without restarting its lifecycle.
+            with core.activate_context(ctx):
+                set_http_meta(
+                    span=span,
+                    integration_config=event.integration_config,
+                    status_code=event.response_status_code,
+                    response_headers=event.response_headers,
+                )
+            event.response_tagged_on_start = True
+        except Exception:
+            log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)

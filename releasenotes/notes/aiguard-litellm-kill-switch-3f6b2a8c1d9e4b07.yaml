@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    AI Guard: This introduces ``DD_AI_GUARD_LITELLM_ENABLED`` (default ``true``). Set it to ``false`` to disable the
+    AI Guard evaluation of LiteLLM SDK calls without disabling AI Guard.

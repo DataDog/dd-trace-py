@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    LLM Observability: MCP server tool spans now get a session from the client's conversation ID in ``_meta``
+    (``client_metadata``) or the ``mcp-session-id`` header (``transport``) when ``DD_MCP_ENRICHMENT_ENABLED`` is
+    ``false``. These sessions do not change tool lists, arguments, or results.

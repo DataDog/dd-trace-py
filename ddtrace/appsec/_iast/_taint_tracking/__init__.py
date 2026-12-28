@@ -27,6 +27,7 @@ from ddtrace.appsec._iast._taint_tracking._native.aspects_ospath import _aspect_
 from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import OriginType  # noqa: F401
 from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import Source  # noqa: F401
 from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import TagMappingMode  # noqa: F401
+from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import TaintRange_
 from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import VulnerabilityType  # noqa: F401
 from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import (
     copy_and_shift_ranges_from_strings as _native_copy_and_shift_ranges_from_strings,
@@ -54,7 +55,7 @@ from ddtrace.internal.logger import get_logger
 log = get_logger(__name__)
 
 
-def get_ranges(string_input: Any, context_id: Optional[int] = None) -> Any:
+def get_ranges(string_input: object, context_id: Optional[int] = None) -> list[TaintRange_]:
     if context_id is None:
         context_id = _get_iast_context_id()
     if context_id is None:

@@ -15,6 +15,7 @@ import pytest
 
 from ddtrace import config
 from ddtrace._trace.otel.sampling import _random_value
+from ddtrace.constants import ERROR_TYPE
 from ddtrace.constants import MANUAL_DROP_KEY
 from ddtrace.internal.constants import W3C_TRACEPARENT_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_KEY
@@ -48,6 +49,32 @@ def test_otel_span_attributes(oteltracer):
     # Attributes should not be set on a closed span
     for span in [span1, span2]:
         span.set_attribute("should_not_be_set", "attributes can not be added after a span is ended")
+
+
+@pytest.mark.parametrize("semantics_enabled", [False, True])
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize(
+    "key,value,tag,metric",
+    [
+        ("customer", "premium", "premium", None),
+        ("customer", "\u2603", "\u2603", None),
+        ("count", 2, None, 2),
+        ("ratio", 0.5, None, 0.5),
+        ("flag", True, None, 1),
+        ("flag", False, None, 0),
+        ("customer", b"premium", "premium", None),
+        ("http.status_code", 201, "201", None),
+    ],
+)
+def test_otel_scalar_attribute_compatibility(oteltracer, semantics_enabled, batch, key, value, tag, metric):
+    with patch.object(config, "_otel_trace_semantics_enabled", semantics_enabled):
+        with oteltracer.start_span("operation") as span:
+            if batch:
+                span.set_attributes({key: value})
+            else:
+                span.set_attribute(key, value)
+            assert span._ddspan.get_tag(key) == tag
+            assert span._ddspan.get_metric(key) == metric
 
 
 @pytest.mark.snapshot(wait_for_num_traces=2)
@@ -419,16 +446,12 @@ class _OuterClass:
 
 
 def test_otel_record_exception_type_formatting(oteltracer):
-    """exception.type uses module.__name__ (no qualname) when semantics disabled,
-    and module.__qualname__ (skipping 'builtins') when semantics enabled.
-
-    The distinction matters for nested exception classes:
-      __name__     = '_NestedError'          (simple name only)
-      __qualname__ = '_OuterClass._NestedError'  (includes outer class)
+    """exception.type uses module.__qualname__ in both modes, so nested exception
+    classes keep their outer class. Only semantics mode skips the 'builtins' prefix.
     """
     nested_exc_cls = _OuterClass._NestedError
 
-    # Scenario 1: semantics disabled — uses __name__, so nested class outer is omitted
+    # Scenario 1: semantics disabled — uses __qualname__, so nested class outer is included
     with patch.object(config, "_otel_trace_semantics_enabled", False):
         with oteltracer.start_span("test-exc-type-compat") as span:
             try:
@@ -436,8 +459,8 @@ def test_otel_record_exception_type_formatting(oteltracer):
             except nested_exc_cls as exc:
                 span.record_exception(exc)
             events = span._ddspan._get_events()
-            # __name__ = '_NestedError', NOT '_OuterClass._NestedError'
-            assert events[0].attributes["exception.type"] == f"{nested_exc_cls.__module__}._NestedError"
+            assert events[0].attributes["exception.type"] == f"{nested_exc_cls.__module__}._OuterClass._NestedError"
+            assert span._ddspan.get_tag(ERROR_TYPE) == f"{nested_exc_cls.__module__}._OuterClass._NestedError"
 
     # Scenario 2: semantics enabled — builtin exception omits 'builtins.' prefix
     with patch.object(config, "_otel_trace_semantics_enabled", True):

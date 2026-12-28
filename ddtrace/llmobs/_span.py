@@ -19,10 +19,12 @@ class _LLMObsSpan(Protocol):
 
     name: str
     resource: str
+    service: Optional[str]
     span_type: Optional[str]
     error: int
     span_id: int
     trace_id: int
+    _trace_id_64bits: int
     start_ns: int
 
     @property

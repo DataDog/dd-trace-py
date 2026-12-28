@@ -41,3 +41,9 @@ actions, and request context.
 Use `run-tests` to select the affected AppSec tests and integration consumers. For native binding
 changes, also follow `.cursor/rules/native-code.mdc`. Use local build troubleshooting from
 `docs/troubleshooting.rst`; installing a released wheel does not validate changes in this checkout.
+
+## Release notes
+
+Use the exact scope `App and API Protection` for AppSec/WAF/RASP/API Security/User Tracking notes
+(never `AAP`, `ASM`, `appsec`, `WAF`, or `RASP`), and `Code Security` for SCA notes (never `SCA` or
+`Software Composition Analysis`). See `docs/releasenotes.rst`.

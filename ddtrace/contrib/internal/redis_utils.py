@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Optional
 from typing import Union
@@ -147,7 +148,7 @@ def _build_tags(query, instance, integration_name):
     return ret
 
 
-def _make_cluster_pipeline_accessor(is_async: bool = False) -> callable:
+def _make_cluster_pipeline_accessor(is_async: bool = False) -> Callable[[object], list]:
     """Return a function that reads the command stack from a ClusterPipeline.
 
     The sync and async ClusterPipeline implementations switched to the

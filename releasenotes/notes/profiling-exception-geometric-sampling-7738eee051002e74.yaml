@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    profiling: The exception profiler now samples each exception independently with probability
+    ``1/DD_PROFILING_EXCEPTION_SAMPLING_INTERVAL``. Gaps between samples were previously drawn from a
+    Poisson distribution, which spaced samples more evenly than independent sampling. Reported
+    exception counts remain unbiased.

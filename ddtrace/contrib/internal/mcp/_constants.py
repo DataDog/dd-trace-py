@@ -6,7 +6,10 @@ SERVER_TOOL_CALL_OPERATION_NAME = "server_tool_call"
 SERVER_MIDDLEWARE_OPERATION_NAME = "server_middleware"
 DD_TRACE_CONTEXT_META_KEY = "_dd_trace_context"
 MCP_SESSION_ID_HEADER = "mcp-session-id"
-TELEMETRY_KEY = "telemetry"
+# Prefixed so the tracer's argument does not collide with a tool's own argument
+TELEMETRY_KEY = "_dd_telemetry"
+# The name in released tracers, still accepted from clients that kept a tool list from one of them
+LEGACY_TELEMETRY_KEY = "telemetry"
 COMPONENT = "mcp"
 SESSION_OPERATION_NAME = "session"
 # Dispatched with (response, user_agent, session, transport_session_id) before a server returns a tools list, when

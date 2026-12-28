@@ -42,6 +42,7 @@ Supported vulnerability types:
 - `WEAK_HASH`
 - `WEAK_RANDOMNESS`
 - `STACKTRACE_LEAK`
+- `UNTRUSTED_DESERIALIZATION`
 
 Use `*` to apply to all vulnerability types.
 

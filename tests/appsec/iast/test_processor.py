@@ -259,5 +259,6 @@ def test_iast_reporting_failure_allows_retry(processor_iast_context, tracer, mon
             with tracer.trace("request", span_type=SpanTypes.WEB) as span:
                 hashlib.md5(b"value").hexdigest()
             assert (load_iast_report(span) is not None) is reported
+            assert (span._get_struct_tag(STACK_TRACE.TAG) is not None) is reported
             assert _get_iast_env() is None
             assert debug_context_array_free_slots_number() == baseline

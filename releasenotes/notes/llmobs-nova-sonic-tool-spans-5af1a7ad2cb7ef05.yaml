@@ -1,0 +1,6 @@
+features:
+  - |
+    LLM Observability: Adds tool spans to Amazon Nova 2 Sonic turns in the
+    ``aws-sdk-bedrock-runtime`` integration. These spans measure SDK-observed
+    request-to-result latency and identify calls that remain incomplete when
+    the stream ends.

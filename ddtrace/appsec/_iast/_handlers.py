@@ -588,7 +588,7 @@ def _on_flask_finalize_request_post(response, _):
         log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
-def _on_asgi_finalize_response(body, _):
+def _on_asgi_finalize_response(body, *_):
     if not body or not is_iast_request_enabled():
         return
 

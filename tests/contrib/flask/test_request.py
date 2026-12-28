@@ -9,6 +9,7 @@ from flask import abort
 from flask import jsonify
 from flask import make_response
 import pytest
+from werkzeug.test import EnvironBuilder
 
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import USER_KEEP
@@ -1227,6 +1228,28 @@ class FlaskRequestTestCase(BaseFlaskTestCase):
         assert traces[0][-3].name == "hello_0"
         assert traces[0][-2].name == "hello_1"
         assert traces[0][-1].name == "hello_2"
+
+    def test_request_streaming_early_close_error_finishes_trace(self):
+        def close():
+            raise RuntimeError("close failure")
+
+        @self.app.route("/streamed")
+        def streamed():
+            response = self.app.response_class(iter([b"first", b"second"]))
+            response.call_on_close(close)
+            return response
+
+        environ = EnvironBuilder(path="/streamed").get_environ()
+        response = self.app(environ, lambda status, headers, exc_info=None: None)
+        assert next(iter(response)) == b"first"
+        with pytest.raises(RuntimeError, match="close failure"):
+            response.close()
+
+        spans = {span.name: span for span in self.pop_spans()}
+        assert spans["flask.request"].finished
+        assert spans["flask.request"].error == 0
+        assert spans["flask.response"].finished
+        assert spans["flask.response"].error == 1
 
 
 @pytest.mark.parametrize(

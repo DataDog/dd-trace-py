@@ -30,6 +30,7 @@ from ddtrace.debugging._probe.model import FunctionProbe
 from ddtrace.debugging._probe.model import LineLocationMixin
 from ddtrace.debugging._probe.model import LineProbe
 from ddtrace.debugging._probe.model import Probe
+from ddtrace.debugging._probe.model import get_budget
 from ddtrace.debugging._probe.registry import ProbeRegistry
 from ddtrace.debugging._probe.remoteconfig import DebuggerRCCallback
 from ddtrace.debugging._probe.remoteconfig import ProbePollerEvent
@@ -62,6 +63,16 @@ from ddtrace.internal.wrapping.context import WrappingContext
 
 
 log = get_logger(__name__)
+
+
+def _report_status(registry: ProbeRegistry, signal: Signal, emitted: bool) -> None:
+    """Report what the firing of a probe says about its status."""
+    # A probe with an event budget only emits by queuing events, while other
+    # probes, e.g. metric probes, emit by completing.
+    if emitted or (signal.state is SignalState.DONE and get_budget(signal.probe) is None):
+        registry.set_emitting(signal.probe, signal.probe_version)
+    elif signal.state is SignalState.SKIP_PROBE_BUDGET:
+        registry.set_budget_exceeded(signal.probe, signal.probe_version)
 
 
 class TracerProtocol(Protocol):
@@ -174,9 +185,7 @@ class DebuggerWrappingContext(WrappingContext):
                 telemetry_writer.add_error_log("Failed to exit signal", e)
                 continue
 
-            self._collector.push(signal)
-            if signal.state is SignalState.DONE:
-                self._probe_registry.set_emitting(signal.probe)
+            _report_status(self._probe_registry, signal, self._collector.push(signal))
 
     def __enter__(self) -> "DebuggerWrappingContext":
         super().__enter__()
@@ -247,6 +256,12 @@ class Debugger(Service):
         log.debug("%s enabled", cls.__name__)
 
         core.dispatch("dynamic-instrumentation.enabled")
+
+    @classmethod
+    def after_fork(cls) -> None:
+        """Reset the state that a forked child must not inherit, if enabled."""
+        if (debugger := cls._instance) is not None:
+            debugger._probe_registry.reset_after_fork()
 
     @classmethod
     def disable(cls, join: bool = True) -> None:
@@ -368,14 +383,11 @@ class Debugger(Service):
 
             signal.do_line()
 
-            if signal.state is SignalState.DONE:
-                self._probe_registry.set_emitting(probe)
-
             log.debug("[%s][P: %s] Debugger. Report signal %s", os.getpid(), os.getppid(), signal)
             if (collector := self.__uploader__.get_collector()) is None:
                 log.error("No collector available to push signal %s", signal)
                 return
-            collector.push(signal)
+            _report_status(self._probe_registry, signal, collector.push(signal))
 
         except Exception:
             log.error("Failed to execute probe hook", exc_info=True)

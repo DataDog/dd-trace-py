@@ -1,4 +1,6 @@
 import asyncio
+from typing import Callable
+from typing import Optional
 
 import grpc
 from grpc import aio
@@ -13,6 +15,7 @@ from ddtrace.contrib.internal.grpc.aio_client_interceptor import _UnaryStreamCli
 from ddtrace.contrib.internal.grpc.aio_client_interceptor import _UnaryUnaryClientInterceptor
 from ddtrace.contrib.internal.grpc.patch import patch
 from ddtrace.contrib.internal.grpc.patch import unpatch
+from ddtrace.trace import Tracer
 
 
 class _CancelledDuringCodeCall:
@@ -52,6 +55,65 @@ class _CompletedErrorStreamCall(_CompletedStreamCall):
 
     async def details(self):
         return "stream failed"
+
+
+class _ConsumedErrorStreamCall(_CompletedErrorStreamCall):
+    def __init__(self, callback_during_registration=False):
+        self._done_callback = None
+        self._details = "Internal error from Core"
+        self._callback_during_registration = callback_during_registration
+
+    def add_done_callback(self, callback):
+        self._done_callback = callback
+        if self._callback_during_registration:
+            callback(self)
+
+    async def details(self):
+        return self._details
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        assert self._done_callback is not None
+        if not self._callback_during_registration:
+            self._done_callback(self)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self._details = "stream failed"
+        raise aio.AioRpcError(grpc.StatusCode.INVALID_ARGUMENT, None, None, self._details, None)
+
+
+class _CancelledAfterResponseStreamCall(_CompletedErrorStreamCall):
+    def __init__(self, cancel_before_response: bool) -> None:
+        self._done_callback: Optional[Callable[[_CancelledAfterResponseStreamCall], None]] = None
+        self._cancel_before_response = cancel_before_response
+
+    def add_done_callback(self, callback: Callable[["_CancelledAfterResponseStreamCall"], None]) -> None:
+        self._done_callback = callback
+
+    def cancel(self) -> bool:
+        assert self._done_callback is not None
+        self._done_callback(self)
+        return True
+
+    def __repr__(self) -> str:
+        return 'status = StatusCode.CANCELLED, details = "Locally cancelled by application!"'
+
+    async def code(self) -> grpc.StatusCode:
+        return grpc.StatusCode.CANCELLED
+
+    async def details(self) -> str:
+        return "Locally cancelled by application!"
+
+    def __aiter__(self) -> "_CancelledAfterResponseStreamCall":
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._cancel_before_response:
+            self.cancel()
+        return b"response"
 
 
 def _written_spans(tracer):
@@ -136,6 +198,63 @@ async def test_unconsumed_non_ok_stream_callback_finishes_with_error_metadata(tr
     assert span.get_tag(ERROR_TYPE) == "StatusCode.INVALID_ARGUMENT"
     assert span.get_tag(ERROR_MSG) == "stream failed"
     assert span in _written_spans(tracer)
+
+
+@pytest.mark.parametrize("callback_during_registration", [False, True])
+async def test_consumed_non_ok_stream_prefers_iterator_error_metadata(tracer, callback_during_registration):
+    interceptor = _UnaryStreamClientInterceptor("localhost", 50051)
+    call = _ConsumedErrorStreamCall(callback_during_registration)
+
+    async def continuation(client_call_details, request):
+        return call
+
+    client_call_details = aio.ClientCallDetails(
+        b"/test.Service/Stream",
+        None,
+        None,
+        None,
+        None,
+    )
+    responses = await interceptor.intercept_unary_stream(continuation, client_call_details, object())
+
+    with pytest.raises(aio.AioRpcError):
+        async for _ in responses:
+            pass
+
+    spans = [span for span in _written_spans(tracer) if span.service == "grpc-aio-client"]
+    assert len(spans) == 1
+    assert spans[0].error == 1
+    assert spans[0].get_tag(constants.GRPC_STATUS_CODE_KEY) == "StatusCode.INVALID_ARGUMENT"
+    assert spans[0].get_tag(ERROR_TYPE) == "StatusCode.INVALID_ARGUMENT"
+    assert spans[0].get_tag(ERROR_MSG) == "stream failed"
+
+
+@pytest.mark.parametrize("cancel_before_response", [False, True])
+async def test_abandoned_stream_cancelled_after_response_finishes_span(
+    tracer: Tracer, cancel_before_response: bool
+) -> None:
+    interceptor = _UnaryStreamClientInterceptor("localhost", 50051)
+    call = _CancelledAfterResponseStreamCall(cancel_before_response)
+
+    async def continuation(
+        client_call_details: aio.ClientCallDetails, request: object
+    ) -> _CancelledAfterResponseStreamCall:
+        return call
+
+    client_call_details = aio.ClientCallDetails(b"/test.Service/Stream", None, None, None, None)
+    responses = await interceptor.intercept_unary_stream(continuation, client_call_details, object())
+
+    assert await responses.__anext__() == b"response"
+    if not cancel_before_response:
+        call.cancel()
+        await asyncio.sleep(0)
+
+    spans = [span for span in _written_spans(tracer) if span.service == "grpc-aio-client"]
+    assert len(spans) == 1
+    assert spans[0].error == 1
+    assert spans[0].get_tag(constants.GRPC_STATUS_CODE_KEY) == "StatusCode.CANCELLED"
+    assert spans[0].get_tag(ERROR_MSG) == "Locally cancelled by application!"
+    await responses.aclose()
 
 
 @pytest.fixture(autouse=True)

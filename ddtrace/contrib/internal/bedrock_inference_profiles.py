@@ -15,7 +15,7 @@ without a restart. A single-flight claim prevents concurrent callers from all is
 resolution call at once.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 import random
 import time
@@ -87,7 +87,7 @@ def end_resolve(profile_arn: str) -> None:
 
 
 @contextmanager
-def begin_resolve(profile_arn: str) -> Iterator[bool]:
+def begin_resolve(profile_arn: str) -> Generator[bool, None, None]:
     """Yield True if the caller claimed the single-flight slot for `profile_arn` (not already
     in flight and past any backoff window), else False. Releases the claim on exit.
     """

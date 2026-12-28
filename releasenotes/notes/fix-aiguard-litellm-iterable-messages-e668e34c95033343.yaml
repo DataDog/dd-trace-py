@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where AI Guard does not evaluate the prompt of a LiteLLM SDK chat call whose messages are
+    a deque, or a list iterator passed as the messages keyword argument.
+  - |
+    AI Guard: Fixes an issue where an asynchronous LiteLLM SDK chat call sends no messages to the model when its messages
+    are a list iterator and its guardrails include the Datadog AI Guard guardrail.

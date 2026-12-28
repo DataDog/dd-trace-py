@@ -32,6 +32,7 @@ VULNERABILITY_TYPE_MAPPING = {
     "SQLI": VulnerabilityType.SQL_INJECTION,  # Alias
     "SSRF": VulnerabilityType.SSRF,
     "STACKTRACE_LEAK": VulnerabilityType.STACKTRACE_LEAK,
+    "UNTRUSTED_DESERIALIZATION": VulnerabilityType.UNTRUSTED_SERIALIZATION,
     "WEAK_CIPHER": VulnerabilityType.WEAK_CIPHER,
     "WEAK_HASH": VulnerabilityType.WEAK_HASH,
     "WEAK_RANDOMNESS": VulnerabilityType.WEAK_RANDOMNESS,

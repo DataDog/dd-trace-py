@@ -4,6 +4,7 @@ from builtins import bytearray as builtin_bytearray
 from builtins import bytes as builtin_bytes
 import codecs
 from collections.abc import Iterator
+from collections.abc import Sequence
 import json
 import os
 from re import Match
@@ -42,6 +43,7 @@ from ddtrace.appsec._iast._taint_tracking import new_pyobject_id
 from ddtrace.appsec._iast._taint_tracking import parse_params
 from ddtrace.appsec._iast._taint_tracking import shift_taint_range
 from ddtrace.appsec._iast._taint_tracking._native import aspects  # noqa: F401
+from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import TaintRange_
 from ddtrace.appsec._iast._taint_tracking._taint_objects import copy_ranges_to_iterable_with_strings
 from ddtrace.appsec._iast._taint_tracking._taint_objects import copy_ranges_to_string
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
@@ -62,7 +64,7 @@ _join_aspect = aspects.join_aspect
 add_aspect = aspects.add_aspect
 add_inplace_aspect = aspects.add_inplace_aspect
 index_aspect = aspects.index_aspect
-_modulo_aspect = aspects.modulo_aspect
+modulo_aspect = aspects.modulo_aspect
 rsplit_aspect = _aspect_rsplit
 slice_aspect = aspects.slice_aspect
 split_aspect = _aspect_split
@@ -493,10 +495,11 @@ def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *
 
     try:
         mapping = parse_params(0, "mapping", None, *args, **kwargs)
-        mapping_tuple = tuple(mapping if not isinstance(mapping, _DICT_TYPES) else mapping.values())
+        is_builtin_mapping = isinstance(mapping, _DICT_TYPES)
+        mapping_values = tuple(mapping.values()) if is_builtin_mapping else ()
         ranges_orig, candidate_text_ranges = are_all_text_all_ranges(
             candidate_text,
-            args + mapping_tuple,
+            args + mapping_values,
         )
         if not ranges_orig:
             return result
@@ -513,8 +516,9 @@ def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *
                     )
                     for key, value in mapping.items()
                 }
-                if isinstance(mapping, _DICT_TYPES)
-                else tuple(mapping)
+                if is_builtin_mapping
+                # Do not repeat custom lookups. A template with no fields still works.
+                else {}
             ),
             ranges_orig=ranges_orig,
         )
@@ -731,7 +735,7 @@ def lower_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
 def _distribute_ranges_and_escape(
     split_elements: list[Optional[TEXT_TYPES]],
     len_separator: int,
-    ranges: tuple[TaintRange, ...],
+    ranges: Sequence[TaintRange_],
 ) -> list[Optional[TEXT_TYPES]]:
     # FIXME: converts to set, and then to list again, probably to remove
     # duplicates. This should be removed once the ranges values on the
@@ -1110,7 +1114,7 @@ def re_findall_aspect(
             string = args[0]
             ranges = get_tainted_ranges(string)
             if ranges:
-                result = copy_ranges_to_iterable_with_strings(result, ranges)
+                result = copy_ranges_to_iterable_with_strings(result, ranges, type(result))
     except Exception as e:
         iast_propagation_error_log("re_findall_aspect", e)
 
@@ -1332,7 +1336,7 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
         return result
 
     try:
-        return copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+        return copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
     except Exception as e:
         iast_propagation_error_log("re_groups_aspect", e)
         return result
@@ -1355,7 +1359,7 @@ def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
 
     try:
         if isinstance(result, tuple):
-            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self))
+            result = copy_ranges_to_iterable_with_strings(result, get_ranges(self), type(result))
         else:
             result = copy_ranges_to_string(result, get_ranges(self))
     except Exception as e:
@@ -1610,14 +1614,3 @@ def _strip_lstrip_aspect(candidate_text, result) -> None:
                 )
                 ranges_new.append(new_range)
         taint_pyobject_with_ranges(result, tuple(ranges_new))
-
-
-def modulo_aspect(*args: Any, **kwargs: Any) -> Any:
-    result = args[0] % args[1]
-    if result is not None and isinstance(args[0], IAST.TEXT_TYPES):
-        try:
-            return _modulo_aspect(args[0], args[1], result)
-        except Exception as e:
-            iast_propagation_error_log("modulo_aspect", e)
-
-    return result

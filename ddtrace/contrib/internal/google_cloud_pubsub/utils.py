@@ -3,8 +3,8 @@
 import re
 from typing import Optional
 
-from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.settings._config import config
+from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.formats import asbool

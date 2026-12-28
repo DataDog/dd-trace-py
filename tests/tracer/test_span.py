@@ -3,6 +3,7 @@ import sys
 import time
 import traceback
 from unittest import mock
+import weakref
 
 import pytest
 
@@ -19,6 +20,16 @@ from ddtrace.trace import Span
 from tests.subprocesstest import run_in_subprocess
 from tests.utils import TracerTestCase
 from tests.utils import override_global_config
+
+
+class _UserClient:
+    class Error(Exception):
+        pass
+
+
+class _OrderClient:
+    class Error(Exception):
+        pass
 
 
 class SpanTestCase(TracerTestCase):
@@ -432,6 +443,17 @@ class SpanTestCase(TracerTestCase):
         span.assert_span_event_count(1)
         span.assert_span_event_attributes(0, {"exception.type": "builtins.RuntimeError", "exception.message": "bim"})
 
+    def test_span_record_exception_nested_class(self):
+        span = self.start_span("span")
+        try:
+            raise _UserClient.Error("request failed")
+        except _UserClient.Error as e:
+            span.record_exception(e)
+        span.finish()
+
+        span.assert_span_event_count(1)
+        span.assert_span_event_attributes(0, {"exception.type": "tests.tracer.test_span._UserClient.Error"})
+
     def test_span_record_multiple_exceptions(self):
         span = self.start_span("span")
         try:
@@ -682,7 +704,32 @@ def test_set_exc_info_with_str_override():
     span.finish()
     assert span.get_tag(ERROR_MSG) == "CustomException"
     assert span.get_tag(ERROR_STACK) is not None
-    assert span.get_tag(ERROR_TYPE) == "tests.tracer.test_span.CustomException"
+    assert (
+        span.get_tag(ERROR_TYPE)
+        == "tests.tracer.test_span.test_set_exc_info_with_str_override.<locals>.CustomException"
+    )
+
+
+def _error_type_of(exc):
+    span = Span("span")
+    try:
+        raise exc
+    except Exception:
+        span.set_exc_info(*sys.exc_info())
+    span.finish()
+    return span.get_tag(ERROR_TYPE)
+
+
+def test_set_exc_info_nested_exception_classes_are_distinct():
+    user_error_type = _error_type_of(_UserClient.Error("request failed"))
+    order_error_type = _error_type_of(_OrderClient.Error("request failed"))
+
+    assert user_error_type == "tests.tracer.test_span._UserClient.Error"
+    assert order_error_type == "tests.tracer.test_span._OrderClient.Error"
+
+
+def test_set_exc_info_builtin_exception_type():
+    assert _error_type_of(ValueError("bad value")) == "builtins.ValueError"
 
 
 def test_set_exc_info_with_systemexit():
@@ -923,3 +970,122 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
     r.span_id = 555
     assert r.context.span_id == orig
     assert r.context.span_id != 555
+
+
+def test_meta_struct_initially_empty():
+    """A new span has no meta_struct entries."""
+    span = Span("test")
+    assert not span._has_struct_tags()
+    assert span._get_struct_tags() == {}
+
+
+def test_set_and_get_struct_tag():
+    """_set_struct_tag stores a value retrievable by _get_struct_tag."""
+    span = Span("test")
+    value = {"a": 1, "b": "hello"}
+    span._set_struct_tag("mykey", value)
+    assert span._get_struct_tag("mykey") == value
+
+
+def test_get_struct_tag_missing_key_returns_none():
+    """_get_struct_tag returns None for a key that was never set."""
+    span = Span("test")
+    assert span._get_struct_tag("nosuchkey") is None
+
+
+def test_has_struct_tags_true_after_set():
+    """_has_struct_tags returns True once a value is set."""
+    span = Span("test")
+    assert not span._has_struct_tags()
+    span._set_struct_tag("k", {"x": 1})
+    assert span._has_struct_tags()
+
+
+def test_get_struct_tags_returns_all_entries():
+    """_get_struct_tags returns a dict of all set entries."""
+    span = Span("test")
+    span._set_struct_tag("k1", {"a": 1})
+    span._set_struct_tag("k2", {"b": 2})
+    result = span._get_struct_tags()
+    assert result == {"k1": {"a": 1}, "k2": {"b": 2}}
+
+
+def test_set_struct_tag_overwrites_existing_key():
+    """Setting a key twice keeps the latest value."""
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    span._set_struct_tag("k", {"v": 2})
+    assert span._get_struct_tag("k") == {"v": 2}
+    assert len(span._get_struct_tags()) == 1
+
+
+def test_remove_struct_tag_returns_value_and_deletes():
+    """_remove_struct_tag returns the stored value and removes the key."""
+    span = Span("test")
+    span._set_struct_tag("k", {"data": 42})
+    removed = span._remove_struct_tag("k")
+    assert removed == {"data": 42}
+    assert span._get_struct_tag("k") is None
+    assert not span._has_struct_tags()
+
+
+def test_remove_struct_tag_missing_key_returns_none():
+    """_remove_struct_tag returns None when the key does not exist."""
+    span = Span("test")
+    assert span._remove_struct_tag("nosuchkey") is None
+
+
+def test_meta_struct_lazy_init():
+    """meta_struct storage is not allocated until first write."""
+    span = Span("test")
+    assert span._struct_tags is None
+    # Reads on an uninitialised meta_struct should not raise
+    assert span._get_struct_tag("k") is None
+    assert not span._has_struct_tags()
+    assert span._get_struct_tags() == {}
+    assert span._remove_struct_tag("k") is None
+    # First write triggers allocation
+    span._set_struct_tag("k", {"v": 1})
+    assert span._get_struct_tag("k") == {"v": 1}
+
+
+def test_get_struct_tag_returns_the_live_dict():
+    """Callers edit the nested dict in place, and the edit is what the aggregator later encodes."""
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    span._get_struct_tag("k")["v"] = 2
+    span._get_struct_tags()["k"]["w"] = 3
+    assert span._get_struct_tag("k") == {"v": 2, "w": 3}
+
+
+def test_span_repr_metastruct():
+    """Span __repr__ includes meta_struct key names."""
+    span = Span("span_test")
+    assert "metastruct={}" in repr(span)
+    span._set_struct_tag("key1", {"a": 1, "b": 2})
+    assert "metastruct={'key1': dict_keys(['a', 'b'])}" in repr(span)
+
+
+def test_meta_struct_cycle_is_collectable():
+    """A cycle through the live struct-tag dict must be reclaimed by `gc.collect()`.
+
+    The dict lives in a `Span` slot, which CPython traverses. Before the native span
+    stored only encoded bytes, this cycle went through a Rust field and leaked.
+    """
+    import gc
+
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        span = Span("cycle.via.meta_struct")
+        holder = []
+        span._set_struct_tag("self_ref", {"holder": holder})
+        holder.append(span)
+        ref = weakref.ref(span)
+        del span, holder
+        assert ref() is not None
+        gc.collect()
+        assert ref() is None
+    finally:
+        if gc_was_enabled:
+            gc.enable()

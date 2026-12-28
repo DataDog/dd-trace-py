@@ -45,7 +45,7 @@ def get_version() -> str:
 _IS_PATCHED = False
 
 
-def patch():
+def patch() -> None:
     """Wrap hashing functions.
     Weak hashing algorithms are those that have been proven to be of high risk, or even completely broken,
     and thus are not fit for use.

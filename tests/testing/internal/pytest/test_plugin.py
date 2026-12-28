@@ -6,8 +6,15 @@ Integration tests are in tests/test_integration.py.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections import defaultdict
+import json
 import os
 from pathlib import Path
+import re
+import subprocess
+import sys
+import textwrap
 import time
 import typing as t
 from unittest.mock import MagicMock
@@ -1449,6 +1456,139 @@ class TestHelperFunctions:
         assert relative_path == "tests/test_file.py"
         assert start_line == 10
         assert end_line == 0
+
+
+class _Thing:
+    pass
+
+
+class _LoudSet(set):
+    def __repr__(self) -> str:
+        return "LoudSet"
+
+
+class _Grower:
+    def __init__(self, target: set) -> None:
+        self.target = target
+
+    def __repr__(self) -> str:
+        self.target.add(len(self.target))
+        return "Grower"
+
+
+# The values are built in the child process, so the iteration order of their sets follows its hash seed.
+_ENCODE_WITH_HASH_SEED = textwrap.dedent(
+    """
+    import json
+
+    from ddtrace.testing.internal.pytest.utils import _encode_test_parameter
+
+
+    class Thing:
+        pass
+
+
+    letters = [chr(code) for code in range(ord("a"), ord("z") + 1)]
+    values = {
+        "set": set(letters),
+        "frozenset": frozenset(letters),
+        "set_of_tuples": {("a", "b"), ("c",), ("d", "e"), ("f", "g")},
+        "set_of_frozensets": {frozenset({"a", "b", "c"}), frozenset({"d", "e", "f"})},
+        "mixed_types": {1, "a", "b", None, 2.5, b"z", ("t",)},
+        "objects": {Thing(), Thing(), "a"},
+        "list_of_sets": [set(letters[:4]), set(letters[4:8]), {"z"}],
+        "tuple_of_sets": (set(letters), "x", frozenset(letters)),
+    }
+    print(json.dumps({name: _encode_test_parameter(value) for name, value in values.items()}))
+    """
+)
+_HASH_SEEDS = ("1", "2", "3", "12345")
+
+
+def _run_with_hash_seed(script: str, seed: str) -> str:
+    env = dict(os.environ, PYTHONHASHSEED=seed)
+    return subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True).stdout
+
+
+class TestEncodeTestParameter:
+    """Test that _encode_test_parameter gives the same text in every process."""
+
+    def test_set_parameters_do_not_depend_on_hash_seed(self) -> None:
+        encodings = [json.loads(_run_with_hash_seed(_ENCODE_WITH_HASH_SEED, seed)) for seed in _HASH_SEEDS]
+
+        for name in encodings[0]:
+            assert len({encoding[name] for encoding in encodings}) == 1, name
+
+    def test_hash_seed_changes_set_repr(self) -> None:
+        """The hash seeds used above give sets with the same elements a different repr."""
+        script = "print(repr(set(chr(code) for code in range(ord('a'), ord('z') + 1))))"
+
+        assert len({_run_with_hash_seed(script, seed) for seed in _HASH_SEEDS}) > 1
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            ({"d", "b", "a", "c"}, "{'a', 'b', 'c', 'd'}"),
+            (frozenset({"b", "a"}), "frozenset({'a', 'b'})"),
+            ({("b", 2), ("a", 1)}, "{('a', 1), ('b', 2)}"),
+            ({frozenset({"d", "c"}), frozenset({"b", "a"})}, "{frozenset({'a', 'b'}), frozenset({'c', 'd'})}"),
+            ({1, "a", None}, "{'a', 1, None}"),
+            (set(), "set()"),
+            (frozenset(), "frozenset()"),
+            ([{"b", "a"}, {"d", "c"}, {"e"}], "[{'a', 'b'}, {'c', 'd'}, {'e'}]"),
+            (({"b", "a"},), "({'a', 'b'},)"),
+            (({"b", "a"}, 1, frozenset({"d", "c"})), "({'a', 'b'}, 1, frozenset({'c', 'd'}))"),
+            ([set(), "x"], "[set(), 'x']"),
+        ],
+    )
+    def test_set_elements_are_sorted_by_their_text(self, value: t.Any, expected: str) -> None:
+        assert _encode_test_parameter(value) == expected
+
+    def test_addresses_are_removed_before_sorting(self) -> None:
+        thing = "<%s.%s object>" % (__name__, _Thing.__qualname__)
+
+        assert _encode_test_parameter({_Thing(), "a"}) == "{'a', %s}" % thing
+        assert _encode_test_parameter({_Thing(), _Thing()}) == "{%s, %s}" % (thing, thing)
+
+    def test_set_subclass_keeps_its_repr(self) -> None:
+        assert _encode_test_parameter(_LoudSet({"b", "a"})) == "LoudSet"
+
+    def test_set_changed_by_element_repr(self) -> None:
+        value: set = set()
+        value.add(_Grower(value))
+
+        assert _encode_test_parameter(value) == "{Grower}"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "string",
+            "MyObject at 0x7f8b1c0d2e40",
+            42,
+            2.5,
+            None,
+            b"bytes",
+            _Thing(),
+            [],
+            (),
+            {},
+            (1,),
+            [1, "a", (2, 3), {"k": [None, b"v"]}],
+            {"a": (1,), "b": {"c": [_Thing(), _Thing()]}},
+            OrderedDict([("b", 1), ("a", {"x": 2})]),
+            defaultdict(list, {"a": [1]}),
+        ],
+    )
+    def test_values_without_sets_keep_their_repr(self, value: t.Any) -> None:
+        assert _encode_test_parameter(value) == re.sub(r" at 0[xX][0-9a-fA-F]+", "", repr(value))
+
+    def test_get_test_parameters_json_with_set(self) -> None:
+        mock_item = Mock()
+        mock_item.callspec.params = {"nodes": {3, 1, 2}, "names": frozenset({"b", "a"})}
+
+        parsed = json.loads(_get_test_parameters_json(mock_item) or "{}")
+
+        assert parsed["arguments"] == {"names": "frozenset({'a', 'b'})", "nodes": "{1, 2, 3}"}
 
 
 class TestPrivateMethods:

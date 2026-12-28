@@ -40,6 +40,7 @@ RUN apt-get update \
       jq \
       libbz2-dev \
       libc6-dbg \
+      libclang-dev \
       libenchant-2-dev \
       libffi-dev \
       libjemalloc2 \
@@ -58,6 +59,7 @@ RUN apt-get update \
       libsqlite3-dev \
       libsqliteodbc \
       libssh-dev \
+      libzstd-dev \
       python3.13-dev \
       patch \
       sccache \

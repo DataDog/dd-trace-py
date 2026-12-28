@@ -1,3 +1,4 @@
+from enum import Enum
 from functools import partial
 from types import FunctionType
 from types import MethodType
@@ -35,10 +36,23 @@ def post_preload() -> None:
     pass
 
 
+class ProductState(Enum):
+    STOPPED = "stopped"
+    STARTED = "started"
+
+
+# Code origin is only started and stopped through this module, so its state is
+# known here without importing the processor.
+state = ProductState.STOPPED
+
+
 def start() -> None:
+    global state
+
     from ddtrace.debugging._origin.span import SpanCodeOriginProcessorEntry
 
     SpanCodeOriginProcessorEntry.enable()
+    state = ProductState.STARTED
 
 
 def enabled() -> bool:
@@ -53,15 +67,25 @@ def restart(join: bool = False) -> None:
 
 
 def stop(join: bool = False) -> None:
+    global state
+
+    if state is ProductState.STOPPED:
+        return
+
     from ddtrace.debugging._origin.span import SpanCodeOriginProcessorEntry
 
     SpanCodeOriginProcessorEntry.disable()
+    state = ProductState.STOPPED
 
 
 APMCapabilities = (RemoteConfigCapabilities.ApmTracingEnableCodeOrigin,)
 
 
 def apm_tracing_rc(lib_config: t.Any, _config: t.Any) -> None:
-    if (enabled := lib_config.get("code_origin_enabled")) is not None:
-        should_start = (config.span.spec.enabled.full_name not in config.source or config.span.enabled) and enabled
-        start() if should_start else stop()
+    if (rc_enabled := lib_config.get("code_origin_enabled")) is None:
+        # Without a remote value, the local configuration governs. Starting and
+        # stopping are idempotent, so no remote state needs to be tracked.
+        should_start = enabled()
+    else:
+        should_start = (config.span.spec.enabled.full_name not in config.source or config.span.enabled) and rc_enabled
+    start() if should_start else stop()

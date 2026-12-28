@@ -26,21 +26,49 @@ def test_start_enables_processor():
     from unittest.mock import patch
 
     with patch("ddtrace.debugging._origin.span.SpanCodeOriginProcessorEntry") as mock_proc:
-        from ddtrace.debugging._products.code_origin.span import start
+        import ddtrace.debugging._products.code_origin.span as co_product
+        from ddtrace.debugging._products.code_origin.span import ProductState
 
-        start()
+        assert co_product.state is ProductState.STOPPED
+
+        co_product.start()
         mock_proc.enable.assert_called_once()
+        assert co_product.state is ProductState.STARTED
 
 
 @pytest.mark.subprocess
-def test_stop_disables_processor():
+def test_stop_disables_started_processor():
     from unittest.mock import patch
 
     with patch("ddtrace.debugging._origin.span.SpanCodeOriginProcessorEntry") as mock_proc:
-        from ddtrace.debugging._products.code_origin.span import stop
+        import ddtrace.debugging._products.code_origin.span as co_product
+        from ddtrace.debugging._products.code_origin.span import ProductState
 
-        stop()
+        co_product.start()
+        co_product.stop()
         mock_proc.disable.assert_called_once()
+        assert co_product.state is ProductState.STOPPED
+
+        # Stopping again has nothing to tear down
+        co_product.stop()
+        mock_proc.disable.assert_called_once()
+
+
+@pytest.mark.subprocess(env={"DD_CODE_ORIGIN_FOR_SPANS_ENABLED": "false"})
+def test_stop_does_not_load_processor_when_never_started():
+    import sys
+
+    from ddtrace.debugging._products.code_origin.span import apm_tracing_rc
+    from ddtrace.debugging._products.code_origin.span import stop
+
+    processor = "ddtrace.debugging._origin.span"
+    assert processor not in sys.modules
+
+    stop()
+    # An update without the code origin key falls back to the local config, which is disabled
+    apm_tracing_rc({}, None)
+
+    assert processor not in sys.modules
 
 
 @pytest.mark.subprocess
@@ -116,18 +144,37 @@ def test_enabled_di_active_but_co_explicitly_set(monkeypatch):
         assert enabled() is False
 
 
-def test_apm_tracing_rc_none_value_is_noop():
-    with patch.object(co_product, "start") as mock_start, patch.object(co_product, "stop") as mock_stop:
-        apm_tracing_rc({"code_origin_enabled": None}, None)
+@pytest.mark.parametrize("lib_config", [{}, {"code_origin_enabled": None}])
+@pytest.mark.parametrize("local_enabled", [True, False])
+def test_apm_tracing_rc_no_remote_value_applies_local_config(lib_config, local_enabled):
+    with (
+        patch.object(co_product, "start") as mock_start,
+        patch.object(co_product, "stop") as mock_stop,
+        patch.object(co_product, "enabled", return_value=local_enabled),
+    ):
+        apm_tracing_rc(lib_config, None)
+        assert mock_start.call_count == int(local_enabled)
+        assert mock_stop.call_count == int(not local_enabled)
+
+
+def test_apm_tracing_rc_removed_key_restores_local_default(monkeypatch):
+    """Once a remote disable is withdrawn, code origin goes back to its local default."""
+    from ddtrace.internal.settings.code_origin import config
+
+    monkeypatch.delenv(config.span.spec.enabled.full_name, raising=False)
+
+    with (
+        patch.object(co_product, "start") as mock_start,
+        patch.object(co_product, "stop") as mock_stop,
+        patch.object(config.span, "enabled", True),
+    ):
+        apm_tracing_rc({"code_origin_enabled": False}, None)
         mock_start.assert_not_called()
-        mock_stop.assert_not_called()
+        mock_stop.assert_called_once()
 
-
-def test_apm_tracing_rc_missing_key_is_noop():
-    with patch.object(co_product, "start") as mock_start, patch.object(co_product, "stop") as mock_stop:
         apm_tracing_rc({}, None)
-        mock_start.assert_not_called()
-        mock_stop.assert_not_called()
+        mock_start.assert_called_once()
+        mock_stop.assert_called_once()
 
 
 def test_apm_tracing_rc_starts_when_not_env_overridden_and_enabled(monkeypatch):

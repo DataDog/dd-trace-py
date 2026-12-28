@@ -83,6 +83,9 @@ def cleanup_loaded_modules() -> None:
             # when a product starts remotely. On Python < 3.13, importing it
             # again from there would import threading via importlib.util.
             "runpy",
+            # The AWS Lambda runtime keeps SnapStart restore hooks in this module and imports it again
+            # after initialization to run them, so a fresh copy would lose the hook ddtrace registered.
+            "snapshot_restore_py",
         ]
     )
     for m in list(_ for _ in sys.modules if _ not in ddtrace.LOADED_MODULES):

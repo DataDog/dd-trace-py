@@ -60,6 +60,7 @@ def traced_stream_read(traced_stream, original_read, amt=None):
         body = original_read(amt=amt)
         handler.chunks.append(json.loads(body))
         if traced_stream.__wrapped__.tell() == int(traced_stream.__wrapped__._content_length):
+            _set_usage_from_invoke_body(event.request_kwargs, handler.chunks[0])
             formatted_response = _extract_text_and_response_reason(event.request_kwargs, handler.chunks[0])
             _end_request(ctx, event, formatted_response)
         return body
@@ -76,6 +77,7 @@ def traced_stream_readlines(traced_stream, original_readlines):
         lines = original_readlines()
         for line in lines:
             handler.chunks.append(json.loads(line))
+        _set_usage_from_invoke_body(event.request_kwargs, handler.chunks[0])
         formatted_response = _extract_text_and_response_reason(event.request_kwargs, handler.chunks[0])
         _end_request(ctx, event, formatted_response)
         return lines
@@ -159,8 +161,39 @@ def safe_token_count(token_count) -> Optional[int]:
     if isinstance(token_count, int):
         return token_count
     elif isinstance(token_count, str) and token_count:
-        return int(token_count)
+        try:
+            return int(token_count)
+        except ValueError:
+            return None
     return None
+
+
+def get_cache_write_tokens_by_ttl(usage: dict[str, Any]) -> dict[str, int]:
+    """
+    Return the cache write token counts per TTL from a Converse ``usage.cacheDetails`` list.
+
+    The keys are ``ephemeral_1h_input_tokens`` and ``ephemeral_5m_input_tokens``. Returns an empty dict when
+    the response has no ``cacheDetails``, so callers do not guess a TTL.
+    """
+    cache_details = usage.get("cacheDetails")
+    if not cache_details or not isinstance(cache_details, list):
+        return {}
+    tokens_by_ttl = {"1h": 0, "5m": 0}
+    found = False
+    for detail in cache_details:
+        if not isinstance(detail, dict):
+            continue
+        ttl = detail.get("ttl")
+        input_tokens = safe_token_count(detail.get("inputTokens"))
+        if ttl in tokens_by_ttl and input_tokens is not None:
+            tokens_by_ttl[ttl] += input_tokens
+            found = True
+    if not found:
+        return {}
+    return {
+        "ephemeral_1h_input_tokens": tokens_by_ttl["1h"],
+        "ephemeral_5m_input_tokens": tokens_by_ttl["5m"],
+    }
 
 
 def _set_usage(
@@ -170,6 +203,7 @@ def _set_usage(
     total_tokens: Optional[int] = None,
     cache_read_tokens: Optional[int] = None,
     cache_write_tokens: Optional[int] = None,
+    cache_write_tokens_by_ttl: Optional[dict[str, int]] = None,
 ) -> None:
     """Record the request's token usage, for products that tag the span when it finishes."""
     usage = {}
@@ -183,8 +217,92 @@ def _set_usage(
         usage["cache_read_input_tokens"] = cache_read_tokens
     if cache_write_tokens is not None:
         usage["cache_write_input_tokens"] = cache_write_tokens
+    if cache_write_tokens_by_ttl:
+        usage.update(cache_write_tokens_by_ttl)
     if usage:
         request["usage"] = usage
+
+
+def _anthropic_usage(usage: Any) -> dict[str, int]:
+    """
+    Returns the token counts in an Anthropic Messages API ``usage`` object.
+
+    InvokeModel returns the Anthropic response body as-is. Bedrock reports cache read and write totals
+    for every provider (``x-amzn-bedrock-cache-*-input-token-count`` headers, or
+    ``amazon-bedrock-invocationMetrics`` when streamed), but only the Anthropic body splits cache writes
+    by TTL. ``input_tokens`` (like the input token header) excludes cached tokens;
+    ``normalize_input_tokens`` adds them back.
+    """
+    if not isinstance(usage, dict):
+        return {}
+    counts = {}
+    for usage_key, metric_key in (
+        ("input_tokens", "input_tokens"),
+        ("output_tokens", "output_tokens"),
+        ("cache_read_input_tokens", "cache_read_input_tokens"),
+        ("cache_creation_input_tokens", "cache_write_input_tokens"),
+    ):
+        value = safe_token_count(usage.get(usage_key))
+        if value is not None:
+            counts[metric_key] = value
+    cache_creation = usage.get("cache_creation")
+    if isinstance(cache_creation, dict):
+        for usage_key in (
+            "ephemeral_1h_input_tokens",
+            "ephemeral_5m_input_tokens",
+        ):
+            value = safe_token_count(cache_creation.get(usage_key))
+            if value is not None:
+                counts[usage_key] = value
+    return counts
+
+
+def _merge_anthropic_usage(request: dict[str, Any], counts: dict[str, int]) -> None:
+    """Record Anthropic token counts on the request, in place of the header or invocation-metric counts."""
+    if not counts:
+        return
+    if "cache_write_input_tokens" in counts:
+        has_1h = "ephemeral_1h_input_tokens" in counts
+        has_5m = "ephemeral_5m_input_tokens" in counts
+        if not has_1h and not has_5m:
+            # Responses without the cache_creation breakdown only support the 5 minute TTL.
+            counts["ephemeral_5m_input_tokens"] = counts["cache_write_input_tokens"]
+        counts.setdefault("ephemeral_1h_input_tokens", 0)
+        counts.setdefault("ephemeral_5m_input_tokens", 0)
+    usage = dict(request.get("usage") or {})
+    usage.update(counts)
+    request["usage"] = usage
+
+
+def _set_usage_from_invoke_body(request: dict[str, Any], body: Any) -> None:
+    """Record the token usage in a non-streamed Anthropic Messages API response body.
+
+    Matches the body shape, not the model provider, so that a Claude model behind an unresolved
+    application inference profile (provider "custom") is also recorded.
+    """
+    if not isinstance(body, dict) or body.get("type") != "message":
+        return
+    _merge_anthropic_usage(request, _anthropic_usage(body.get("usage")))
+
+
+def _anthropic_streamed_usage(streamed_body: list[dict[str, Any]]) -> dict[str, int]:
+    """
+    Returns the token counts in a streamed Anthropic Messages API response.
+
+    ``message_start`` gives the input and cache counts. ``message_delta`` gives the final output count,
+    and can repeat the input and cache counts. Later values replace earlier values.
+    """
+    counts: dict[str, int] = {}
+    for chunk in streamed_body:
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("type") == "message_start":
+            message = chunk.get("message")
+            if isinstance(message, dict):
+                counts.update(_anthropic_usage(message.get("usage")))
+        elif chunk.get("type") == "message_delta":
+            counts.update(_anthropic_usage(chunk.get("usage")))
+    return counts
 
 
 def _extract_request_params_for_converse(params: dict[str, Any]) -> dict[str, Any]:
@@ -386,20 +504,25 @@ def _extract_streamed_response_metadata(request: dict[str, Any], streamed_body: 
     usage = {}
     if provider == _AI21:
         pass  # ai21 does not support streamed responses
-    elif provider in [_AMAZON, _ANTHROPIC, _COHERE, _META] and streamed_body:
-        metadata = streamed_body[-1].get("amazon-bedrock-invocationMetrics", {})
+    elif provider == _STABILITY:
+        # TODO: figure out extraction for image-based models
+        pass
+    elif streamed_body and isinstance(streamed_body[-1], dict):
+        # Bedrock adds the invocation metrics for every provider, including models behind an
+        # unresolved inference profile (provider "custom").
+        # Treat a non-dict value as absent; otherwise reading it raises into the caller's stream.
+        invocation_metrics = streamed_body[-1].get("amazon-bedrock-invocationMetrics")
+        if isinstance(invocation_metrics, dict):
+            metadata = invocation_metrics
         # The final chunk can carry "metadata": null, so treat a non-dict value as absent.
         stream_metadata = streamed_body[-1].get("metadata")
         if isinstance(stream_metadata, dict) and isinstance(stream_metadata.get("usage"), dict):
             usage = stream_metadata["usage"]
-    elif provider == _STABILITY:
-        # TODO: figure out extraction for image-based models
-        pass
 
     input_tokens = metadata.get("inputTokenCount")
     output_tokens = metadata.get("outputTokenCount")
-    cache_read_tokens = None
-    cache_write_tokens = None
+    cache_read_tokens = metadata.get("cacheReadInputTokenCount")
+    cache_write_tokens = metadata.get("cacheWriteInputTokenCount")
     # Amazon Nova streams report 0 tokens in the invocation metrics; the counts are in metadata.usage
     if not input_tokens and not output_tokens and usage:
         input_tokens = usage.get("inputTokens")
@@ -415,6 +538,7 @@ def _extract_streamed_response_metadata(request: dict[str, Any], streamed_body: 
         safe_token_count(cache_read_tokens),
         safe_token_count(cache_write_tokens),
     )
+    _merge_anthropic_usage(request, _anthropic_streamed_usage(streamed_body))
     return {
         "response.duration": metadata.get("invocationLatency", None),
         "usage.prompt_tokens": input_tokens,
@@ -451,6 +575,11 @@ def handle_bedrock_response(
 
     cache_read_tokens = None
     cache_write_tokens = None
+    cache_write_tokens_by_ttl = None
+    if operation == "InvokeModel":
+        # Bedrock reports cache totals in headers for every provider; Converse reads them from the body.
+        cache_read_tokens = http_headers.get("x-amzn-bedrock-cache-read-input-token-count")
+        cache_write_tokens = http_headers.get("x-amzn-bedrock-cache-write-input-token-count")
 
     if operation == "Converse":
         if "metrics" in result:
@@ -468,6 +597,7 @@ def handle_bedrock_response(
                 cache_write_tokens = usage.get("cacheWriteInputTokenCount", None) or usage.get(
                     "cacheWriteInputTokens", None
                 )
+                cache_write_tokens_by_ttl = get_cache_write_tokens_by_ttl(usage)
 
         if "stopReason" in result:
             request["stop_reason"] = result.get("stopReason")
@@ -479,6 +609,7 @@ def handle_bedrock_response(
         safe_token_count(total_tokens),
         safe_token_count(cache_read_tokens),
         safe_token_count(cache_write_tokens),
+        cache_write_tokens_by_ttl,
     )
 
     if operation == "Converse":

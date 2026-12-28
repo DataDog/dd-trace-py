@@ -159,3 +159,120 @@ def test_ddtrace_context_transition_with_real_coverage_py():
         f"coverage.py failed to record in_context_lib.py line 2 (executed strictly "
         f"AFTER the ddtrace re-arm point) -- missing={ctxlib_missing}"
     )
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="sys.monitoring coverage is only used in Python 3.12+")
+@pytest.mark.subprocess(
+    parametrize={
+        "COVERAGE_CORE": ["sysmon"],
+        "_DD_COVERAGE_FILE_LEVEL": ["true"],
+    }
+)
+def test_file_level_typing_guards_with_real_coverage_py():
+    """File-level typing-guard branch monitoring coexists cleanly with coverage.py under sysmon.
+
+    On Python 3.14+, coverage.py supports branch coverage on the sysmon core too, so we enable
+    branch=True there (and branch=False on 3.12/3.13 where coverage.py falls back off sysmon for
+    branch measurement).
+    """
+    import importlib
+    from pathlib import Path
+    import sys
+    import tempfile
+    import typing
+    import uuid
+
+    import coverage
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+
+    use_branch = sys.version_info >= (3, 14)
+    suffix = uuid.uuid4().hex
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        (workspace / f"real_dep_{suffix}.py").write_text("VALUE = 10\n")
+        (workspace / f"typing_dep_{suffix}.py").write_text("VALUE = 20\n")
+        (workspace / f"mutated_dep_{suffix}.py").write_text("VALUE = 30\n")
+        (workspace / f"untaken_else_dep_{suffix}.py").write_text("VALUE = 40\n")
+
+        early_mod_path = workspace / f"early_guarded_{suffix}.py"
+        early_mod_path.write_text(
+            f"from typing import TYPE_CHECKING\n"
+            f"if TYPE_CHECKING:\n"
+            f"    import typing_dep_{suffix}\n"
+            f"else:\n"
+            f"    import real_dep_{suffix}\n"
+            f"def run(flag):\n"
+            f"    if flag:\n"
+            f"        return real_dep_{suffix}.VALUE\n"
+            f"    return 0\n"
+        )
+        late_mod_path = workspace / f"late_mutated_{suffix}.py"
+        late_mod_path.write_text(
+            f"import typing\n"
+            f"if typing.TYPE_CHECKING:\n"
+            f"    import mutated_dep_{suffix}\n"
+            f"else:\n"
+            f"    import untaken_else_dep_{suffix}\n"
+            f"def run():\n"
+            f"    return 1\n"
+        )
+
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[workspace], collect_import_time_coverage=True)
+
+            importlib.import_module(f"real_dep_{suffix}")
+            importlib.import_module(f"typing_dep_{suffix}")
+            importlib.import_module(f"mutated_dep_{suffix}")
+            importlib.import_module(f"untaken_else_dep_{suffix}")
+
+            # Early-window import before coverage.py starts (ddtrace DISABLE optimization active).
+            early_mod = importlib.import_module(f"early_guarded_{suffix}")
+            assert early_mod.run(True) == 10
+
+            cov = coverage.Coverage(branch=use_branch, data_file=None, config_file=False)
+            cov.start()
+            try:
+                assert early_mod.run(True) == 10
+
+                typing.__dict__["TYPE_CHECKING"] = True
+                try:
+                    late_mod = importlib.import_module(f"late_mutated_{suffix}")
+                finally:
+                    typing.__dict__["TYPE_CHECKING"] = False
+
+                # True->False transition triggers _rearm_all_events() while coverage.py is active.
+                with ModuleCodeCollector.CollectInContext() as ctx1:
+                    assert early_mod.run(False) == 0
+                    covered1 = {Path(p).name for p in ctx1.get_covered_file_paths()}
+
+                with ModuleCodeCollector.CollectInContext() as ctx2:
+                    assert late_mod.run() == 1
+                    covered2 = {Path(p).name for p in ctx2.get_covered_file_paths()}
+            finally:
+                cov.stop()
+
+            assert {f"early_guarded_{suffix}.py", f"real_dep_{suffix}.py"} <= covered1
+            assert f"typing_dep_{suffix}.py" not in covered1
+
+            assert {f"late_mutated_{suffix}.py", f"mutated_dep_{suffix}.py"} <= covered2
+            assert {f"typing_dep_{suffix}.py", f"untaken_else_dep_{suffix}.py"}.isdisjoint(covered2)
+
+            # Verify coverage.py's own statement and branch accounting stayed intact.
+            _, early_stmts, _, early_missing, _ = cov.analysis2(str(early_mod_path))
+            assert {7, 8, 9} <= set(early_stmts)
+            assert {7, 8, 9}.isdisjoint(early_missing)
+
+            _, late_stmts, _, late_missing, _ = cov.analysis2(str(late_mod_path))
+            assert {1, 6, 7} <= set(late_stmts)
+            assert {1, 6, 7}.isdisjoint(late_missing)
+
+            if use_branch:
+                branch_stats = cov.branch_stats(str(early_mod_path))
+                # Line 7 (`if flag:`) took both True (before ctx1) and False (inside ctx1).
+                assert branch_stats[7] == (2, 2), f"Expected both branches of line 7 taken, got {branch_stats}"
+        finally:
+            sys.path.remove(str(workspace))

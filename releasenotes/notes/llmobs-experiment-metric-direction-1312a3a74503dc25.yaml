@@ -1,0 +1,4 @@
+---
+features:
+  - |
+    LLM Observability: Adds a ``higher_is_better`` option to ``EvaluatorResult`` to specify score direction for numeric experiment evaluations.

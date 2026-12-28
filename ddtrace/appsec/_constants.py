@@ -3,7 +3,6 @@
 import os
 from typing import Literal  # noqa:F401
 
-from ddtrace.internal.constants import HTTP_REQUEST_BLOCKED
 from ddtrace.internal.constants import REQUEST_PATH_PARAMS
 from ddtrace.internal.constants import RESPONSE_HEADERS
 from ddtrace.internal.constants import STATUS_403_TYPE_AUTO
@@ -147,6 +146,7 @@ class WAF_DATA_NAMES(metaclass=Constant_Class):
     DOWN_RES_HEADERS: Literal["server.io.net.response.headers"] = "server.io.net.response.headers"
     DOWN_RES_BODY: Literal["server.io.net.response.body"] = "server.io.net.response.body"
 
+    NO_COOKIES_HEADER_ADDRESSES = frozenset((REQUEST_HEADERS_NO_COOKIES, RESPONSE_HEADERS_NO_COOKIES))
     HEADER_ADDRESSES = frozenset(
         (DOWN_REQ_HEADERS, DOWN_RES_HEADERS, REQUEST_HEADERS_NO_COOKIES, RESPONSE_HEADERS_NO_COOKIES)
     )
@@ -189,22 +189,7 @@ class API_SECURITY(metaclass=Constant_Class):
     REQUEST_BODY: Literal["_dd.appsec.s.req.body"] = "_dd.appsec.s.req.body"
     RESPONSE_HEADERS_NO_COOKIES: Literal["_dd.appsec.s.res.headers"] = "_dd.appsec.s.res.headers"
     RESPONSE_BODY: Literal["_dd.appsec.s.res.body"] = "_dd.appsec.s.res.body"
-    SAMPLE_RATE: Literal["DD_API_SECURITY_REQUEST_SAMPLE_RATE"] = "DD_API_SECURITY_REQUEST_SAMPLE_RATE"
     MAX_PAYLOAD_SIZE: Literal[0x1000000] = 0x1000000  # 16MB maximum size
-    ENDPOINT_COLLECTION: Literal["DD_API_SECURITY_ENDPOINT_COLLECTION_ENABLED"] = (
-        "DD_API_SECURITY_ENDPOINT_COLLECTION_ENABLED"
-    )
-    ENDPOINT_COLLECTION_LIMIT: Literal["DD_API_SECURITY_ENDPOINT_COLLECTION_MESSAGE_LIMIT"] = (
-        "DD_API_SECURITY_ENDPOINT_COLLECTION_MESSAGE_LIMIT"
-    )
-
-
-class WAF_CONTEXT_NAMES(metaclass=Constant_Class):
-    """string names used by the library for tagging data from requests in context"""
-
-    RESULTS: Literal["http.request.waf.results"] = "http.request.waf.results"
-    BLOCKED = HTTP_REQUEST_BLOCKED
-    CALLBACK: Literal["http.request.waf.callback"] = "http.request.waf.callback"
 
 
 class WAF_ACTIONS(metaclass=Constant_Class):
@@ -227,15 +212,6 @@ class WAF_ACTIONS(metaclass=Constant_Class):
     }
 
 
-class PRODUCTS(metaclass=Constant_Class):
-    """string identifier for remote config products"""
-
-    ASM: Literal["ASM"] = "ASM"
-    ASM_DATA: Literal["ASM_DATA"] = "ASM_DATA"
-    ASM_DD: Literal["ASM_DD"] = "ASM_DD"
-    ASM_FEATURES: Literal["ASM_FEATURES"] = "ASM_FEATURES"
-
-
 class DEFAULT(metaclass=Constant_Class):
     ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
     RULES = os.path.join(ROOT_DIR, "rules.json")
@@ -243,7 +219,6 @@ class DEFAULT(metaclass=Constant_Class):
     WAF_TIMEOUT = WAF_DEFAULTS.TIMEOUT
     APPSEC_OBFUSCATION_PARAMETER_KEY_REGEXP = WAF_DEFAULTS.OBFUSCATION_PARAMETER_KEY_REGEXP
     APPSEC_OBFUSCATION_PARAMETER_VALUE_REGEXP = WAF_DEFAULTS.OBFUSCATION_PARAMETER_VALUE_REGEXP
-    ENDPOINT_COLLECTION_LIMIT = 300
 
 
 class EXPLOIT_PREVENTION(metaclass=Constant_Class):

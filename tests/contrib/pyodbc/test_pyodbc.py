@@ -2,6 +2,9 @@ import pyodbc
 
 from ddtrace.contrib.internal.pyodbc.patch import patch
 from ddtrace.contrib.internal.pyodbc.patch import unpatch
+from ddtrace.ext.sql import _normalize_db_system
+from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from tests.utils import TracerTestCase
 from tests.utils import assert_is_measured
@@ -336,3 +339,22 @@ class TestPyODBCPatch(PyODBCTest, TracerTestCase):
         assert len(spans) == 1
         span = spans[0]
         assert span.name == "pyodbc.query", f"Expected operation name to be 'pyodbc.query' but was '{span.name}'"
+
+    def test_query_event_reports_normalized_odbc_dbms_name(self):
+        conn = self._get_conn()
+        expected_db_system = _normalize_db_system(conn.getinfo(pyodbc.SQL_DBMS_NAME))
+        events = []
+
+        def listener(event):
+            events.append((event.query, event.db_system))
+
+        core.on(DbQueryEvent.event_name, listener)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1")
+            cursor.fetchall()
+        finally:
+            core.reset_listeners(DbQueryEvent.event_name, listener)
+
+        assert events == [("SELECT 1", expected_db_system)]
+        assert expected_db_system == "sqlite"

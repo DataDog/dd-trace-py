@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where Strands Agents ``structured_output()`` and ``structured_output_async()`` calls,
+    and the model calls made after ``structured_output_async()``, were not evaluated. For OpenAI models,
+    ``openai>=1.92.0`` is required.
+  - |
+    AI Guard: Fixes an issue where some model calls were evaluated twice when Strands Agents ``Graph`` nodes ran in
+    parallel.

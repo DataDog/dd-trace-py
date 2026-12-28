@@ -1,0 +1,502 @@
+interactions:
+- request:
+    body: '{"max_tokens":100,"messages":[{"role":"user","content":"What are the key
+      principles for designing scalable systems?"}],"model":"claude-sonnet-4-6","stream":true,"system":[{"type":"text","text":"Network
+      engineering best practices guide: Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. Design
+      every service so that it can fail safely. Design every service so that it can
+      fail safely. Design every service so that it can fail safely. Design every service
+      so that it can fail safely. Design every service so that it can fail safely.
+      Design every service so that it can fail safely. Design every service so that
+      it can fail safely. Design every service so that it can fail safely. ","cache_control":{"type":"ephemeral","ttl":"1h"}}]}'
+    headers:
+      accept:
+      - application/json
+      accept-encoding:
+      - gzip, deflate
+      anthropic-version:
+      - '2026-10-21'
+      connection:
+      - keep-alive
+      content-length:
+      - '14988'
+      content-type:
+      - application/json
+      host:
+      - api.anthropic.com
+      user-agent:
+      - Anthropic/Python 2.17.0
+      x-stainless-arch:
+      - arm64
+      x-stainless-async:
+      - 'false'
+      x-stainless-lang:
+      - python
+      x-stainless-os:
+      - Linux
+      x-stainless-package-version:
+      - 2.17.0
+      x-stainless-read-timeout:
+      - '600'
+      x-stainless-retry-count:
+      - '0'
+      x-stainless-runtime:
+      - CPython
+      x-stainless-runtime-version:
+      - 3.10.22
+      x-stainless-timeout:
+      - NOT_GIVEN
+    method: POST
+    uri: https://api.anthropic.com/v1/messages
+  response:
+    body:
+      string: 'event: message_start
+
+        data: {"type": "message_start", "message": {"model": "claude-sonnet-4-6",
+        "id": "msg_bdrk_bcu35sgtzof43c2rckwjxfnieea4zlbt5ii4xkyegjhi6hc7as6a", "type":
+        "message", "role": "assistant", "content": [], "container": null, "stop_reason":
+        null, "stop_sequence": null, "stop_details": null, "usage": {"input_tokens":
+        17, "cache_creation_input_tokens": 3009, "cache_read_input_tokens": 0, "cache_creation":
+        {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 3009}, "output_tokens":
+        1, "service_tier": "standard"}}}
+
+
+        event: content_block_start
+
+        data: {"type": "content_block_start", "index": 0, "content_block": {"type":
+        "text", "text": ""}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "#"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Key Principles for Designing Scal"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "able Systems\n\n## Core"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Design"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Principles\n\n### 1. **"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "Fault"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Tolerance &"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Safe"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Failure**\n- Design"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " every"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " service"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " so"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " that"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " it can fail safely\n- Implement"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " grac"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "eful degradation"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n- Use"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " circuit"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " breakers to"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " prevent cascade"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " failures\n- Plan"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " for partial"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " failures,"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " not just"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " total"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " failures"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n\n### 2. **Horizontal"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " Scal"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "ability**\n- Design stat"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "eless services where"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " possible"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": "\n- Enable"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " adding"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " more"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " nodes"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " rather"}}
+
+
+        event: content_block_delta
+
+        data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta",
+        "text": " than"}}
+
+
+        event: content_block_stop
+
+        data: {"type": "content_block_stop", "index": 0}
+
+
+        event: message_delta
+
+        data: {"type": "message_delta", "delta": {"stop_reason": "max_tokens", "stop_sequence":
+        null, "stop_details": null, "container": null}, "usage": {"input_tokens":
+        17, "cache_creation_input_tokens": 3009, "cache_read_input_tokens": 0, "output_tokens":
+        100}}
+
+
+        event: message_stop
+
+        data: {"type": "message_stop"}
+
+
+        '
+    headers:
+      content-type:
+      - text/event-stream; charset=utf-8
+      date:
+      - Tue, 15 Dec 2026 00:37:46 GMT
+      transfer-encoding:
+      - chunked
+    status:
+      code: 200
+      message: OK
+version: 1

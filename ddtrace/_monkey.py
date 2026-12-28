@@ -25,6 +25,7 @@ log = get_logger(__name__)
 
 # Default set of modules to automatically patch or not
 PATCH_MODULES = {
+    "aio_pika": True,
     "aiokafka": True,
     "aiomysql": True,
     "anyio": True,
@@ -126,6 +127,8 @@ PATCH_MODULES = {
     "valkey": True,
     "openai_agents": True,
     "ray": False,
+    # Patched only when DSM is on at startup: enabling DSM later via remote
+    # config leaves protobuf unpatched (accepted limitation).
     "protobuf": config._data_streams_enabled,
     "claude_agent_sdk": True,
 }

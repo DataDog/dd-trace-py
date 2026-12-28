@@ -225,7 +225,7 @@ class SharedStringFile:
         return None
 
     @contextmanager
-    def lock_shared(self) -> typing.Iterator[SharedFile]:
+    def lock_shared(self) -> typing.Generator[SharedFile, None, None]:
         """Context manager to acquire a shared/read lock on the file."""
         if self.filename is None:
             # No writable temp dir (e.g. readOnlyRootFilesystem).
@@ -239,7 +239,7 @@ class SharedStringFile:
                 yield f
 
     @contextmanager
-    def lock_exclusive(self) -> typing.Iterator[SharedFile]:
+    def lock_exclusive(self) -> typing.Generator[SharedFile, None, None]:
         """Context manager to acquire an exclusive/write lock on the file."""
         if self.filename is None:
             # No writable temp dir (e.g. readOnlyRootFilesystem).

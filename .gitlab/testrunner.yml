@@ -1,5 +1,5 @@
 variables:
-  TESTRUNNER_IMAGE: registry.ddbuild.io/dd-trace-py:v147323619-47c5179-testrunner@sha256:d58e6573df2030a237764832ae4a2b675f6a3cc437b78b0caa3a682f37506fc5
+  TESTRUNNER_IMAGE: registry.ddbuild.io/dd-trace-py:v160811778-5de174a-testrunner@sha256:85b9f4cfe9637eea0cf5e11207dac468e48291023425e569881564fd0bcedab6
 
 .testrunner:
   extends: .retry_on_infrastructure_failure
@@ -23,6 +23,7 @@ variables:
     PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
     PIP_RETRIES: "10"
     PIP_DEFAULT_TIMEOUT: "60"
+    PYTEST_ADDOPTS: "-o ddtrace_skippable_tests_timeout_seconds=15"
   artifacts:
     when: always
     paths:

@@ -1,5 +1,7 @@
 import asyncio
+from importlib.metadata import version
 import json
+from types import SimpleNamespace
 from typing import Optional
 from unittest import mock
 
@@ -17,18 +19,59 @@ try:
 except ImportError:  # openai versions without container network policies
     CodeInterpreter = FunctionShellTool = None
 
+from ddtrace.ext import SpanTypes
 from ddtrace.internal.utils.version import parse_version
+from ddtrace.llmobs._constants import LLMOBS_STRUCT
+from ddtrace.llmobs._constants import ROOT_PARENT_ID
 from ddtrace.llmobs._integrations.openai_agents import OpenAIAgentsIntegration
 from ddtrace.llmobs._integrations.utils import OaiSpanAdapter
 from ddtrace.llmobs._integrations.utils import safe_mcp_tool_config
 from ddtrace.llmobs._integrations.utils import safe_tool_config
+from ddtrace.llmobs._utils import LinkTracker
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import get_llmobs_parent_id
+from ddtrace.llmobs._utils import get_llmobs_span_kind
+from ddtrace.llmobs._utils import get_llmobs_span_links
 from ddtrace.llmobs._utils import get_llmobs_span_name
 from tests.llmobs._utils import _assert_span_link
 from tests.llmobs._utils import assert_llmobs_span_data
 
 
 COMMON_TAGS = {"service": "tests.contrib.agents", "ml_app": "<ml-app-name>", "integration": "openai_agents"}
+
+# openai-agents >= 0.14 wraps each Runner run in a task span and each agent loop turn in a turn span.
+AGENTS_HAS_RUNNER_SPANS = parse_version(version("openai-agents")) >= (0, 14, 0)
+
+
+def _llmobs_metadata(span) -> dict:
+    return _get_llmobs_data_metastruct(span).get(LLMOBS_STRUCT.META, {}).get(LLMOBS_STRUCT.METADATA) or {}
+
+
+def _is_runner_span(span) -> bool:
+    """Whether span mirrors an SDK task span (a nested workflow) or turn span (a task with a turn number).
+
+    A response span demoted to a workflow (because the openai integration reports the model call) is also a
+    nested workflow, so it is told apart by its "<agent> (LLM)" name.
+    """
+    kind = get_llmobs_span_kind(span)
+    if kind == "task":
+        return "turn" in _llmobs_metadata(span)
+    return (
+        kind == "workflow"
+        and get_llmobs_parent_id(span) not in (None, ROOT_PARENT_ID)
+        and not (get_llmobs_span_name(span) or "").endswith(" (LLM)")
+    )
+
+
+def _pop_all_spans(test_spans) -> list:
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    spans.sort(key=lambda span: span.start_ns)
+    return spans
+
+
+def _pop_agent_loop_spans(test_spans) -> list:
+    """The spans of a run without its task and turn spans, which only newer SDK versions emit."""
+    return [span for span in _pop_all_spans(test_spans) if not _is_runner_span(span)]
 
 
 COMMON_RESPONSE_LLM_METADATA = {
@@ -236,7 +279,7 @@ async def test_llmobs_concurrent_agents_in_same_apm_trace(
                 agents.Runner.run(simple_agent, "What is the capital of France?"),
             )
 
-    spans = [span for trace in test_spans.pop_traces() for span in trace]
+    spans = _pop_agent_loop_spans(test_spans)
     workflow_spans = [span for span in spans if span.name == "Agent workflow"]
 
     assert len(workflow_spans) == 2
@@ -257,8 +300,7 @@ async def test_llmobs_single_agent(agents, openai_agents_llmobs, test_spans, req
     with request_vcr.use_cassette("test_simple_agent.yaml"):
         result = await agents.Runner.run(simple_agent, "What is the capital of France?")
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 3
 
@@ -302,8 +344,7 @@ async def test_llmobs_streamed_single_agent(agents, openai_agents_llmobs, test_s
             if event.type == "raw_response_event" and isinstance(event.data, ResponseTextDeltaEvent):
                 final_output += event.data.delta
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 3
 
@@ -341,8 +382,7 @@ def test_llmobs_single_agent_sync(agents, openai_agents_llmobs, test_spans, requ
     with request_vcr.use_cassette("test_simple_agent.yaml"):
         result = agents.Runner.run_sync(simple_agent, "What is the capital of France?")
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 3
 
@@ -386,8 +426,7 @@ async def test_llmobs_manual_tracing_llmobs(agents, openai_agents_llmobs, test_s
             cspan.finish()
             result = await agents.Runner.run(simple_agent, "What is the capital of France?")
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 4
 
@@ -432,8 +471,7 @@ async def test_llmobs_single_agent_with_tool_calls_llmobs(
     with request_vcr.use_cassette("test_single_agent_with_tool_calls.yaml"):
         result = await agents.Runner.run(addition_agent, "What is the sum of 1 and 2?")
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 5
 
@@ -508,8 +546,7 @@ async def test_llmobs_single_agent_with_ootb_tools(
     with request_vcr.use_cassette("test_single_agent_with_ootb_tools.yaml"):
         result = await agents.Runner.run(weather_agent, "What is the weather like in New York right now?")
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 3
 
@@ -565,8 +602,7 @@ async def test_llmobs_multiple_agent_handoffs(agents, openai_agents_llmobs, test
             research_workflow, "What is a brief summary of what happened yesterday in the soccer world??"
         )
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 8
 
@@ -695,8 +731,7 @@ async def test_llmobs_single_agent_with_tool_errors(
             "What is the sum of 1 and 2?",
             run_config=agents.RunConfig(trace_include_sensitive_data=True),
         )
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 5
 
@@ -781,8 +816,7 @@ async def test_llmobs_oai_agents_with_chat_completions_span_linking(
             research_workflow, "Research and then summarize what happened yesterday in the soccer world"
         )
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 8
 
@@ -825,8 +859,7 @@ async def test_llmobs_oai_agents_with_guardrail_spans(
     with request_vcr.use_cassette("test_oai_agents_with_guardrail_spans.yaml"):
         await agents.Runner.run(simple_agent_with_guardrail, "What is the sum of 1 and 2?")
 
-    spans = [s for trace in test_spans.pop_traces() for s in trace]
-    spans.sort(key=lambda span: span.start_ns)
+    spans = _pop_agent_loop_spans(test_spans)
 
     assert len(spans) == 7
 
@@ -1011,3 +1044,325 @@ def test_safe_tool_config_takes_a_custom_mcp_allowlist():
         "server_url": "https://mcp.zapier.com",
     }
     _assert_no_mcp_credentials(safe)
+
+
+def _span_named(spans, name: str):
+    (span,) = [span for span in spans if get_llmobs_span_name(span) == name]
+    return span
+
+
+def _llmobs_span_id(span) -> str:
+    return str(span.span_id)
+
+
+@pytest.mark.skipif(not AGENTS_HAS_RUNNER_SPANS, reason="openai-agents < 0.14 emits no task or turn spans")
+@pytest.mark.asyncio
+async def test_llmobs_task_and_turn_spans(agents, openai_agents_llmobs, test_spans, request_vcr, addition_agent):
+    """Task and turn spans keep the SDK's run and loop structure, without breaking what looks through them."""
+    with request_vcr.use_cassette("test_single_agent_with_tool_calls.yaml"):
+        result = await agents.Runner.run(addition_agent, "What is the sum of 1 and 2?")
+
+    spans = _pop_all_spans(test_spans)
+    root = spans[0]
+    task, agent, turn_1, llm_1, tool, turn_2, llm_2 = spans[1:]
+
+    # The trace input and output still come from the top-level agent's model calls under the task span.
+    assert_llmobs_span_data(
+        _get_llmobs_data_metastruct(root),
+        span_kind="workflow",
+        input_value="What is the sum of 1 and 2?",
+        output_value=result.final_output,
+        metadata={},
+        tags=COMMON_TAGS,
+    )
+    assert get_llmobs_span_kind(task) == "workflow"
+    assert get_llmobs_span_name(task) == "Agent workflow"
+    assert get_llmobs_parent_id(task) == _llmobs_span_id(root)
+    assert _llmobs_metadata(task)["usage"]["requests"] == 2
+
+    # The agent manifest stays on the agent span, though the turn span is the current span during a turn.
+    assert get_llmobs_parent_id(agent) == _llmobs_span_id(task)
+    assert _llmobs_metadata(agent) == _expected_agent_metadata("Addition Agent")
+    assert "_dd" not in _llmobs_metadata(turn_1)
+
+    for number, turn, llm in ((1, turn_1, llm_1), (2, turn_2, llm_2)):
+        assert get_llmobs_span_kind(turn) == "task"
+        assert get_llmobs_span_name(turn) == f"Addition Agent turn {number}"
+        assert get_llmobs_parent_id(turn) == _llmobs_span_id(agent)
+        metadata = _llmobs_metadata(turn)
+        assert metadata["turn"] == number
+        assert metadata["agent_name"] == "Addition Agent"
+        assert metadata["usage"]["input_tokens"] > 0
+        # The usage stays out of the metrics, so it is not counted on top of the model call spans.
+        assert not _get_llmobs_data_metastruct(turn).get(LLMOBS_STRUCT.METRICS)
+        assert get_llmobs_parent_id(llm) == _llmobs_span_id(turn)
+        assert get_llmobs_span_kind(llm) == "llm"
+        assert get_llmobs_span_name(llm) == "Addition Agent (LLM)"
+    assert get_llmobs_parent_id(tool) == _llmobs_span_id(turn_1)
+
+
+@pytest.fixture
+def openai_responses(agents):
+    """The openai integration patched while the agents SDK keeps its default Responses model."""
+    from ddtrace.contrib.internal.openai.patch import patch as patch_openai
+    from ddtrace.contrib.internal.openai.patch import unpatch as unpatch_openai
+
+    patch_openai()
+    yield
+    unpatch_openai()
+
+
+@pytest.mark.asyncio
+async def test_llmobs_response_span_traced_by_openai_is_a_workflow(
+    agents, openai_responses, openai_agents_llmobs, test_spans, request_vcr, simple_agent
+):
+    """With the openai integration tracing the model call too, only its span reports the call as an LLM span."""
+    with request_vcr.use_cassette("test_simple_agent.yaml"):
+        result = await agents.Runner.run(simple_agent, "What is the capital of France?")
+
+    spans = _pop_all_spans(test_spans)
+    response = _span_named(spans, "Simple Agent (LLM)")
+    (llm,) = [span for span in spans if get_llmobs_span_kind(span) == "llm"]
+
+    assert get_llmobs_parent_id(llm) == _llmobs_span_id(response)
+    assert llm.get_tag("component") == "openai"
+    assert _get_llmobs_data_metastruct(llm)[LLMOBS_STRUCT.METRICS]["total_tokens"] > 0
+    response_data = _get_llmobs_data_metastruct(response)
+    assert_llmobs_span_data(
+        response_data,
+        span_kind="workflow",
+        input_value=mock.ANY,
+        output_value=mock.ANY,
+        metadata=COMMON_RESPONSE_LLM_METADATA,
+        tags=COMMON_TAGS,
+        name="Simple Agent (LLM)",
+    )
+    assert not response_data.get(LLMOBS_STRUCT.METRICS)
+    meta = response_data[LLMOBS_STRUCT.META]
+    assert "model_name" not in meta
+    assert [m["content"] for m in json.loads(meta["input"]["value"])] == [
+        simple_agent.instructions,
+        "What is the capital of France?",
+    ]
+    assert [m["content"] for m in json.loads(meta["output"]["value"])] == [result.final_output]
+
+
+@pytest.mark.asyncio
+async def test_llmobs_response_span_stays_llm_when_the_openai_span_is_dropped(
+    agents, openai_responses, openai_agents_llmobs, test_spans, request_vcr, simple_agent, monkeypatch
+):
+    """A provider span dropped by the user span processor does not stand in for the call."""
+    monkeypatch.setattr(
+        openai_agents_llmobs._instance,
+        "_user_span_processor",
+        lambda span: None if span.get_tag("integration") == "openai" else span,
+    )
+    with request_vcr.use_cassette("test_simple_agent.yaml"):
+        await agents.Runner.run(simple_agent, "What is the capital of France?")
+
+    response = _span_named(_pop_all_spans(test_spans), "Simple Agent (LLM)")
+    assert get_llmobs_span_kind(response) == "llm"
+    assert _get_llmobs_data_metastruct(response)[LLMOBS_STRUCT.METRICS]["total_tokens"] > 0
+
+
+@pytest.mark.asyncio
+async def test_llmobs_response_span_traced_by_openai_is_a_workflow_without_sensitive_data(
+    agents, openai_responses, openai_agents_llmobs, test_spans, request_vcr, simple_agent
+):
+    """The SDK omits the response from its span when sensitive data is excluded; the call is still counted once."""
+    with request_vcr.use_cassette("test_simple_agent.yaml"):
+        await agents.Runner.run(
+            simple_agent,
+            "What is the capital of France?",
+            run_config=agents.RunConfig(trace_include_sensitive_data=False),
+        )
+
+    spans = _pop_all_spans(test_spans)
+    response = _span_named(spans, "openai_agents.response")
+    (llm,) = [span for span in spans if get_llmobs_span_kind(span) == "llm"]
+    assert llm.get_tag("component") == "openai"
+    assert get_llmobs_parent_id(llm) == _llmobs_span_id(response)
+    assert get_llmobs_span_kind(response) == "workflow"
+
+
+def test_llmobs_failed_response_span_traced_by_a_provider_is_a_workflow(agents, openai_agents_llmobs, test_spans):
+    """A failed call leaves the SDK's response unset; the provider's LLM span still reports it."""
+    from agents.tracing import response_span
+
+    with agents.trace("workflow"):
+        with response_span() as span:
+            with openai_agents_llmobs.llm(model_name="gpt-4o", model_provider="openai"):
+                pass
+            span.set_error({"message": "Error in model call", "data": {}})
+
+    spans = _pop_all_spans(test_spans)
+    (llm,) = [span for span in spans if get_llmobs_span_kind(span) == "llm"]
+    response = _span_named(spans, "openai_agents.response")
+    assert get_llmobs_parent_id(llm) == _llmobs_span_id(response)
+    assert get_llmobs_span_kind(response) == "workflow"
+
+
+def test_agent_manifest_records_mcp_servers_by_name_and_type(agents):
+    """Only the name and transport class are recorded: launch commands, env, URLs and headers can hold secrets."""
+    # agents.mcp imports without the mcp package, but only defines its server classes when mcp is installed.
+    pytest.importorskip("mcp")
+    mcp = pytest.importorskip("agents.mcp")
+    stdio = mcp.MCPServerStdio(
+        params={"command": "python", "args": ["server.py"], "env": {"API_KEY": _MCP_QUERY_KEY}}, name="inventory"
+    )
+    http = mcp.MCPServerStreamableHttp(
+        params={"url": f"https://mcp.example.com/mcp?key={_MCP_QUERY_KEY}", "headers": {"x-key": _MCP_HEADER_TOKEN}},
+        name="search",
+    )
+    # Without a name, the SDK names the server after its URL ("streamable_http: <url>").
+    unnamed = mcp.MCPServerStreamableHttp(params={"url": f"https://svc:{_MCP_PASSWORD}@mcp.example.com/mcp"})
+    # An explicit name can be the endpoint URL too.
+    url_named = mcp.MCPServerStreamableHttp(
+        params={"url": "https://mcp.example.com/mcp"}, name=f"https://svc:{_MCP_PASSWORD}@mcp.example.com/mcp"
+    )
+    agent = agents.Agent(name="mcp agent", mcp_servers=[stdio, http, unnamed, url_named])
+
+    mcp_servers = OpenAIAgentsIntegration._extract_mcp_servers_from_agent(agent)
+
+    assert mcp_servers == [
+        {"type": "MCPServerStdio", "name": "inventory"},
+        {"type": "MCPServerStreamableHttp", "name": "search"},
+        {"type": "MCPServerStreamableHttp"},
+        {"type": "MCPServerStreamableHttp"},
+    ]
+    _assert_no_mcp_credentials(mcp_servers)
+    assert OpenAIAgentsIntegration._extract_mcp_servers_from_agent(agents.Agent(name="no mcp")) is None
+
+
+class _FakeMCPSession:
+    """Stands in for the MCP client session, so no server is needed."""
+
+    def __init__(self, result):
+        self.result = result
+
+    async def call_tool(self, name, arguments, *args, **kwargs):
+        return self.result
+
+
+def _run_mcp_tool_call(agents, is_error: bool, include_sensitive_data: bool = True) -> None:
+    mcp_types = pytest.importorskip("mcp.types")
+    from agents.mcp import MCPServerStdio
+    from agents.mcp.util import MCPUtil
+    from agents.tracing import function_span
+
+    text = "unknown sku BAD-1" if is_error else "BAD-1: 12 units"
+    server = MCPServerStdio(params={"command": "python"}, name="inventory")
+    server.session = _FakeMCPSession(
+        mcp_types.CallToolResult.model_validate({"content": [{"type": "text", "text": text}], "isError": is_error})
+    )
+    tool = mcp_types.Tool(name="check_stock", inputSchema={"type": "object", "properties": {}})
+
+    try:
+        from agents.tool_context import ToolContext
+
+        context = ToolContext(context=None, tool_name="check_stock", tool_call_id="call_1", tool_arguments="{}")
+    except (ImportError, TypeError):
+        # Older SDKs pass a run context without the model call details.
+        from agents.run_context import RunContextWrapper
+
+        context = RunContextWrapper(context=None)
+    if not include_sensitive_data:
+        context.run_config = SimpleNamespace(trace_include_sensitive_data=False)
+
+    async def _run():
+        with agents.trace("MCP workflow"):
+            with function_span(name="check_stock", input='{"sku": "BAD-1"}'):
+                await MCPUtil.invoke_mcp_tool(server, tool, context, '{"sku": "BAD-1"}')
+
+    asyncio.run(_run())
+
+
+def test_llmobs_mcp_tool_error_result_marks_the_tool_span(agents, openai_agents_llmobs, test_spans):
+    """The SDK hands an MCP error result (isError) to the model as a normal output, without a span error."""
+    _run_mcp_tool_call(agents, is_error=True)
+
+    tool = _span_named(_pop_all_spans(test_spans), "check_stock")
+    assert tool.error == 1
+    assert tool.get_tag("error.type") == "MCP tool error"
+    assert tool.get_tag("error.message") == "unknown sku BAD-1"
+
+
+def test_llmobs_mcp_tool_error_result_omits_its_text_without_sensitive_data(agents, openai_agents_llmobs, test_spans):
+    """With trace_include_sensitive_data off, the SDK leaves tool output off the span: so does the error message."""
+    _run_mcp_tool_call(agents, is_error=True, include_sensitive_data=False)
+
+    tool = _span_named(_pop_all_spans(test_spans), "check_stock")
+    assert tool.error == 1
+    assert tool.get_tag("error.type") == "MCP tool error"
+    assert tool.get_tag("error.message") is None
+
+
+def test_llmobs_mcp_tool_result_keeps_the_tool_span_ok(agents, openai_agents_llmobs, test_spans):
+    _run_mcp_tool_call(agents, is_error=False)
+
+    tool = _span_named(_pop_all_spans(test_spans), "check_stock")
+    assert tool.error == 0
+
+
+def test_llmobs_span_state_is_released_when_llmobs_is_disabled_mid_run(agents, openai_agents_llmobs, test_spans):
+    """Spans tracked while LLMObs was enabled are released when they end, even if it was disabled meanwhile."""
+    from agents.tracing import response_span
+
+    from ddtrace.llmobs._contrib import openai_agents as llmobs_openai_agents
+
+    integration = llmobs_openai_agents._integration
+    llmobs_disabled = mock.patch("ddtrace.llmobs._integrations.base.is_enabled", return_value=False)
+    try:
+        with agents.trace("workflow"):
+            with response_span():
+                assert integration._response_spans_backed
+                llmobs_disabled.start()
+    finally:
+        llmobs_disabled.stop()
+
+    assert not integration._response_spans_backed
+    assert not integration._runner_span_parents
+    assert not integration._mcp_tool_errors
+
+
+def _llm_tree_span(tracer, name, parent=None):
+    return tracer.start_span(name, child_of=parent, span_type=SpanTypes.LLM, activate=False)
+
+
+def test_guardrail_links_skip_model_calls_made_by_a_sibling_guardrail(tracer):
+    """A guardrail that calls a model must not take the links meant for the agent's own model call."""
+    agent = _llm_tree_span(tracer, "agent")
+    turn = _llm_tree_span(tracer, "turn", agent)
+    plain_guardrail = _llm_tree_span(tracer, "plain guardrail", turn)
+    model_guardrail = _llm_tree_span(tracer, "model guardrail", turn)
+    validation_call = _llm_tree_span(tracer, "validation call", model_guardrail)
+    agent_call = _llm_tree_span(tracer, "agent call", turn)
+
+    tracker = LinkTracker()
+    tracker.on_guardrail_span_start(plain_guardrail)
+    tracker.on_guardrail_span_start(model_guardrail)
+    tracker.on_llm_span_finish(validation_call)
+    tracker.on_llm_span_finish(agent_call)
+
+    assert not get_llmobs_span_links(validation_call)
+    linked = {link["span_id"] for link in get_llmobs_span_links(agent_call) or []}
+    assert linked == {str(plain_guardrail.span_id), str(model_guardrail.span_id)}
+
+
+def test_guardrail_links_skip_a_model_guardrail_call_that_ends_after_the_agent_call(tracer):
+    """A validating model call that ends after its guardrail was linked does not become the agent's last call."""
+    agent = _llm_tree_span(tracer, "agent")
+    turn = _llm_tree_span(tracer, "turn", agent)
+    input_guardrail = _llm_tree_span(tracer, "input guardrail", turn)
+    validation_call = _llm_tree_span(tracer, "validation call", input_guardrail)
+    agent_call = _llm_tree_span(tracer, "agent call", turn)
+    output_guardrail = _llm_tree_span(tracer, "output guardrail", agent)
+
+    tracker = LinkTracker()
+    tracker.on_guardrail_span_start(input_guardrail)
+    tracker.on_llm_span_finish(agent_call)
+    tracker.on_llm_span_finish(validation_call)
+    tracker.on_guardrail_span_start(output_guardrail)
+
+    assert not get_llmobs_span_links(validation_call)
+    assert [link["span_id"] for link in get_llmobs_span_links(output_guardrail)] == [str(agent_call.span_id)]

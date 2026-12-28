@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    anthropic: Fixes an issue where streamed request spans are marked as errors when the stream's
+    ``with`` block exits through ``GeneratorExit``, ``KeyboardInterrupt``, or ``SystemExit``, for
+    example when a generator wrapping the stream is closed early after a client disconnect.

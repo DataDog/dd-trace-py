@@ -971,7 +971,7 @@ def test_microvm_identity_refresh_rebuilds_worker_with_new_runtime_id(monkeypatc
     with (
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", True),
         mock.patch.object(telemetry_config, "DEPENDENCY_COLLECTION", False),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=True),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=True),
         mock.patch.object(native, "TelemetryWorker", FakeTelemetryWorker),
         mock.patch("ddtrace.internal.native_runtime.get_native_runtime", return_value=object()),
     ):
@@ -1051,7 +1051,7 @@ def test_microvm_identity_refresh_stop_failure_propagates():
     writer = TelemetryWriter.__new__(TelemetryWriter)
     writer._enabled = True
     writer._worker = worker
-    writer._is_microvm = True
+    writer._identity_refresh_enabled = True
     writer._enable_lock = threading.RLock()
     writer.started = True
     writer._dependency_tracker = mock.Mock()
@@ -1082,7 +1082,7 @@ def test_microvm_identity_refresh_retries_failed_rebuild():
     replacement_worker = mock.Mock()
     writer = TelemetryWriter.__new__(TelemetryWriter)
     writer._enabled = True
-    writer._is_microvm = True
+    writer._identity_refresh_enabled = True
     writer._worker = old_worker
     writer._enable_lock = lock
     writer._worker_subscribers = []
@@ -1122,7 +1122,7 @@ def _microvm_refresh_writer(workers):
     lock = threading.RLock()
     writer = TelemetryWriter.__new__(TelemetryWriter)
     writer._enabled = True
-    writer._is_microvm = True
+    writer._identity_refresh_enabled = True
     writer._worker = None
     writer._worker_runtime_id = None
     writer._enable_lock = lock
@@ -1392,7 +1392,7 @@ def test_microvm_disable_racing_rebuild_setup_leaves_no_collector():
 def test_enable_contains_native_panic_from_worker_build_only_in_microvm(is_microvm):
     """After a refresh whose rebuild panicked, the lazy rebuild runs on an app thread, so a MicroVM contains it."""
     writer = _microvm_refresh_writer([_FakePanicException("build panicked")])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
 
     if is_microvm:
         assert writer.enable() is False
@@ -1542,7 +1542,7 @@ def _enabled_root_writer():
     """A real non-MicroVM writer, constructed with telemetry disabled so it installs no global hooks."""
     with (
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", False),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=False),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=False),
     ):
         writer = TelemetryWriter(agentless=False)
     writer._enabled = True
@@ -1641,7 +1641,7 @@ def test_app_started_holds_enable_lock_only_in_microvm(is_microvm):
     """In a MicroVM a refresh must not land between start() and setting started; outside one nothing is locked."""
     worker = mock.Mock()
     writer = _microvm_refresh_writer([worker])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     lock_held = []
     worker.start.side_effect = lambda: lock_held.append(writer._enable_lock._is_owned())
 
@@ -1688,7 +1688,7 @@ def test_endpoint_replay_survives_route_registered_during_replay():
 def test_dependency_report_holds_enable_lock_only_in_microvm(is_microvm):
     """A MicroVM refresh must not land between reading the worker and consuming the dependency report."""
     writer = _microvm_refresh_writer([mock.Mock()])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     lock_held = []
     tracker = mock.Mock()
     tracker.collect_report.side_effect = lambda: lock_held.append(writer._enable_lock._is_owned()) or [
@@ -1712,7 +1712,7 @@ def test_start_retry_contains_native_panic_only_in_microvm(is_microvm):
     worker = mock.Mock()
     worker.start.side_effect = [_FakePanicException("start panicked"), None]
     writer = _microvm_refresh_writer([worker])
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
 
     with mock.patch("ddtrace.internal.telemetry.writer._bind_metric_recorders"):
         if not is_microvm:
@@ -1752,7 +1752,7 @@ def test_microvm_replay_failure_stops_unpublished_worker(error):
 def test_periodic_skips_stale_worker_check_outside_microvm():
     worker = mock.Mock()
     writer = _microvm_refresh_writer([worker])
-    writer._is_microvm = False
+    writer._identity_refresh_enabled = False
 
     with mock.patch("ddtrace.internal.telemetry.writer._bind_metric_recorders"):
         writer.app_started()
@@ -1780,7 +1780,7 @@ def test_microvm_identity_refresh_emits_new_runtime_id(telemetry_writer, test_ag
     monkeypatch.setattr(_runtime_id, "_ON_RUNTIME_IDENTITY_REFRESH", callbacks)
     worker_has_drop = hasattr(telemetry_writer._worker, "drop")
 
-    telemetry_writer._is_microvm = True
+    telemetry_writer._identity_refresh_enabled = True
     # The fixture writer was built outside a MicroVM with a non-reentrant lock; refresh re-enters
     # it through enable(), so install the RLock a MicroVM writer would use.
     telemetry_writer._enable_lock = threading.RLock()
@@ -1817,13 +1817,13 @@ def test_non_microvm_writer_does_not_register_identity_refresh(monkeypatch):
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", True),
         mock.patch.object(TelemetryWriter, "enable", return_value=True),
         mock.patch.object(TelemetryWriter, "install_excepthook"),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=False),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=False),
         mock.patch("ddtrace.internal.telemetry.writer.atexit.register"),
         mock.patch("ddtrace.internal.telemetry.writer.forksafe.register"),
     ):
         writer = TelemetryWriter(agentless=False)
 
-    assert writer._is_microvm is False
+    assert writer._identity_refresh_enabled is False
     assert callbacks == set()
 
     with mock.patch.object(writer, "_refresh_runtime_identity_without_lock") as refresh:
@@ -1834,7 +1834,7 @@ def test_non_microvm_writer_does_not_register_identity_refresh(monkeypatch):
 @pytest.mark.parametrize("is_microvm", [True, False])
 def test_configuration_replay_store_is_microvm_only(is_microvm):
     writer = TelemetryWriter.__new__(TelemetryWriter)
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     writer._worker = mock.Mock()
     writer._enable_lock = threading.RLock()
     writer._configurations = deque(maxlen=5000)
@@ -1861,7 +1861,7 @@ def test_configuration_replay_store_is_microvm_only(is_microvm):
 def test_integration_and_product_replay_store_is_microvm_only(is_microvm):
     """Outside MicroVMs nothing is kept for replay, so a rebuilt worker gets no replayed state."""
     writer = TelemetryWriter.__new__(TelemetryWriter)
-    writer._is_microvm = is_microvm
+    writer._identity_refresh_enabled = is_microvm
     writer._worker = mock.Mock()
     writer._enable_lock = threading.RLock()
     writer._integrations = {}
@@ -1898,7 +1898,7 @@ def test_microvm_error_handler_skips_records_below_error(monkeypatch, is_microvm
         mock.patch.object(telemetry_config, "TELEMETRY_ENABLED", True),
         mock.patch.object(TelemetryWriter, "enable", return_value=True),
         mock.patch.object(TelemetryWriter, "install_excepthook"),
-        mock.patch("ddtrace.internal.telemetry.writer.in_aws_lambda_microvm", return_value=is_microvm),
+        mock.patch("ddtrace.internal.telemetry.writer.supports_runtime_identity_refresh", return_value=is_microvm),
         mock.patch("ddtrace.internal.telemetry.writer.atexit.register"),
         mock.patch("ddtrace.internal.telemetry.writer.forksafe.register"),
         mock.patch("ddtrace.internal.telemetry.writer.get_logger", return_value=ddtrace_logger),

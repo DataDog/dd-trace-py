@@ -9,6 +9,7 @@ from strands.hooks import BeforeModelCallEvent
 from strands.hooks import BeforeToolCallEvent
 from strands.interrupt import _InterruptState
 
+from ddtrace.aiguard._context import _CLAIMS
 from ddtrace.aiguard._initialization import load_ai_guard
 from tests.aiguard.utils import override_ai_guard_config
 
@@ -24,6 +25,14 @@ _AI_GUARD_CONFIG = dict(
 def pytest_configure():
     with override_ai_guard_config(_AI_GUARD_CONFIG):
         load_ai_guard()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_claims():
+    """A hand-built model-call event claims, and no after-invocation releases it: start each test clean."""
+    token = _CLAIMS.set(())
+    yield
+    _CLAIMS.reset(token)
 
 
 @pytest.fixture
@@ -67,19 +76,22 @@ def before_invocation_event(invocation_state=None, messages=None):
     )
 
 
-def after_invocation_event(invocation_state=None):
-    """Build an AfterInvocationEvent with a mock agent."""
-    agent = mock_agent()
+def after_invocation_event(invocation_state=None, agent=None):
+    """Build an AfterInvocationEvent with a mock agent, or with agent when given."""
+    agent = agent if agent is not None else mock_agent()
     return AfterInvocationEvent(
         agent=agent,
         invocation_state=invocation_state if invocation_state is not None else {},
     )
 
 
-def before_model_event(messages=None, system_prompt=None):
-    """Build a BeforeModelCallEvent with a mock agent."""
-    agent = mock_agent(messages, system_prompt)
-    return BeforeModelCallEvent(agent=agent, invocation_state={})
+def before_model_event(messages=None, system_prompt=None, invocation_state=None, agent=None):
+    """Build a BeforeModelCallEvent with a mock agent, or with agent when given."""
+    agent = agent if agent is not None else mock_agent(messages, system_prompt)
+    return BeforeModelCallEvent(
+        agent=agent,
+        invocation_state=invocation_state if invocation_state is not None else {},
+    )
 
 
 def after_model_event(response_message=None):
@@ -125,9 +137,9 @@ def make_hook(**kwargs):
         return AIGuardStrandsHookProvider(**kwargs)
 
 
-def make_plugin(**kwargs):
-    """Create an AIGuardStrandsPlugin with the given parameters."""
+def make_plugin(plugin_class=None, **kwargs):
+    """Create an AIGuardStrandsPlugin, or plugin_class when given, with the given parameters."""
     from ddtrace.aiguard.integrations.strands import AIGuardStrandsPlugin
 
     with override_ai_guard_config(_AI_GUARD_CONFIG):
-        return AIGuardStrandsPlugin(**kwargs)
+        return (plugin_class or AIGuardStrandsPlugin)(**kwargs)
