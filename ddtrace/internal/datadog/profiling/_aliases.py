@@ -23,7 +23,19 @@ _OVERRIDES: dict[str, str] = {
 }
 
 
+# The legacy modules that ddtrace provides itself, from the legacy package's directory.
+_OWNED: frozenset[str] = frozenset(
+    {
+        "ddtrace.profiling.collector.asyncio",
+        "ddtrace.profiling.collector.stack",
+        "ddtrace.profiling.collector.threading",
+    }
+)
+
+
 def _shared_name(fullname: str) -> Optional[str]:
+    if fullname in _OWNED:
+        return None
     if fullname in _OVERRIDES:
         return _OVERRIDES[fullname]
     for legacy, shared in _PACKAGES.items():
