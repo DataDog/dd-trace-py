@@ -208,6 +208,46 @@ def test_retry_links_to_the_original_enqueue():
 
 
 @pytest.mark.subprocess(env=DSM_ENV, out=None, err=None)
+def test_requeued_job_gets_no_second_produce():
+    import os
+    import tempfile
+    import uuid
+
+    import redis
+    import rq
+
+    from ddtrace.contrib.internal.rq.patch import patch
+    from tests.contrib.config import REDIS_CONFIG
+    from tests.contrib.rq.dsm_helpers import entries
+    from tests.contrib.rq.dsm_helpers import in_tags
+    from tests.contrib.rq.dsm_helpers import install_capture
+    from tests.contrib.rq.dsm_helpers import out_tags
+    from tests.contrib.rq.dsm_helpers import read_stats
+    from tests.contrib.rq.jobs import job_fail_once
+
+    patch()
+    path = os.path.join(tempfile.mkdtemp(), "stats.jsonl")
+    processor = install_capture(path)
+    connection = redis.Redis(port=REDIS_CONFIG["port"])
+    queue = rq.Queue("dsm-requeue", connection=connection)
+    queue.empty()
+
+    job = queue.enqueue(job_fail_once, "dsm-requeue-%s" % uuid.uuid4())
+    rq.SimpleWorker([queue], connection=connection).work(burst=True)
+    assert job.get_status(refresh=True) == "failed"
+    job.requeue()
+    rq.SimpleWorker([queue], connection=connection).work(burst=True)
+    assert job.get_status(refresh=True) == "finished"
+    processor.periodic()
+
+    stats = read_stats(path)
+    [(out_hash, _, out_count)] = entries(stats, out_tags("dsm-requeue"))
+    [(_, in_parent, in_count)] = entries(stats, in_tags("dsm-requeue"))
+    assert in_parent == out_hash
+    assert (out_count, in_count) == (1, 2)
+
+
+@pytest.mark.subprocess(env=DSM_ENV, out=None, err=None)
 def test_prebuilt_job_gets_one_checkpoint():
     import os
     import tempfile
@@ -378,24 +418,30 @@ def test_enqueue_span_gets_the_pathway_hash():
     assert tagged["pathway.hash"] != "0"
 
 
-def test_payload_size_counts_positional_and_keyword_arguments():
-    from types import SimpleNamespace
+def test_payload_size_is_the_serialized_job_size():
+    import redis
+    import rq
 
     from ddtrace.internal.datastreams.rq import _payload_size
+    from tests.contrib.rq.jobs import job_add1
 
-    assert _payload_size(SimpleNamespace(args=("abc", b"de", 7), kwargs={"k": "vw"})) == 8
-    assert _payload_size(SimpleNamespace(args=None, kwargs=None)) == 0
+    shared = {"leaf": "value"}
+    for _ in range(25):
+        shared = {"a": shared, "b": shared}
+    job = rq.job.Job.create(job_add1, args=(shared,), kwargs={"k": "vw"}, connection=redis.Redis())
+
+    assert _payload_size(job) == len(job.data)
+    assert 0 < len(job.data) < 2000
 
 
-def test_after_perform_job_flushes_only_in_a_fork_child():
+def test_after_perform_job_flushes_only_in_a_work_horse():
+    from types import SimpleNamespace
     from unittest import mock
 
     from ddtrace.internal.datastreams import rq as dsm_rq
 
     with mock.patch("ddtrace.internal.datastreams._processor") as processor:
-        with mock.patch("ddtrace.internal.forksafe.is_fork_child", return_value=False):
-            dsm_rq.dsm_rq_after_perform_job(None)
-            processor.periodic.assert_not_called()
-        with mock.patch("ddtrace.internal.forksafe.is_fork_child", return_value=True):
-            dsm_rq.dsm_rq_after_perform_job(None)
-            processor.periodic.assert_called_once()
+        dsm_rq.dsm_rq_after_perform_job(SimpleNamespace(is_horse=False))
+        processor.periodic.assert_not_called()
+        dsm_rq.dsm_rq_after_perform_job(SimpleNamespace(is_horse=True))
+        processor.periodic.assert_called_once()

@@ -156,6 +156,7 @@ def traced_perform_job(func, instance, args, kwargs):
         # Force flush to agent since the process `os.exit()`s
         # immediately after this method returns
         core.dispatch("rq.worker.after.perform.job", (ctx,))
+        core.dispatch("rq.worker.perform_job.end.dsm", (instance,))
 
 
 def traced_job_perform(func, instance, args, kwargs):

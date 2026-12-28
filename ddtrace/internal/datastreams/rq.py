@@ -6,7 +6,6 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal import core
-from ddtrace.internal import forksafe
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
@@ -21,8 +20,7 @@ def _edge_tags(direction: str, queue_name: Optional[str]) -> list[str]:
 
 
 def _payload_size(job: Any) -> int:
-    args = getattr(job, "args", None) or ()
-    return sum(_calculate_byte_size(arg) for arg in args) + _calculate_byte_size(getattr(job, "kwargs", None))
+    return _calculate_byte_size(job.data)
 
 
 def _produce(queue: Any, job: Any, span: Optional[Any]) -> None:
@@ -74,14 +72,14 @@ def dsm_rq_perform_job(job: Any, span: Optional[Any]) -> None:
     ctx.set_checkpoint(_edge_tags("in", job.origin), payload_size=_payload_size(job), span=span)
 
 
-def dsm_rq_after_perform_job(ctx: Any) -> None:
+def dsm_rq_after_perform_job(worker: Any) -> None:
     from . import _processor
 
-    if _processor is not None and forksafe.is_fork_child():
+    if _processor is not None and worker.is_horse:
         _processor.periodic()
 
 
 core.on("rq.queue.create_job", dsm_rq_create_job)
 core.on("rq.queue.enqueue_job.dsm", dsm_rq_enqueue_job)
 core.on("rq.worker.perform_job.start", dsm_rq_perform_job)
-core.on("rq.worker.after.perform.job", dsm_rq_after_perform_job)
+core.on("rq.worker.perform_job.end.dsm", dsm_rq_after_perform_job)
