@@ -457,12 +457,15 @@ def test_application_does_not_deadlock_when_parent_span_closes_before_child(run_
     for logs_injection, debug_mode, patch_logging in itertools.product([True, False], repeat=3):
         close_parent_span_before_child = f"""
 import ddtrace
+import os
 ddtrace.patch(logging={str(patch_logging)})
 
 s1 = ddtrace.tracer.trace("1")
 s2 = ddtrace.tracer.trace("2")
 s1.finish()
 s2.finish()
+# Skip interpreter shutdown; only Span.finish() is under test.
+os._exit(0)
 """
 
         env = os.environ.copy()
