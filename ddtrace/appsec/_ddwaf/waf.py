@@ -8,13 +8,17 @@ from types import TracebackType
 from typing import Any
 from typing import Optional
 from typing import Protocol
+from typing import TypedDict
 from typing import Union
+from typing import cast
 
 from .ddwaf_types import DDWAF_RET_CODE
 from .ddwaf_types import DEFAULT_ALLOCATOR
 from .ddwaf_types import DDWaf_info
 from .ddwaf_types import DDWaf_result
 from .ddwaf_types import DDWafInputType
+from .ddwaf_types import DDWafOutputType
+from .ddwaf_types import WafEvent
 from .ddwaf_types import _observator
 from .ddwaf_types import ddwaf_builder
 from .ddwaf_types import ddwaf_builder_add_or_update_config
@@ -43,6 +47,17 @@ OBFUSCATOR_CONFIG = "obfuscator/config"
 DEFAULT_WAF_TIMEOUT_MS = 5.0
 
 OnErrorCallback = Callable[[str, str, Any, str, bool], None]
+
+
+class _DDWafEvalResult(TypedDict):
+    """Fields returned by libddwaf context and subcontext evaluation."""
+
+    events: list[WafEvent]
+    actions: dict[str, DDWafOutputType]
+    duration: int
+    timeout: bool
+    attributes: dict[str, DDWafOutputType]
+    keep: bool
 
 
 class LockLike(Protocol):
@@ -339,22 +354,23 @@ class DDWaf:
         if error == DDWAF_RET_CODE.DDWAF_ERR_INVALID_ARGUMENT:
             ddwaf_object_free(wrapper)
         try:
-            result = result_obj.struct
+            decoded_result = result_obj.struct
         finally:
             ddwaf_object_free(result_obj)
-        if error == DDWAF_RET_CODE.DDWAF_ERR_INTERNAL or not isinstance(result, dict):
+        if error == DDWAF_RET_CODE.DDWAF_ERR_INTERNAL or not isinstance(decoded_result, dict):
             # result is not valid
             return DDWaf_result(error, [], {}, 0, 0, False, self.empty_observator, {})
+        result = cast(_DDWafEvalResult, decoded_result)
         return DDWaf_result(
             error,
-            result["events"],  # type: ignore[arg-type]
-            result["actions"],  # type: ignore[arg-type]
-            result["duration"] / 1e3,  # type: ignore[operator]
+            result["events"],
+            result["actions"],
+            result["duration"] / 1e3,
             (time.monotonic() - start) * 1e6,
-            result["timeout"],  # type: ignore[arg-type]
+            result["timeout"],
             observator,
-            result["attributes"],  # type: ignore[arg-type]
-            result["keep"],  # type: ignore[arg-type]
+            result["attributes"],
+            result["keep"],
         )
 
     @property
