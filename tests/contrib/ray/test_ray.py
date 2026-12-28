@@ -33,6 +33,8 @@ RAY_SNAPSHOT_IGNORES = [
     "meta.error.stack",
     "meta._dd.base_service",
     "meta._dd.hostname",
+    # Worker processes can report this process-level tracer setting independently.
+    "meta._dd.sdk.otlp_export",
     # Actor method empty arguments are encoded differently between ray versions
     "meta.ray.actor_method.args",
     # Base service sometimes gets set to a different value in CI than in the local environment,

@@ -11,7 +11,7 @@ from .client import TracedClient
 _Client = pylibmc.Client
 
 
-config._add(  # type: ignore[no-untyped-call]  # Integration configuration registration is not typed yet.
+config._add(
     "pylibmc",
     dict(_default_service=schematize_service_name(memcached.SERVICE)),
 )

@@ -206,7 +206,7 @@ def _ignored_otel_exporters(otel_env):
     )
 
 
-def validate_otel_envs():
+def validate_otel_envs() -> None:
     user_envs = {key.upper(): value for key, value in env.items()}
     for otel_env, _ in user_envs.items():
         if (
@@ -220,7 +220,7 @@ def validate_otel_envs():
             pass
 
 
-def validate_and_report_otel_metrics_exporter_enabled():
+def validate_and_report_otel_metrics_exporter_enabled() -> bool:
     metrics_exporter_enabled = True
     user_envs = {key.upper(): value for key, value in env.items()}
     if "OTEL_METRICS_EXPORTER" in user_envs:
