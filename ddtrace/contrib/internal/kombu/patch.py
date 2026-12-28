@@ -124,7 +124,10 @@ def traced_receive(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
         result = func(*args, **kwargs)
         if config._data_streams_enabled:
             queue = instance.queues[0].name if len(instance.queues) > 0 else ""
-            core.dispatch("rabbitmq.receive.post", (queue, message.headers, message.body, ctx))
+            # Callbacks may have changed the message; a missing field must not fail a completed receive.
+            headers = getattr(message, "headers", None)
+            body = getattr(message, "body", None)
+            core.dispatch("rabbitmq.receive.post", (queue, headers, body, ctx))
         return result
 
 

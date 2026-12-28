@@ -9,7 +9,8 @@ from ddtrace.internal.span_bus import find_span_on_context
 
 
 def _payload_size(body: Any, headers: Optional[dict[str, Any]]) -> int:
-    return _calculate_byte_size(body or b"") + _calculate_byte_size(headers or {})
+    # No truth test on the body: some valid transport payloads raise on bool(). Unknown types count as 0 bytes.
+    return _calculate_byte_size(body) + _calculate_byte_size(headers or {})
 
 
 def handle_rabbitmq_publish(
