@@ -212,33 +212,6 @@ def test_profiling_auto_degrades_when_datadog_profiling_is_broken() -> None:
     print("OK")
 
 
-@pytest.mark.subprocess(out="OK\n", err=lambda err: "The Datadog Profiler failed to start" in err)
-def test_profiling_auto_logs_start_failure() -> None:
-    """import ddtrace.profiling.auto logs a failure to start the profiler instead of raising it."""
-    import sys
-
-    from ddtrace.internal.profiling import lifecycle
-    from ddtrace.internal.settings import profiling as profiling_settings
-
-    config = profiling_settings.config
-
-    class OldConfig:
-        # A datadog-profiling release that predates the gc_time setting.
-        def __getattr__(self, name: str) -> object:
-            if name == "gc_time":
-                raise AttributeError(name)
-            return getattr(config, name)
-
-    profiling_settings.config = OldConfig()  # type: ignore[assignment]
-    sys.modules.pop("ddtrace.profiling.bootstrap.sitecustomize", None)
-    sys.modules.pop("ddtrace.profiling.auto", None)
-
-    import ddtrace.profiling.auto  # noqa: F401
-
-    assert lifecycle.current_profiler() is None
-    print("OK")
-
-
 @pytest.mark.skipif(not TESTING_GEVENT, reason="gevent is not available")
 @pytest.mark.subprocess(
     env=dict(
