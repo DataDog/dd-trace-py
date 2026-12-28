@@ -378,25 +378,16 @@ def test_fork_child_hands_thread_records_to_its_hub_once_it_runs():
 
     gevent.monkey.patch_all()
 
-    import faulthandler
     import logging
     import os
 
     import gevent
-    import gevent.event
     import gevent.os
 
     from ddtrace.internal import threads
+    from tests.contrib.gevent.utils import log_while_greenlet_holds_handler_lock
 
-    messages = []
-    drained = gevent.event.Event()
-
-    class ListHandler(logging.Handler):
-        def emit(self, record):
-            messages.append(record.getMessage())
-            drained.set()
-
-    handler = ListHandler()
+    handler = logging.StreamHandler()
     threads.log.addHandler(handler)
     gevent.sleep(0)
     waitpid = gevent.monkey.get_original("os", "waitpid")
@@ -404,23 +395,7 @@ def test_fork_child_hands_thread_records_to_its_hub_once_it_runs():
     for fork in (os.fork, gevent.os.fork_and_watch):
         pid = fork()
         if pid == 0:
-            faulthandler.dump_traceback_later(20, exit=True)
-            gevent.sleep(0)  # The hub runs in the child.
-            release = gevent.event.Event()
-
-            def hold_handler_lock():
-                with handler.lock:
-                    release.wait()
-
-            holder = gevent.spawn(hold_handler_lock)
-            gevent.sleep(0)
-            thread = threads.Thread(target=lambda: threads.log.warning("logged in the child"), name="test-logger")
-            thread.start()
-            thread.join()
-            release.set()
-            holder.join()
-            drained.wait(timeout=10)
-            os.write(1, repr(messages).encode())
+            log_while_greenlet_holds_handler_lock(handler)
             os._exit(0)
 
         waitpid(pid, 0)
@@ -435,23 +410,16 @@ def test_hub_of_the_thread_that_forked_is_the_main_hub_of_the_child():
 
     gevent.monkey.patch_all()
 
-    import faulthandler
     import logging
     import os
 
     import gevent
-    import gevent.event
     import gevent.os
 
     from ddtrace.internal import threads
+    from tests.contrib.gevent.utils import log_while_greenlet_holds_handler_lock
 
-    messages = []
-
-    class ListHandler(logging.Handler):
-        def emit(self, record):
-            messages.append(record.getMessage())
-
-    handler = ListHandler()
+    handler = logging.StreamHandler()
     threads.log.addHandler(handler)
     gevent.sleep(0)
 
@@ -466,25 +434,7 @@ def test_hub_of_the_thread_that_forked_is_the_main_hub_of_the_child():
         # The patched os.fork watches the child, which only works on the main thread.
         pid = gevent.os.fork_gevent()
         if pid == 0:
-            faulthandler.dump_traceback_later(20, exit=True)
-            drained = gevent.event.Event()
-            handler.emit = lambda record: (messages.append(record.getMessage()), drained.set())
-            gevent.sleep(0)  # The hub of the forking thread runs as the main hub of the child.
-            release = gevent.event.Event()
-
-            def hold_handler_lock():
-                with handler.lock:
-                    release.wait()
-
-            holder = gevent.spawn(hold_handler_lock)
-            gevent.sleep(0)
-            thread = threads.Thread(target=lambda: threads.log.warning("logged in the child"), name="test-logger")
-            thread.start()
-            thread.join()
-            release.set()
-            holder.join()
-            drained.wait(timeout=10)
-            os.write(1, repr(messages).encode())
+            log_while_greenlet_holds_handler_lock(handler)
             os._exit(0)
         waitpid(pid, 0)
         done.release()
@@ -672,25 +622,6 @@ def test_main_hub_created_before_ddtrace_is_used():
     holder.join()
     assert drained.wait(timeout=10), messages
     assert messages == ["logged from a ddtrace thread"], messages
-
-
-@pytest.mark.subprocess(timeout=30)
-def test_set_hub_sets_spawn_raw_before_the_hub():
-    """A thread that sees the hub must also see the function to spawn the drainer with."""
-    from ddtrace.contrib.internal.gevent.logger import MainHubLogging
-
-    assigned = []
-
-    class RecordingMainHubLogging(MainHubLogging):
-        def __setattr__(self, name, value):
-            assigned.append(name)
-            super().__setattr__(name, value)
-
-    main_hub_logging = RecordingMainHubLogging()
-    del assigned[:]
-    main_hub_logging.set_hub(object(), lambda *args: None)
-
-    assert [name for name in assigned if name in ("_hub", "_spawn_raw")] == ["_spawn_raw", "_hub"], assigned
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)

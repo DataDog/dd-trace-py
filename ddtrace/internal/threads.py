@@ -1,3 +1,4 @@
+from _queue import Empty
 from _queue import SimpleQueue
 from _thread import get_ident as _get_ident
 import atexit
@@ -21,6 +22,7 @@ log = get_logger(__name__)
 
 
 __all__ = [
+    "Empty",
     "Lock",
     "Thread",
     "PeriodicThread",

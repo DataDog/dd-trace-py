@@ -9,8 +9,6 @@ The ddtrace loggers are patched per instance, wherever they are created, so that
 and loggers of the application are left alone.
 """
 
-from _queue import Empty
-from _queue import SimpleQueue
 import logging
 import os
 import sys
@@ -53,20 +51,17 @@ class MainHubLogging:
         self._main_thread_ident = get_ident()
         # Reentrant, since a finalizer that logs can run while the lock is held, e.g. when allocating the queue entry.
         self._lock = RLock()
-        # Not threads.SimpleQueue: its get_nowait raises an Empty that `except Empty` below doesn't catch under gevent.
-        self._records: SimpleQueue[tuple[logging.Logger, logging.LogRecord]] = SimpleQueue()
+        self._records: threads.SimpleQueue[tuple[logging.Logger, logging.LogRecord]] = threads.SimpleQueue()
         self._draining = False
-        self._hub: Any = None
-        self._spawn_raw: Optional[Callable[..., Any]] = None
+        # The main hub, and the function that spawns the drainer on it.
+        self._hub: Optional[tuple[Any, Callable[..., Any]]] = None
 
     def set_hub(self, hub: Any, spawn_raw: Callable[..., Any]) -> None:
         """Hand records to the hub created on the main thread, which owns the gevent locks of logging."""
         if get_ident() != self._main_thread_ident:
             return
         with self._lock:
-            # A thread that sees the hub uses spawn_raw.
-            self._spawn_raw = spawn_raw
-            self._hub = hub
+            self._hub = (hub, spawn_raw)
 
     def runs_inline(self) -> bool:
         # Until the main hub exists nothing can wait for it, and without patched threading the locks are native.
@@ -83,9 +78,9 @@ class MainHubLogging:
         if os.getpid() != self._pid:
             return False  # In a fork child before reset: the lock and the hub belong to the parent.
         with self._lock:
-            hub, spawn_raw = self._hub, self._spawn_raw
-            if hub is None or self._records.qsize() >= self.max_records:
+            if self._hub is None or self._records.qsize() >= self.max_records:
                 return False
+            hub, spawn_raw = self._hub
             self._records.put((logger, record))
             if self._draining:
                 return True
@@ -104,7 +99,7 @@ class MainHubLogging:
         while True:
             try:
                 logger, record = self._records.get_nowait()
-            except Empty:
+            except threads.Empty:
                 return
             try:
                 type(logger).handle(logger, record)
@@ -164,7 +159,7 @@ class MainHubLogging:
                 self._patch_logger(logger)
             return logger
 
-        logging.Manager.getLogger = getLogger  # type: ignore[method-assign,assignment]
+        logging.Manager.getLogger = getLogger  # type: ignore[method-assign,assignment]  # ty: ignore[invalid-assignment]
         for logger in _loggers():
             self._patch_logger(logger)
 
@@ -186,7 +181,7 @@ class MainHubLogging:
             return
         self._installed = False
 
-        logging.Manager.getLogger = self._get_logger  # type: ignore[method-assign,assignment]
+        logging.Manager.getLogger = self._get_logger  # type: ignore[method-assign,assignment]  # ty: ignore[invalid-assignment]
         self._gevent_hub.Hub.__init__ = self._hub_init
         self._get_logger = self._hub_init = self._gevent_hub = None
         forksafe.unregister(self._reset_after_fork)
@@ -227,7 +222,7 @@ class MainHubLogging:
                 if logger.disabled:
                     return False
                 try:
-                    return bool(logger._cache[level])  # type: ignore[attr-defined]
+                    return bool(logger._cache[level])  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
                 except KeyError:
                     pass
                 if self.runs_inline():
