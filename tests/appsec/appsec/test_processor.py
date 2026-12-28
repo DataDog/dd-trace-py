@@ -752,6 +752,13 @@ def test_ddwaf_closed_contexts_are_inert():
         assert (result.return_code, result.data, result.actions) == (0, [], {})
 
 
+def test_ddwaf_context_init_failure_is_reported_as_no_context():
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        waf = DDWaf(rule_set.read(), b"", b"")
+    with mock.patch("ddtrace.appsec._ddwaf.waf.ddwaf_context_init", return_value=None):
+        assert waf._at_request_start() is None
+
+
 def test_ddwaf_run_timeout():
     with open(rules.RULES_GOOD_PATH, "br") as rule_set:
         rules_json = rule_set.read()
