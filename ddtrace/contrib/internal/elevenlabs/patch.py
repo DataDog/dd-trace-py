@@ -26,7 +26,7 @@ from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
-config._add("elevenlabs", {})  # type: ignore[no-untyped-call]
+config._add("elevenlabs", {})
 _original_websockets = conversation.websockets
 
 

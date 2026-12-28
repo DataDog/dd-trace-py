@@ -14,8 +14,7 @@ from .session import TracedSession
 
 
 # requests default settings
-# Integration registration is not yet annotated in the shared configuration API.
-config._add(  # type: ignore[no-untyped-call]
+config._add(
     "requests",
     {
         "distributed_tracing": asbool(env.get("DD_REQUESTS_DISTRIBUTED_TRACING", default=True)),

@@ -1,5 +1,9 @@
 import sys
+from typing import Any
+from typing import Optional
 
+from falcon import Request
+from falcon import Response
 from falcon import http_status_to_code
 
 from ddtrace import config
@@ -12,10 +16,14 @@ from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
+from ddtrace.trace import Span
+from ddtrace.trace import Tracer
 
 
 class TraceMiddleware:
-    def __init__(self, tracer=None, service=None, distributed_tracing=None):
+    def __init__(
+        self, tracer: Optional[Tracer] = None, service: Optional[str] = None, distributed_tracing: Optional[bool] = None
+    ) -> None:
         if service is None:
             service = schematize_service_name("falcon")
 
@@ -36,7 +44,7 @@ class TraceMiddleware:
         if distributed_tracing is not None:
             config.falcon["distributed_tracing"] = distributed_tracing
 
-    def process_request(self, req, resp):
+    def process_request(self, req: Request, resp: Response) -> None:
         event = WebFrameworkRequestEvent(
             http_operation="falcon.request",
             component=config.falcon.integration_name,
@@ -59,12 +67,12 @@ class TraceMiddleware:
         ) as ctx:
             req.env[self._request_context_key] = ctx
 
-    def process_resource(self, req, resp, resource, params):
+    def process_resource(self, req: Request, resp: Response, resource: Any, params: dict[str, Any]) -> None:
         ctx = req.env.get(self._request_context_key)
         if ctx is None:
             return
 
-        span = span_from_context(ctx)
+        span: Optional[Span] = span_from_context(ctx)
         if span is None:
             return
 
@@ -83,7 +91,9 @@ class TraceMiddleware:
         event: WebFrameworkRequestEvent = ctx.event
         event.set_resource = False
 
-    def process_response(self, req, resp, resource, req_succeeded=None):
+    def process_response(
+        self, req: Request, resp: Response, resource: Any, req_succeeded: Optional[bool] = None
+    ) -> None:
         # req_succeeded is unavailable in Falcon 1.0.
         # TODO[manu]: drop the support at some point
         ctx = req.env.pop(self._request_context_key, None)
@@ -91,7 +101,7 @@ class TraceMiddleware:
             return
 
         try:
-            span = span_from_context(ctx)
+            span: Optional[Span] = span_from_context(ctx)
             if span is None:
                 return
 
@@ -120,11 +130,11 @@ class TraceMiddleware:
             ctx.dispatch_ended_event()
 
 
-def _is_404(err_type):
+def _is_404(err_type: type[BaseException]) -> bool:
     return "HTTPNotFound" in err_type.__name__
 
 
-def _detect_and_set_status_error(err_type, span):
+def _detect_and_set_status_error(err_type: type[BaseException], span: Span) -> int:
     """Detect the HTTP status code and set the traceback on the span."""
     if not _is_404(err_type):
         span.set_traceback()
@@ -133,5 +143,5 @@ def _detect_and_set_status_error(err_type, span):
     return 404
 
 
-def _name(r):
+def _name(r: Any) -> str:
     return "%s.%s" % (r.__module__, r.__class__.__name__)
