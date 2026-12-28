@@ -1,3 +1,7 @@
+from typing import Any
+from typing import Callable
+from typing import Optional
+
 import mako
 from mako.template import DefTemplate
 
@@ -24,7 +28,7 @@ def _supported_versions() -> dict[str, str]:
     return {"mako": ">=1.0.0"}
 
 
-def patch():
+def patch() -> None:
     if getattr(mako, "__datadog_patch", False):
         # already patched
         return
@@ -35,7 +39,7 @@ def patch():
     _w(mako, "template.Template.render_context", _wrap_render)
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(mako, "__datadog_patch", False):
         return
     mako.__datadog_patch = False
@@ -45,13 +49,14 @@ def unpatch():
     _u(mako.template.Template, "render_context")
 
 
-def _wrap_render(wrapped, instance, args, kwargs):
+def _wrap_render(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
     # Determine the resource and `mako.template_name` tag value
     # DefTemplate is a wrapper around a callable from another template, it does not have a filename
     # https://github.com/sqlalchemy/mako/blob/c2c690ac9add584f2216dc655cdf8215b24ef03c/mako/template.py#L603-L622
+    template_name: Optional[str]
     if isinstance(instance, DefTemplate) and hasattr(instance, "callable_"):
         template_name = func_name(instance.callable_)
     else:
