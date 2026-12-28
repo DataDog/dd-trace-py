@@ -1,0 +1,4 @@
+---
+features:
+  - |
+    opentelemetry: Adds ``DD_SDK_MODE`` to enable OpenTelemetry mode with one setting.

@@ -21,6 +21,11 @@ def _agentless_endpoint(signal_path: str = "") -> str:
 
 
 def _targets_agentless_intake(signal_endpoint_env_var: str = "") -> bool:
+    """Return whether agentless mode exports to the intake, with no global endpoint set.
+
+    The signal endpoint is only read from the environment, like the traces endpoint is: use
+    _exports_to_agentless_intake for logs and metrics, whose endpoints are read from every source.
+    """
     if not agentless_config.enabled:
         return False
     if env.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
@@ -28,8 +33,27 @@ def _targets_agentless_intake(signal_endpoint_env_var: str = "") -> bool:
     return not (signal_endpoint_env_var and env.get(signal_endpoint_env_var))
 
 
+def _signal_endpoint(signal_endpoint_env_var: str) -> t.Optional[str]:
+    """Return the endpoint set for one signal, from the sources that the logs and metrics endpoints read it from.
+
+    The environment comes first, even over a fleet stable configuration file: the OpenTelemetry SDK exporters use the
+    endpoint of the environment when it is set, and an empty value from another source must not hide it.
+    """
+    return env.get(signal_endpoint_env_var) or get_config(signal_endpoint_env_var, report_telemetry=False) or None
+
+
+def _exports_to_agentless_intake(signal_endpoint_env_var: str) -> bool:
+    """Return whether the logs or metrics of signal_endpoint_env_var are exported to the agentless intake.
+
+    They are in agentless mode, unless an endpoint is set globally or for the signal. The signal endpoint is read from
+    every source, stable configuration files included, like the endpoint the exporter uses, so that the API key that
+    the intake requires never goes to another destination.
+    """
+    return _targets_agentless_intake() and _signal_endpoint(signal_endpoint_env_var) is None
+
+
 def _with_intake_auth(configured: str, signal_endpoint_env_var: str) -> str:
-    if not agentless_config.api_key or not _targets_agentless_intake(signal_endpoint_env_var):
+    if not agentless_config.api_key or not _exports_to_agentless_intake(signal_endpoint_env_var):
         return configured
     if "dd-api-key" in configured.lower():
         return configured
@@ -182,8 +206,9 @@ def _derive_trace_metrics_endpoint(config: "ExporterConfig"):
     Unlike the protocol-aware METRICS_ENDPOINT, this always resolves an HTTP /v1/metrics
     endpoint because libdatadog only supports HTTP/JSON for trace metrics.
     """
-    # Signal-specific endpoint takes precedence (full URL, no path appended).
-    if metrics_endpoint := env.get("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"):
+    # Signal-specific endpoint takes precedence (full URL, no path appended). It is read from the same sources as
+    # METRICS_ENDPOINT, as both exporters share METRICS_HEADERS, which only hold the intake API key without it.
+    if metrics_endpoint := _signal_endpoint("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"):
         return metrics_endpoint
     # Unix socket addresses stay intact; libdatadog selects the signal route.
     global_endpoint = env.get("OTEL_EXPORTER_OTLP_ENDPOINT")

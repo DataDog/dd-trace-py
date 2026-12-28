@@ -8,6 +8,7 @@ import bm
 class Startup(bm.Scenario):
     import_ddtrace: bool
     import_ddtrace_auto: bool
+    import_opentelemetry: bool
     ddtrace_run: bool
     import_flask: bool
     import_django: bool
@@ -28,6 +29,9 @@ class Startup(bm.Scenario):
             commands.append("import ddtrace")
         if self.import_ddtrace_auto:
             commands.append("import ddtrace.auto")
+        if self.import_opentelemetry:
+            # ddtrace sets up its OpenTelemetry providers when the application imports opentelemetry
+            commands.append("from opentelemetry import trace")
 
         # Always do this last, we want to import/patch ddtrace first
         # DEV: We don't need to create/start an app, we just want to see the impact on import time

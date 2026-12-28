@@ -1242,6 +1242,77 @@ def test_a_collector_of_your_own_gets_your_headers_and_no_api_key():
     assert "dd-api-key" not in otel_config.exporter.LOGS_HEADERS
 
 
+@pytest.mark.parametrize("signal", ["logs", "metrics"])
+@pytest.mark.parametrize(
+    "source",
+    # The environment variable that selects each stable configuration file, or None for the environment itself
+    [None, "_DD_SC_LOCAL_FILE_OVERRIDE", "_DD_SC_MANAGED_FILE_OVERRIDE"],
+    ids=["env", "local_stable_config", "fleet_stable_config"],
+)
+def test_a_collector_of_your_own_for_one_signal_gets_no_api_key(
+    run_python_code_in_subprocess, tmp_path, signal, source
+):
+    """A signal endpoint, from any source, replaces the intake as destination, so it must not receive the API key."""
+    endpoint_env_var = f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT"
+    headers_env_var = f"OTEL_EXPORTER_OTLP_{signal.upper()}_HEADERS"
+    endpoint = f"http://collector:4318/v1/{signal}"
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("OTEL_", "DD_SITE"))}
+    env.update({"DD_AGENTLESS_ENABLED": "true", "DD_API_KEY": "foobarkey"})
+    if source is None:
+        env[endpoint_env_var] = endpoint
+    else:
+        stable_config = tmp_path / "application_monitoring.yaml"
+        stable_config.write_text(f"apm_configuration_default:\n  {endpoint_env_var}: {endpoint}\n")
+        env[source] = str(stable_config)
+    code = f"""
+from ddtrace.internal.opentelemetry.{signal} import _prepare_agentless_export
+from ddtrace.internal.settings import env
+from ddtrace.internal.settings._opentelemetry import otel_config
+
+exporter = otel_config.exporter
+_prepare_agentless_export("{endpoint_env_var}", "{headers_env_var}", "http/protobuf", "{signal}")
+assert exporter.{signal.upper()}_ENDPOINT == "{endpoint}", exporter.{signal.upper()}_ENDPOINT
+# The OpenTelemetry SDK exporter reads its headers from the environment
+assert env.get("{headers_env_var}") is None, env.get("{headers_env_var}")
+assert "dd-api-key" not in exporter.{signal.upper()}_HEADERS, exporter.{signal.upper()}_HEADERS
+"""
+    if signal == "metrics":
+        # The trace-metrics exporter shares the metrics headers, so it follows the metrics endpoint
+        code += f'assert exporter.TRACE_METRICS_ENDPOINT == "{endpoint}", exporter.TRACE_METRICS_ENDPOINT\n'
+
+    out, err, status, _ = run_python_code_in_subprocess(code, env=env)
+    assert status == 0, (out, err)
+
+
+def test_an_empty_stable_config_endpoint_doesnt_hide_the_environment_one(run_python_code_in_subprocess, tmp_path):
+    """The SDK exporter sends to the endpoint of the environment, even if the fleet stable configuration file, which
+    takes precedence over it, sets the endpoint to an empty value: that collector must not receive the API key.
+    """
+    stable_config = tmp_path / "application_monitoring.yaml"
+    stable_config.write_text('apm_configuration_default:\n  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: ""\n')
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("OTEL_", "DD_SITE"))}
+    env.update(
+        {
+            "DD_AGENTLESS_ENABLED": "true",
+            "DD_API_KEY": "foobarkey",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://collector:4318/v1/logs",
+            "_DD_SC_MANAGED_FILE_OVERRIDE": str(stable_config),
+        }
+    )
+    code = """
+from ddtrace.internal.opentelemetry.logs import _prepare_agentless_export
+from ddtrace.internal.settings import env
+
+_prepare_agentless_export(
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", "http/protobuf", "logs"
+)
+assert env.get("OTEL_EXPORTER_OTLP_LOGS_HEADERS") is None, env.get("OTEL_EXPORTER_OTLP_LOGS_HEADERS")
+"""
+
+    out, err, status, _ = run_python_code_in_subprocess(code, env=env)
+    assert status == 0, (out, err)
+
+
 @pytest.mark.subprocess(
     env={
         "DD_AGENTLESS_ENABLED": "true",
