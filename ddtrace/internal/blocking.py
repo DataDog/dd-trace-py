@@ -21,8 +21,8 @@ class BlockingSection:
     """Catch the BlockingException raised by its body, also from inside an exception group.
 
     After the body, block holds the configuration of the response to serve, or None if nothing was blocked. The section
-    is no longer open at that point: serving a block cannot raise another one, and neither can a background task that
-    outlives the request.
+    is no longer open at that point, neither for the code that serves the block nor for a background task that outlives
+    the request. An enclosing section may still be: it then catches what they raise.
     """
 
     __slots__ = ("block", "_ctx", "_previous")
@@ -33,6 +33,7 @@ class BlockingSection:
         self._previous: Optional[bool] = None
 
     def __enter__(self) -> "BlockingSection":
+        # The context can already be in a section, which must stay open after this one.
         self._previous = self._ctx.get_item(_SECTION_OPEN)
         self._ctx.set_item(_SECTION_OPEN, True)
         return self
@@ -55,6 +56,8 @@ class BlockingSection:
         if blocking is None:
             return False
         self.block = blocking.block_config
+        # A nested request can have been blocked rather than this one, so products have to be told.
+        core.dispatch("request.blocked", (self.block,))
         return True
 
 

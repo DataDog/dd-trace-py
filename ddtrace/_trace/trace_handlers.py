@@ -63,6 +63,7 @@ from ddtrace.ext import websocket
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal._exceptions import find_exception
 from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace.internal.compat import is_valid_ip
 from ddtrace.internal.compat import maybe_stringify
@@ -356,12 +357,15 @@ def _on_traced_request_context_started_flask(ctx):
 
 def _on_traced_request_context_ended_flask(ctx, exc_info):
     """Tag the request span when a block unwinds the application, as flask.start_response is then not called."""
+    exc = exc_info[1]
+    if exc is None or find_exception(exc, BlockingException) is None:
+        return
     req_span = ctx.find_item("req_span")
-    if req_span is None or not isinstance(exc_info[1], BlockingException):
+    if req_span is None:
         return
     flask_config = ctx.get_item("flask_config")
     _set_flask_request_tags(ctx.get_item("flask_request"), req_span, flask_config)
-    trace_utils.set_http_meta(req_span, flask_config, route=req_span.get_tag(FLASK_URL_RULE))
+    trace_utils.set_http_meta(req_span, flask_config, route=req_span._get_attribute(FLASK_URL_RULE))
 
 
 def _maybe_start_http_response_span(ctx: core.ExecutionContext) -> None:

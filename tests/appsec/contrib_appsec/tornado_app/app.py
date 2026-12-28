@@ -534,6 +534,14 @@ class StreamedBlockRequestHandler(BaseHandler):
         block_request()
 
 
+class FinishedBlockRequestHandler(BaseHandler):
+    async def get(self) -> None:
+        from ddtrace.appsec.trace_utils import block_request
+
+        self.finish("done")
+        block_request()
+
+
 class ExceptionGroupBlockHandler(BaseHandler):
     async def get(self) -> None:
         """Endpoint to test that BlockingException wrapped in BaseExceptionGroup is properly handled."""
@@ -671,6 +679,7 @@ def get_app() -> tornado.web.Application:
             (r"/redirect_httpx2_async/(?P<route>[^/]+)/(?P<port>\d+)/?", RedirectHttpxAsyncHandler),
             (r"/block_request/", BlockRequestHandler),
             (r"/streamed_block_request/", StreamedBlockRequestHandler),
+            (r"/finished_block_request/", FinishedBlockRequestHandler),
             (r"/exception-group-block", ExceptionGroupBlockHandler),
             (r"/login/?", LoginHandler),
             (r"/login_sdk/?", LoginSdkHandler),

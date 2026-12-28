@@ -935,6 +935,7 @@ def _set_headers(span: SpanData, headers: Any, kind: str, only_asm_enabled: bool
 
 def asm_listen() -> None:
     core.on("asm.get_blocked", get_blocked, "block_config")
+    core.on("request.blocked", set_blocked)
 
 
 def iast_disabled_taint_sources() -> "contextlib.AbstractContextManager[None]":

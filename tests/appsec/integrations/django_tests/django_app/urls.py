@@ -33,7 +33,7 @@ urlpatterns = [
     handler("appsec/body/$", views.body_view, name="body_view"),
     handler("appsec/view_with_exception/$", views.view_with_exception, name="view_with_exception"),
     handler("appsec/weak-hash/$", views.weak_hash_view, name="weak_hash"),
-    handler("appsec/block/$", views.block_callable_view, name="block"),
+    handler("appsec/block/$", views.block_request_view, name="block"),
     handler("appsec/command-injection/$", views.command_injection, name="command_injection"),
     handler(
         "appsec/command-injection-subprocess/$", views.command_injection_subprocess, name="command_injection_subprocess"

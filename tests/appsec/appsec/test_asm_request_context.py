@@ -109,6 +109,15 @@ def test_block_request_keeps_the_waf_decision():
     assert section.block is decided
 
 
+def test_block_of_a_nested_request_is_recorded_on_the_request_that_serves_it():
+    with asm_context(service="outer", config=config_asm):
+        with BlockingSection(core.current) as section:
+            with asm_context(service="inner"):
+                _asm_request_context.block_request()
+        assert section.block is not None
+        assert _asm_request_context.get_blocked() is section.block
+
+
 def test_block_request_in_a_section_nested_in_the_asm_context():
     """A user span can open the ASM context before the framework opens its section."""
     with asm_context(config=config_asm):

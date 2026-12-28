@@ -805,6 +805,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
             self.update_tracer(interface)
             response = interface.client.get("/exception-group-block?block=true")
             assert (st := self.status(response)) == 403, f"expected 403 but got {st}"
+            assert "exception-group-block" in get_entry_span_tag(http.ROUTE)
 
     @pytest.mark.parametrize("asm_enabled", [True, False])
     @pytest.mark.parametrize("accept", ["application/json", "text/html"])
@@ -819,6 +820,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                 assert self.headers(response)["content-type"].split(";")[0] == accept
                 assert self.body(response) == _format_template(template, "default")
                 assert get_entry_span_tag(http.STATUS_CODE) == "403"
+                assert "block_request" in get_entry_span_tag(http.ROUTE)
                 assert not entry_span().error
             else:
                 assert self.status(response) == 200

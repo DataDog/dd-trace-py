@@ -2272,6 +2272,39 @@ def test_blocked_request_is_served_by_a_wsgi_server(tracer: Any, test_spans: Any
     assert [span.name for span in test_spans.pop() if span.error] == []
 
 
+def test_block_after_the_body_started_aborts_the_response(tracer: Any, test_spans: Any) -> None:
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        write = start_response("200 OK", [("Content-Type", "text/plain")])
+        write(b"sent")
+        raise BlockingException(Block_config())
+
+    output = io.BytesIO()
+    environ = _make_wsgi_environ({"SERVER_PROTOCOL": "HTTP/1.1"})
+    SimpleHandler(io.BytesIO(), output, io.StringIO(), environ).run(DDWSGIMiddleware(app))
+
+    assert output.getvalue().endswith(b"\r\n\r\nsent")
+    spans = test_spans.pop()
+    assert {"wsgi.request", "wsgi.application"} <= {span.name for span in spans}
+    assert all(span.finished for span in spans)
+
+
+def test_blocked_response_with_a_custom_status(tracer: Any, test_spans: Any) -> None:
+    started: list[str] = []
+
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        raise BlockingException(Block_config())
+
+    def block_content(*args: Any) -> tuple[int, list[tuple[str, str]], bytes]:
+        return 499, [], b""
+
+    core.on("wsgi.block.started", block_content, "status_headers_content")
+    try:
+        DDWSGIMiddleware(app)(_make_wsgi_environ(), lambda status, headers: started.append(status))
+    finally:
+        core.reset_listeners("wsgi.block.started", block_content)
+    assert started == ["499 Blocked"]
+
+
 def test_blocked_request_does_not_block_again_while_it_is_served(tracer: Any, test_spans: Any) -> None:
     in_section: list[bool] = []
 

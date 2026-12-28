@@ -27,6 +27,8 @@ def tornado_block(_integration: str, handler: Any, block: Block_config) -> Any:
     if getattr(handler, "_finished", False):
         return None
     if getattr(handler, "_headers_written", False):
+        # Too late to replace the response: end it, without what the handler has not sent yet.
+        handler._write_buffer = []
         return handler.finish()
     handler.clear()
     handler.set_status(block.status_code)

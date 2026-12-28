@@ -160,8 +160,14 @@ class Test_Tornado(_Test_Tornado_Base, utils.Contrib_TestClass_For_Threats):
             self.update_tracer(interface)
             response = interface.client.get("/streamed_block_request/")
             assert self.status(response) == 200
-            assert "You've been blocked" not in self.body(response)
-            assert self.body(response).startswith("sent")
+            assert self.body(response) == "sent"
+
+    def test_block_request_after_the_response_is_finished(self, interface: utils.Interface):
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            response = interface.client.get("/finished_block_request/")
+            assert self.status(response) == 200
+            assert self.body(response) == "done"
 
 
 class Test_Tornado_RC(_Test_Tornado_Base, utils.Contrib_TestClass_For_Threats_RC):

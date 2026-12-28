@@ -10,7 +10,6 @@ from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import _on_context_ended
 from ddtrace.appsec._asm_request_context import _set_headers_and_response_chunk
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
-from ddtrace.appsec._asm_request_context import set_blocked
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import build_blocked_response
 from ddtrace.contrib.internal.asgi.utils import bytes_to_str
@@ -93,8 +92,6 @@ def _asgi_make_block_content(
     environ = ctx.get_item("environ")
     if req_span is None:
         raise ValueError("request span not found")
-    # The block may have been decided for a nested request, which has its own context.
-    set_blocked(block_config)
     block_headers, content = build_blocked_response(block_config)
     resp_headers = [(name.encode(), value.encode()) for name, value in block_headers]
     status = block_config.status_code

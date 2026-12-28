@@ -15,7 +15,6 @@ from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
 from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._asm_request_context import is_blocked
-from ddtrace.appsec._asm_request_context import set_blocked
 from ddtrace.appsec._asm_request_context import set_waf_address
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._utils import Block_config
@@ -183,8 +182,6 @@ def _wsgi_make_block_content(
     environ = ctx.get_item("environ")
     if req_span is None:
         raise ValueError("request span not found")
-    # The block may have been decided for a nested request, which has its own context.
-    set_blocked(block_config)
     ctype = None
     if block_config.type == "none":
         content = b""

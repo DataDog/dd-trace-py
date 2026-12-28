@@ -47,6 +47,20 @@ def test_section_propagates_other_exceptions(error):
         assert not in_blocking_section()
 
 
+def test_products_are_told_about_the_block():
+    block = Block_config()
+    told = []
+    core.on("request.blocked", told.append)
+    try:
+        with core.context_with_data("request") as ctx, BlockingSection(ctx):
+            raise BlockingException(block)
+        with core.context_with_data("request") as ctx, BlockingSection(ctx):
+            pass
+    finally:
+        core.reset_listeners("request.blocked", told.append)
+    assert told == [block]
+
+
 def test_closed_section_still_catches():
     """Exploit prevention raises without asking, so a section that stops inviting blocks still has to catch them."""
     with core.context_with_data("request") as ctx:

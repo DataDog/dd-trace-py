@@ -35,7 +35,6 @@ from ddtrace.contrib.internal import trace_utils
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
-from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
@@ -353,6 +352,20 @@ class _DDWSGIMiddlewareBase:
                     try:
                         with section:
                             closing_iterable = self.app(environ, intercept_start_response)
+                        if block := section.block:
+                            status, headers, content = self._blocked_response(ctx, block)
+                            if event.response_status_code is None:
+                                start_response(status, headers)
+                            else:
+                                # PEP 3333: replacing the headers that the application already set needs exc_info,
+                                # which the server raises if it already sent them.
+                                exc = RuntimeError("Request blocked")
+                                start_response(status, headers, (type(exc), exc, None))
+                            closing_iterable = [content]
+                        elif block := get_blocked():
+                            # Blocked by start_response, which already sent the status and headers.
+                            _, _, content = self._blocked_response(ctx, block)
+                            closing_iterable = [content]
                     except StopIteration as e:
                         """
                         WSGI frameworks emit `StopIteration` when closing connections
@@ -368,19 +381,6 @@ class _DDWSGIMiddlewareBase:
                         core.dispatch("wsgi.app.exception", (ctx,))
                         raise
                     else:
-                        if block := section.block:
-                            status, headers, content = self._blocked_response(ctx, block)
-                            if event.response_status_code is None:
-                                start_response(status, headers)
-                            else:
-                                # PEP 3333: replacing the headers that the application already set needs exc_info.
-                                exc = BlockingException(block)
-                                start_response(status, headers, (type(exc), exc, None))
-                            closing_iterable = [content]
-                        elif block := get_blocked():
-                            # Blocked by start_response, which already sent the status and headers.
-                            _, _, content = self._blocked_response(ctx, block)
-                            closing_iterable = [content]
                         core.dispatch("wsgi.app.success", (ctx, closing_iterable))
 
                 modifier = getattr(self, "_response_call_modifier", None) or self._response_span_modifier
