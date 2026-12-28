@@ -552,16 +552,16 @@ class TelemetryWriter:
         _unbind_metric_recorders(self)
         self._notify_worker_changed(None)
 
-    def disable(self) -> None:
+    def disable(self, *, stop_native_off_thread: bool = False) -> None:
         """
         Disable the telemetry collection service and drop the existing integrations and events
         Once disabled, telemetry collection can not be re-enabled.
         """
         if self._identity_refresh_enabled:
             with self._enable_lock:
-                self._disable_without_lock()
+                self._disable_without_lock(stop_native_off_thread=stop_native_off_thread)
         else:
-            self._disable_without_lock()
+            self._disable_without_lock(stop_native_off_thread=stop_native_off_thread)
 
     def _disable_without_lock(self, *, stop_native_off_thread: bool = False) -> None:
         self._enabled = False
@@ -1149,7 +1149,7 @@ class TelemetryWriter:
 
         # Python-side shutdown coordination stays on the calling thread; only the
         # native worker stop() is offloaded under uWSGI (see #22457).
-        self._disable_without_lock(stop_native_off_thread=uwsgi._get_uwsgi() is not None)
+        self.disable(stop_native_off_thread=uwsgi._get_uwsgi() is not None)
 
     def set_test_session_token(self, token: Optional[str]) -> None:
         """Test-only: tag telemetry with an X-Datadog-Test-Session-Token header.
