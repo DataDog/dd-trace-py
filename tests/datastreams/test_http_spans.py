@@ -478,3 +478,19 @@ def test_request_that_starts_in_the_context_of_a_running_one_counts():
     with record_http_checkpoints() as dsm:
         asyncio.run(serve())
     assert len(dsm.http("in")) == 2
+
+
+def test_separate_request_within_an_asgi_app_that_another_framework_called_counts():
+    async def handler():
+        await asgi_request(call_once)
+        call()
+
+    headers = {"dd-pathway-ctx-base64": HEADER}
+    with record_http_checkpoints() as dsm:
+        with core.context_with_data(
+            "azure.functions.patched_route_request", span_name="request", distributed_headers=headers
+        ):
+            asyncio.run(asgi_request(handler, headers))
+    assert [c.parent for c in dsm.http("in")] == [PARENT, 0]
+    first, second = dsm.http("in")
+    assert [c.parent for c in dsm.http("out")] == [second.hash, first.hash]
