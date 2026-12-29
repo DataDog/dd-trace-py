@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where ``ddtrace-run`` and Single Step Instrumentation crash
+    at startup on Python 3.15 when ``deepeval`` or ``pydantic-evals`` is installed
+    (`#22360 <https://github.com/DataDog/dd-trace-py/issues/22360>`_).
+  - |
+    internal: Fixes an issue where native Rust panics during ``ddtrace-run``, Single Step
+    Instrumentation, or product lifecycle operations could abort application startup instead of
+    being isolated.

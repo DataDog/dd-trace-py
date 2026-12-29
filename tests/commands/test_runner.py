@@ -710,3 +710,105 @@ def test_startup_logs_enabled_by_default():
 )
 def test_startup_diagnostics_logged_by_default():
     pass
+
+
+@pytest.mark.parametrize(
+    "extra_env",
+    [
+        {"DD_LLMOBS_ENABLED": "false", "DD_TRACE_ENABLED": "false"},
+        {"DD_LLMOBS_ENABLED": "true", "DD_LLMOBS_ML_APP": "test-app", "DD_LLMOBS_AGENTLESS_ENABLED": "false"},
+    ],
+)
+def test_ddtrace_run_does_not_import_third_party_eval_libs_during_sitecustomize(tmp_path, extra_env):
+    """Regression test for #22360.
+
+    ddtrace-run must not import deepeval or pydantic_evals during sitecustomize
+    (where CPython 3.15 keeps Py_IsInitialized() == 0, causing older PyO3 extensions
+    like pydantic_core to panic with pyo3_runtime.PanicException).
+    """
+    guard_body = textwrap.dedent(
+        """
+        import ctypes
+        import sys
+
+        PanicException = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+        if not ctypes.pythonapi.Py_IsInitialized():
+            raise PanicException("The Python interpreter is not initialized")
+        sc = sys.modules.get("ddtrace.bootstrap.sitecustomize")
+        if sc is not None and not getattr(sc, "loaded", False):
+            raise PanicException("Imported before sitecustomize finished initializing")
+        """
+    )
+    for pkg in ("deepeval", "pydantic_evals"):
+        pkg_dir = tmp_path / pkg
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(guard_body)
+
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{tmp_path}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(tmp_path)
+    env["DD_TRACE_STARTUP_LOGS"] = "false"
+    env.update(extra_env)
+
+    proc = subprocess.run(
+        [
+            "ddtrace-run",
+            sys.executable,
+            "-c",
+            (
+                "import sys\n"
+                "assert 'deepeval' not in sys.modules\n"
+                "assert 'pydantic_evals' not in sys.modules\n"
+                "assert sys.modules['ddtrace.bootstrap.sitecustomize'].loaded is True\n"
+                "import deepeval, pydantic_evals\n"
+                "print('ok')\n"
+            ),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "ok\n"
+    assert "PanicException" not in proc.stderr
+
+
+def test_ddtrace_run_isolates_panic_exception_in_sitecustomize(tmp_path):
+    """A pyo3_runtime.PanicException raised during sitecustomize must not abort init_import_site."""
+    user_sc_dir = tmp_path / "user_sc"
+    user_sc_dir.mkdir()
+    (user_sc_dir.joinpath("sitecustomize.py")).write_text(
+        textwrap.dedent(
+            """
+            import sys
+
+            # Wait until ddtrace's bootstrap sitecustomize chains to user sitecustomize
+            # (so the ddtrace-run launcher process itself can start cleanly).
+            if "ddtrace.bootstrap.sitecustomize" in sys.modules:
+                PanicException = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+                raise PanicException("simulated rust panic")
+            """
+        )
+    )
+
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{user_sc_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(user_sc_dir)
+    env["DD_TRACE_STARTUP_LOGS"] = "false"
+
+    proc = subprocess.run(
+        [
+            "ddtrace-run",
+            sys.executable,
+            "-c",
+            ("import sys\nassert sys.modules['ddtrace.bootstrap.sitecustomize'].loaded is False\nprint('survived')\n"),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "survived\n"
+    assert "error configuring Datadog tracing" in proc.stderr
