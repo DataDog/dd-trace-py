@@ -138,17 +138,17 @@ include:
   # started per the workflow:rules above, next to the existing benchmark jobs.
   # `ref` and `speedlab_ref` must name the same Speedlab ref. See .gitlab/benchmarks/README.md.
   - project: 'DataDog/apm-reliability/speedlab'
-    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
     file: '.gitlab/ci-sdk-python-flask-realworld.yml'
     inputs:
       stage: benchmarks
-      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+      speedlab_ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
   - project: 'DataDog/apm-reliability/speedlab'
-    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
     file: '.gitlab/ci-sdk-python-flask-realworld-matrix.yml'
     inputs:
       stage: benchmarks
-      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+      speedlab_ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
   # Speedlab synthetic profiling benchmark on a dedicated m7i.metal-24xl host.
   # ref and SPEEDLAB_REF must name the same speedlab ref.
   - project: 'DataDog/apm-reliability/speedlab'
