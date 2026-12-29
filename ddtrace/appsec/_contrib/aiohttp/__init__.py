@@ -1,10 +1,8 @@
 from collections.abc import Awaitable
 from collections.abc import Mapping
-import re
 from typing import Any
 from typing import Callable
 from typing import Optional
-from typing import Union
 
 from ddtrace.appsec._asm_request_context import _on_context_ended
 from ddtrace.appsec._asm_request_context import call_waf_callback
@@ -18,7 +16,7 @@ from ddtrace.appsec._asm_request_context import set_waf_address
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._contrib.aiohttp._utils import decode_text
 from ddtrace.appsec._contrib.aiohttp._utils import parse_form
-from ddtrace.appsec._contrib.aiohttp._utils import single_or_list
+from ddtrace.appsec._http_utils import parse_cookie_header
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import build_blocked_response
 from ddtrace.contrib.internal import trace_utils
@@ -38,7 +36,6 @@ import ddtrace.vendor.xmltodict as xmltodict
 logger = get_logger(__name__)
 
 _PARSED_MEDIA_TYPES = frozenset((MediaType.JSON, MediaType.XML, MediaType.FORM_URLENCODED, MediaType.MULTIPART))
-_COOKIE_ESCAPE = re.compile(r"\\(?:([0-3][0-7][0-7])|(.))")
 
 
 def _multidict_to_dict(multidict: Any) -> dict[str, Any]:
@@ -57,54 +54,6 @@ def _headers_to_dict(headers: Any) -> dict[str, str]:
         key = key.lower()
         result[key] = f"{result[key]}, {value}" if key in result else value
     return result
-
-
-def _unquote_cookie(value: str) -> str:
-    if len(value) < 2 or value[0] != '"' or value[-1] != '"':
-        return value
-    return _COOKIE_ESCAPE.sub(lambda m: chr(int(m[1], 8)) if m[1] else m[2], value[1:-1])
-
-
-def _closing_quote(raw: str, index: int) -> Optional[int]:
-    while index < len(raw):
-        if raw[index] == "\\":
-            index += 2
-        elif raw[index] == '"':
-            return index
-        else:
-            index += 1
-    return None
-
-
-def _split_cookies(raw: str) -> list[str]:
-    chunks: list[str] = []
-    start = 0
-    while start <= len(raw):
-        end = raw.find(";", start)
-        end = len(raw) if end < 0 else end
-        equal = raw.find("=", start, end)
-        if equal >= 0:
-            value = equal + 1
-            while value < end and raw[value] in " \t":
-                value += 1
-            if raw.startswith('"', value) and (closing := _closing_quote(raw, value + 1)) is not None:
-                end = raw.find(";", closing)
-                end = len(raw) if end < 0 else end
-        chunks.append(raw[start:end])
-        start = end + 1
-    return chunks
-
-
-def _parse_cookies(headers: Any) -> dict[str, Union[str, list[str]]]:
-    cookies: dict[str, list[str]] = {}
-    for chunk in _split_cookies("; ".join(headers.getall("Cookie", ()))):
-        key, separator, value = chunk.partition("=")
-        if not separator:
-            key, value = "", key
-        key, value = key.strip(), value.strip()
-        if key or value:
-            cookies.setdefault(key, []).append(_unquote_cookie(value))
-    return single_or_list(cookies)
 
 
 _multipart_import_failed = False
@@ -165,7 +114,7 @@ def _start_request(ctx: core.ExecutionContext[Any], request: Any, max_body_size:
             peer_ip=request.remote,
             route=ctx.event.request_route,
             headers_are_case_sensitive=True,
-            request_cookies=_parse_cookies(request.headers),
+            request_cookies=parse_cookie_header("; ".join(request.headers.getall("Cookie", ()))),
             request_path_params=dict(request.match_info),
         )
     call_waf_callback()

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue in AWS Lambda where a request was not inspected when its
+    ``Cookie`` header contained a cookie name with characters such as ``@``, and where all request
+    cookies were dropped when one cookie had no ``=``.

@@ -4,6 +4,12 @@ from io import BytesIO
 import pytest
 
 from ddtrace.appsec import _http_utils
+from ddtrace.appsec._asm_request_context import get_waf_address
+from ddtrace.appsec._constants import SPAN_DATA_NAMES
+from ddtrace.appsec._contrib import aws_lambda
+from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
+from tests.appsec.utils import asm_context
 
 
 @pytest.mark.parametrize(
@@ -147,3 +153,26 @@ def test_parse_cookies_from_headers(input_headers, expected):
 )
 def test_get_content_type(headers, expected):
     assert _http_utils.get_content_type(headers) == expected
+
+
+@pytest.mark.parametrize(
+    "cookie_header, expected",
+    [
+        ("session=abc; a@b=1", {"session": "abc", "a@b": "1"}),
+        ("flag; session=abc", {"": "flag", "session": "abc"}),
+    ],
+)
+def test_lambda_request_cookies_reach_the_waf(tracer, cookie_header, expected):
+    if not core.has_listeners("aws_lambda.start_request"):
+        aws_lambda.listen()
+    config = {
+        "_asm_enabled": True,
+        "_asm_processed_span_types": {SpanTypes.SERVERLESS},
+        "_asm_http_span_types": {SpanTypes.SERVERLESS},
+    }
+    with asm_context(tracer=tracer, span_type=SpanTypes.SERVERLESS, config=config) as span:
+        core.dispatch(
+            "aws_lambda.start_request",
+            (span, {"Cookie": cookie_header}, "1.2.3.4", None, False, "/", "/", "GET", {}, None),
+        )
+        assert get_waf_address(SPAN_DATA_NAMES.REQUEST_COOKIES) == expected
