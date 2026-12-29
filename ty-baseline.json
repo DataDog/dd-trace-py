@@ -1177,20 +1177,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/asyncio/patch.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/asyncpg/patch.py": [
       {
         "rule": "missing-attribute",
