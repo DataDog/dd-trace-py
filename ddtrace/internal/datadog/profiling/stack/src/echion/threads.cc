@@ -400,7 +400,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     }
 
     // Lazily unwind and memoize per-task coroutine stacks after reservoir sampling so that:
-    // - Unselected tasks are never unwound.
+    // - Only the selected tasks and their ancestors are unwound.
     // - Shared ancestors (e.g. a parent task awaiting asyncio.gather over multiple selected children)
     //   are unwound at most once.
     // Off-CPU tasks keep only their innermost max_frames coroutine frames: rendering stops at
@@ -423,6 +423,16 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
         }
         return it->second;
     };
+
+    // Tasks can keep running while we sample them, so the longer a task waits to be unwound, the more likely its
+    // stack is wrong. Unwind the selected tasks back to back before building any output stack, to keep that wait
+    // short. Their ancestors are still unwound below, when first needed. The eager owner is skipped because its
+    // frames come from the thread stack.
+    for (auto& leaf_task : leaf_tasks) {
+        if (&leaf_task.get() != eager_owner) {
+            (void)get_or_unwind_task_coro_stack(leaf_task.get());
+        }
+    }
 
     size_t leaf_task_idx = 0;
     for (auto& leaf_task : leaf_tasks) {
@@ -457,7 +467,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             // Push it whole, without the coroutine stack, which would repeat frames.
             const bool is_eager_owner = task_chain_depth == 1 && &task == eager_owner;
 
-            // Lazily unwind (or reuse the cached) coroutine stack for this task.
+            // Reuse this task's coroutine stack, or unwind it now if it is an ancestor seen for the first time.
             // FrameStack order is leaf-to-root. For on-CPU tasks, synchronous frames from
             // python_stack must be appended before coroutine frames.
             // Decide how many coroutine frames to keep before appending the on-CPU sync frames below.
