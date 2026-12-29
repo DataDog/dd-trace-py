@@ -12,9 +12,11 @@ from typing import cast
 import ddtrace
 from ddtrace import config
 from ddtrace.internal import atexit
+from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
 from ddtrace.internal import service
 from ddtrace.internal import uwsgi
+from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.forksafe import Lock
@@ -271,6 +273,8 @@ class _ProfilerInstance(service.Service):
         self._collectors_on_import_armed: list[tuple[str, Callable[[Any], None]]] = []
         self._scheduler: Optional[Union[scheduler.Scheduler, scheduler.ServerlessScheduler]] = None
         self._in_signal_handler: bool = False
+        # The thread that is stopping the profiler, if any.
+        self._stopping_thread: Optional[int] = None
         self._lambda_function_name: Optional[str] = _env.get("AWS_LAMBDA_FUNCTION_NAME")
 
         self.process_tags: Optional[str] = process_tags.process_tags or None
@@ -483,10 +487,10 @@ class _ProfilerInstance(service.Service):
                 self._collectors_on_import_armed.append((module, hook))
 
     def _unregister_collectors_on_import(self) -> None:
-        for module, hook in self._collectors_on_import_armed:
+        # Forget each hook first: a child forked meanwhile goes through the remaining ones again.
+        while self._collectors_on_import_armed:
+            module, hook = self._collectors_on_import_armed.pop(0)
             ModuleWatchdog.unregister_module_hook(module, hook)
-
-        self._collectors_on_import_armed = []
 
     def start(self, *args: Any, **kwargs: Any) -> None:
         super().start(*args, **kwargs)
@@ -627,6 +631,13 @@ class _ProfilerInstance(service.Service):
 
         :param flush: Flush a last profile.
         """
+        self._stopping_thread = ddtrace_threading.get_ident()
+        try:
+            self._stop_scheduler_and_collectors(flush, join)
+        finally:
+            self._stopping_thread = None
+
+    def _stop_scheduler_and_collectors(self, flush: bool, join: bool) -> None:
         LOG.debug("[profiling] Stopping profiler")
 
         # Prevent doing more initialisation now that we are shutting down.
@@ -678,3 +689,28 @@ class _ProfilerInstance(service.Service):
                     col.join()
                 except Exception:
                     LOG.error("Error while joining collector %r", col, exc_info=True)
+
+    def _finish_stop_in_child(self) -> bool:
+        """Finish the stop that another thread of the parent had started when it forked.
+
+        That thread does not exist in the child. Without this, the child would keep the collectors that were not
+        stopped yet, without the scheduler that uploads what they collect.
+
+        :return: Whether there was a stop to finish.
+        """
+        if self._stopping_thread is None or self._stopping_thread == ddtrace_threading.get_ident():
+            return False
+
+        try:
+            # The parent uploads the last profile.
+            self._stop_service(flush=False, join=False)
+        finally:
+            self.status = service.ServiceStatus.STOPPED
+        return True
+
+
+@forksafe.register
+def _finish_stop_in_child() -> None:
+    active = Profiler._active_instance
+    if active is not None and active._profiler._finish_stop_in_child():
+        Profiler._active_instance = None

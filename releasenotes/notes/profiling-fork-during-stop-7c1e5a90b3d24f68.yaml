@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where a process forked while another thread was stopping the profiler kept collecting
+    samples that it never uploaded.

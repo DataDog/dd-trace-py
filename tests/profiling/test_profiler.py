@@ -1630,6 +1630,61 @@ def test_profiler_singleton_after_fork() -> None:
         p.stop(flush=False)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="fork test only on linux")
+@pytest.mark.subprocess(err=None)
+def test_child_forked_while_another_thread_stops_the_profiler_does_not_keep_collecting() -> None:
+    import os
+    import threading
+
+    from ddtrace.internal import service
+    from ddtrace.profiling import profiler
+
+    p = profiler.Profiler()
+    p.start()
+    instance = p._profiler
+    collectors = list(instance._collectors)
+    assert collectors
+
+    # Pause the stop in the upload of the last profile: the scheduler is stopped, the collectors are not.
+    flushing = threading.Event()
+    forked = threading.Event()
+
+    def flush(*args: object, **kwargs: object) -> None:
+        flushing.set()
+        assert forked.wait(30)
+
+    assert instance._scheduler is not None
+    setattr(instance._scheduler, "flush", flush)
+    stopper = threading.Thread(target=p.stop)
+    stopper.start()
+    assert flushing.wait(30)
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            assert instance.status == service.ServiceStatus.STOPPED, instance.status
+            running = [c for c in collectors if c.status != service.ServiceStatus.STOPPED]
+            assert not running, running
+            assert profiler.Profiler._active_instance is None
+
+            # The child can profile again.
+            p2 = profiler.Profiler()
+            p2.start()
+            assert p2._profiler.status == service.ServiceStatus.RUNNING
+            p2.stop(flush=False)
+        except BaseException as e:
+            print(f"Child failed: {e!r}", flush=True)
+            os._exit(1)
+        os._exit(0)
+
+    # The stop goes on in the parent.
+    forked.set()
+    stopper.join(30)
+    assert instance.status == service.ServiceStatus.STOPPED
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"Child exited with status {status}"
+
+
 class _BlackHoleAgentHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         if b" /profiling/" in self.rfile.readline():
