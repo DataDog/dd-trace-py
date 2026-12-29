@@ -4,6 +4,7 @@ from typing import Optional
 from ddtrace import config
 from ddtrace._trace._inferred_proxy import _set_inferred_proxy_tags
 from ddtrace._trace.http_meta import set_http_meta
+from ddtrace._trace.http_span_events import publish_server_span
 from ddtrace._trace.http_tags import is_otel_non_error_status
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.otel.http.resource import INSTRUMENTATION_HTTP_ROUTE
@@ -17,6 +18,7 @@ from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace._trace.wsgi import WSGIRequestEvent
 from ddtrace.ext import http
 from ddtrace.internal import core
+from ddtrace.internal.core.events.http import HttpServerSpanStarted
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.otel_semantics import http as otel_http
@@ -63,6 +65,9 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
                 )
             except Exception:
                 log.debug("%s: error adding request tags", event.integration_config.integration_name, exc_info=True)
+
+        if core.has_listeners(HttpServerSpanStarted.event_name):
+            publish_server_span(ctx, span_from_context(ctx), event.request_headers)
 
     @classmethod
     def on_ended(

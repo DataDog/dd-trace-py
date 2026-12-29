@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    Data Streams Monitoring: Adds HTTP and gRPC requests received and sent by instrumented web frameworks,
+    HTTP clients, and gRPC servers and clients to the pathways of message queues. They are recorded when
+    ``DD_DATA_STREAMS_ENABLED`` is ``true``, and add a ``dd-pathway-ctx-base64`` header to outgoing
+    requests. Set ``DD_DATA_STREAMS_HTTP_ENABLED`` (default ``true``) to ``false`` to record message
+    queues only.
+fixes:
+  - |
+    grpc: Finishes the server span when a streaming handler raises before it returns its response iterator.

@@ -627,7 +627,8 @@ Trace Context propagation
          The supported values are ``datadog``, ``b3multi``,``b3``, ``tracecontext``, and ``none``.
 
          All provided styles are injected into the headers of outbound requests.
-         When ``none`` is the only propagator listed, injection is disabled.
+         When ``none`` is the only propagator listed, injection is disabled. Data Streams Monitoring
+         then records no HTTP and gRPC requests sent by the application, and adds no header to them.
 
          Example: ``DD_TRACE_PROPAGATION_STYLE_INJECT="datadog,b3multi"`` to inject both ``x-datadog-*`` and ``x-b3-*``
          headers into outbound requests.
@@ -1791,6 +1792,30 @@ Feature Flagging
          flag evaluation counts, which ``DD_FLAGGING_EVALUATION_COUNTS_ENABLED``
          controls. ``DD_FFE_INTAKE_ENABLED`` is a deprecated alias that will be
          removed in 5.0.0; when both are set, this setting takes precedence.
+
+Data Streams Monitoring
+-----------------------
+
+.. ddtrace-configuration-options::
+
+   DD_DATA_STREAMS_ENABLED:
+     type: Boolean
+     default: False
+     description: |
+         Enables Data Streams Monitoring, which measures the latency and throughput of
+         messages between the services that produce and consume them.
+
+   DD_DATA_STREAMS_HTTP_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+         Records HTTP and gRPC requests received and sent by the application in Data Streams
+         Monitoring, and adds a ``dd-pathway-ctx-base64`` header (gRPC metadata) to the
+         requests it sends. Only applies when Data Streams Monitoring is enabled. WebSocket
+         connections and the requests of clients that have distributed tracing turned off are
+         not recorded. ``DD_TRACE_PROPAGATION_STYLE_INJECT=none`` turns it off for all clients.
+         A streaming RPC is recorded once, however many messages it carries.
+         Set to ``False`` to record message queues only.
 
 Other
 -----

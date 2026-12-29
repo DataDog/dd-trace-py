@@ -3,6 +3,7 @@ from types import TracebackType
 from typing import Optional
 from typing import cast
 
+from ddtrace._trace.http_span_events import publish_client_span
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -11,6 +12,7 @@ from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.http_client import HttpClientEvents
 from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.http import HttpClientSpanStarted
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.span_bus import span_from_context
@@ -51,6 +53,9 @@ class HttpClientTracingSubscriber(TracingSubscriber[HttpClientRequestEvent]):
 
         if trace_utils.distributed_tracing_enabled(event.integration_config) and event.request_headers is not None:
             HTTPPropagator.inject(span_from_context(ctx).context, cast(dict[str, str], event.request_headers))
+
+            if config._propagation_style_inject and core.has_listeners(HttpClientSpanStarted.event_name):
+                publish_client_span(span_from_context(ctx), event.request_headers)
 
     @classmethod
     def on_ended(
