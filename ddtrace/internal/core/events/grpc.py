@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ddtrace.internal.core import ExecutionContext
 from ddtrace.internal.core.events import Event
 
 
@@ -9,6 +10,7 @@ from ddtrace.internal.core.events import Event
 class GrpcServerSpanStarted(Event):
     event_name = "grpc.server.span.started"
 
+    context: ExecutionContext[Any]
     span: Any
     metadata: Mapping[str, Any]
 
@@ -17,7 +19,7 @@ class GrpcServerSpanStarted(Event):
 class GrpcServerSpanEnded(Event):
     event_name = "grpc.server.span.ended"
 
-    span: Any
+    context: ExecutionContext[Any]
 
 
 @dataclass

@@ -9,14 +9,20 @@ from ddtrace.internal.core.events.grpc import GrpcServerSpanEnded
 from ddtrace.internal.core.events.grpc import GrpcServerSpanStarted
 
 
+_CONTEXT_KEY = "grpc.server.context"
+
+
 def publish_server_span(span: Span, metadata: Mapping[str, Any]) -> None:
     if core.has_listeners(GrpcServerSpanStarted.event_name) and _tracing_enabled():
-        core.dispatch_event(GrpcServerSpanStarted(span=span, metadata=metadata))
+        ctx: core.ExecutionContext[Any] = core.ExecutionContext("grpc.request")
+        span._set_ctx_item(_CONTEXT_KEY, ctx)
+        core.dispatch_event(GrpcServerSpanStarted(context=ctx, span=span, metadata=metadata))
 
 
 def finish_server_span(span: Span) -> None:
-    if core.has_listeners(GrpcServerSpanEnded.event_name):
-        core.dispatch_event(GrpcServerSpanEnded(span=span))
+    ctx = span._get_ctx_item(_CONTEXT_KEY)
+    if ctx is not None:
+        core.dispatch_event(GrpcServerSpanEnded(context=ctx))
     span.finish()
 
 
