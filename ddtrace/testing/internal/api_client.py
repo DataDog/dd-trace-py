@@ -4,6 +4,7 @@ import gzip
 import json
 import logging
 from pathlib import Path
+import time
 import typing as t
 import uuid
 
@@ -63,12 +64,15 @@ class APIClient:
         configurations: dict[str, str],
         connector_setup: BackendConnectorSetup,
         telemetry_api: TelemetryAPI,
+        *,
+        skippable_tests_timeout_seconds: t.Optional[float] = None,
     ) -> None:
         self.service = service
         self.env = env
         self.env_tags = env_tags
         self.itr_skipping_level = itr_skipping_level
         self.configurations = configurations
+        self.skippable_tests_timeout_seconds = skippable_tests_timeout_seconds
         self.connector = connector_setup.get_connector_for_subdomain(Subdomain.API)
         self.coverage_connector = connector_setup.get_connector_for_subdomain(Subdomain.CICOVREPRT)
         self.telemetry_api = telemetry_api
@@ -413,6 +417,8 @@ class APIClient:
         return len(content)
 
     def get_skippable_tests(self) -> tuple[set[t.Union[SuiteRef, TestRef]], t.Optional[str]]:
+        timeout = self.skippable_tests_timeout_seconds
+        deadline = time.perf_counter() + timeout if timeout is not None else None
         telemetry = self.telemetry_api.with_request_metric_names(
             count="itr_skippable_tests.request",
             duration="itr_skippable_tests.request_ms",
@@ -454,6 +460,7 @@ class APIClient:
                 request_data,
                 headers=SKIPPABLE_ITR_CODE_COVERAGE_HEADER if is_file_level_coverage_enabled() else None,
                 telemetry=telemetry,
+                deadline=deadline,
             )
             result.on_error_raise_exception()
 
@@ -484,6 +491,12 @@ class APIClient:
             log.warning("Failed to parse skippable tests data from API: %s", e)
             telemetry.record_error(ErrorType.BAD_JSON)
             self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SKIPPABLE_TESTS] = "true"
+            return set(), None
+
+        if deadline is not None and time.perf_counter() >= deadline:
+            log.warning("Skippable test lookup timed out")
+            self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SKIPPABLE_TESTS] = "true"
+            telemetry.record_error(ErrorType.TIMEOUT)
             return set(), None
 
         self.telemetry_api.record_skippable_count(count=len(skippable_items), level=self.itr_skipping_level)

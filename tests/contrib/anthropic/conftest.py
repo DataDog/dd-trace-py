@@ -11,9 +11,15 @@ from tests.utils import override_env
 from tests.utils import override_global_config
 
 
+@pytest.fixture(autouse=True)
+def disable_llmobs_before_test():
+    # Disabling LLMObs can reconfigure the global tracer's writer. Do it before
+    # test fixtures install a DummyWriter so it cannot replace that writer.
+    LLMObs.disable()
+
+
 @pytest.fixture
 def anthropic_llmobs(tracer, monkeypatch):
-    LLMObs.disable()
     with override_global_config(
         {
             "_llmobs_ml_app": "<ml-app-name>",
@@ -22,6 +28,7 @@ def anthropic_llmobs(tracer, monkeypatch):
     ):
         LLMObs.enable(
             _tracer=tracer,
+            agentless_enabled=False,
             integrations_enabled=False,
             instrumented_proxy_urls={"http://localhost:4000"},
         )

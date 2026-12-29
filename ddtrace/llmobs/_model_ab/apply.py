@@ -26,8 +26,8 @@ _ASSIGNMENTS_CTX_KEY = "_ml_obs.model_ab.assignments"
 def apply_assignment(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) -> Optional[Assignment]:
     """Swap ``kwargs["model"]`` for the assigned variant.
 
-    Records the original model on every eligible LLM span so the UI can identify candidates
-    for a model experiment.
+    Records the original model on every eligible LLM span and the experiment ID on
+    both control and treatment spans when the allocation identifies an experiment.
 
     Mutates ``kwargs`` in place; the caller passes that same dict to the provider. Returns the
     assignment that was applied, or None if the request was left untouched.
@@ -45,6 +45,8 @@ def apply_assignment(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) -
         assignment = _assignment_for_trace(span, kwargs["model"])
         if assignment is None:
             return None
+        if (experiment_id := assignment.experiment_id) is not None:
+            _annotate_llmobs_span_data(span, dd_ab_experiment_id=experiment_id)
         kwargs["model"] = assignment.model
         return assignment
     except Exception:

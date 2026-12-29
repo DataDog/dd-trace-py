@@ -67,6 +67,11 @@ jobs:
           PR_URL: ${{ steps.create-pr.outputs.pull-request-url }}
           NEW_SHA: ${{ steps.changes.outputs.new_sha }}
         run: |
-          curl -s -X POST "$SLACK_WEBHOOK" \
+          if [[ -z "$SLACK_WEBHOOK" ]]; then
+            echo "::warning::Slack webhook is unavailable. Skipping the pin update notification."
+            exit 0
+          fi
+
+          curl --fail --silent --show-error -X POST "$SLACK_WEBHOOK" \
             -H 'Content-Type: application/json' \
             -d "{\"text\": \":robot_face: *Automated PR created:* <${PR_URL}|ci: update system-tests pin to \`${NEW_SHA}\`>\n\nThe system-tests SHA pin has been bumped to the latest \`main\`. Please review and merge when ready.\", \"unfurl_links\": false}"

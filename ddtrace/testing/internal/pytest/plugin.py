@@ -1103,6 +1103,8 @@ class TestOptPlugin(TestOptPluginProtocol):
         test_run.set_status(status)
         test_run.set_tags(tags)
         test_run.set_context(context)
+        # The test span carries the DD_TAGS values, which the runtime tag overrides take precedence over
+        test_run.set_tags(self.manager.runtime_tags_overrides)
 
         if benchmark_data := self.benchmark_data_by_nodeid.pop(item.nodeid, None):
             test_run.set_tags(benchmark_data.tags)
@@ -1783,6 +1785,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini("ddtrace", "Enable Datadog Test Optimization", type="bool")
     parser.addini("no-ddtrace", "Disable Datadog Test Optimization (overrides 'ddtrace')", type="bool")
     parser.addini("ddtrace-patch-all", "Enable all integrations with ddtrace", type="bool")
+    parser.addini(
+        "ddtrace_skippable_tests_timeout_seconds",
+        "Total time budget in seconds for the skippable-test lookup, including retries",
+        default="",
+    )
 
     # Compatibility: the legacy plugin accepted --ddtrace-include-class-name (and the
     # ddtrace-include-class-name ini) to prepend class names to test names. The new plugin
@@ -1848,15 +1855,29 @@ def pytest_load_initial_conftests(
         test_framework_version=pytest.__version__,
     )
 
+    timeout_option = early_config.getini("ddtrace_skippable_tests_timeout_seconds")
+    timeout = None
+    if timeout_option:
+        try:
+            timeout = float(timeout_option)
+            if not 0 < timeout < float("inf"):
+                raise ValueError
+        except ValueError as e:
+            raise pytest.UsageError("ddtrace_skippable_tests_timeout_seconds must be a positive finite number") from e
+
     try:
-        session_manager = SessionManager(session=session)
+        session_manager = SessionManager(session=session, skippable_tests_timeout_seconds=timeout)
     except SetupError as e:
         log.error("%s", e)
         yield
         return
 
     # When running with xdist, let the workers reuse what this controller fetched instead of querying the backend.
-    _stash_set(early_config, XDIST_MANIFEST_STASH_KEY, generate_xdist_manifest(session_manager, args))
+    _stash_set(
+        early_config,
+        XDIST_MANIFEST_STASH_KEY,
+        generate_xdist_manifest(session_manager, args, add_cleanup=early_config.add_cleanup),
+    )
 
     _stash_set(early_config, SESSION_MANAGER_STASH_KEY, session_manager)
 

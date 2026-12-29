@@ -160,6 +160,11 @@ suites:
       variants:
         - name: ai_guard_strands
           dependencies: ['strands-agents>=1.29.0']
+        # strands-agents 1.70.0: 1.66 changed how hook callbacks are awaited, and 1.70 how the concurrent tool
+        # executor reports errors.
+        - name: ai_guard_strands
+          python: ['3.10', '3.14']
+          dependencies: ['strands-agents==1.70.0']
   ai_guard_litellm_guardrail:
     # TODO(py-315): litellm resolves fastuuid 0.14.0 (PyO3 supports up to 3.14),
     # so the environments fail to build on 3.15. Re-add 3.15 once litellm drops
@@ -175,6 +180,7 @@ suites:
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2
+    venvs_per_job: 6
     matrix:
       command: pytest {cmdargs} tests/aiguard/litellm_guardrail/
       # litellm downloads its model cost map when a test imports it. This setting makes litellm use its bundled map.

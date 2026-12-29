@@ -220,8 +220,6 @@ class ASMConfig(DDConfig):
         "_asm_obfuscation_parameter_value_regexp",
         "_asm_processed_span_types",
         "_asm_http_span_types",
-        "_bypass_instrumentation_for_waf",
-        "_is_testing_instrumentation_for_waf",
         "_iast_enabled",
         "_iast_request_sampling",
         "_iast_debug",
@@ -271,8 +269,6 @@ class ASMConfig(DDConfig):
         default=r"^[+-]?((0b[01]+)|(0x[0-9A-Fa-f]+)|(\d+\.?\d*(?:[Ee][+-]?\d+)?|\.\d+(?:[Ee][+-]"
         + r"?\d+)?)|(X\'[0-9A-Fa-f]+\')|(B\'[01]+\'))$",
     )
-    _bypass_instrumentation_for_waf = False
-    _is_testing_instrumentation_for_waf = False
 
     # TODO(py-315): Only runtime gate for IAST version support; the native extensions are not
     # version-gated in setup.py. This bound intentionally leads requires-python in pyproject.toml, so

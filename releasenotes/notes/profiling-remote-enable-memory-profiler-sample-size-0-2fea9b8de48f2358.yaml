@@ -1,0 +1,4 @@
+fixes:
+  - |
+    profiling: when using remote configuration to enable the memory profiler, the locally set configuration
+    for sample size is overridden if set to 0 (memory profiling would otherwise be disabled in practice).

@@ -741,7 +741,8 @@ def wrapped_request_D8CB81E472AF98A2(
                             "DOWN_RES_STATUS": str(response.status_code),
                             "DOWN_RES_HEADERS": dict(response.headers),
                         }
-                        if use_body:
+                        # Avoid reading an unread streamed body, which drains the socket and alters caller behavior.
+                        if use_body and getattr(response, "_content_consumed", True):
                             try:
                                 addresses["DOWN_RES_BODY"] = response.json()
                             except Exception:

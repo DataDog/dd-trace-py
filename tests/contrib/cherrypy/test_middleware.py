@@ -607,7 +607,10 @@ class TestCherrypySnapshot(helper.CPWebCase):
         self.assertHeader("Content-Type", "text/html;charset=utf-8")
         self.assertBody("Hello world!")
 
-    @snapshot(ignores=["meta.error.stack", "meta.error.type", "meta.error.message"])
+    @snapshot(
+        ignores=["meta.error.stack", "meta.error.type", "meta.error.message"],
+        wait_for_num_traces=1,
+    )
     def test_error(self):
         self.getPage("/error")
         time.sleep(0.1)

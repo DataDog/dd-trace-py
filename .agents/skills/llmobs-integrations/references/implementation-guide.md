@@ -77,7 +77,7 @@ handling, the patch dispatches a `core` event. Define the event names in the con
 `get_integration()` (`ddtrace/llmobs/_contrib/crewai/`, `ddtrace/llmobs/_contrib/mcp/`).
 
 OpenAI reports request and stream errors through the synchronous
-`ContextExceptionEvent` from `ddtrace.internal.core.exception`. The tracing subscriber records
+`ContextExceptionEvent` from `ddtrace.internal.core.events.exception`. The tracing subscriber records
 the exception before endpoint processing and LLMObs finishing. Manual tracing activation
 includes this exception subscriber, including deferred initialization and listener restoration.
 The adapter supplies its request
@@ -346,3 +346,20 @@ emitting turns. Keep audio retention limits separate from timing validity.
 
 See [Nova Sonic](nova-sonic.md) for its turn boundaries, context propagation,
 audio budgets, interruption handling, tool metadata, and cumulative usage rules.
+
+
+## Standalone speech with ElevenLabs
+
+HTTP speech requests use the shared request event and wrap the SDK's raw response
+clients so public clients and with_raw_response calls share span ownership. TTS
+convert and stream methods are lazy even on the async client. Start their spans
+when the SDK starts work and restore the caller context before yielding audio.
+Streaming timestamp responses carry audio_base_64 on their Python objects.
+
+Realtime TTS observes the original text iterator as the SDK pulls it. Realtime
+STT has one model span per connection and a workflow span per committed segment. The SDK
+may deliver a plain commit and a delayed timestamp event for the same segment.
+Use provider IDs when available and bounded arrival-order pairing when unambiguous.
+Keep a bounded session audio window. Attach only attributable audio to the
+connection span within its shared encoded budget, and keep transcript output on
+the segment workflows. Preserve completed segments when the transport later closes or fails.

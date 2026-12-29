@@ -5,7 +5,9 @@ import logging
 from typing import Optional
 from typing import Union
 
+from ddtrace._trace.context import _mark_trace_discarded
 from ddtrace._trace.context import _set_runtime_identity_generation
+from ddtrace._trace.context import _trace_was_discarded
 from ddtrace._trace.sampler import DatadogSampler
 from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
 from ddtrace._trace.span import Span
@@ -66,6 +68,10 @@ class TraceProcessor(metaclass=abc.ABCMeta):
         processed.
         """
         pass
+
+    def _process_apm_discarded_trace(self, trace: list[Span]) -> None:
+        """Allow the LLMObs processor to handle a chunk without an APM carrier."""
+        self.process_trace(trace)
 
 
 class _NoopTraceProcessor(TraceProcessor):
@@ -132,11 +138,15 @@ class TraceSamplingProcessor(TraceProcessor):
                 for span in trace:
                     span._set_attribute(_APM_ENABLED_METRIC_KEY, 0)
 
-            if chunk_root.context.sampling_priority is None:
+            context = chunk_root.context
+            priority = context.sampling_priority
+            if priority is None:
                 _, discard = self.sampler.sample_or_discard(chunk_root._local_root)
                 if discard:
+                    _mark_trace_discarded(context)
                     return None
-                if chunk_root.context.sampling_priority is None:
+                priority = context.sampling_priority
+                if priority is None:
                     # NOTE: This should never happen, `self.sampler.sample(..)` should always set the sampling priority.
                     log.error(
                         "DatadogSampler failed to sample trace. Local Root: %s",
@@ -144,9 +154,14 @@ class TraceSamplingProcessor(TraceProcessor):
                     )
                     return trace
 
+            elif priority <= 0 and _trace_was_discarded(context):
+                # The reopened chunk carries the original reject decision. A later manual
+                # keep can override it once the previous trace buffer has fully closed.
+                return None
+
             # single span sampling rules are applied if the trace is about to be dropped
             # DEV: the dropping is handled by the native trace exporter
-            if self.single_span_rules and chunk_root.context.sampling_priority <= 0:
+            if self.single_span_rules and priority <= 0:
                 for span in trace:
                     for rule in self.single_span_rules:
                         if rule.match(span):
@@ -504,43 +519,46 @@ class SpanAggregator(SpanProcessor):
             return
 
         # perf: Process spans outside of the span aggregator lock
-        if trace.discarded:
-            spans: list[Span] = []
-        else:
-            spans = finished
-            sampling_discarded = False
-            for tp in chain(
-                self.dd_processors,
-                self.user_processors,
-                [
-                    self.sampling_processor,
-                    self.llmobs_processor,
-                    self.tags_processor,
-                    self.service_name_processor,
-                ],
-            ):
-                if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
-                    return
-                try:
-                    result = tp.process_trace(spans) or []
-                except Exception:
-                    log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
-                    continue
-                if not result and tp is self.sampling_processor:
-                    # TraceSamplingProcessor only ever returns an empty result for a discard=True
-                    # rule rejecting the chunk. However, we must not actually discard them until the
-                    # llmobs_processor has run to allow them to rescue spans.
-                    sampling_discarded = True
-                    if not is_trace_complete:
-                        # Remember this so later partial-flush chunks of the same trace are dropped
-                        # too, instead of being kept with the (already-set) reject priority.
-                        trace.discarded = True
-                    continue
-                spans = result
-                if not spans or (tp is self.llmobs_processor and sampling_discarded):
-                    # If llmobs does not rescue the span, we still discard it.
+        spans = finished
+        sampling_discarded = trace.discarded
+        for tp in chain(
+            self.dd_processors,
+            self.user_processors,
+            [
+                self.sampling_processor,
+                self.llmobs_processor,
+                self.tags_processor,
+                self.service_name_processor,
+            ],
+        ):
+            if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
+                return
+            try:
+                if sampling_discarded:
+                    if tp is self.sampling_processor:
+                        continue
+                    if tp is self.llmobs_processor:
+                        # APM sampling cannot drop LLMObs events or let them ride an unsent chunk.
+                        tp._process_apm_discarded_trace(spans)
+                        spans = []
+                        break
+                result = tp.process_trace(spans) or []
+            except Exception:
+                log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
+                if sampling_discarded and tp is self.llmobs_processor:
                     spans = []
                     break
+                continue
+            if not result and tp is self.sampling_processor:
+                # TraceSamplingProcessor returns an empty result for a rejecting discard=True rule.
+                # Later chunks still reach LLMObs, after the same product and user filters.
+                sampling_discarded = True
+                if not is_trace_complete:
+                    trace.discarded = True
+                continue
+            spans = result
+            if not spans:
+                break
 
         num_dropped = len(finished) - len(spans)
         if num_dropped > 0:

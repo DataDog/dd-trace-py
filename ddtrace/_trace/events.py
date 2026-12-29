@@ -75,6 +75,7 @@ class TracingEvent(Event):
         resource: Optional[str] = None,
         measured: bool = True,
         activate_distributed_headers: bool = False,
+        resolve_service_on_end: bool = True,
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
         without having to define a subclass when the span has no additional properties.
@@ -98,6 +99,8 @@ class TracingEvent(Event):
         event.operation_name = operation_name
         setattr(event, "span_type", span_type)
         setattr(event, "span_kind", span_kind)
+        if not resolve_service_on_end:
+            setattr(event, "resolve_service_on_end", False)
         return event
 
 

@@ -37,7 +37,8 @@ For examples of copied layouts and version guards, inspect
 
 Distinguish CPython's public `Include/` headers, CPython-specific `Include/cpython/` headers,
 and private `Include/internal/pycore*.h` headers. Check the target version's guards and include
-order for `Py_BUILD_CORE`; see `ddtrace/profiling/collector/_memalloc_frame.h` for a local example.
+order for `Py_BUILD_CORE`; see `packages/ddtrace-native/src/_ddtrace_native/profiling/collector/_memalloc_frame.h`
+in the native producer for an example.
 
 Within each affected extension, find field reads and layout-dependent copies as well as API calls:
 

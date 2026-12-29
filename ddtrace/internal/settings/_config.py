@@ -195,6 +195,7 @@ INTEGRATION_CONFIGS = frozenset(
         "logging",
         "boto",
         "mariadb",
+        "aio_pika",
         "aiohttp",
         "wsgi",
         "botocore",
@@ -279,7 +280,7 @@ def _parse_propagation_styles(styles_str: str) -> Optional[list[str]]:
 
 
 # Borrowed from: https://stackoverflow.com/questions/20656135/python-deep-merge-dictionary-data#20666342
-def _deepmerge(source, destination):
+def _deepmerge(source: dict[str, Any], destination: dict[str, Any]) -> dict[str, Any]:
     """
     Merge the first provided ``dict`` into the second.
 
@@ -381,7 +382,7 @@ class _ConfigItem:
             return "env_var"
         return "default"
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"<{self.__class__.__name__} name={self._name} default={self._default_value} "
             f"env_value={self._env_value} user_value={self._code_value} remote_config_value={self._rc_value}>"
@@ -488,7 +489,7 @@ class Config:
 
     def __init__(self) -> None:
         # Must validate Otel configurations before creating the config object.
-        validate_otel_envs()
+        validate_otel_envs()  # type: ignore[no-untyped-call]
 
         # Must come before _integration_configs due to __setattr__
         self._from_endpoint = ENDPOINT_FETCHED_CONFIG
@@ -635,7 +636,7 @@ class Config:
         otel_metrics_enabled = _get_config("DD_METRICS_OTEL_ENABLED", False, asbool, "OTEL_SDK_DISABLED")
         otel_metrics_exporter_enabled = (
             runtime_metrics_enabled or otel_metrics_enabled
-        ) and validate_and_report_otel_metrics_exporter_enabled()
+        ) and validate_and_report_otel_metrics_exporter_enabled()  # type: ignore[no-untyped-call]
         # An explicit OTEL_METRICS_EXPORTER=none also disables runtime metrics.
         self._runtime_metrics_enabled = runtime_metrics_enabled and otel_metrics_exporter_enabled
         self._runtime_metrics_runtime_id_enabled = _get_config(
@@ -912,7 +913,7 @@ class Config:
     def _128_bit_trace_id_enabled(self, value: bool) -> None:
         _native_config.set_128_bit_trace_id_enabled(bool(value))
 
-    def __getattr__(self, name) -> Any:
+    def __getattr__(self, name: str) -> Any:
         if name in self._config:
             return self._config[name].value()
         elif name in self._integration_configs:
@@ -955,7 +956,7 @@ class Config:
             names.update(_integration_default_service_names_from_config(int_conf))
         self._integration_default_services = frozenset(names)
 
-    def _add(self, integration, settings, merge=True):
+    def _add(self, integration: str, settings: dict[str, Any], merge: bool = True) -> None:
         """Internal API that registers an integration with given default
         settings.
 
@@ -997,9 +998,10 @@ class Config:
 
     @cachedmethod()
     def _header_tag_name(self, header_name: str) -> Optional[str]:
-        return self._http._header_tag_name(header_name)
+        tag_name: Optional[str] = self._http._header_tag_name(header_name)
+        return tag_name
 
-    def _get_service(self, default=None):
+    def _get_service(self, default: Optional[str] = None) -> Optional[str]:
         """
         Returns the globally configured service or the default if none is configured.
 
@@ -1023,7 +1025,7 @@ class Config:
         # TODO: This method can be replaced with `config.service`.
         return self.service if self.service is not None else default
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         cls = self.__class__
         integrations = ", ".join(self._integration_configs.keys())
         rc_configs = ", ".join(self._config.keys())
@@ -1041,7 +1043,7 @@ class Config:
     def _reset(self) -> None:
         self._config = _default_config()
 
-    def _lower(self, value):
+    def _lower(self, value: str) -> str:
         return value.lower()
 
 

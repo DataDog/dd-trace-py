@@ -1,23 +1,12 @@
-from ddtrace.internal.settings._core import DDConfig
+"""Keep the legacy import path for :mod:`_ddtrace_internal.settings.third_party`."""
+
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-class ThirdPartyDetectionConfig(DDConfig):
-    __prefix__ = "dd.third_party_detection"
-
-    excludes = DDConfig.v(
-        set,
-        "excludes",
-        help="List of packages that should not be treated as third-party",
-        help_type="List",
-        default=set(),
-    )
-    includes = DDConfig.v(
-        set,
-        "includes",
-        help="Additional packages to treat as third-party",
-        help_type="List",
-        default=set(),
-    )
-
-
-config = ThirdPartyDetectionConfig()
+if TYPE_CHECKING:
+    from _ddtrace_internal.settings.third_party import ThirdPartyDetectionConfig as ThirdPartyDetectionConfig
+    from _ddtrace_internal.settings.third_party import config as config
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.settings.third_party")

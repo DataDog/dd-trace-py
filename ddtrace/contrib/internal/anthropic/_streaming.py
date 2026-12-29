@@ -4,7 +4,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal import core
-from ddtrace.internal.core.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import _get_attr

@@ -14,7 +14,7 @@ WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
 )
 SPAN_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
-    subscribers=("TracingSubscriber",),
+    subscribers=("TracingSubscriber", "SpanContextTagExclusionSubscriber", "SpanContextSnapshotSubscriber"),
 )
 HTTP_CLIENT_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.http_client",
@@ -31,6 +31,10 @@ MESSAGING_SUBSCRIBERS = SubscriberBundle(
 KAFKA_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.kafka",
     subscribers=("KafkaProduceSubscriber", "KafkaConsumeSubscriber"),
+)
+RABBITMQ_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace._trace.subscribers.rabbitmq",
+    subscribers=("RabbitMQProduceSubscriber", "RabbitMQConsumeSubscriber"),
 )
 LLM_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.llm",
@@ -73,6 +77,7 @@ MANUAL_SUBSCRIBER_BUNDLES = (
     DATABASE_SUBSCRIBERS,
     MESSAGING_SUBSCRIBERS,
     KAFKA_SUBSCRIBERS,
+    RABBITMQ_SUBSCRIBERS,
     LLM_SUBSCRIBERS,
     MOLTEN_SUBSCRIBERS,
     AWS_DURABLE_SUBSCRIBERS,

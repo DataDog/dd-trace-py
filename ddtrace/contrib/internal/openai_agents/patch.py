@@ -13,6 +13,7 @@ import agents
 
 from ddtrace import config
 from ddtrace.contrib.internal.openai_agents._constants import COMPONENT
+from ddtrace.contrib.internal.openai_agents._constants import MCP_TOOL_ERROR_RESULT_EVENT
 from ddtrace.contrib.internal.openai_agents._constants import RUN_SINGLE_TURN_EVENT
 from ddtrace.contrib.internal.openai_agents._realtime import patch_realtime
 from ddtrace.contrib.internal.openai_agents._realtime import unpatch_realtime
@@ -122,13 +123,27 @@ class _AgentMCPCall:
     server, tool and arguments: the call already evaluated.
     """
 
-    __slots__ = ("server", "tool_name", "arguments", "consumed")
+    __slots__ = ("server", "tool_name", "arguments", "consumed", "error_text")
 
     def __init__(self, server: Any, tool_name: Optional[str], arguments: Any) -> None:
         self.server = server
         self.tool_name = tool_name
         self.arguments = arguments
         self.consumed = False
+        # Set by the consuming server.call_tool when the server flagged its result as an error.
+        self.error_text: Optional[str] = None
+
+
+def _mcp_error_result_text(result: Any) -> Optional[str]:
+    """Return the text of an MCP CallToolResult flagged as an error (isError, or is_error in mcp 2), else None."""
+    if not (getattr(result, "isError", None) or getattr(result, "is_error", None)):
+        return None
+    texts = [
+        item.text
+        for item in getattr(result, "content", None) or ()
+        if getattr(item, "type", None) == "text" and isinstance(getattr(item, "text", None), str)
+    ]
+    return "\n".join(texts)
 
 
 class _CallToolInvocation:
@@ -170,23 +185,38 @@ async def _patched_invoke_mcp_tool(
     # Agent-driven MCP tool run: the model-visible tool and its call context are only known here.
     server = get_argument_value(args, kwargs, 0, "server", optional=True)
     tool = get_argument_value(args, kwargs, 1, "tool", optional=True)
+    context = get_argument_value(args, kwargs, 2, "context", optional=True)
     input_json = get_argument_value(args, kwargs, 3, "input_json", optional=True)
     await _dispatch_mcp_event(
         "openai_agents.mcp.invoke_tool.before",
         (
             server,
             tool,
-            get_argument_value(args, kwargs, 2, "context", optional=True),
+            context,
             input_json,
             kwargs.get("tool_display_name"),
         ),
     )
     # Set on the event loop once the call may proceed, so a blocked call cannot excuse a direct one.
-    token = _agent_mcp_call.set(_AgentMCPCall(server, getattr(tool, "name", None), _adapter_arguments(input_json)))
+    agent_call = _AgentMCPCall(server, getattr(tool, "name", None), _adapter_arguments(input_json))
+    token = _agent_mcp_call.set(agent_call)
     try:
-        return await func(*args, **kwargs)
+        result = await func(*args, **kwargs)
     finally:
         _agent_mcp_call.reset(token)
+    # The SDK passes an error result to the model as a normal output: report it from the function span's context.
+    if agent_call.error_text is not None and core.has_listeners(MCP_TOOL_ERROR_RESULT_EVENT):
+        # Like the SDK, which leaves the tool output off the span when the run opts out of sensitive data, keep only
+        # the error status then.
+        error_text = agent_call.error_text if _trace_includes_sensitive_data(context) else ""
+        core.dispatch(MCP_TOOL_ERROR_RESULT_EVENT, (error_text,))
+    return result
+
+
+def _trace_includes_sensitive_data(context: Any) -> bool:
+    """Whether the run of a tool call lets traces carry tool inputs and outputs (trace_include_sensitive_data)."""
+    run_config = getattr(context, "run_config", None)
+    return run_config is None or bool(getattr(run_config, "trace_include_sensitive_data", True))
 
 
 def _patched_to_function_tool(
@@ -236,8 +266,12 @@ async def _patched_mcp_server_call_tool(
             # Already announced by openai_agents.mcp.invoke_tool.before: the event is for direct calls only.
             agent_call.consumed = True
         else:
+            agent_call = None
             await _dispatch_mcp_event("openai_agents.mcp.call_tool.before", (instance, tool_name, arguments))
-        return await func(*args, **kwargs)
+        result = await func(*args, **kwargs)
+        if agent_call is not None:
+            agent_call.error_text = _mcp_error_result_text(result)
+        return result
     finally:
         invocation.running = False
         _call_tool_invocation.reset(token)

@@ -42,10 +42,13 @@ def _library_downloader(tmp_path):
         "CleanLibraries": type("CleanLibraries", (), {"remove_artifacts": staticmethod(lambda: None)}),
         "LibDDWafDownload": type("LibDDWafDownload", (), {"run": staticmethod(lambda: downloads.append(1))}),
         "HERE": here,
+        "DDTRACE_DIR": here / "ddtrace",
         "LIBDDWAF_DOWNLOAD_DIR": libddwaf_dir,
         "IS_EDITABLE": False,
         "_WHEEL_EXCLUDED_EXTENSIONS": frozenset([".c"]),
     }
+    cleanup = source[source.index("def _remove_extracted_extensions(") : source.index("class LibraryDownloader(")]
+    exec(cleanup, namespace)  # noqa: S102
     exec(code, namespace)  # noqa: S102
     downloader = namespace["LibraryDownloader"]()
     downloader.initialize_options()
@@ -64,6 +67,52 @@ def _bundled_library(libddwaf_dir, arch="aarch64"):
 def _staged(downloader):
     staged = Path(downloader.build_lib) / "ddtrace" / "appsec" / "_ddwaf" / "libddwaf"
     return sorted(p.name for p in staged.rglob("*") if p.is_file())
+
+
+def test_incremental_build_removes_extracted_binaries_from_source_and_staging(tmp_path):
+    downloader, libddwaf_dir, _ = _library_downloader(tmp_path)
+    _bundled_library(libddwaf_dir)
+    roots = (libddwaf_dir.parents[2], Path(downloader.build_lib) / "ddtrace")
+    obsolete = (
+        "internal/native/_native.cpython-312.so",
+        "internal/native/_threads.cp312-win_amd64.pyd",
+        "internal/native/_msgpack.so",
+        "internal/datadog/profiling/ddup/_ddup.so",
+        "internal/datadog/profiling/stack/_stack.so",
+        "internal/datadog/profiling/gc_pause/_gc_pause.so",
+        "internal/datadog/profiling/libdd_wrapper.cpython-312-darwin.so",
+        "profiling/collector/_memalloc.so",
+    )
+    retained = ("internal/native/_threads.py", "internal/native/_native.pyi", "internal/_encoding.so")
+    for root in roots:
+        for relative in obsolete + retained:
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"previous build")
+
+    downloader.run()
+
+    for root in roots:
+        assert all(not (root / relative).exists() for relative in obsolete)
+        assert all((root / relative).is_file() for relative in retained)
+
+
+def test_sdist_excludes_previous_cargo_builds(tmp_path, monkeypatch):
+    from setuptools._distutils.filelist import FileList
+
+    manifest = (SETUP_PY.parent / "MANIFEST.in").read_text()
+    retained = "src/native_heap_gotter/src/lib.rs"
+    for relative in ("src/native/target3.12/release/old.o", "src/native/target/debug/old.so", retained):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"previous build")
+    monkeypatch.chdir(tmp_path)
+    files = FileList()
+    files.findall()
+    for line in manifest.splitlines():
+        if line.strip():
+            files.process_template_line(line)
+    assert files.files == [retained]
 
 
 def test_the_option_is_off_by_default(tmp_path):

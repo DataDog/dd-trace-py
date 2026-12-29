@@ -70,7 +70,8 @@ Any of these is an immediate blocker:
 
 Read the applicable version/platform discussion in `docs/native-code-review.md` and verify it
 against the actual runtime and dependency source. Supported Python versions are in `pyproject.toml`;
-libdatadog and libddwaf build references are in `src/native/Cargo.toml` and `setup.py`.
+The libdatadog build reference is `packages/ddtrace-native/native/Cargo.toml` in the producer
+revision matching the installed native wheel. The libddwaf pin remains in `setup.py`.
 
 ## Review Dimensions — Quick Index
 

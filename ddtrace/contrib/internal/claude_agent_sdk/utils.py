@@ -126,17 +126,24 @@ def force_include_partial_messages(options: Any, in_place: bool = False) -> tupl
         return options, False
 
 
-_PARTIAL_INPUT_USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+_PARTIAL_INPUT_USAGE_KEYS = (
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation",
+)
+_PARTIAL_OUTPUT_USAGE_KEYS = ("output_tokens", "output_tokens_details")
 
 
-def extract_partial_message_usage(event: Any) -> Optional[tuple[Optional[str], dict[str, int]]]:
+def extract_partial_message_usage(event: Any) -> Optional[tuple[Optional[str], dict[str, Any]]]:
     """Pull a (message_id, usage) signal out of a raw Anthropic stream event.
 
     ``message_start`` carries the turn's ``message.id`` and the input-side usage
-    (``input_tokens`` plus the cache counts); its ``output_tokens`` is only a
-    pre-generation snapshot, so we drop it. ``message_delta`` carries the running
-    cumulative ``output_tokens`` for the current turn (the last one seen is the true
-    per-turn output). Returns None for any other event so callers can ignore it.
+    (``input_tokens``, the cache counts and their ``cache_creation`` TTL breakdown); its
+    ``output_tokens`` is only a pre-generation snapshot, so we drop it. ``message_delta``
+    carries the running cumulative ``output_tokens`` for the current turn (the last one
+    seen is the true per-turn output), plus ``output_tokens_details`` with the thinking
+    tokens. Returns None for any other event so callers can ignore it.
 
     Mining both sides lets the handler report token counts even on SDK versions predating
     ``AssistantMessage.usage`` (< 0.1.49), where these stream events are the only source.
@@ -151,8 +158,7 @@ def extract_partial_message_usage(event: Any) -> Optional[tuple[Optional[str], d
         return (message.get("id"), input_usage)
     if etype == "message_delta":
         usage = event.get("usage") or {}
-        output_tokens = usage.get("output_tokens")
-        return (None, {} if output_tokens is None else {"output_tokens": output_tokens})
+        return (None, {k: usage[k] for k in _PARTIAL_OUTPUT_USAGE_KEYS if usage.get(k) is not None})
     return None
 
 

@@ -7,7 +7,7 @@ input half-close, and finish once on output EOF, close, cancellation, or error.
 Keep turn state separate from provider completion IDs, which can be shared by
 many responses. Snapshot the caller's parent; do not activate long-lived turns.
 
-Use explicit LLMObs parent/trace/session identity on the three direct children
+Use explicit LLMObs parent/trace/session identity on the audio and tool children
 of each audio-turn workflow. Speech offsets select the input WAV; speech-end
 event receipt defines the initial latency boundary. Projected assistant playback
 is an estimate, not a device acknowledgement. Keep total samples separate from
@@ -48,6 +48,24 @@ bounded promptStart tool definitions and reserve their serialized size before
 attaching audio. Record model contentEnd reasons as finish_reason, keeping
 INTERRUPTED ahead of late END_TURN and terminal reasons ahead of partial blocks.
 User transcript endings do not describe model completion.
+
+Correlate inbound toolUse IDs with toolResult events observed after a successful
+SDK send. The outbound contentStart supplies the ID, and inbound contentEnd
+closes the request block. A result completes observed request-to-result latency
+regardless of the payload's application meaning. Keep correlation bounded and
+owned by the requesting local turn. Snapshot the separate APM and LLMObs
+contexts before export. Use the tracing context snapshot event to detach APM
+metadata and baggage while retaining trace sampling state. Register completed tools as live children and finish
+them after the ordinary turn spans to preserve APM filtering and the turn's
+sampling decision. Pending calls retain only the snapshots. Tool annotations
+come from a snapshot of scopes active in the task that invoked the stream, so
+deferred tool spans keep those annotations after scope exit. Use the tracing
+event for context-tag exclusion on routed tools, including partial APM chunks.
+A late tool keeps the original APM hard-discard decision through the copied
+context while remaining eligible for independent LLMObs export. Expose the
+captured subject before the LLMObs span processor decides whether to keep it.
+Preserve pending calls across barge-in and input half-close. Mark unresolved
+calls incomplete at terminal shutdown.
 
 Nova 2 Sonic usageEvent audio counts come from details.total.input.speechTokens
 and details.total.output.speechTokens. Difference these cumulative counters using

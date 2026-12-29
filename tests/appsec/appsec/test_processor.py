@@ -192,8 +192,8 @@ def test_nested_different_service_web_span_uses_separate_asm_context(tracer):
 
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
 def test_only_owner_finish_flushes_shared_asm_context(mock_run, tracer):
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
     config = {"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
@@ -1019,8 +1019,8 @@ def test_persistent_dedup_and_non_persistent_resend(mock_run, persistent, non_pe
     # dd-trace-py only sends each persistent address to the WAF once per request (it persists in
     # the context), while non-persistent addresses are re-sent on every call. This dedup policy is
     # independent of the libddwaf version. call_args[0][1] is the single `data` argument of DDWaf.run.
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
@@ -1046,8 +1046,8 @@ def test_persistent_dedup_and_non_persistent_resend(mock_run, persistent, non_pe
 
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
 def test_waf_action_none_value_non_persistent_address(mock_run):
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
@@ -1229,3 +1229,30 @@ def test_rasp_bypassed_when_subcontext_unavailable(mock_run):
             )
         assert res is None
         mock_run.assert_not_called()
+
+
+def test_ddwaf_lock_factories():
+    from ddtrace.internal import forksafe
+    from ddtrace.internal import threads
+
+    builder_locks, ctx_locks = [], []
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        waf = DDWaf(
+            rule_set.read(),
+            b"",
+            b"",
+            lock_factory=lambda: ctx_locks.append(threads.Lock()) or ctx_locks[-1],
+            builder_lock_factory=lambda: builder_locks.append(forksafe.Lock()) or builder_locks[-1],
+        )
+    ctx = waf._at_request_start()
+    assert ctx is not None
+    subctx = waf.new_subcontext(ctx)
+    assert subctx is not None
+    assert waf._builder_lock is builder_locks[0]
+    assert (ctx._lock, subctx._lock) == (ctx_locks[0], ctx_locks[1])
+
+    processor = AppSecSpanProcessor()
+    processor.delayed_init()
+    assert isinstance(processor._ddwaf, DDWaf)
+    assert processor._ddwaf._lock_factory is threads.Lock
+    assert isinstance(processor._ddwaf._builder_lock, forksafe.ResetObject)

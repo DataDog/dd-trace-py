@@ -54,6 +54,11 @@ def _derive_default_heap_sample_size(
     if not heap_config.enabled:
         return 0
 
+    return heap_sample_size_for_total_memory(default_heap_sample_size)
+
+
+def heap_sample_size_for_total_memory(minimum: int = 1024 * 1024) -> int:
+    """Return the heap sample size that spreads the maximum sample count over the total memory, at least minimum."""
     try:
         from ddtrace.internal.native import total_memory_bytes
 
@@ -61,15 +66,15 @@ def _derive_default_heap_sample_size(
     except Exception:
         logger.warning(
             "Unable to get total memory available, using default value of %d KB",
-            default_heap_sample_size / 1024,
+            minimum / 1024,
             exc_info=True,
         )
-        return default_heap_sample_size
+        return minimum
 
     # This is TRACEBACK_ARRAY_MAX_COUNT
     max_samples = 2**16
 
-    return int(max(math.ceil(total_mem / max_samples), default_heap_sample_size))
+    return int(max(math.ceil(total_mem / max_samples), minimum))
 
 
 def _is_platform_supported() -> tuple[str, bool]:
@@ -357,6 +362,8 @@ class ProfilingConfig(DDConfig):
         ),
     )
 
+    gc_time: ProfilingConfigGCTime
+
 
 class ProfilingConfigStack(DDConfig):
     __item__ = __prefix__ = "stack"
@@ -638,6 +645,18 @@ def _validate_positive_int(value: int) -> None:
         raise ValueError("value must be >= 1")
 
 
+class ProfilingConfigGCTime(DDConfig):
+    __item__ = __prefix__ = "gc_time"
+
+    enabled = DDConfig.v(
+        bool,
+        "enabled",
+        default=False,
+        help_type="Boolean",
+        help="Whether to record CPython garbage collection pause samples.",
+    )
+
+
 class ProfilingConfigPytorch(DDConfig):
     __item__ = __prefix__ = "pytorch"
 
@@ -707,6 +726,7 @@ ProfilingConfig.include(ProfilingConfigLock, namespace="lock")
 ProfilingConfig.include(ProfilingConfigMemory, namespace="memory")
 ProfilingConfig.include(ProfilingConfigHeap, namespace="heap")
 ProfilingConfig.include(ProfilingConfigNativeHeap, namespace="native_heap")
+ProfilingConfig.include(ProfilingConfigGCTime, namespace="gc_time")
 ProfilingConfig.include(ProfilingConfigPytorch, namespace="pytorch")
 ProfilingConfig.include(ProfilingConfigException, namespace="exception")
 
@@ -834,6 +854,8 @@ def config_str(config: ProfilingConfig) -> str:
         configured_features.append("heap")
     if config.native_heap.enabled:
         configured_features.append("nativeheap")
+    if config.gc_time.enabled:
+        configured_features.append("gctime")
     if config.pytorch.enabled:
         configured_features.append("pytorch")
     if config.exception.enabled:

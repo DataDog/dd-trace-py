@@ -15,7 +15,6 @@ workflow:
 stages:
   - build
   - benchmarks
-  - test
   - gate
   - report
 
@@ -40,7 +39,7 @@ build-benchmark-ci-images:
   stage: benchmarks
 
 .benchmarks:
-  stage: test
+  stage: benchmarks
   extends: .retry_on_infrastructure_failure
   tags: ["runner:apm-k8s-tweaked-metal"]
   image: $MICROBENCHMARKS_CI_IMAGE
