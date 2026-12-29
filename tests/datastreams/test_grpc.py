@@ -132,6 +132,17 @@ def test_request_ends_in_every_copy_of_its_context(dsm):
     assert after.parent == 0
 
 
+def test_request_state_is_kept_in_the_context_of_the_event(dsm):
+    ctx = core.ExecutionContext("grpc.request")
+    core.dispatch_event(GrpcServerSpanStarted(context=ctx, span=None, metadata={}))
+    call()
+    core.dispatch_event(GrpcServerSpanEnded(context=ctx))
+    call()
+    during, after = dsm.grpc("out")
+    assert during.parent == dsm.grpc("in")[0].hash
+    assert after.parent == 0
+
+
 def test_nothing_is_recorded_when_tracing_is_disabled(dsm):
     with mock.patch.object(tracer, "enabled", False), request():
         assert call() == []
