@@ -1057,6 +1057,22 @@ CUSTOM_RULE_METHOD = [
                     "tags": {"category": "attack_attempt", "custom": "2", "type": "custom"},
                     "transformers": [],
                 },
+                {
+                    "conditions": [
+                        {
+                            "operator": "greater_than",
+                            "parameters": {
+                                "inputs": [{"address": "server.request.body.byte_length"}],
+                                "type": "unsigned",
+                                "value": 1048576,
+                            },
+                        }
+                    ],
+                    "id": "body-byte-length",
+                    "name": "required to test the request body size address",
+                    "tags": {"category": "attack_attempt", "custom": "3", "type": "custom"},
+                    "transformers": [],
+                },
             ]
         },
     )
@@ -1086,6 +1102,7 @@ def test_required_addresses():
         "grpc.server.request.message",
         "http.client_ip",
         "server.request.body",
+        "server.request.body.byte_length",
         "server.request.cookies",
         "server.request.headers.no_cookies",
         "server.request.method",  # New required address

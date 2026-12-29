@@ -11,8 +11,8 @@ from ddtrace.internal.utils.http import MediaType
 from ddtrace.internal.utils.http import classify_media_type
 
 
-def get_content_type(headers: object) -> Optional[str]:
-    """Return the Content-Type value of a header container, matching the name case-insensitively.
+def get_header(headers: object, name: str) -> Optional[str]:
+    """Return a header value of a header container, matching the name case-insensitively.
 
     Like http.client, this accepts any object with an items() method, such as a dict or an
     HTTPMessage. Header names and values may be str or bytes; a bytes value is decoded as
@@ -22,16 +22,21 @@ def get_content_type(headers: object) -> Optional[str]:
     items = getattr(headers, "items", None)
     if not callable(items):
         return None
+    name = name.lower()
+    bytes_name = name.encode("latin-1")
     for key, value in items():
-        if (isinstance(key, str) and key.lower() == "content-type") or (
-            isinstance(key, bytes) and key.lower() == b"content-type"
-        ):
+        if (isinstance(key, str) and key.lower() == name) or (isinstance(key, bytes) and key.lower() == bytes_name):
             if isinstance(value, str):
                 return value
             if isinstance(value, bytes):
                 return value.decode("latin-1")
             return None
     return None
+
+
+def get_content_type(headers: object) -> Optional[str]:
+    """Return the Content-Type value of a header container, as get_header does."""
+    return get_header(headers, "content-type")
 
 
 def normalize_headers(
