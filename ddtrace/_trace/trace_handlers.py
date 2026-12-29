@@ -1240,7 +1240,7 @@ def _on_asgi_request(ctx: core.ExecutionContext) -> None:
             span,
             ctx.get_item("headers"),
             is_websocket=scope["type"] == "websocket",
-            is_nested=bool(ctx.get_item("is_subapp")),
+            is_nested=ctx.get_item("is_subapp") or None,
         )
 
 

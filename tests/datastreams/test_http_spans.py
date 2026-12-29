@@ -446,3 +446,35 @@ def test_nothing_is_published_without_listeners():
         asyncio.run(asgi_request(mock.AsyncMock()))
     for publish in (web_request, other_request, client_call):
         publish.assert_not_called()
+
+
+async def call_once():
+    call()
+
+
+def test_request_another_framework_hands_to_an_asgi_app_counts_once():
+    with record_http_checkpoints() as dsm:
+        with core.context_with_data("azure.functions.patched_route_request", span_name="request"):
+            asyncio.run(asgi_request(call_once))
+    (request,) = dsm.http("in")
+    assert [c.parent for c in dsm.http("out")] == [request.hash]
+
+
+def test_request_that_starts_in_the_context_of_a_running_one_counts():
+    async def serve():
+        contexts, release = [], asyncio.Event()
+
+        async def first():
+            contexts.append(contextvars.copy_context())
+            await release.wait()
+
+        running = asyncio.create_task(asgi_request(first))
+        while not contexts:
+            await asyncio.sleep(0)
+        await contexts[0].run(asyncio.get_running_loop().create_task, asgi_request(call_once))
+        release.set()
+        await running
+
+    with record_http_checkpoints() as dsm:
+        asyncio.run(serve())
+    assert len(dsm.http("in")) == 2
