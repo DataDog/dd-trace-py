@@ -13,7 +13,7 @@ namespace {
 // Long enough to exceed small-string optimization (SSO) so std::string
 // heap-allocates and a destroyed singleton would free the underlying buffer.
 constexpr std::string_view kExpectedJson =
-    R"({"v1":{"libraries":[{"kind":"package","name":"example-package","version":"1.0.0","paths":["/usr/local/lib/python3.14/site-packages/example"]}]}})";
+  R"({"v1":{"libraries":[{"kind":"package","name":"example-package","version":"1.0.0","paths":["/usr/local/lib/python3.14/site-packages/example"]}]}})";
 
 void
 verify_code_provenance_at_exit()
@@ -37,8 +37,7 @@ code_provenance_survives_atexit()
     }
 
     std::filesystem::path tmp_path =
-        std::filesystem::temp_directory_path() /
-        ("dd_code_provenance_test_" + std::to_string(getpid()) + ".json");
+      std::filesystem::temp_directory_path() / ("dd_code_provenance_test_" + std::to_string(getpid()) + ".json");
     {
         std::ofstream ofs(tmp_path);
         ofs << kExpectedJson;
