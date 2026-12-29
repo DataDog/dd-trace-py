@@ -1,5 +1,7 @@
 from __future__ import absolute_import
 
+from cpython.pythread cimport PyThread_get_thread_ident
+
 from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.native._threads import periodic_threads
 
@@ -30,6 +32,11 @@ cpdef get_thread_name(thread_id):
 
 
 cpdef get_thread_native_id(thread_id):
+    # Before Python 3.13, and in processes forked without running the Python fork hooks (e.g. uWSGI workers),
+    # Thread.native_id is still the parent's in a forked child, so ask the OS when possible.
+    if thread_id == PyThread_get_thread_ident():
+        return ddtrace_threading.get_native_id()
+
     thread = get_thread_by_id(thread_id)
 
     # _DummyThread lacks _native_id, so thread.native_id raises

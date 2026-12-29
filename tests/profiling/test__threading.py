@@ -5,6 +5,8 @@ from __future__ import annotations
 import threading
 from typing import Optional
 
+import pytest
+
 from ddtrace.profiling._threading import get_thread_native_id
 
 
@@ -51,3 +53,19 @@ def test_get_thread_native_id_dummy_thread() -> None:
         threading._active.pop(fake_tid, None)  # type: ignore[attr-defined]
         if main_thread_obj is not None:
             threading._active[main_ident] = main_thread_obj  # type: ignore[attr-defined]
+
+
+@pytest.mark.subprocess(err=None)
+def test_get_thread_native_id_after_fork() -> None:
+    """The thread that forked has a new native id in the child, which Thread.native_id misses before Python 3.13."""
+    import os
+    import threading
+
+    from ddtrace.profiling._threading import get_thread_native_id
+
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0 if get_thread_native_id(threading.get_ident()) == threading.get_native_id() else 1)
+
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
