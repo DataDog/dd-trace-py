@@ -16,7 +16,7 @@ from ddtrace.llmobs._integrations.openai_live import OpenAILiveObserver
 from ddtrace.llmobs._integrations.openai_realtime import _RealtimeState
 from ddtrace.llmobs._model_ab import acall_with_assignment
 from ddtrace.llmobs._model_ab import call_with_assignment
-from ddtrace.llmobs._model_ab.eligibility import OPENAI
+from ddtrace.llmobs._model_ab.providers import OPENAI
 
 
 def _enabled_integration() -> Optional[OpenAIIntegration]:

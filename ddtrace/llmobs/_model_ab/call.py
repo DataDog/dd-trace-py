@@ -4,7 +4,7 @@ A model A/B override must never break the application. The most common way it co
 naming a model the account cannot reach, or one that rejects an inference parameter the call already
 uses. So when the assigned model's call fails, the span is tagged and the call is re-issued once with
 the model the application originally asked for, unless the error clearly has nothing to do with the
-model. OpenAI documents no complete list of error codes, so a new or unknown one falls back too.
+model. Each provider's rules (``providers``) say which errors those are; a new or unknown one falls back.
 
 The retry lives here, not in ``apply``, because only the call site holds the callable to re-issue.
 """
@@ -16,36 +16,15 @@ from typing import Callable
 
 from ddtrace.llmobs._model_ab.apply import apply_assignment
 from ddtrace.llmobs._model_ab.apply import record_assignment_error
+from ddtrace.llmobs._model_ab.providers import get_provider
 from ddtrace.llmobs._model_ab.resolve import Assignment
 from ddtrace.llmobs._span import _LLMObsSpan
 
 
-# 429 codes for account-wide credit and spend limits, which no other model avoids (rate limits, by
-# contrast, are per model). https://developers.openai.com/api/docs/guides/error-codes
-_ACCOUNT_LIMIT_CODES = frozenset(
-    {
-        "insufficient_quota",
-        "credit_balance_exhausted",
-        "organization_spend_limit_exceeded",
-        "project_spend_limit_exceeded",
-        "api_key_spend_limit_exceeded",
-        "organization_usage_limit_exceeded",
-    }
-)
-
-
-def is_model_attributable_error(exc: BaseException) -> bool:
+def is_model_attributable_error(exc: BaseException, provider: str) -> bool:
     """False only when ``exc`` is clearly not caused by the model we substituted; True otherwise."""
-    status = getattr(exc, "status_code", None)
-    if not isinstance(status, int) or status < 400:
-        # No error response: a connection failure or timeout (the request may have run, and been billed),
-        # or an exception raised before sending. Nothing points at the model.
-        return False
-    if status == 401:  # the API key, the same for every model
-        return False
-    if getattr(exc, "code", None) in _ACCOUNT_LIMIT_CODES or getattr(exc, "type", None) == "insufficient_quota":
-        return False
-    return True
+    rules = get_provider(provider)
+    return rules is not None and rules.is_model_attributable_error(exc)
 
 
 def call_with_assignment(
@@ -69,9 +48,9 @@ def call_with_assignment(
     try:
         return invoke()
     except Exception as exc:
-        if not is_model_attributable_error(exc):
+        if not is_model_attributable_error(exc, provider):
             raise
-        _fall_back(span, kwargs, assignment, exc)
+        _fall_back(span, kwargs, assignment, exc, provider)
     return invoke()
 
 
@@ -95,9 +74,9 @@ async def acall_with_assignment(
     try:
         return await invoke()
     except Exception as exc:
-        if not is_model_attributable_error(exc):
+        if not is_model_attributable_error(exc, provider):
             raise
-        _fall_back(span, kwargs, assignment, exc)
+        _fall_back(span, kwargs, assignment, exc, provider)
     return await invoke()
 
 
@@ -118,6 +97,9 @@ def _make_replayable(kwargs: dict[str, Any]) -> None:
                             item[field] = list(field_value)
 
 
-def _fall_back(span: _LLMObsSpan, kwargs: dict[str, Any], assignment: Assignment, exc: Exception) -> None:
+def _fall_back(
+    span: _LLMObsSpan, kwargs: dict[str, Any], assignment: Assignment, exc: Exception, provider: str
+) -> None:
     kwargs["model"] = assignment.original_model
-    record_assignment_error(span, getattr(exc, "code", None) or type(exc).__name__)
+    rules = get_provider(provider)
+    record_assignment_error(span, rules.error_reason(exc) if rules is not None else type(exc).__name__)
