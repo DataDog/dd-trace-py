@@ -3,7 +3,9 @@ import types
 import pytest
 from wrapt import FunctionWrapper
 
+from ddtrace.internal.security import _patch_utils
 from ddtrace.internal.security._patch_utils import _DD_ORIGINAL_ATTRIBUTES
+from ddtrace.internal.security._patch_utils import rel_path
 from ddtrace.internal.security._patch_utils import try_unwrap
 from ddtrace.internal.security._patch_utils import wrap_object
 
@@ -148,3 +150,38 @@ def test_patching_base_and_subclass_with_the_same_hook_wraps_once():
     calls.clear()
     assert module.Sub().method() == "method"
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "cwd,file_name,expected",
+    [
+        ("/app", "/app/views.py", "views.py"),
+        ("/app", "/app/pkg/views.py", "pkg/views.py"),
+        ("/", "/app/views.py", "app/views.py"),
+        # Sibling directories that only share a string prefix with the base directory are not inside it.
+        ("/app", "/application/views.py", ""),
+        ("/app", "/app-venv/lib/python3.12/site-packages/pkg/mod.py", "/site-packages/pkg/mod.py"),
+    ],
+)
+def test_rel_path_only_relativizes_paths_inside_the_directory(monkeypatch, cwd, file_name, expected):
+    monkeypatch.setattr(_patch_utils, "_CWD", cwd)
+    monkeypatch.setattr(_patch_utils, "_PURELIB_PATH", "/opt/python/lib/python3.12/site-packages")
+    monkeypatch.setattr(_patch_utils, "_STDLIB_PATH", "/opt/python/lib/python3.12")
+
+    assert rel_path(file_name) == expected
+
+
+@pytest.mark.parametrize(
+    "file_name,expected",
+    [
+        ("/opt/python/lib/python3.12/site-packages/pkg/mod.py", "pkg/mod.py"),
+        ("/opt/python/lib/python3.12/os.py", "os.py"),
+        ("/opt/python/lib/python3.12-extra/mod.py", ""),
+    ],
+)
+def test_rel_path_only_relativizes_paths_inside_the_python_directories(monkeypatch, file_name, expected):
+    monkeypatch.setattr(_patch_utils, "_CWD", "/srv")
+    monkeypatch.setattr(_patch_utils, "_PURELIB_PATH", "/opt/python/lib/python3.12/site-packages")
+    monkeypatch.setattr(_patch_utils, "_STDLIB_PATH", "/opt/python/lib/python3.12")
+
+    assert rel_path(file_name) == expected

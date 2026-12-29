@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where vulnerability and reachability locations were reported with a
+    ``../``-prefixed path when the source file was in a directory whose name starts with the name of the
+    application's working directory or of the Python installation directory, such as ``/application`` next to
+    ``/app``. Such files are now treated like any other file outside those directories.

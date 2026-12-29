@@ -25,6 +25,17 @@ _PURELIB_PATH = sysconfig.get_path("purelib") or ""
 _STDLIB_PATH = sysconfig.get_path("stdlib") or ""
 
 
+def _is_within(path: str, directory: str) -> bool:
+    """Return whether path is directory or inside it, not merely a sibling sharing a string prefix with it.
+
+    Called on every SCA reachability hit: the boundary is only checked once the C startswith matched, so a
+    directory that does not match only adds the cost of this call.
+    """
+    if not path.startswith(directory):
+        return False
+    return len(path) == len(directory) or directory.endswith("/") or path[len(directory)] == "/"
+
+
 def rel_path(file_name: str) -> str:
     """Relativize an absolute file path for vulnerability/reachability reporting.
 
@@ -33,12 +44,12 @@ def rel_path(file_name: str) -> str:
     site-packages.  Returns empty string if the path cannot be relativized.
     """
     file_name_norm = file_name.replace("\\", "/")
-    if file_name_norm.startswith(_PURELIB_PATH):
+    if _is_within(file_name_norm, _PURELIB_PATH):
         return os.path.relpath(file_name_norm, start=_PURELIB_PATH)
 
-    if file_name_norm.startswith(_STDLIB_PATH):
+    if _is_within(file_name_norm, _STDLIB_PATH):
         return os.path.relpath(file_name_norm, start=_STDLIB_PATH)
-    if file_name_norm.startswith(_CWD):
+    if _is_within(file_name_norm, _CWD):
         return os.path.relpath(file_name_norm, start=_CWD)
     # If the path contains site-packages anywhere, return 'site-packages/<rest>'
     # Normalize separators to forward slashes for consistency
