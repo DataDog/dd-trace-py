@@ -22,6 +22,7 @@ from tests.datastreams.utils import PARENT
 from tests.datastreams.utils import encode_header
 from tests.datastreams.utils import header_hash
 from tests.datastreams.utils import record_http_checkpoints
+from tests.utils import override_global_config
 
 
 HANDSHAKE = {"Upgrade": "WebSocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "x"}
@@ -136,6 +137,28 @@ def test_client_with_header_propagation_off_is_not_recorded(dsm):
         pass
     assert headers == {}
     assert dsm.checkpoints == []
+
+
+def test_calls_are_not_recorded_when_no_header_is_injected(dsm):
+    sent = []
+
+    def handler():
+        sent.append(call())
+        dsm.produce()
+
+    with override_global_config({"_propagation_style_inject": []}):
+        wsgi_request(handler, {"dd-pathway-ctx-base64": HEADER})
+    assert sent == [{}]
+    assert dsm.http("out") == []
+    assert [c.parent for c in dsm.http("in")] == [PARENT]
+    assert [c.parent for c in dsm.queue] == [dsm.http("in")[0].hash]
+
+
+@pytest.mark.parametrize("style", ["datadog", "tracecontext", "baggage"])
+def test_calls_are_recorded_with_every_header_style(dsm, style):
+    with override_global_config({"_propagation_style_inject": [style]}):
+        headers = call()
+    assert header_hash(headers) == dsm.http("out")[0].hash
 
 
 def test_nested_client_library_is_not_recorded(dsm):

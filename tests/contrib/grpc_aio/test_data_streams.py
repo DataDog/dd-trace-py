@@ -8,6 +8,7 @@ from ddtrace.contrib.internal.grpc.patch import patch
 from ddtrace.contrib.internal.grpc.patch import unpatch
 from tests.datastreams.utils import record_http_checkpoints
 from tests.utils import override_config
+from tests.utils import override_global_config
 
 
 KINDS = ("unary_unary", "unary_stream", "stream_unary", "stream_stream")
@@ -124,6 +125,13 @@ async def test_failed_rpc_is_recorded_and_ends(dsm, patched, kind):
 
 async def test_call_without_header_propagation_is_not_recorded(dsm, patched):
     with override_config("grpc_aio_client", {"distributed_tracing_enabled": False}):
+        await call(Service(dsm), "unary_unary.coroutine")
+    assert dsm.grpc("out") == []
+    assert [c.parent for c in dsm.grpc("in")] == [0]
+
+
+async def test_calls_are_not_recorded_when_no_header_is_injected(dsm, patched):
+    with override_global_config({"_propagation_style_inject": []}):
         await call(Service(dsm), "unary_unary.coroutine")
     assert dsm.grpc("out") == []
     assert [c.parent for c in dsm.grpc("in")] == [0]

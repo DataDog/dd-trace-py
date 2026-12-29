@@ -248,7 +248,7 @@ class _ClientInterceptor(
             HTTPPropagator.inject(span, headers)
 
         metadata.extend(headers.items())
-        if config.grpc.distributed_tracing_enabled:
+        if config.grpc.distributed_tracing_enabled and config._propagation_style_inject:
             publish_client_span(span, client_call_details.method, metadata)
 
         client_call_details = _ClientCallDetails(

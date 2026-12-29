@@ -271,7 +271,7 @@ class _ClientInterceptor:
         if client_call_details.metadata is not None:
             metadata = list(client_call_details.metadata)
         metadata.extend(headers.items())
-        if config.grpc_aio_client.distributed_tracing_enabled:
+        if config.grpc_aio_client.distributed_tracing_enabled and config._propagation_style_inject:
             publish_client_span(span, method_as_str, metadata)
 
         client_call_details = aio.ClientCallDetails(
