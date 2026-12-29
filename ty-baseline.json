@@ -1219,20 +1219,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/azure_cosmos/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 7,
-        "endColumn": 35,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 7,
-        "endColumn": 35,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/boto/patch.py": [
       {
         "rule": "no-matching-overload",
