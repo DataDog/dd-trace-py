@@ -1,7 +1,7 @@
-from collections.abc import MutableMapping
 from typing import Optional
 
 import aiohttp
+from multidict import CIMultiDict
 import wrapt
 from yarl import URL
 
@@ -80,13 +80,7 @@ async def _traced_clientsession_request(func, instance, args, kwargs):
     base_url: Optional[URL] = getattr(instance, "_base_url", None)
     url: URL = base_url.join(raw_url) if base_url is not None else raw_url
     params = kwargs.get("params")
-    headers = kwargs.get("headers")
-    if not headers:
-        headers = {}
-    elif not isinstance(headers, MutableMapping):
-        # aiohttp accepts LooseHeaders: dict, Mapping, or sequence of (key, value) pairs.
-        # HTTPPropagator.inject requires a MutableMapping; convert sequences to dict.
-        headers = dict(headers)
+    headers = CIMultiDict(kwargs.get("headers") or ())
     kwargs["headers"] = headers
 
     service: Optional[str] = (

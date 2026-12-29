@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    aiohttp: Fixes an issue where distributed tracing headers were written into the ``headers``
+    mapping passed by the application to ``ClientSession`` requests, and where repeated headers
+    passed as a sequence of pairs were reduced to one.
