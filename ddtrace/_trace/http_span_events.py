@@ -31,13 +31,9 @@ def _tracing_enabled() -> bool:
 def _is_nested(ctx: core.ExecutionContext[Any]) -> bool:
     current = ctx.parent
     while current is not None:
-        if current.identifier in _HTTP_CLIENT_CONTEXTS:
+        if current.identifier in _HTTP_CLIENT_CONTEXTS or current.identifier == ctx.identifier == "asgi.request":
             return False
-        if (
-            current.identifier in _HTTP_SERVER_CONTEXTS
-            and not current._end_event_dispatched
-            and not current.identifier == ctx.identifier == "asgi.request"
-        ):
+        if current.identifier in _HTTP_SERVER_CONTEXTS and not current._end_event_dispatched:
             return True
         current = current.parent
     return False
