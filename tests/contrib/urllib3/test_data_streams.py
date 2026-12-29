@@ -8,6 +8,7 @@ from ddtrace.internal.constants import OTLP_HTTP_EXPORT_HEADER
 from ddtrace.internal.constants import OTLP_HTTP_EXPORT_HEADER_VALUE
 from tests.contrib.config import HTTPBIN_CONFIG
 from tests.datastreams.utils import record_http_checkpoints
+from tests.utils import override_config
 
 
 URL = "http://{host}:{port}/headers".format(**HTTPBIN_CONFIG)
@@ -23,7 +24,7 @@ def test_calls_are_recorded_except_otlp_exports():
     try:
         shared = {"x-app": "1"}
         pool = urllib3.PoolManager(headers=shared)
-        with record_http_checkpoints() as dsm:
+        with override_config("urllib3", {"distributed_tracing": True}), record_http_checkpoints() as dsm:
             assert HEADER in get(pool)
             assert HEADER in get(pool, {"x-app": "2"})
             assert len(dsm.http("out")) == 2
