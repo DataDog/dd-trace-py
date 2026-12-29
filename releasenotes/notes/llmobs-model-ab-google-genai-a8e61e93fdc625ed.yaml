@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    LLM Observability: Model A/B Online Experiments now apply to google-genai ``generate_content`` and
+    ``generate_content_stream`` calls on the Gemini API and Vertex AI. Tuned models, context caches and
+    requests with automatic function calling are not swapped. Set ``DD_LLMOBS_MODEL_AB_ENABLED=false`` to
+    turn it off.
