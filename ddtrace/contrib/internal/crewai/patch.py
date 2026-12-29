@@ -33,7 +33,7 @@ def _supported_versions() -> dict[str, str]:
     return {"crewai": ">=0.102"}
 
 
-def patch():
+def patch() -> None:
     if getattr(crewai, "_datadog_patch", False):
         return
 
@@ -54,7 +54,7 @@ def patch():
     integration_hooks.on_patch(COMPONENT)
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(crewai, "_datadog_patch", False):
         return
 
