@@ -265,11 +265,13 @@ def test_asyncio_recursive_eager_tasks_are_sampled_as_the_innermost() -> None:
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_asyncio_eager_task_deep",
         "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
         "DD_PROFILING_MAX_FRAMES": "2048",
+        # Timestamps let the test order samples by sampling tick.
+        "DD_PROFILING_TIMELINE_ENABLED": "1",
     },
     err=None,
 )
 def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task() -> None:
-    """Stitch in the task awaiting the creator when the thread stack is too deep to read down to the creator."""
+    """Stitch in the task awaiting the creator when the stack below an eager task is too deep to walk in one go."""
     import asyncio
     import os
     import sys
@@ -279,19 +281,24 @@ def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task(
     from tests.profiling.collector import pprof_utils
 
     sys.setrecursionlimit(4000)
-    task_ids: list[int] = []
+    # Hold the inner task, so that no later task reuses its address, which is its task id.
+    inner_tasks: list[asyncio.Task[None]] = []
 
-    # Deep enough that the thread stack read stops between the eager child and the creator.
-    def below_grandchild(depth: int) -> None:
-        if depth:
-            below_grandchild(depth - 1)
-            return
+    async def eager_inner() -> None:
+        inner_tasks.append(asyncio.current_task())  # type: ignore[arg-type]
         deadline = time.thread_time_ns() + 400_000_000
         while time.thread_time_ns() < deadline:
             pass
 
+    # Deep enough that both the thread stack read and a frame chain walk from the inner task stop before the creator.
+    # The inner task starts at full depth, so no sample of it is taken while the stack grows or shrinks.
+    def below_grandchild(depth: int) -> None:
+        if depth:
+            below_grandchild(depth - 1)
+            return
+        asyncio.create_task(eager_inner())
+
     async def eager_grandchild() -> None:
-        task_ids.append(id(asyncio.current_task()))
         below_grandchild(2000)
 
     async def eager_child() -> None:
@@ -310,6 +317,7 @@ def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task(
         finally:
             loop.set_task_factory(None)
 
+    # main is suspended, so the sampler must stitch it in from the task graph.
     async def main() -> None:
         await asyncio.create_task(creator())
 
@@ -320,16 +328,29 @@ def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task(
 
     profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
     wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
-    samples = [
-        sample for sample in wall_samples if pprof_utils.get_num_label(profile, sample, "task id") == task_ids[0]
-    ]
 
+    def tick(sample: pprof_utils.pprof_pb2.Sample) -> int:
+        timestamp = pprof_utils.get_num_label(profile, sample, "end_timestamp_ns")
+        assert timestamp is not None
+        return timestamp
+
+    samples = [
+        sample for sample in wall_samples if pprof_utils.get_num_label(profile, sample, "task id") == id(inner_tasks[0])
+    ]
     assert samples
+    # The sampler takes one tick at a time, so only the first tick that sees the inner task running can have read the
+    # thread stack before the inner task started. Skip it.
+    first_tick = min(tick(sample) for sample in samples)
+    samples = [sample for sample in samples if tick(sample) != first_tick]
+    assert samples
+    broken = []
     for sample in samples:
-        names = {
+        names = [
             pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
-        }
-        assert "main" in names, len(sample.location_id)
+        ]
+        if names.count("main") != 1:
+            broken.append(names)
+    assert not broken, (len(broken), len(samples), broken[:3])
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
