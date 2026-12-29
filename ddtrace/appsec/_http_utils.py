@@ -1,6 +1,5 @@
 import base64
 from collections.abc import Mapping
-from http.cookies import SimpleCookie
 import json
 import re
 from typing import Any
@@ -87,6 +86,10 @@ def parse_http_body(
         return None
 
 
+def single_or_list(fields: dict[str, list[Any]]) -> dict[str, Any]:
+    return {key: values[0] if len(values) == 1 else values for key, values in fields.items()}
+
+
 def _unquote_cookie(value: str) -> str:
     if len(value) < 2 or value[0] != '"' or value[-1] != '"':
         return value
@@ -136,19 +139,4 @@ def parse_cookie_header(header: str) -> dict[str, Union[str, list[str]]]:
         key, value = key.strip(), value.strip()
         if key or value:
             cookies.setdefault(key, []).append(_unquote_cookie(value))
-    return {key: values[0] if len(values) == 1 else values for key, values in cookies.items()}
-
-
-def parse_cookies_from_headers(normalized_headers: Mapping[str, Optional[str]]) -> Optional[dict[str, str]]:
-    """Parse the cookie header of normalized request headers, or set-cookie of response headers.
-
-    The headers are left untouched: cookies are stripped from the WAF header addresses when those
-    are serialized for the WAF.
-    """
-    for name in ("cookie", "set-cookie"):
-        if name in normalized_headers:
-            cookie: SimpleCookie = SimpleCookie()
-            if header := normalized_headers[name]:
-                cookie.load(header)
-            return {k: v.value for k, v in cookie.items()}
-    return None
+    return single_or_list(cookies)

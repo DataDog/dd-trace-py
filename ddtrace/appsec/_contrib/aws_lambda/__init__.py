@@ -9,7 +9,6 @@ from ddtrace.appsec._asm_request_context import set_body_response
 from ddtrace.appsec._handlers import _on_set_http_meta
 from ddtrace.appsec._http_utils import normalize_headers
 from ddtrace.appsec._http_utils import parse_cookie_header
-from ddtrace.appsec._http_utils import parse_cookies_from_headers
 from ddtrace.appsec._http_utils import parse_http_body
 from ddtrace.internal import core
 from ddtrace.internal.native._native import SpanData
@@ -63,7 +62,6 @@ def _on_lambda_start_response(
         return
 
     waf_headers = normalize_headers(response_headers)
-    response_cookies = parse_cookies_from_headers(waf_headers)
 
     _on_set_http_meta(
         span,
@@ -78,7 +76,7 @@ def _on_lambda_start_response(
         None,
         status_code,
         waf_headers,
-        response_cookies,
+        None,
     )
 
     _call_waf(("aws_lambda",))
