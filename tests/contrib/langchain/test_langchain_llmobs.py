@@ -1339,7 +1339,9 @@ class TestTraceStructureWithLLMIntegrations(SubprocessTestCase):
                     content=types.Content(
                         role="model",
                         parts=[types.Part.from_text(text="You use 'whom' as the object of a verb or preposition.")],
-                    )
+                    ),
+                    # The last chunk of a real stream carries the finish reason; newer LangChain requires one.
+                    finish_reason=types.FinishReason.STOP,
                 )
             ],
             usage_metadata=types.GenerateContentResponseUsageMetadata(

@@ -21,6 +21,7 @@ from ddtrace.contrib.internal.langchain.constants import OPERATION_RUNNABLE_LAMB
 from ddtrace.contrib.internal.langchain.constants import OPERATION_TOOL
 from ddtrace.contrib.internal.langchain.constants import PROVIDER_TAG
 from ddtrace.contrib.internal.langchain.constants import STREAM_TAG
+from ddtrace.contrib.internal.langchain.request import send_request
 from ddtrace.contrib.internal.langchain.streaming import shared_stream
 from ddtrace.contrib.internal.trace_utils import int_service
 from ddtrace.contrib.internal.trace_utils import unwrap
@@ -148,10 +149,10 @@ def traced_llm_generate(func, instance, args, kwargs):
         provider=instance._llm_type,
         model=_extract_model_name(instance),
     )
-    with core.context_with_event(event):
+    with core.context_with_event(event) as ctx:
         try:
             core.dispatch("langchain.llm.generate.before", (prompts,), allow_raise=True)
-            completions = func(*args, **kwargs)
+            completions = send_request(ctx, func, instance, OPERATION_LLM, args, kwargs)
             event.response = completions
             # allow_raise so a listener's block decision on the response propagates to the
             # caller instead of the response being returned
@@ -172,10 +173,10 @@ async def traced_llm_agenerate(func, instance, args, kwargs):
         provider=instance._llm_type,
         model=_extract_model_name(instance),
     )
-    with core.context_with_event(event):
+    with core.context_with_event(event) as ctx:
         try:
             core.dispatch("langchain.llm.agenerate.before", (prompts,), allow_raise=True)
-            completions = await func(*args, **kwargs)
+            completions = await send_request(ctx, func, instance, OPERATION_LLM, args, kwargs, is_async=True)
             event.response = completions
             # allow_raise so a listener's block decision on the response propagates to the
             # caller instead of the response being returned
@@ -196,10 +197,10 @@ def traced_chat_model_generate(func, instance, args, kwargs):
         provider=_extract_model_provider(instance),
         model=_extract_model_name(instance),
     )
-    with core.context_with_event(event):
+    with core.context_with_event(event) as ctx:
         try:
             core.dispatch("langchain.chatmodel.generate.before", (chat_messages,), allow_raise=True)
-            chat_completions = func(*args, **kwargs)
+            chat_completions = send_request(ctx, func, instance, OPERATION_CHAT, args, kwargs)
             event.response = chat_completions
             # allow_raise so a listener's block decision on the response propagates to the
             # caller instead of the response being returned
@@ -220,10 +221,10 @@ async def traced_chat_model_agenerate(func, instance, args, kwargs):
         provider=_extract_model_provider(instance),
         model=_extract_model_name(instance),
     )
-    with core.context_with_event(event):
+    with core.context_with_event(event) as ctx:
         try:
             core.dispatch("langchain.chatmodel.agenerate.before", (chat_messages,), allow_raise=True)
-            chat_completions = await func(*args, **kwargs)
+            chat_completions = await send_request(ctx, func, instance, OPERATION_CHAT, args, kwargs, is_async=True)
             event.response = chat_completions
             # allow_raise so a listener's block decision on the response propagates to the
             # caller instead of the response being returned
@@ -338,6 +339,7 @@ def traced_chat_stream(func, instance, args, kwargs):
         aiguard_before_event="langchain.chatmodel.stream.before",
         aiguard_started_event="langchain.chatmodel.stream.started",
         aiguard_finally_event="langchain.chatmodel.stream.finally",
+        send_operation=OPERATION_CHAT,
     )
 
 
@@ -366,6 +368,7 @@ def traced_llm_stream(func, instance, args, kwargs):
         aiguard_before_event="langchain.llm.stream.before",
         aiguard_started_event="langchain.llm.stream.started",
         aiguard_finally_event="langchain.llm.stream.finally",
+        send_operation=OPERATION_LLM,
     )
 
 

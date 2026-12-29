@@ -269,6 +269,19 @@ suites:
       - '@langchain'
       - '@requests'
       - '@llmobs'
+      # The model A/B tests drive the real feature-flag provider and import the shared model A/B harness.
+      - '@openfeature'
+      - ddtrace/contrib/_events/llm.py
+      - tests/llmobs/_model_ab_utils.py
+      - tests/llmobs/test_model_ab.py
+      # The model A/B tests run LangChain over each provider's own integration and reuse their fakes.
+      - '@openai'
+      - '@anthropic'
+      - '@botocore'
+      - '@google_genai'
+      - tests/contrib/botocore/test_bedrock_model_ab.py
+      - tests/contrib/google_genai/test_google_genai_model_ab.py
+      - tests/llmobs/_processors.py
       - tests/contrib/langchain/*
       - tests/snapshots/tests.contrib.langchain.*
     snapshot: true
@@ -285,7 +298,7 @@ suites:
           dependencies: ['pytest-asyncio==0.23.7', tiktoken, huggingface-hub, ai21, exceptiongroup, psutil, 'pytest-randomly==3.10.1', 'numexpr==2.8.5', 'greenlet==3.0.3', respx, numpy, 'langchain-core~=0.3.0', 'langchain-openai~=0.3.0', 'langchain-anthropic~=0.3.0', 'langchain-aws~=0.2.0', 'langchain-cohere~=0.3.0', 'langchain-google-genai~=2.0.0']
         - name: langchain
           python: ['3.10', '3.11', '3.12']
-          dependencies: ['pytest-asyncio==0.23.7', tiktoken, huggingface-hub, ai21, exceptiongroup, psutil, 'pytest-randomly==3.10.1', 'numexpr==2.8.5', 'greenlet==3.0.3', respx, numpy, langchain-core, langchain-openai, langchain-anthropic, langchain-aws, langchain-cohere, langchain-google-genai]
+          dependencies: ['pytest-asyncio==0.23.7', tiktoken, huggingface-hub, ai21, exceptiongroup, psutil, 'pytest-randomly==3.10.1', 'numexpr==2.8.5', 'greenlet==3.0.3', respx, numpy, langchain-core, langchain-openai, langchain-anthropic, langchain-aws, langchain-cohere, langchain-google-genai, 'openfeature-sdk>=0.8,<1']
   litellm:
     venvs_per_job: 3
     paths:
@@ -318,10 +331,12 @@ suites:
     paths:
       - '@bootstrap'
       - '@llmobs'
-      # The model A/B tests drive the real feature-flag provider and the real openai patch point,
-      # so a change to either must re-run this suite.
+      # The model A/B tests drive the real feature-flag provider and the real openai and langchain
+      # patch points, so a change to any of them must re-run this suite.
       - '@openfeature'
       - '@openai'
+      - '@langchain'
+      - ddtrace/contrib/_events/llm.py
       - tests/llmobs/*
       - tests/cassettes/anthropic/*
       - tests/cassettes/azure_openai/*
@@ -342,9 +357,11 @@ suites:
         - name: llmobs
           python: ['3.9']
           dependencies: [vcrpy, openai, google-cloud-aiplatform, boto3, 'pytest-asyncio==0.21.1', pytest-xdist, langchain, pandas, 'openfeature-sdk>=0.8,<1']
+        # openai<3: openai 3 sends requests through its vendored httpx2, which vcrpy doesn't intercept,
+        # so the cassette-based tests would reach the network. langchain-openai would otherwise pull openai 3.
         - name: llmobs
           python: ['3.10', '3.11', '3.12', '3.13']
-          dependencies: [vcrpy, openai, google-cloud-aiplatform, boto3, 'pytest-asyncio==0.21.1', pytest-xdist, langchain, pandas, 'openfeature-sdk>=0.8,<1', deepeval, 'pydantic-evals>=1.31']
+          dependencies: [vcrpy, 'openai<3', google-cloud-aiplatform, boto3, 'pytest-asyncio==0.21.1', pytest-xdist, langchain, langchain-openai, pandas, 'openfeature-sdk>=0.8,<1', deepeval, 'pydantic-evals>=1.31']
         - name: llmobs
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
           dependencies: ['pydantic~=1.10', pytest-xdist]
