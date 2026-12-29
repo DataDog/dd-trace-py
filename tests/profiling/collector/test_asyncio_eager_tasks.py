@@ -277,6 +277,7 @@ def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task(
     import sys
     import time
 
+    from ddtrace.internal.datadog.profiling import stack
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
 
@@ -289,6 +290,9 @@ def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task(
         deadline = time.thread_time_ns() + 400_000_000
         while time.thread_time_ns() < deadline:
             pass
+        # Wait for the tick in progress to finish, and take no more, before the tasks below return. A later tick could
+        # see them half finished.
+        assert stack.pause_sampling() is True
 
     # Deep enough that both the thread stack read and a frame chain walk from the inner task stop before the creator.
     # The inner task starts at full depth, so no sample of it is taken while the stack grows or shrinks.
@@ -325,6 +329,8 @@ def test_asyncio_nested_eager_tasks_past_the_frame_limit_keep_the_awaiting_task(
     p.start()
     asyncio.run(main())
     p.stop()
+    # Nothing awaits the inner task, so raise a failed pause from it here.
+    inner_tasks[0].result()
 
     profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
     wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
