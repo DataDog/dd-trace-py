@@ -1,5 +1,7 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import time
 
 import grpc
 import pytest
@@ -133,6 +135,26 @@ def test_span_of_a_stream_that_fails_to_start_is_finished(test_spans, client):
     with pytest.raises(grpc.RpcError):
         client.call("unary_stream.error")
     client.wait_for_handler()
+    assert sorted(span.get_tag("span.kind") for span in test_spans.pop()) == ["client", "server"]
+
+
+@pytest.mark.parametrize("error", [ValueError, asyncio.CancelledError, SystemExit])
+def test_stream_that_fails_before_it_has_an_iterator_ends(dsm, client, test_spans, monkeypatch, error):
+    failing = threading.Event()
+
+    def fail(self, request, context):
+        self.handle()
+        failing.set()
+        raise error
+
+    monkeypatch.setattr(Service, "error", fail)
+    answer = client.start("unary_stream.error")
+    assert failing.wait(5)
+    assert client.ended() == [True]
+    answer.cancel()
+    deadline = time.monotonic() + 5
+    while len(test_spans.get_spans()) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert sorted(span.get_tag("span.kind") for span in test_spans.pop()) == ["client", "server"]
 
 
