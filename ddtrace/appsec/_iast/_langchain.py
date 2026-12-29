@@ -1,5 +1,11 @@
+from typing import Any
+from typing import Awaitable
+from typing import Callable
+from typing import Optional
+
 from ddtrace.appsec._iast._iast_request_context_base import is_iast_request_enabled
 from ddtrace.appsec._iast._logs import iast_error
+from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import Source
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 from ddtrace.contrib.internal.trace_utils import unwrap
@@ -20,7 +26,7 @@ def langchain_listen() -> None:
     core.on("langchain.stream.chunk.callback", _langchain_stream_chunk_callback)
 
 
-def _on_langchain_patch():
+def _on_langchain_patch() -> None:
     """
     Patch langchain for IAST. MUST NOT be called directly, only as a callback
     from ddtrace.contrib.internal.langchain.patch import wrap
@@ -71,7 +77,7 @@ def _on_langchain_patch():
                 import importlib
 
                 module = importlib.import_module(agents_package)
-                class_obj = module
+                class_obj: object = module
                 for part in class_.split("."):
                     class_obj = getattr(class_obj, part)
                 if hasattr(class_obj, "format"):
@@ -82,7 +88,7 @@ def _on_langchain_patch():
                 continue  # Class or method doesn't exist, skip it
 
 
-def _on_langchain_unpatch():
+def _on_langchain_unpatch() -> None:
     try:
         import langchain_core
     except ImportError:
@@ -93,7 +99,7 @@ def _on_langchain_unpatch():
                 unwrap(template, method)
 
 
-def _langchain_llm_generate_after(prompts, completions):
+def _langchain_llm_generate_after(prompts: object, completions: Any) -> None:
     """
     Taints the output of an LLM call if its inputs are tainted.
 
@@ -107,7 +113,7 @@ def _langchain_llm_generate_after(prompts, completions):
     if not hasattr(completions, "generations"):
         return
     try:
-        generations = completions.generations
+        generations: object = completions.generations
         if not isinstance(generations, list):
             return
 
@@ -137,7 +143,7 @@ def _langchain_llm_generate_after(prompts, completions):
         iast_error("propagation::source::langchain _langchain_llm_generate_after", exc=e)
 
 
-def _langchain_chatmodel_generate_after(messages, completions):
+def _langchain_chatmodel_generate_after(messages: object, completions: Any) -> None:
     if not asm_config._iast_enabled:
         return
     if not isinstance(messages, (tuple, list)):
@@ -147,7 +153,7 @@ def _langchain_chatmodel_generate_after(messages, completions):
     if not hasattr(completions, "generations"):
         return
     try:
-        generations = completions.generations
+        generations: object = completions.generations
         if not isinstance(generations, list):
             return
         if len(generations) == 0:
@@ -185,7 +191,7 @@ def _langchain_chatmodel_generate_after(messages, completions):
                     message = gen.message
                     if not hasattr(message, "content"):
                         continue
-                    content = message.content
+                    content: object = message.content
                     if isinstance(content, str):
                         setattr(message, "content", _iast_taint_if_str(source, content))
                     elif isinstance(content, list):
@@ -193,7 +199,7 @@ def _langchain_chatmodel_generate_after(messages, completions):
                     elif isinstance(content, dict):
                         setattr(message, "content", {k: _iast_taint_if_str(source, v) for k, v in message.items()})
                     if hasattr(message, "additional_kwargs"):
-                        additional_kwargs = message.additional_kwargs
+                        additional_kwargs: object = message.additional_kwargs
                         if isinstance(additional_kwargs, dict) and "function_call" in additional_kwargs:
                             # OpenAI-style tool call, arguments are passed serialized in JSON.
                             function_call = additional_kwargs["function_call"]
@@ -205,8 +211,10 @@ def _langchain_chatmodel_generate_after(messages, completions):
         iast_error("propagation::source::langchain _langchain_chatmodel_generate_after", exc=e)
 
 
-def _langchain_stream_chunk_callback(interface_type, args, kwargs):
-    chat_messages = get_argument_value(args, kwargs, 0, "input", optional=True)
+def _langchain_stream_chunk_callback(
+    interface_type: str, args: tuple[object, ...], kwargs: dict[str, object]
+) -> Optional[Callable[[object], None]]:
+    chat_messages: object = get_argument_value(args, kwargs, 0, "input", optional=True)
     if not chat_messages:
         return None
     source = _get_tainted_source_from_chat_prompt_value(chat_messages)
@@ -215,8 +223,8 @@ def _langchain_stream_chunk_callback(interface_type, args, kwargs):
     return _create_taint_chunk_callback(source)
 
 
-def _create_taint_chunk_callback(source):
-    def _iast_chunk_taint(chunk):
+def _create_taint_chunk_callback(source: Source) -> Callable[[object], None]:
+    def _iast_chunk_taint(chunk: object) -> None:
         try:
             _langchain_iast_taint_chunk(source, chunk)
         except Exception as e:
@@ -225,19 +233,19 @@ def _create_taint_chunk_callback(source):
     return _iast_chunk_taint
 
 
-def _get_tainted_source_from_chat_prompt_value(chat_prompt_value):
+def _get_tainted_source_from_chat_prompt_value(chat_prompt_value: object) -> Optional[Source]:
     if not asm_config._iast_enabled:
         return None
     if not hasattr(chat_prompt_value, "messages"):
         return None
-    messages = chat_prompt_value.messages
+    messages: object = getattr(chat_prompt_value, "messages")
     if not isinstance(messages, (tuple, list)):
         return None
 
     for message in messages:
         if not hasattr(message, "content"):
             continue
-        content = message.content
+        content: object = message.content
         if not isinstance(content, str):
             continue
         tainted_ranges = get_tainted_ranges(content)
@@ -246,8 +254,7 @@ def _get_tainted_source_from_chat_prompt_value(chat_prompt_value):
     return None
 
 
-def _get_text_attribute_for_generation(gen):
-    text_attr = None
+def _get_text_attribute_for_generation(gen: object) -> tuple[Optional[str], Optional[str]]:
     if hasattr(gen, "_text"):
         # langchain-core 0.3.60+ uses _text attribute (and text is a property)
         # See https://github.com/langchain-ai/langchain/pull/31238
@@ -257,13 +264,13 @@ def _get_text_attribute_for_generation(gen):
         text_attr = "text"
     else:
         return None, None
-    text = getattr(gen, text_attr)
+    text: object = getattr(gen, text_attr)
     if not isinstance(text, str):
         return None, None
     return text_attr, text
 
 
-def _langchain_iast_taint_chunk(source, chunk):
+def _langchain_iast_taint_chunk(source: Source, chunk: Any) -> None:
     """
     Taints a chunk (type BaseMessageChunk, typically an AIMessageChunk) given a source.
     """
@@ -277,7 +284,7 @@ def _langchain_iast_taint_chunk(source, chunk):
     message = chunk
     if not hasattr(message, "content"):
         return
-    content = message.content
+    content: object = message.content
     if isinstance(content, str):
         setattr(message, "content", _iast_taint_if_str(source, content))
     elif isinstance(content, list):
@@ -285,7 +292,7 @@ def _langchain_iast_taint_chunk(source, chunk):
     elif isinstance(content, dict):
         setattr(message, "content", {k: _iast_taint_if_str(source, v) for k, v in message.items()})
     if hasattr(message, "additional_kwargs"):
-        additional_kwargs = message.additional_kwargs
+        additional_kwargs: object = message.additional_kwargs
         if isinstance(additional_kwargs, dict) and "function_call" in additional_kwargs:
             # OpenAI-style tool call, arguments are passed serialized in JSON.
             function_call = additional_kwargs["function_call"]
@@ -295,11 +302,9 @@ def _langchain_iast_taint_chunk(source, chunk):
                     function_call["arguments"] = _iast_taint_if_str(source, arguments)
 
 
-def _iast_taint_if_str(source, obj):
+def _iast_taint_if_str(source: Source, obj: object) -> object:
     if not isinstance(obj, str):
         return obj
-    from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
-
     return taint_pyobject(
         pyobject=obj,
         source_name=source.name,
@@ -308,7 +313,9 @@ def _iast_taint_if_str(source, obj):
     )
 
 
-def _wrapper_prompt_template_format(func, instance, args, kwargs):
+def _wrapper_prompt_template_format(
+    func: Callable[..., str], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> str:
     """
     Propagate taint in PromptTemplate.format, from any input, to the output.
     """
@@ -316,7 +323,9 @@ def _wrapper_prompt_template_format(func, instance, args, kwargs):
     return _propagate_prompt_template_format(kwargs, result)
 
 
-async def _wrapper_prompt_template_aformat(func, instance, args, kwargs):
+async def _wrapper_prompt_template_aformat(
+    func: Callable[..., Awaitable[str]], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> str:
     """
     Propagate taint in PromptTemplate.aformat, from any input, to the output.
     """
@@ -324,7 +333,7 @@ async def _wrapper_prompt_template_aformat(func, instance, args, kwargs):
     return _propagate_prompt_template_format(kwargs, result)
 
 
-def _propagate_prompt_template_format(kwargs, result):
+def _propagate_prompt_template_format(kwargs: dict[str, object], result: str) -> str:
     try:
         if not is_iast_request_enabled():
             return result
@@ -339,17 +348,21 @@ def _propagate_prompt_template_format(kwargs, result):
     return result
 
 
-def _wrapper_agentoutput_parse(func, instance, args, kwargs):
+def _wrapper_agentoutput_parse(
+    func: Callable[..., object], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> object:
     result = func(*args, **kwargs)
-    return _propagante_agentoutput_parse(args, kwargs, result)
+    return _propagate_agentoutput_parse(args, result)
 
 
-async def _wrapper_agentoutput_aparse(func, instance, args, kwargs):
+async def _wrapper_agentoutput_aparse(
+    func: Callable[..., Awaitable[object]], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> object:
     result = await func(*args, **kwargs)
-    return _propagante_agentoutput_parse(args, kwargs, result)
+    return _propagate_agentoutput_parse(args, result)
 
 
-def _propagante_agentoutput_parse(args, kwargs, result):
+def _propagate_agentoutput_parse(args: tuple[object, ...], result: object) -> object:
     try:
         try:
             from langchain_core.agents import AgentAction
