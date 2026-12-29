@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where the exception profiler registered a dummy
+    thread in ``threading`` for threads it did not know about.
