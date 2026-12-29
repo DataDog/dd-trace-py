@@ -11,7 +11,7 @@ class BaseVertexAIStreamHandler:
     chunks: list[Any]
     options: dict[str, Any]
 
-    def _process_chunk(self, chunk):
+    def _process_chunk(self, chunk: Any) -> None:
         # only keep track of the first chunk for chat messages since
         # it is modified during the streaming process
         if not self.options.get("is_chat", False) or not self.chunks:
@@ -27,10 +27,10 @@ class BaseVertexAIStreamHandler:
 
 
 class VertexAIStreamHandler(BaseVertexAIStreamHandler, StreamHandler):
-    def process_chunk(self, chunk, iterator=None):
+    def process_chunk(self, chunk: Any, iterator: Any = None) -> None:
         self._process_chunk(chunk)
 
 
 class VertexAIAsyncStreamHandler(BaseVertexAIStreamHandler, AsyncStreamHandler):
-    async def process_chunk(self, chunk, iterator=None):
+    async def process_chunk(self, chunk: Any, iterator: Any = None) -> None:
         self._process_chunk(chunk)

@@ -9,6 +9,7 @@ from abc import abstractmethod
 from asyncio import CancelledError
 import builtins
 import sys
+from typing import Any
 from typing import Optional
 from typing import Union
 
@@ -76,7 +77,7 @@ def _bind_entered_stream(parent, traced_stream):
 
 
 class BaseStreamHandler(ABC):
-    def __init__(self, integration, span, args, kwargs, **options):
+    def __init__(self, integration: Any, span: Any, args: Any, kwargs: Any, **options: Any) -> None:
         self.integration = integration
         self.primary_span = span
         self.request_args = args

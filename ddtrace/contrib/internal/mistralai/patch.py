@@ -121,9 +121,7 @@ def traced_generate_stream(
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
             resp = func(*args, **kwargs)
-            handler = MistralAIStreamHandler(  # type: ignore[no-untyped-call]
-                None, span_from_context(ctx), args, event.request_kwargs, ctx=ctx
-            )
+            handler = MistralAIStreamHandler(None, span_from_context(ctx), args, event.request_kwargs, ctx=ctx)
             return make_traced_stream(resp, handler)
         except BaseException:
             ctx.dispatch_ended_event(*sys.exc_info())
@@ -140,9 +138,7 @@ async def traced_async_generate_stream(
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
             resp = await func(*args, **kwargs)
-            handler = MistralAIAsyncStreamHandler(  # type: ignore[no-untyped-call]
-                None, span_from_context(ctx), args, event.request_kwargs, ctx=ctx
-            )
+            handler = MistralAIAsyncStreamHandler(None, span_from_context(ctx), args, event.request_kwargs, ctx=ctx)
             return make_traced_stream(resp, handler)
         except BaseException:
             ctx.dispatch_ended_event(*sys.exc_info())
