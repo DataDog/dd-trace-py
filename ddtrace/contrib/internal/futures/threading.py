@@ -1,5 +1,8 @@
 import sys
+from types import FunctionType
 from types import ModuleType
+from typing import Any
+from typing import Callable
 from typing import Optional
 
 import ddtrace
@@ -59,7 +62,7 @@ def _current_origin_task() -> tuple[Optional[int], Optional[str]]:
     return id(task), task.get_name()
 
 
-def _wrap_submit(func, args, kwargs):
+def _wrap_submit(func: FunctionType, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """
     Wrap `Executor` method used to submit a work executed in another
     thread. This wrapper ensures that a new `Context` is created and
@@ -99,10 +102,10 @@ def _wrap_submit(func, args, kwargs):
 
 def _wrap_execution(
     ctx: tuple[Optional[Context], Optional[Context], Optional[int], Optional[str]],
-    fn,
-    args,
-    kwargs,
-):
+    fn: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     """
     Intermediate target function that is executed in a new thread;
     it receives the original function with arguments and keyword
