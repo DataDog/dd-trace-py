@@ -100,6 +100,43 @@ async def test_resource_with_otel_semantics(test_spans):
 
 
 @pytest.mark.asyncio
+async def test_resource_quantized_when_enabled(test_spans):
+    with override_global_config(dict(_http_client_resource_name_quantize=True)):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(URL_200 + "?token=secret", params={"page": "2"}) as resp:
+                assert resp.status == 200
+            async with session.post(f"{URL}/anything/users/123/profile#frag") as resp:
+                assert resp.status == 200
+
+    spans = test_spans.get_spans()
+    assert [span.resource for span in spans if span.name == "aiohttp.request"] == [
+        "GET /status/*",
+        "POST /anything/users/*/profile",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_resource_not_quantized_by_default(test_spans):
+    async with aiohttp.ClientSession() as session:
+        async with session.get(URL_200) as resp:
+            assert resp.status == 200
+
+    span = test_spans.find_span(name="aiohttp.request")
+    assert span.resource == "aiohttp.request"
+
+
+@pytest.mark.asyncio
+async def test_resource_quantize_with_otel_semantics(test_spans):
+    with override_global_config(dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(URL_200) as resp:
+                assert resp.status == 200
+
+    span = test_spans.find_span(name="aiohttp.request")
+    assert span.resource == "GET"
+
+
+@pytest.mark.asyncio
 async def test_200_request_distributed_tracing(tracer):
     async with aiohttp.ClientSession() as session:
         async with session.get("%s/headers" % URL) as resp:

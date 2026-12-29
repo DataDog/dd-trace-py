@@ -98,6 +98,31 @@ class TestUrllib3(BaseUrllib3TestCase):
         assert span.get_tag("http.method") is None
         assert span.get_tag("http.url") is None
 
+    def test_resource_quantized_when_enabled(self):
+        pool = urllib3.connectionpool.HTTPConnectionPool(HOST, PORT)
+        with self.override_global_config(dict(_http_client_resource_name_quantize=True)):
+            assert self.http.request("GET", URL_200 + "?token=secret#frag").status == 200
+            # HTTPConnectionPool accepts a relative path
+            assert pool.request("post", "/anything/users/123").status == 200
+
+        spans = self.pop_spans()
+        assert [span.resource for span in spans] == ["GET /status/*", "POST /anything/users/*"]
+
+    def test_resource_not_quantized_by_default(self):
+        assert self.http.request("GET", URL_200).status == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "urllib3.request"
+
+    def test_resource_quantize_with_otel_semantics(self):
+        with self.override_global_config(
+            dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)
+        ):
+            assert self.http.request("GET", URL_200).status == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "GET"
+
     def _otel_pool_tags(self, pool):
         with self.override_global_config(dict(_otel_trace_semantics_enabled=True)), pytest.raises(Exception):
             pool.urlopen("GET", "/x", retries=False)

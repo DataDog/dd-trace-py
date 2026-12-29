@@ -73,6 +73,29 @@ class TestRequests(BaseRequestTestCase, TracerTestCase):
         assert span.get_tag("http.method") is None
         assert span.get_tag("http.url") is None
 
+    def test_resource_quantized_when_enabled(self):
+        with self.override_global_config(dict(_http_client_resource_name_quantize=True)):
+            assert self.session.get(URL_200 + "?token=secret#frag").status_code == 200
+            assert self.session.post(f"http://{HOST_AND_PORT}/anything/users/123/profile").status_code == 200
+
+        spans = self.pop_spans()
+        assert [span.resource for span in spans] == ["GET /status/*", "POST /anything/users/*/profile"]
+
+    def test_resource_not_quantized_by_default(self):
+        assert self.session.get(URL_200 + "?token=secret").status_code == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "GET /status/200"
+
+    def test_resource_quantize_with_otel_semantics(self):
+        with self.override_global_config(
+            dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)
+        ):
+            assert self.session.get(URL_200).status_code == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "GET"
+
     def test_tracer_disabled(self):
         # ensure all valid combinations of args / kwargs work
         self.tracer.enabled = False

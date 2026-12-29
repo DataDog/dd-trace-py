@@ -5,6 +5,7 @@ from typing import Optional
 from typing import Union
 
 from ddtrace._trace.events import TracingEvent
+from ddtrace._trace.http_client_resource import quantized_client_resource
 from ddtrace.contrib._events.http import HttpBaseEvent
 from ddtrace.contrib._events.http import HttpRequestBaseEvent
 from ddtrace.contrib._events.http import _HttpResponse
@@ -14,6 +15,7 @@ from ddtrace.internal.core.events import event_field
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
+from ddtrace.internal.settings._config import config
 
 
 log = get_logger(__name__)
@@ -44,6 +46,10 @@ class HttpClientRequestEvent(HttpRequestBaseEvent, TracingEvent):
         self.operation_name = schematize_url_operation(
             self.http_operation, protocol="http", direction=SpanDirection.OUTBOUND
         )
+        # Set before the span starts so span-start processors and sampling rules see it, and so a resource
+        # changed by a processor is not overwritten. With OTel semantics the OTel resource name wins.
+        if config._http_client_resource_name_quantize and not config._otel_trace_semantics_enabled:
+            self.resource = quantized_client_resource(self.request_method, self.request_url)
 
     def set_response(self, response: _HttpResponse) -> None:
         super().set_response(response)

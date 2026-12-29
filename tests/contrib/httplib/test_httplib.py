@@ -12,6 +12,7 @@ import pytest
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.processor import SpanProcessor
 from ddtrace.contrib.internal.httplib.patch import patch
 from ddtrace.contrib.internal.httplib.patch import unpatch
 from ddtrace.ext import http
@@ -267,6 +268,63 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         assert span.get_tag("url.full") == URL_200
         assert span.get_tag("http.method") is None
         assert span.get_tag("http.url") is None
+
+    def test_resource_quantized_when_enabled(self):
+        with self.override_global_config(dict(_http_client_resource_name_quantize=True)):
+            # request() sets the resource, then calls putrequest()
+            conn = self.get_http_connection(SOCKET)
+            with contextlib.closing(conn):
+                conn.request("get", "/status/200?token=secret#frag")
+                conn.getresponse().read()
+            # putrequest() alone, as urllib does
+            with contextlib.closing(urlopen(f"http://{SOCKET}/anything/users/123")) as resp:
+                resp.read()
+
+        spans = self.pop_spans()
+        self.assertEqual([span.resource for span in spans], ["GET /status/*", "GET /anything/users/*"])
+
+    def test_resource_not_quantized_by_default(self):
+        conn = self.get_http_connection(SOCKET)
+        with contextlib.closing(conn):
+            conn.request("GET", "/status/200")
+            conn.getresponse().read()
+
+        spans = self.pop_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].resource, "http.client.request")
+
+    def test_resource_quantize_with_otel_semantics(self):
+        conn = self.get_http_connection(SOCKET)
+        otel_and_quantize = dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)
+        with self.override_global_config(otel_and_quantize), contextlib.closing(conn):
+            conn.request("GET", "/status/200")
+            conn.getresponse().read()
+
+        spans = self.pop_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].resource, "GET")
+
+    def test_resource_quantize_keeps_span_start_processor_resource(self):
+        class SetResourceAtStart(SpanProcessor):
+            def on_span_start(self, span):
+                span.resource = "processor-owned"
+
+            def on_span_finish(self, span):
+                pass
+
+        processor = SetResourceAtStart()
+        processor.register()
+        try:
+            conn = self.get_http_connection(SOCKET)
+            with self.override_global_config(dict(_http_client_resource_name_quantize=True)), contextlib.closing(conn):
+                conn.request("GET", "/status/200")
+                conn.getresponse().read()
+        finally:
+            processor.unregister()
+
+        spans = self.pop_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0].resource, "processor-owned")
 
     def _putrequest_tags(self, conn, target):
         with self.override_global_config(dict(_otel_trace_semantics_enabled=True)):

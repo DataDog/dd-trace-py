@@ -279,6 +279,21 @@ Traces
         error status and the ``error.type`` attribute. With ``DD_TRACE_OTEL_SEMANTICS_ENABLED`` enabled and this
         setting not set, status codes from 400 to 499 is an error.
 
+   DD_TRACE_HTTP_CLIENT_RESOURCE_NAME_QUANTIZE:
+     type: Boolean
+     default: False
+
+     description: |
+        Use ``<METHOD> <path>`` as the resource name of HTTP client spans (``aiohttp``, ``httplib``, ``httpx``,
+        ``httpx2``, ``requests`` and ``urllib3``), including the spans these integrations create under other
+        libraries' calls. Path segments are kept when they contain only ASCII letters, ``-`` and ``_``, or are
+        an API version such as ``v2``; every other segment is replaced with ``*``. For example
+        ``GET /users/123/profile?full=1`` becomes ``GET /users/*/profile``. Segments made only of letters,
+        such as slugs or user names, stay in the resource name. The query string and fragment are never
+        included. Enabling this setting changes the resource names of existing client spans, so sampling
+        rules, retention filters and monitors that match the previous resource names need updating. When
+        ``DD_TRACE_OTEL_SEMANTICS_ENABLED`` is enabled, the OpenTelemetry resource name is used instead.
+
    DD_TRACE_HTTP_CLIENT_TAG_QUERY_STRING:
      type: Boolean
      default: True
