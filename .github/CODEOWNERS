@@ -217,6 +217,7 @@ ddtrace/contrib/internal/webbrowser          @DataDog/k9-appsec-python
 ddtrace/internal/_exceptions.py     @DataDog/k9-appsec-python
 ddtrace/internal/_libddwaf_platform.py @DataDog/apm-core-python @DataDog/k9-appsec-python
 ddtrace/internal/appsec/            @DataDog/k9-appsec-python
+ddtrace/internal/blocking.py        @DataDog/k9-appsec-python
 ddtrace/internal/iast/              @DataDog/k9-appsec-python
 ddtrace/internal/sca/               @DataDog/k9-appsec-python
 ddtrace/internal/security/          @DataDog/k9-appsec-python

@@ -741,14 +741,6 @@ class Test_Aiohttp(_Test_Aiohttp_Base, utils.Contrib_TestClass_For_Threats):
             interface.client.settle()
             assert get_triggers(entry_span()) is None
 
-    def test_block_request(self, interface, get_entry_span_tag):
-        with override_global_config(dict(_asm_enabled=True)):
-            self.update_tracer(interface)
-            response = interface.client.get("/block_request/")
-            assert self.status(response) == 403, self.body(response)
-            assert json.loads(self.body(response))["errors"][0]["title"] == "You've been blocked"
-            assert get_entry_span_tag(http.STATUS_CODE) == "403"
-
     @pytest.mark.parametrize(("user_id", "blocked"), [("123456", True), ("111111", False)])
     def test_set_user_blocking(self, interface, entry_span, get_entry_span_tag, user_id, blocked):
         with override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=rules.RULES_GOOD_PATH)):

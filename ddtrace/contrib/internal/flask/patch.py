@@ -9,6 +9,7 @@ from werkzeug.exceptions import NotFound
 from ddtrace.contrib import trace_utils
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
+from ddtrace.internal.blocking import current_section
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.packages import get_version_for_package
@@ -121,22 +122,13 @@ class _FlaskWSGIMiddleware(_DDWSGIMiddlewareBase):
         core.dispatch("flask.start_response.pre", (flask.request, ctx, config.flask, status_code, headers))
         if not get_blocked():
             core.dispatch("flask.start_response", ("Flask",))
-            if block_config := get_blocked():
+            if block := get_blocked():
                 # response code must be set here, or it will be too late
-                result_content = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "flask.block.request.content", ()
-                ).block_requested
-                if result_content:
-                    _, status, response_headers = result_content.value
-                    result = start_response(str(status), response_headers)
-                else:
-                    response_headers = (
-                        [] if block_config.type == "none" else [("content-type", block_config.content_type)]
-                    )
-                    result = start_response(str(block_config.status_code), response_headers)
-                core.dispatch(
-                    "flask.start_response.blocked", (ctx, config.flask, response_headers, block_config.status_code)
-                )
+                section = current_section()
+                if section is not None:
+                    section.close()
+                result, response_headers, _ = self._start_blocked_response(ctx, start_response, block)
+                core.dispatch("flask.start_response.blocked", (ctx, config.flask, response_headers, block.status_code))
             else:
                 result = start_response(status_code, headers)
         else:
@@ -484,7 +476,11 @@ def patched_finalize_request(wrapped, instance, args, kwargs):
     """
     Wrapper for flask.app.Flask.finalize_request
     """
-    rv = wrapped(*args, **kwargs)
+    try:
+        rv = wrapped(*args, **kwargs)
+    except BaseException as exc:
+        core.dispatch("flask.finalize_request.error", (flask.request, config.flask, exc))
+        raise
     if getattr(rv, "is_sequence", False):
         core.dispatch("flask.finalize_request.post", (rv.response, rv.headers))
     return rv

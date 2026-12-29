@@ -18,7 +18,6 @@ from ddtrace._trace._span_pointer import _SpanPointerDescription
 from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.http_tags import set_instrumentation_resource
-from ddtrace._trace.http_tags import set_url_tags_server
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -63,6 +62,8 @@ from ddtrace.ext import redis as redisx
 from ddtrace.ext import websocket
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
+from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal._exceptions import find_exception
 from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace.internal.compat import is_valid_ip
 from ddtrace.internal.compat import maybe_stringify
@@ -354,6 +355,22 @@ def _on_traced_request_context_started_flask(ctx):
     request_span._ignore_exception(ctx.get_item("ignored_exception_type"))
 
 
+def _on_traced_request_context_ended_flask(ctx, exc_info):
+    if exc_info[1] is not None:
+        _on_flask_request_error(ctx.get_item("flask_request"), ctx.get_item("flask_config"), exc_info[1])
+
+
+def _on_flask_request_error(flask_request, flask_config, exc):
+    """Tag the request span when a block unwinds the application, as flask.start_response is then not called."""
+    if find_exception(exc, BlockingException) is None:
+        return
+    req_span = core.find_item("req_span")
+    if req_span is None:
+        return
+    _set_flask_request_tags(flask_request, req_span, flask_config)
+    trace_utils.set_http_meta(req_span, flask_config, route=req_span._get_attribute(FLASK_URL_RULE))
+
+
 def _maybe_start_http_response_span(ctx: core.ExecutionContext) -> None:
     # The request span's status and response headers are tagged by
     # WebFrameworkResponseStartedSubscriber when start_response reaches the server.
@@ -399,6 +416,13 @@ def _on_request_prepare(ctx, start_response):
         args = [start_response, req_span, app_span]
     intercept_start_response = functools.partial(wrapped, *args)
     ctx.set_item("intercept_start_response", intercept_start_response)
+
+
+def _on_wsgi_block_served(ctx, _construct_url, status, _response_headers):
+    """Replace the status message of a response that the application started and that a block replaced."""
+    req_span = ctx.get_item("req_span")
+    if req_span._get_attribute(http.STATUS_MSG) is not None:
+        req_span._set_attribute(http.STATUS_MSG, status.partition(" ")[2])
 
 
 def _on_app_success(ctx, closing_iterable):
@@ -563,7 +587,7 @@ def _on_request_span_modifier_post(ctx, flask_config, request, req_body):
     )
 
 
-def _on_traced_get_response_pre(_, ctx: core.ExecutionContext, request, before_request_tags):
+def _on_traced_get_response_pre(ctx: core.ExecutionContext, request, before_request_tags):
     before_request_tags(span_from_context(ctx), request)
     span_from_context(ctx)._set_attribute(_SPAN_MEASURED_KEY, 1)
 
@@ -655,12 +679,6 @@ def _on_django_func_wrapped(args, _unused2, _unused3, ctx, ignored_excs):
             request_span._set_ctx_item(_DJANGO_OTEL_ROUTE_APPLIED, route)
             return
         request_span = request_span._parent
-
-
-def _on_django_block_request(ctx: core.ExecutionContext, metadata: dict[str, str], django_config, url: str, query: str):
-    for tk, tv in metadata.items():
-        span_from_context(ctx)._set_attribute(tk, tv)
-    set_url_tags_server(django_config, span_from_context(ctx), url, query)
 
 
 def _on_django_after_request_headers_post(
@@ -1657,6 +1675,7 @@ def _on_proxy_request_end(
 
 def listen():
     core.on("wsgi.request.prepare", _on_request_prepare)
+    core.on("wsgi.block.served", _on_wsgi_block_served)
     core.on("wsgi.app.success", _on_app_success)
     core.on("wsgi.app.exception", _on_app_exception)
     core.on("wsgi.response.prepared", _on_response_prepared)
@@ -1666,11 +1685,12 @@ def listen():
     core.on("flask.render", _on_flask_render)
     core.on("context.started.wsgi.response", _maybe_start_http_response_span)
     core.on("context.started.flask._patched_request", _on_traced_request_context_started_flask)
+    core.on("context.ended.flask._patched_request", _on_traced_request_context_ended_flask)
+    core.on("flask.finalize_request.error", _on_flask_request_error)
     core.on("django.traced_get_response.pre", _on_traced_get_response_pre)
     core.on("django.finalize_response.pre", _on_django_finalize_response_pre)
     core.on("django.start_response", _on_django_start_response)
     core.on("django.func.wrapped", _on_django_func_wrapped)
-    core.on("django.block_request_callback", _on_django_block_request)
     core.on("django.after_request_headers.post", _on_django_after_request_headers_post)
     core.on("botocore.patched_api_call.exception", _on_botocore_patched_api_call_exception)
     core.on("botocore.patched_api_call.success", _on_botocore_patched_api_call_success)

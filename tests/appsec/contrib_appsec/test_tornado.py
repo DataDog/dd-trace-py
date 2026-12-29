@@ -1,7 +1,12 @@
+import asyncio
+from unittest import mock
+
 import pytest
+from tornado.simple_httpclient import HTTPStreamClosedError
 from tornado.testing import AsyncHTTPTestCase
 
 from ddtrace.appsec import _constants as asm_constants
+from ddtrace.ext import http
 from ddtrace.internal.packages import get_version_for_package
 from tests.appsec.contrib_appsec import utils
 from tests.appsec.contrib_appsec.tornado_app.app import get_app as tornado_get_app
@@ -68,6 +73,9 @@ class _Test_Tornado_Base:
             try:
                 interface = utils.Interface("tornado", None, ttc.http_client)
                 interface.version = TORNADO_VERSION
+                interface.app = ttc._app
+                interface.server = ttc.http_server
+                interface.io_loop = ttc.io_loop
 
                 interface.client.get = wrap_fetch(interface.client.fetch, ttc, interface)
                 interface.client.post = wrap_fetch(interface.client.fetch, ttc, interface, method="POST")
@@ -94,6 +102,11 @@ class _Test_Tornado_Base:
 
 
 class Test_Tornado(_Test_Tornado_Base, utils.Contrib_TestClass_For_Threats):
+    ENDPOINT_DISCOVERY_UNREQUESTED_PATHS = {
+        "/block_request/",
+        "/fixed_length_block_request/",
+        "/prepare_block_request/",
+    }
     ENDPOINT_DISCOVERY_EXPECTED_PATHS = {
         "/",
         "/asm/%s/%s/?",
@@ -153,6 +166,53 @@ class Test_Tornado(_Test_Tornado_Base, utils.Contrib_TestClass_For_Threats):
             assert self.status(response) == 200
             tag = get_entry_span_tag(asm_constants.API_SECURITY.NORMALIZED_ROUTE)
             assert tag is None, f"normalized_route should be unset when API Security is disabled, got {tag!r}"
+
+    def test_block_request_ends_a_started_response(self, interface: utils.Interface):
+        """The status and headers are already sent, so the response cannot be replaced, only ended."""
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            response = interface.client.get("/streamed_block_request/")
+            assert self.status(response) == 200
+            assert self.body(response) == "sent"
+
+    def test_block_request_ends_a_started_response_once(self, interface: utils.Interface):
+        """An error of the application while the response ends is not a reason to end it again."""
+        log = mock.Mock(side_effect=ValueError("log_function failed"))
+        interface.app.settings["log_function"] = log
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            assert self.body(interface.client.get("/streamed_block_request/")) == "sent"
+        log.assert_called_once()
+
+    def test_block_request_ends_a_started_fixed_length_response(self, interface: utils.Interface):
+        """Tornado closes a connection that misses bytes, which must not lose the request span."""
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            with pytest.raises(HTTPStreamClosedError):
+                interface.client.get("/fixed_length_block_request/")
+        (span,) = [span for span in interface.tracer._span_aggregator.writer.pop() if span.name == "tornado.request"]
+        assert span.get_tag(http.STATUS_CODE) == "200"
+
+    def test_block_request_in_prepare_releases_the_connection(self, interface: utils.Interface):
+        """The server waits for prepare() to end before it reads a streamed body."""
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            response = interface.client.post("/prepare_block_request/", data="body", headers={"Connection": "close"})
+            assert self.status(response) == 403
+            server = interface.server
+
+            async def wait_for_the_connection() -> None:
+                while server._connections:
+                    await asyncio.sleep(0.01)
+
+            interface.io_loop.run_sync(wait_for_the_connection, timeout=5)
+
+    def test_block_request_after_the_response_is_finished(self, interface: utils.Interface):
+        with override_global_config(dict(_asm_enabled=True)):
+            self.update_tracer(interface)
+            response = interface.client.get("/finished_block_request/")
+            assert self.status(response) == 200
+            assert self.body(response) == "done"
 
 
 class Test_Tornado_RC(_Test_Tornado_Base, utils.Contrib_TestClass_For_Threats_RC):

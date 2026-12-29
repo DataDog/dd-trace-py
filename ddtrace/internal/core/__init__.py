@@ -25,7 +25,7 @@ This example shows how ``core.context_with_data`` might be used to create a node
         with core.context_with_data(
             "flask._patched_request",
             flask_request=flask.request,
-            block_request_callable=_block_request_callable,
+            flask_config=config.flask,
         ) as ctx, span_from_context(ctx):
             return wrapped(*args, **kwargs)
 
@@ -36,10 +36,9 @@ the Tracing code in ``ddtrace/tracing`` can create a span directly from it (that
 is in this example).
 
 The ``ExecutionContext`` object in this example also holds some data that you wouldn't typically find on
-spans, like ``flask_request`` and ``block_request_callable``. These illustrate the context's utility as a
-generic container for data that Datadog products need related to the current execution. ``block_request_callable``
-happens to be used in ``ddtrace/appsec`` by the AppSec product code to make request-blocking decisions, and
-``flask_request`` is a reference to a library-specific function that Tracing uses.
+spans, like ``flask_request`` and ``flask_config``. These illustrate the context's utility as a
+generic container for data that Datadog products need related to the current execution. ``flask_request`` is a
+reference to a library-specific object that Tracing uses.
 
 The first argument to ``context_with_data`` is the unique name of the context. When choosing this name,
 consider how to differentiate it from other similar contexts while making its purpose clear. An easy default
@@ -77,16 +76,15 @@ For example, the Flask integration calls ``dispatch`` to indicate that a blocked
 passing some data along with the event::
 
 
-    call = tracer.trace("operation")
-    core.dispatch("flask.blocked_request_callable", call)
+    core.dispatch("wsgi.block.served", (ctx, construct_url, status, response_headers))
 
 
 The AppSec code listens for this event and does some AppSec-specific stuff in the handler::
 
 
-    def _on_flask_blocked_request():
+    def _on_wsgi_block_served(ctx, construct_url, status, response_headers):
         core.set_item(HTTP_REQUEST_BLOCKED, True)
-    core.on("flask.blocked_request_callable", _on_flask_blocked_request)
+    core.on("wsgi.block.served", _on_wsgi_block_served)
 
 
 ``ExecutionContexts`` also generate their own start and end events that Product code can respond to

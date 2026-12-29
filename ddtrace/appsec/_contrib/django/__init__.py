@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from typing import Any
 from typing import Optional
 
@@ -12,7 +11,6 @@ from ddtrace.appsec._asm_request_context import _set_headers_and_response
 from ddtrace.appsec._asm_request_context import call_waf_callback
 from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import in_asm_context
-from ddtrace.appsec._asm_request_context import set_block_request_callable
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import LOGIN_EVENTS_MODE
 from ddtrace.appsec._constants import WAF_ACTIONS
@@ -26,8 +24,6 @@ from ddtrace.contrib.internal.trace_utils_base import set_user
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal.core import ExecutionContext
-from ddtrace.internal.core.events import Event
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.settings.integration import IntegrationConfig
@@ -276,15 +272,6 @@ def _on_django_signup_user(
             span._set_attribute(APPSEC.USER_LOGIN_USERID, user_id)
 
 
-def _on_traced_get_response_pre(
-    block_callable: Callable[[], None],
-    _ctx: ExecutionContext[Event],
-    _request: Any,
-    _before_request_tags: Any,
-) -> None:
-    set_block_request_callable(block_callable)
-
-
 def listen() -> None:
     core.on("django.login", _on_django_login)
     core.on("django.auth", _on_django_auth, "user")
@@ -298,4 +285,3 @@ def listen() -> None:
     core.on("django.after_request_headers.finalize", _set_headers_and_response)
 
     core.on("context.ended.django.traced_get_response", _on_context_ended)
-    core.on("django.traced_get_response.pre", _on_traced_get_response_pre)

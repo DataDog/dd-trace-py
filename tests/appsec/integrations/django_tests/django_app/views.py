@@ -132,7 +132,7 @@ def untrusted_serialization_yaml_safe_load_view(request):
     return HttpResponse("OK", status=200)
 
 
-def block_callable_view(request):
+def block_request_view(request):
     _asm_request_context.block_request()
     return HttpResponse("OK", status=200)
 

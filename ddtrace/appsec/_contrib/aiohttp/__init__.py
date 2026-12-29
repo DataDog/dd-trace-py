@@ -11,8 +11,6 @@ from ddtrace.appsec._asm_request_context import call_waf_callback
 from ddtrace.appsec._asm_request_context import get_active_asm_context
 from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
-from ddtrace.appsec._asm_request_context import set_block_request_callable
-from ddtrace.appsec._asm_request_context import set_blocked
 from ddtrace.appsec._asm_request_context import set_body_response
 from ddtrace.appsec._asm_request_context import set_waf_address
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
@@ -136,12 +134,6 @@ def _check_blocked() -> None:
         raise BlockingException(block)
 
 
-def _block_request() -> None:
-    if not get_blocked():
-        set_blocked(Block_config())
-    _check_blocked()
-
-
 def _on_request_start(ctx: core.ExecutionContext[Any], request: Any, max_body_size: int) -> None:
     if not asm_config._asm_enabled or get_active_asm_context() is None:
         return
@@ -152,7 +144,6 @@ def _on_request_start(ctx: core.ExecutionContext[Any], request: Any, max_body_si
 
 def _start_request(ctx: core.ExecutionContext[Any], request: Any, max_body_size: int) -> None:
     logger.debug("aiohttp::srb_on_request")
-    set_block_request_callable(_block_request)
     span = span_from_context(ctx)
     if span is not None:
         trace_utils.set_http_meta(

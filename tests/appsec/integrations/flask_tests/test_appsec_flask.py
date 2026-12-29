@@ -1,10 +1,17 @@
+import contextvars
+import threading
+
+import flask
 import pytest
+from werkzeug.test import EnvironBuilder
 
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
+from ddtrace.appsec._trace_utils import block_request
 from ddtrace.appsec._trace_utils import block_request_if_user_blocked
 from ddtrace.contrib.internal.sqlite3.patch import patch
 from ddtrace.ext import http
 from ddtrace.internal import constants
+from ddtrace.internal.blocking import in_blocking_section
 from ddtrace.internal.utils.http import _format_template
 from tests.appsec.appsec_utils import flask_server
 import tests.appsec.rules as rules
@@ -41,8 +48,6 @@ class FlaskAppSecTestCase(BaseFlaskTestCase):
         # test a manual call to the blocking callable stored in _asm_request_context
         @self.app.route("/block")
         def test_route():
-            from ddtrace.appsec._asm_request_context import block_request
-
             return block_request()
 
         with override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=rules.RULES_GOOD_PATH)):
@@ -93,6 +98,72 @@ class FlaskAppSecTestCase(BaseFlaskTestCase):
 
             resp = self.client.get("/checkuser/%s" % _ALLOWED_USER, headers={"Accept": "text/html"})
             assert resp.status_code == 200
+
+    def test_block_request_in_after_request(self):
+        @self.app.route("/items/<int:item_id>")
+        def item(item_id):
+            return "Ok", 200
+
+        @self.app.after_request
+        def block(response):
+            block_request()
+            return response
+
+        with override_global_config(dict(_asm_enabled=True)):
+            self._aux_appsec_prepare_tracer()
+            assert self.client.get("/items/3").status_code == 403
+        root_span = self.pop_spans()[0]
+        assert root_span.get_tag(http.STATUS_CODE) == "403"
+        assert root_span.get_tag(http.ROUTE) == "/items/<int:item_id>"
+        assert (
+            root_span.get_metric("flask.view_args.item_id") == 3 or root_span.get_tag("flask.view_args.item_id") == "3"
+        )
+
+    def test_response_blocked_by_its_status(self):
+        """The block is served out of the section, and the response it replaces is closed."""
+        closed = []
+        in_section = []
+
+        @self.app.route("/missing")
+        def missing():
+            response = flask.make_response("Not found", 404)
+            response.call_on_close(lambda: closed.append(True))
+            return response
+
+        def start_response(status, headers, exc_info=None):
+            in_section.append((status, in_blocking_section()))
+
+        with override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=rules.RULES_SRB_RESPONSE)):
+            self._aux_appsec_prepare_tracer()
+            response = self.app(EnvironBuilder("/missing").get_environ(), start_response)
+            assert b"You've been blocked" in b"".join(response)
+            response.close()
+        assert in_section == [("403 Forbidden", False)]
+        assert closed == [True]
+
+    def test_blocked_response_belongs_to_the_blocked_request(self):
+        """A request served by another thread in the meantime must not receive the tags of this block."""
+
+        @self.app.route("/concurrent")
+        def concurrent():
+            return "Ok", 200
+
+        @self.app.route("/blocked")
+        def blocked():
+            thread = threading.Thread(target=contextvars.Context().run, args=(self.client.get, "/concurrent"))
+            thread.start()
+            thread.join()
+            return "Not found", 404
+
+        with override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=rules.RULES_SRB_RESPONSE)):
+            self._aux_appsec_prepare_tracer()
+            assert self.client.get("/blocked").status_code == 403
+
+        requests = [span for span in self.pop_spans() if span.name == "flask.request"]
+        assert {span.get_tag(http.URL): span.get_tag(http.STATUS_CODE) for span in requests} == {
+            "http://localhost/blocked": "403",
+            "http://localhost/concurrent": "200",
+        }
 
 
 @pytest.mark.parametrize(

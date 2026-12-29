@@ -33,6 +33,7 @@ from ddtrace.internal import core
 from ddtrace.internal import span_bus
 from ddtrace.internal import telemetry
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.blocking import in_blocking_section
 from ddtrace.internal.constants import Constant_Class
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.inferred_spans import is_inferred_span
@@ -166,7 +167,6 @@ class ASM_Environment:
         self.waf_info: Optional[Callable[[], DDWaf_info]] = None
         self.waf_addresses: dict[str, Any] = {}
         self.waf_callable: Optional[WafCallable] = waf_callable
-        self.block_callable: Optional[Callable[[], None]] = None
         self.telemetry: Telemetry_result = Telemetry_result()
         self.addresses_sent: set[str] = set()
         self.waf_triggers: list[WafEvent] = []
@@ -432,7 +432,10 @@ def _ctype_from_headers(block_config: Block_config) -> None:
     headers = get_headers()
     if headers is None:
         return
-    if (block_config.type == "auto" and _use_html(headers)) or block_config.type == "html":
+    if block_config.type == "auto":
+        # Set both ways: the block can have been negotiated for a nested request before.
+        block_config.content_type = "text/html" if _use_html(headers) else "application/json"
+    elif block_config.type == "html":
         block_config.content_type = "text/html"
 
 
@@ -443,16 +446,6 @@ def set_blocked(blocked: Block_config) -> None:
         return
     _ctype_from_headers(blocked)
     env.blocked = blocked
-
-
-def set_blocked_dict(block: Union[dict[str, Any], Block_config, None]) -> None:
-    if isinstance(block, dict):
-        blocked = Block_config(**block)
-    elif block is None:
-        blocked = Block_config()
-    else:
-        blocked = block
-    set_blocked(blocked)
 
 
 def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> None:
@@ -563,7 +556,6 @@ def finalize_asm_env(env: ASM_Environment) -> None:
             entry_span._set_attribute(APPSEC.RC_PRODUCTS, env.rc_products)
 
     # Manually clear reference cycles to simplify the work for the GC
-    env.block_callable = None
     env.waf_callable = None
     core.discard_local_item(_ASM_CONTEXT)
 
@@ -685,27 +677,15 @@ def get_headers_case_sensitive() -> bool:
     return get_waf_address(SPAN_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES_CASE, False)  # type: ignore[no-any-return]
 
 
-def set_block_request_callable(block_callable: Optional[Callable[[], None]]) -> None:
-    """
-    Sets a callable that could be use to do a best-effort to block the request. If
-    the callable need any params, like headers, they should be curried with
-    functools.partial.
-    """
-    if asm_config._asm_enabled and block_callable:
-        env = get_active_asm_context()
-        if env is not None:
-            env.block_callable = block_callable
-
-
 def block_request() -> None:
-    """
-    Calls or returns the stored block request callable, if set.
-    """
+    """Block the current request, if the integration can still replace its response."""
     env = get_active_asm_context()
-    if env is not None and env.block_callable is not None:
-        env.block_callable()
-    else:
+    if env is None or not in_blocking_section():
         logger.warning(WARNING_TAGS.BLOCK_REQUEST_NOT_CALLABLE, extra=log_extra, stack_info=True)
+        return
+    if env.blocked is None:
+        set_blocked(Block_config())
+    raise BlockingException(env.blocked)
 
 
 def get_data_sent() -> set[str]:
@@ -720,12 +700,10 @@ def asm_request_context_set(
     remote_ip: Optional[str] = None,
     headers: Any = None,
     headers_case_sensitive: bool = False,
-    block_request_callable: Optional[Callable[[], None]] = None,
 ) -> None:
     set_ip(remote_ip)
     set_headers(headers)
     set_headers_case_sensitive(headers_case_sensitive)
-    set_block_request_callable(block_request_callable)
 
 
 def set_waf_telemetry_results(
@@ -819,7 +797,6 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
             core.get_item("remote_addr"),
             headers,
             headers_case_sensitive,
-            core.get_item("block_request_callable"),
         )
 
 
@@ -961,8 +938,8 @@ def _set_headers(span: SpanData, headers: Any, kind: str, only_asm_enabled: bool
 
 
 def asm_listen() -> None:
-    core.on("asm.set_blocked", set_blocked_dict)
     core.on("asm.get_blocked", get_blocked, "block_config")
+    core.on("request.blocked", set_blocked)
 
 
 def iast_disabled_taint_sources() -> "contextlib.AbstractContextManager[None]":

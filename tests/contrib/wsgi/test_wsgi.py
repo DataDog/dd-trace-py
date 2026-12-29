@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+import contextlib
 from contextvars import ContextVar
 import gc
 import io
@@ -8,11 +9,13 @@ from typing import Callable
 from typing import Optional
 from unittest import mock
 import weakref
+from wsgiref.handlers import SimpleHandler
 
 import pytest
 from webtest import TestApp
 
 from ddtrace import config
+from ddtrace.appsec._utils import Block_config
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib._events.web_framework import WebFrameworkEvents
@@ -27,6 +30,8 @@ from ddtrace.contrib.internal.wsgi.wsgi import construct_url
 from ddtrace.contrib.internal.wsgi.wsgi import get_request_headers
 from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
+from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.blocking import in_blocking_section
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.constants import _SERVICE_SOURCE
 from ddtrace.internal.span_bus import span_from_context
@@ -2246,3 +2251,155 @@ def test_wsgi_legacy_baggage_keys_keep_their_names():
     b"".join(DDWSGIMiddleware(app)(environ, lambda *args: None))
     # Extraction reads the WSGI environ, where HTTP_OT_BAGGAGE_USER_ID yields user_id.
     assert baggage == {"user_id": "alice", "user-id": None}, baggage
+
+
+def _run_wsgi_server(app: Callable[..., Any]) -> tuple[bytes, bytes]:
+    """Run a request with the standard library server. Return the status line and the body."""
+    output = io.BytesIO()
+    environ = _make_wsgi_environ({"SERVER_PROTOCOL": "HTTP/1.1"})
+    SimpleHandler(io.BytesIO(), output, io.StringIO(), environ).run(app)
+    head, _, body = output.getvalue().partition(b"\r\n\r\n")
+    return head.split(b"\r\n")[0], body
+
+
+def _block(*args: Any, **kwargs: Any) -> Any:
+    raise BlockingException(Block_config())
+
+
+@pytest.mark.parametrize("started", [None, "200 OK", "500 Internal Server Error"])
+def test_blocked_request_is_served_by_a_wsgi_server(tracer: Any, test_spans: Any, started: Optional[str]) -> None:
+    """The standard library server rejects a bare status code, and headers replaced without exc_info."""
+    in_section: list[bool] = []
+
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        in_section.append(in_blocking_section())
+        if started is not None:
+            start_response(started, [("Content-Type", "text/plain")])
+        return _block()
+
+    assert _run_wsgi_server(DDWSGIMiddleware(app))[0] == b"HTTP/1.0 403 Forbidden"
+    assert in_section == [True]
+    spans = test_spans.pop()
+    assert {"wsgi.request", "wsgi.application", "wsgi.response"} <= {span.name for span in spans}
+    assert [span.name for span in spans if span.error] == []
+    request_span = next(span for span in spans if span.name == "wsgi.request")
+    assert request_span.get_tag("http.status_code") == "403"
+    assert request_span.get_tag("http.status_msg") in (None, "Forbidden")
+
+
+def test_block_after_the_body_started_aborts_the_response(tracer: Any, test_spans: Any) -> None:
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        start_response("200 OK", [("Content-Type", "text/plain")])(b"sent")
+        return _block()
+
+    assert _run_wsgi_server(DDWSGIMiddleware(app)) == (b"HTTP/1.0 200 OK", b"sent")
+    spans = test_spans.pop()
+    assert {"wsgi.request", "wsgi.application"} <= {span.name for span in spans}
+    # The tags describe the response that the client got, not the refused one.
+    request_span = next(span for span in spans if span.name == "wsgi.request")
+    assert request_span.get_tag("http.status_code") == "200"
+
+
+def test_refused_blocked_response_is_freed_without_cyclic_gc(tracer: Any, test_spans: Any) -> None:
+    class Owned:
+        pass
+
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        start_response("200 OK", [])
+        return _block()
+
+    def start_response(status: str, headers: list[tuple[str, str]], exc_info: Any = None) -> Any:
+        # Like a server that already sent the headers.
+        if exc_info is not None:
+            try:
+                raise exc_info[1].with_traceback(exc_info[2])
+            finally:
+                exc_info = None
+
+    def request() -> weakref.ref[Owned]:
+        owned = Owned()
+        with pytest.raises(RuntimeError, match="Request blocked"):
+            DDWSGIMiddleware(app)(_make_wsgi_environ({"owned": owned}), start_response)
+        return weakref.ref(owned)
+
+    gc.collect()
+    gc.disable()
+    try:
+        reference = request()
+        test_spans.pop()
+        assert reference() is None
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize("started", [None, "500 Internal Server Error"])
+def test_nested_middleware_finishes_the_spans_of_a_block(
+    monkeypatch: pytest.MonkeyPatch, tracer: Any, test_spans: Any, started: Optional[str]
+) -> None:
+    # AppSec reports the block to every middleware of the request.
+    monkeypatch.setattr(wsgi_module, "get_blocked", lambda: None)
+
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        monkeypatch.setattr(wsgi_module, "get_blocked", Block_config)
+        if started is not None:
+            start_response(started, [])
+        return _block()
+
+    assert _run_wsgi_server(DDWSGIMiddleware(DDWSGIMiddleware(app)))[0] == b"HTTP/1.0 403 Forbidden"
+    spans = test_spans.pop()
+    names = [span.name for span in spans]
+    assert names.count("wsgi.request") == names.count("wsgi.application") == names.count("wsgi.response") == 2
+    assert [span.name for span in spans if span.error] == []
+
+
+def test_replaced_status_keeps_an_error_that_it_did_not_set(tracer: Any, test_spans: Any) -> None:
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
+        global_tracer.current_root_span().error = 1
+        start_response("500 Internal Server Error", [])
+        return _block()
+
+    _run_wsgi_server(DDWSGIMiddleware(app))
+    assert next(span for span in test_spans.pop() if span.name == "wsgi.request").error == 1
+
+
+@pytest.mark.parametrize("error", [None, ValueError, KeyboardInterrupt])
+def test_response_replaced_by_a_block_is_closed_once(
+    monkeypatch: pytest.MonkeyPatch, tracer: Any, test_spans: Any, error: Optional[type[BaseException]]
+) -> None:
+    """The application caught the block and answered anyway."""
+    response = mock.MagicMock()
+    response.close.side_effect = error
+    monkeypatch.setattr(wsgi_module, "get_blocked", lambda: None)
+
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Any:
+        monkeypatch.setattr(wsgi_module, "get_blocked", Block_config)
+        start_response("200 OK", [])
+        return response
+
+    with pytest.raises(KeyboardInterrupt) if error is KeyboardInterrupt else contextlib.nullcontext():
+        list(DDWSGIMiddleware(app)(_make_wsgi_environ(), lambda *args: None))
+    response.close.assert_called_once_with()
+    response.__iter__.assert_not_called()
+
+
+def test_blocked_response_with_a_custom_status(tracer: Any, test_spans: Any) -> None:
+    def block_content(*args: Any) -> tuple[int, list[tuple[str, str]], bytes]:
+        return 499, [], b"custom"
+
+    core.on("wsgi.block.started", block_content, "status_headers_content")
+    try:
+        assert _run_wsgi_server(DDWSGIMiddleware(_block)) == (b"HTTP/1.0 499 Blocked", b"custom")
+    finally:
+        core.reset_listeners("wsgi.block.started", block_content)
+
+
+def test_blocked_request_does_not_block_again_while_it_is_served(tracer: Any, test_spans: Any) -> None:
+    in_section: list[bool] = []
+
+    def start_response(status: str, headers: list[tuple[str, str]], exc_info: Any = None) -> None:
+        in_section.append(in_blocking_section())
+
+    response = DDWSGIMiddleware(_block)(_make_wsgi_environ(), start_response)
+    list(response)
+    response.close()
+    assert in_section == [False]

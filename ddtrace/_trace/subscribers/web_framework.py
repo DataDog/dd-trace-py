@@ -15,6 +15,7 @@ from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace._trace.wsgi import WSGIRequestEvent
+from ddtrace.constants import ERROR_TYPE
 from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal.core.subscriber import Subscriber
@@ -162,6 +163,10 @@ class WebFrameworkResponseStartedSubscriber(Subscriber):
             # The response may start while another request's context is current (deferred or
             # interleaved responses). Tag in the owning context so client IP lookup and AppSec
             # listeners see this request's state, without restarting its lifecycle.
+            if event.status_set_error and span._get_attribute(ERROR_TYPE) is None:
+                # This response replaces the one whose status marked the span as an error.
+                span.error = 0
+            had_error = span.error
             with core.activate_context(ctx):
                 set_http_meta(
                     span=span,
@@ -169,6 +174,7 @@ class WebFrameworkResponseStartedSubscriber(Subscriber):
                     status_code=event.response_status_code,
                     response_headers=event.response_headers,
                 )
+            event.status_set_error = bool(span.error and not had_error)
             event.response_tagged_on_start = True
         except Exception:
             log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)

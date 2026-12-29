@@ -3,7 +3,10 @@ import logging
 import pytest
 
 from ddtrace.appsec import _asm_request_context
+from ddtrace.appsec._utils import Block_config
+from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.security._taint_sources import _is_iast_taint_source_enabled
 from ddtrace.internal.settings.asm import config as asm_config
 from tests.appsec.utils import asm_context
@@ -51,14 +54,11 @@ def test_context_set_and_reset():
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
         headers_case_sensitive=True,
-        block_request_callable=(lambda: True),
         config=config_asm,
     ):
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
-        env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.block_callable is not None
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}
     assert _asm_request_context.get_active_asm_context() is None
@@ -69,7 +69,7 @@ def test_context_set_and_reset():
         config=config_asm,
     ):
         assert not _asm_request_context.get_headers_case_sensitive()
-        assert not _asm_request_context.block_request()
+        assert _asm_request_context.block_request() is None
 
 
 def test_set_get_ip():
@@ -84,36 +84,48 @@ def test_set_get_headers():
         assert _asm_request_context.get_headers() == _TEST_HEADERS
 
 
-def test_call_block_callable_none():
+def test_block_request_outside_a_blocking_section():
+    assert _asm_request_context.block_request() is None
     with asm_context(config=config_asm):
-        _asm_request_context.set_block_request_callable(None)
-        assert not _asm_request_context.block_request()
-    assert not _asm_request_context.block_request()
+        assert _asm_request_context.block_request() is None
+        assert _asm_request_context.get_blocked() is None
 
 
-def test_call_block_callable_noargs():
-    def _callable():
-        return 42
+@pytest.mark.parametrize(
+    ("headers", "content_type"), [({}, "application/json"), ({"Accept": "text/html"}, "text/html")]
+)
+def test_block_request_records_and_raises_the_default_block(headers, content_type):
+    with asm_context(headers=headers, config=config_asm), BlockingSection(core.current) as section:
+        _asm_request_context.block_request()
+    assert section.block.status_code == 403
+    assert section.block.content_type == content_type
 
+
+def test_block_request_keeps_the_waf_decision():
+    with asm_context(config=config_asm), BlockingSection(core.current) as section:
+        decided = Block_config(status_code=429)
+        _asm_request_context.set_blocked(decided)
+        _asm_request_context.block_request()
+    assert section.block is decided
+
+
+@pytest.mark.parametrize(("outer", "inner"), [("application/json", "text/html"), ("text/html", "application/json")])
+def test_block_of_a_nested_request_is_served_by_the_outer_one(outer, inner):
+    with asm_context(service="outer", headers={"Accept": outer}, config=config_asm):
+        with BlockingSection(core.current) as section:
+            with asm_context(service="inner", headers={"Accept": inner}):
+                _asm_request_context.block_request()
+        assert section.block is not None
+        assert section.block.content_type == outer
+        assert _asm_request_context.get_blocked() is section.block
+
+
+def test_block_request_in_a_section_nested_in_the_asm_context():
+    """A user span can open the ASM context before the framework opens its section."""
     with asm_context(config=config_asm):
-        _asm_request_context.set_block_request_callable(_callable)
-        env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.block_callable is not None
-        assert env.block_callable() == 42
-    assert _asm_request_context.get_active_asm_context() is None
-
-
-def test_call_block_callable_curried():
-    class TestException(Exception):
-        pass
-
-    def _callable():
-        raise TestException()
-
-    with asm_context(config=config_asm):
-        _asm_request_context.set_block_request_callable(_callable)
-        with pytest.raises(TestException):
-            assert _asm_request_context.block_request()
+        with core.context_with_data("framework") as ctx, BlockingSection(ctx) as section:
+            _asm_request_context.block_request()
+        assert section.block is _asm_request_context.get_blocked() is not None
 
 
 def test_set_get_headers_case_sensitive():
@@ -171,15 +183,11 @@ def test_asm_request_context_manager():
         ip_addr=_TEST_IP,
         headers=_TEST_HEADERS,
         headers_case_sensitive=True,
-        block_request_callable=(lambda: 42),
         config=config_asm,
     ):
         assert _asm_request_context.get_ip() == _TEST_IP
         assert _asm_request_context.get_headers() == _TEST_HEADERS
         assert _asm_request_context.get_headers_case_sensitive()
-        env = _asm_request_context.get_active_asm_context()
-        assert env is not None and env.block_callable is not None
-        assert env.block_callable() == 42
 
     assert _asm_request_context.get_ip() is None
     assert _asm_request_context.get_headers() == {}

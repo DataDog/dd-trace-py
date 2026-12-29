@@ -6,6 +6,7 @@ from flask import Flask
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from tests.appsec.contrib_appsec.flask_app.app import app as flat_app
+from tests.appsec.contrib_appsec.flask_app.app import block_request
 from tests.appsec.contrib_appsec.flask_app.app import buggy_endpoint
 from tests.appsec.contrib_appsec.flask_app.app import exception_group_block
 from tests.appsec.contrib_appsec.flask_app.app import files_catch_all
@@ -37,6 +38,7 @@ def _make_root_app():
     app.route("/login/", methods=["GET"])(login_user)
     app.route("/login_sdk", methods=["GET"])(login_user_sdk)
     app.route("/login_sdk/", methods=["GET"])(login_user_sdk)
+    app.route("/block_request/", methods=["GET"])(block_request)
     app.route("/exception-group-block", methods=["GET"])(exception_group_block)
     app.route("/buggy_endpoint/", methods=None)(buggy_endpoint)
     # RFC-1103 normalized-route coverage: these live on the root app (not a DM sub-app) so

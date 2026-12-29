@@ -211,6 +211,28 @@ def test_only_owner_finish_flushes_shared_asm_context(mock_run, tracer):
     assert mock_run.call_count == 1
 
 
+@pytest.mark.parametrize(
+    ("actions", "status_code", "block_type"),
+    [
+        ({"block_request": {}}, 403, "auto"),
+        ({"redirect_request": {"status_code": 302, "location": "/blocked"}}, 302, "none"),
+    ],
+)
+def test_block_actions_record_a_block(tracer, actions, status_code, block_type):
+    """The callers raise the recorded block whenever the WAF returns a block action, even without parameters."""
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
+
+    result = DDWaf_result(1, [], actions, 0.0, 0.0, False, _observator(), {})
+    with (
+        mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run", return_value=result),
+        asm_context(tracer=tracer, config={"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_GOOD_PATH}),
+    ):
+        _asm_request_context.call_waf_callback({"REQUEST_USER_ID": "user"}, force_sent=True)
+        block = _asm_request_context.get_blocked()
+        assert (block.status_code, block.type) == (status_code, block_type)
+
+
 @pytest.mark.parametrize("rule, _exc", [(rules.RULES_MISSING_PATH, IOError), (rules.RULES_BAD_PATH, ValueError)])
 def test_enable_bad_rules(rule, _exc, tracer):
     # by default enable must not crash but display errors in the logs

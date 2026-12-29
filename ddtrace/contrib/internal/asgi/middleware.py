@@ -18,7 +18,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal._exceptions import find_exception
+from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.compat import is_valid_ip
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
@@ -28,7 +28,6 @@ from ddtrace.internal.settings import env
 from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils import get_blocked
-from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.formats import asbool
@@ -106,9 +105,13 @@ def span_from_scope(scope: Mapping[str, Any]) -> Optional[Span]:
     return scope.get("datadog", {}).get("request_spans", [None])[0]
 
 
+class _BlockedMessage(dict[str, Any]):
+    """Message of a blocked response, that an enclosing middleware forwards instead of blocking it again."""
+
+
 async def _blocked_asgi_app(scope: Mapping[str, Any], receive: Callable, send: Callable):
-    await send({"type": "http.response.start", "status": 403, "headers": []})
-    await send({"type": "http.response.body", "body": b""})
+    await send(_BlockedMessage(type="http.response.start", status=403, headers=[]))
+    await send(_BlockedMessage(type="http.response.body", body=b""))
 
 
 def _parse_response_cookies(response_headers: Mapping[str, str]) -> Mapping[str, Any]:
@@ -419,6 +422,8 @@ class TraceMiddleware:
                         if "datadog" not in scope or "current_receive_span" not in scope["datadog"]:
                             recv_span.finish()
 
+            section = BlockingSection(ctx)
+
             @wraps(send)
             async def wrapped_send(message: Mapping[str, Any]):
                 """
@@ -476,9 +481,15 @@ class TraceMiddleware:
                     return await send(message)
                 self._handle_http_response(scope, message, span, method, response_headers)
                 core.dispatch("asgi.finalize_response", (message.get("body"), response_headers, is_subapp))
-                blocked = get_blocked()
-                if blocked:
+                if isinstance(message, _BlockedMessage):
+                    # What follows belongs to the same response, even if a middleware rebuilds the messages of the body.
+                    section.is_served = True
+                elif section.is_served:
+                    message = _BlockedMessage(message)
+                elif blocked := get_blocked():
                     raise BlockingException(blocked)
+                if message.get("type") == "http.response.start":
+                    section.close()
                 try:
                     return await send(message)
                 finally:
@@ -501,7 +512,7 @@ class TraceMiddleware:
 
             async def wrapped_blocked_send(message: Mapping[str, Any]):
                 result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "asgi.block.started", (ctx, url)
+                    "asgi.block.started", (ctx, url, section.block)
                 ).status_headers_content
                 if result:
                     status, headers, content = result.value
@@ -528,25 +539,21 @@ class TraceMiddleware:
 
             wrapped_recv = wrapped_receive if scope["type"] == "websocket" else receive
             try:
-                if not is_subapp:
-                    core.dispatch("asgi.start_request", ("asgi",))
-                # Do not block right here. Wait for route to be resolved in starlette/patch.py
-                return await self.app(scope, wrapped_recv, wrapped_send)
-            except BlockingException as e:
-                set_blocked(e.args[0])
+                try:
+                    with section:
+                        if scope["type"] != "http":
+                            # A websocket connection has no response to replace.
+                            section.close()
+                        if not is_subapp:
+                            core.dispatch("asgi.start_request", ("asgi",))
+                        # Do not block right here. Wait for route to be resolved in starlette/patch.py
+                        return await self.app(scope, wrapped_recv, wrapped_send)
+                except BaseException as exc:
+                    span.set_exc_info(type(exc), exc, exc.__traceback__)
+                    if isinstance(exc, Exception):
+                        self.handle_exception_span(exc, span)
+                    raise
                 return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
-            except Exception as exc:
-                (exc_type, exc_val, exc_tb) = sys.exc_info()
-                span.set_exc_info(exc_type, exc_val, exc_tb)
-                self.handle_exception_span(exc, span)
-                raise
-            except BaseException as exception:
-                # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
-                if exc := find_exception(exception, BlockingException):
-                    set_blocked(exc.args[0])
-                    return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
-                span.set_exc_info(*sys.exc_info())
-                raise
             finally:
                 core.dispatch("web.request.final_tags", (span,))
                 # If resource_paths was never populated (e.g. CORSMiddleware short-circuited

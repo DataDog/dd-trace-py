@@ -416,6 +416,13 @@ def login_user_sdk(request):
     return HttpResponse("login failure", status=401)
 
 
+def block_request(request):
+    from ddtrace.appsec.trace_utils import block_request as appsec_block_request
+
+    appsec_block_request()
+    return HttpResponse("not blocked")
+
+
 @csrf_exempt
 def exception_group_block(request):
     """Endpoint to test that BlockingException wrapped in BaseExceptionGroup is properly handled."""
@@ -496,6 +503,7 @@ if django.VERSION >= (2, 0, 0):
         path("login", login_user, name="login"),
         path("login_sdk/", login_user_sdk, name="login_sdk"),
         path("login_sdk", login_user_sdk, name="login_sdk"),
+        path("block_request/", block_request, name="block_request"),
         path("exception-group-block", exception_group_block, name="exception_group_block"),
         # RFC-1103 normalized-route coverage: multi-param-in-segment (rule 5) and `<path:...>` catch-all (rule 5).
         path("multi-param/<str:first>.<str:last>/", multi_param_segment, name="multi_param_segment"),
@@ -525,5 +533,6 @@ else:
         ),
         path("login/", login_user, name="login"),
         path("login", login_user, name="login"),
+        path("block_request/", block_request, name="block_request"),
         path("exception-group-block", exception_group_block, name="exception_group_block"),
     ]

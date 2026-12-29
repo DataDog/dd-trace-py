@@ -44,7 +44,7 @@ def test_django_client_ip_nothing(client, test_spans, tracer):
         assert not ip or ip == "127.0.0.1"  # this varies when running under PyCharm or CI
 
 
-def test_request_block_request_callable(client, test_spans, tracer):
+def test_block_request(client, test_spans, tracer):
     with override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=rules.RULES_GOOD_PATH)):
         root, result = _aux_appsec_get_root_span(
             client,
@@ -53,7 +53,7 @@ def test_request_block_request_callable(client, test_spans, tracer):
             url="/appsec/block/",
             headers={"HTTP_X_REAL_IP": rules._IP.DEFAULT, "HTTP_USER_AGENT": "fooagent"},
         )
-        # Should not block by IP, but the block callable is called directly inside that view
+        # Should not block by IP, but that view calls block_request()
         assert result.status_code == 403
         body = result.content.decode()
         body_parsed = re.sub(
@@ -79,7 +79,7 @@ def test_create_new_user(client, test_spans, tracer):
             url="/appsec/signup/?login=john&pwd=secret",
             headers={"HTTP_USER_AGENT": "fooagent"},
         )
-        # Should not block by IP, but the block callable is called directly inside that view
+        # Should not block by IP, but that view calls block_request()
         assert result.status_code == 200
         assert result.content == b"OK"
         assert root.get_tag(http.STATUS_CODE) == "200"

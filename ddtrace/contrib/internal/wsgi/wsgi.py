@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Sized
+from http import HTTPStatus
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
@@ -34,13 +35,12 @@ from ddtrace.contrib.internal import trace_utils
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
-from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal._exceptions import find_exception
+from ddtrace.internal.blocking import BlockingSection
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
+from ddtrace.internal.utils import Block_config
 from ddtrace.internal.utils import get_blocked
-from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.propagation._utils import from_wsgi_header
@@ -205,6 +205,23 @@ def _wrap_response(
     return _WSGIResponseIterable(response, on_complete, app_is_iterator or is_file_wrapper)
 
 
+def _format_wsgi_status(status: int) -> str:
+    """Return the status line PEP 3333 requires: a bare code is not valid."""
+    try:
+        return f"{status} {HTTPStatus(status).phrase}"
+    except ValueError:
+        return f"{status} Blocked"
+
+
+def _close_response(response: Iterable[Any]) -> None:
+    """Close a response that the server never receives. Looking up close() runs application code too."""
+    try:
+        if (close := getattr(response, "close", None)) is not None:
+            close()
+    except Exception:
+        log.debug("Failed to close a discarded WSGI response", exc_info=True)
+
+
 class _DDWSGIMiddlewareBase:
     """Base WSGI middleware class.
 
@@ -231,6 +248,34 @@ class _DDWSGIMiddlewareBase:
         self.app = application
         self._config = int_config
         self.app_is_iterator = app_is_iterator
+
+    def _blocked_response(self, block: Block_config) -> tuple[str, list[tuple[str, str]], bytes]:
+        """Return the status line, headers and body served instead of the application's response."""
+        result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
+            "wsgi.block.started", (block,)
+        ).status_headers_content
+        status, headers, content = result.value if result else (403, [], b"")
+        return _format_wsgi_status(status), headers, content
+
+    def _start_blocked_response(
+        self, ctx: core.ExecutionContext[Any], start_response: Callable[..., Any], block: Block_config
+    ) -> tuple[Any, list[tuple[str, str]], bytes]:
+        """Send the status and headers of a block. Return what start_response returns, the headers and the body."""
+        status, headers, content = self._blocked_response(block)
+        if ctx.event.response_status_code is None:
+            write = start_response(status, headers)
+        else:
+            # PEP 3333: replacing the headers that the application already set needs exc_info, which the server raises
+            # if it already sent them.
+            exc = RuntimeError("Request blocked")
+            try:
+                write = start_response(status, headers, (type(exc), exc, None))
+            finally:
+                # Once raised, its traceback refers to this frame.
+                del exc
+        # Only now is it the response that the client gets.
+        core.dispatch("wsgi.block.served", (ctx, construct_url, status, headers))
+        return write, headers, content
 
     @property
     def _request_span_name(self) -> str:
@@ -286,9 +331,7 @@ class _DDWSGIMiddlewareBase:
         )
         original_start_response = start_response
 
-        def report_start_response(
-            status: str, response_headers: list[tuple[str, str]], *args: Any, **kwargs: Any
-        ) -> Any:
+        def record_response(status: str, response_headers: list[tuple[str, str]]) -> None:
             # Observe the final response after framework/security adaptations.
             try:
                 event.response_status_code = int(status.split(" ", 1)[0])
@@ -299,11 +342,25 @@ class _DDWSGIMiddlewareBase:
                     core.dispatch_event(WebFrameworkResponseStartedEvent(context=ctx))
             except Exception:
                 log.debug("Failed to collect WSGI response metadata", exc_info=True)
-            return original_start_response(status, response_headers, *args, **kwargs)
+
+        def report_start_response(
+            status: str, response_headers: list[tuple[str, str]], *args: Any, **kwargs: Any
+        ) -> Any:
+            # The server refuses to replace a response that it already sent, which then stays the final one.
+            is_replacement = event.response_status_code is not None
+            if not is_replacement:
+                record_response(status, response_headers)
+            try:
+                write = original_start_response(status, response_headers, *args, **kwargs)
+            finally:
+                # The traceback of an exc_info that the server raises refers to this frame.
+                del args, kwargs
+            if is_replacement:
+                record_response(status, response_headers)
+            return write
 
         start_response = report_start_response
         closing_iterable = ()
-        not_blocked = True
         application_exc_info: ExcInfoType = (None, None, None)
         response_ctx: Optional[core.ExecutionContext[TracingEvent]] = None
 
@@ -319,39 +376,30 @@ class _DDWSGIMiddlewareBase:
             try:
                 ctx.set_item("wsgi.construct_url", construct_url)
 
-                def blocked_view():
-                    result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                        "wsgi.block.started", (ctx, construct_url)
-                    ).status_headers_content
-                    if result:
-                        status, headers, content = result.value
-                    else:
-                        status, headers, content = 403, [], ""
-                    return content, status, headers
-
-                if get_blocked():
-                    content, status, headers = blocked_view()
-                    start_response(str(status), headers)
-                    closing_iterable = [content]
-                    not_blocked = False
-
-                core.dispatch("wsgi.block_decided", (blocked_view,))
                 stop_iteration_exception = None
 
-                if not_blocked:
+                if block := get_blocked():
+                    _, _, content = self._start_blocked_response(ctx, start_response, block)
+                    closing_iterable = [content]
+                else:
                     core.dispatch("wsgi.request.prepare", (ctx, start_response))
                     # The callback closes over this context; keeping it in the context would form a
                     # reference cycle that holds the environ and spans until cyclic garbage collection.
                     intercept_start_response = ctx.find_item("intercept_start_response")
                     ctx.discard_local_item("intercept_start_response")
+                    section = BlockingSection(ctx)
                     try:
-                        closing_iterable = self.app(environ, intercept_start_response)
-                    except BlockingException as e:
-                        set_blocked(e.args[0])
-                        content, status, headers = blocked_view()
-                        start_response(str(status), headers)
-                        closing_iterable = [content]
-                        core.dispatch("wsgi.app.exception", (ctx,))
+                        with section:
+                            closing_iterable = self.app(environ, intercept_start_response)
+                        if block := section.block:
+                            _, _, content = self._start_blocked_response(ctx, start_response, block)
+                            closing_iterable = [content]
+                        elif block := get_blocked():
+                            # Blocked by start_response or by a nested middleware, which already sent the status and
+                            # headers.
+                            _, _, content = self._blocked_response(block)
+                            replaced, closing_iterable = closing_iterable, [content]
+                            _close_response(replaced)
                     except StopIteration as e:
                         """
                         WSGI frameworks emit `StopIteration` when closing connections
@@ -363,23 +411,10 @@ class _DDWSGIMiddlewareBase:
                         handling pathways.
                         """
                         stop_iteration_exception = e
-                    except BaseException as exc:
-                        # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
-                        if blocking_exc := find_exception(exc, BlockingException):
-                            set_blocked(blocking_exc.args[0])
-                            content, status, headers = blocked_view()
-                            start_response(str(status), headers)
-                            closing_iterable = [content]
-                            core.dispatch("wsgi.app.exception", (ctx,))
-                        else:
-                            core.dispatch("wsgi.app.exception", (ctx,))
-                            raise
+                    except BaseException:
+                        core.dispatch("wsgi.app.exception", (ctx,))
+                        raise
                     else:
-                        if get_blocked():
-                            _, _, content = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                                "wsgi.block.started", (ctx, construct_url)
-                            ).status_headers_content.value or (None, None, "")
-                            closing_iterable = [content]
                         core.dispatch("wsgi.app.success", (ctx, closing_iterable))
 
                 modifier = getattr(self, "_response_call_modifier", None) or self._response_span_modifier
@@ -420,13 +455,8 @@ class _DDWSGIMiddlewareBase:
                 finally:
                     ctx.dispatch_ended_event(*application_exc_info)
                 # The server never receives an iterable to close, so close the application's response here.
-                # Looking up close() runs application code too, so it is guarded with the call to keep
-                # the original setup failure.
-                try:
-                    if (close := getattr(closing_iterable, "close", None)) is not None:
-                        close()
-                except Exception:
-                    log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+                # A failure to do so must not hide the original one.
+                _close_response(closing_iterable)
                 raise
             else:
                 if stop_iteration_exception:
