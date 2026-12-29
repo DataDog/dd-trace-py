@@ -1,4 +1,6 @@
+from collections import OrderedDict
 from collections.abc import Mapping
+import json
 from unittest import mock
 
 import pytest
@@ -558,6 +560,24 @@ class TestUrllib3(BaseUrllib3TestCase):
             sent = make_request.call_args.kwargs["headers"]
             assert [v for k, v in sent.items() if k == "x-multi"] == ["a", "b"]
             assert sent["x-datadog-parent-id"] == str(span.span_id)
+
+    def test_header_values_that_are_not_text(self):
+        config.urllib3["distributed_tracing"] = True
+        headers = OrderedDict([("authorization", b"secret"), ("x-app", b"1"), ("x-count", 5), ("x-text", "a")])
+        with self.override_http_config("urllib3", {"_header_tags": dict()}):
+            config.urllib3.http.trace_headers(["x-app", "x-count", "x-text"])
+            pool = urllib3.connectionpool.HTTPConnectionPool(HOST, PORT)
+            response = pool.urlopen(
+                "GET", f"/redirect-to?url=http://other.test:{PORT}/headers", headers=headers, assert_same_host=False
+            )
+        sent = {k.lower(): v for k, v in json.loads(response.data)["headers"].items()}
+        assert (sent["x-app"], sent["x-count"], sent["x-text"]) == ("1", "5", "a")
+        for span in self.pop_spans():
+            assert [span.get_tag(f"http.request.headers.{name}") for name in ("x-app", "x-count", "x-text")] == [
+                "1",
+                "5",
+                "a",
+            ]
 
     def test_distributed_tracing_disabled(self):
         """Test with distributed tracing disabled does not propagate the headers"""

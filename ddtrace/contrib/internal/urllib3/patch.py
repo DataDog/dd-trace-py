@@ -1,3 +1,4 @@
+from typing import Any
 from typing import Mapping
 from typing import MutableMapping
 from typing import Optional
@@ -154,11 +155,15 @@ def _wrap_urlopen(func, instance, args, kwargs):
                 ctx.event.set_response(response)
 
 
-def _copy_headers(headers: Mapping[str, str]) -> MutableMapping[str, str]:
+def _copy_headers(headers: Mapping[str, Any]) -> MutableMapping[str, str]:
     if type(headers) is dict:
         return dict(headers)
     copy = HTTPHeaderDict()
     for name, value in headers.items():
+        if isinstance(value, bytes):
+            value = value.decode("latin-1")
+        elif isinstance(value, int):
+            value = str(value)
         copy.add(name, value)
     return copy
 
