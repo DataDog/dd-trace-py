@@ -1519,14 +1519,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/consul/patch.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 45,
-        "endColumn": 49,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/crewai/utils.py": [
       {
         "rule": "invalid-argument-type",

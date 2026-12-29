@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 import consul
 from wrapt import wrap_function_wrapper as _w
 
@@ -31,7 +34,7 @@ def _supported_versions() -> dict[str, str]:
     return {"consul": ">=1.1"}
 
 
-def patch():
+def patch() -> None:
     if getattr(consul, "__datadog_patch", False):
         return
     consul.__datadog_patch = True
@@ -40,7 +43,7 @@ def patch():
         _w("consul", "Consul.KV.%s" % f_name, wrap_function(f_name))
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(consul, "__datadog_patch", False):
         return
     consul.__datadog_patch = False
@@ -49,8 +52,8 @@ def unpatch():
         _u(consul.Consul.KV, f_name)
 
 
-def wrap_function(name):
-    def trace_func(wrapped, instance, args, kwargs):
+def wrap_function(name: str) -> Callable[..., Any]:
+    def trace_func(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         if not is_tracing_enabled():
             return wrapped(*args, **kwargs)
 
@@ -58,7 +61,7 @@ def wrap_function(name):
         if not isinstance(instance.agent.http, consul.std.HTTPClient):
             return wrapped(*args, **kwargs)
 
-        path = get_argument_value(args, kwargs, 0, "key")
+        path: Any = get_argument_value(args, kwargs, 0, "key")
         resource = name.upper()
 
         with tracer.trace(
