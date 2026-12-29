@@ -119,12 +119,14 @@ class CheckpointRecorder:
         )
 
     def http(self, direction):
-        tags = ["direction:" + direction, "type:http"]
-        return [c for c in self.checkpoints if c.tags == tags]
+        return [c for c in self.checkpoints if c.tags == ["direction:" + direction, "type:http"]]
+
+    def grpc(self, direction):
+        return [c for c in self.checkpoints if c.tags == ["direction:" + direction, "type:grpc"]]
 
     @property
     def queue(self):
-        return [c for c in self.checkpoints if "type:http" not in c.tags]
+        return [c for c in self.checkpoints if not {"type:http", "type:grpc"} & set(c.tags)]
 
     def produce(self):
         self.processor.set_checkpoint(["direction:out", "topic:t", "type:kafka"], payload_size=7)
