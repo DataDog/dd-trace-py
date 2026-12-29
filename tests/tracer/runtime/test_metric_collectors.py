@@ -5,6 +5,9 @@ from unittest import mock
 import pytest
 
 from ddtrace.internal.runtime.constants import CPU_PERCENT
+from ddtrace.internal.runtime.constants import GC_COLLECTED_GEN0
+from ddtrace.internal.runtime.constants import GC_COLLECTED_GEN1
+from ddtrace.internal.runtime.constants import GC_COLLECTED_GEN2
 from ddtrace.internal.runtime.constants import GC_COLLECTIONS_GEN0
 from ddtrace.internal.runtime.constants import GC_COLLECTIONS_GEN1
 from ddtrace.internal.runtime.constants import GC_COLLECTIONS_GEN2
@@ -253,7 +256,7 @@ class TestGCRuntimeMetricCollector(BaseTestCase):
         try:
             collector.collect(GC_RUNTIME_METRICS)
             gc.collect()
-            raw: Optional[list[tuple[str, str]]] = collector.collect(GC_RUNTIME_METRICS)
+            raw: Optional[list[tuple[str, int | float]]] = collector.collect(GC_RUNTIME_METRICS)
             collected: Optional[list[tuple[str, int]]] = None
             if raw is not None:
                 collected = [(name, int(value)) for name, value in raw]
@@ -275,7 +278,7 @@ class TestGCRuntimeMetricCollector(BaseTestCase):
 
             gc.collect()
             collector.collect(GC_RUNTIME_METRICS)
-            raw: Optional[list[tuple[str, str]]] = collector.collect(GC_RUNTIME_METRICS)
+            raw: Optional[list[tuple[str, int | float]]] = collector.collect(GC_RUNTIME_METRICS)
             collected: Optional[list[tuple[str, int]]] = None
             if raw is not None:
                 collected = [(name, int(value)) for name, value in raw]
@@ -290,6 +293,54 @@ class TestGCRuntimeMetricCollector(BaseTestCase):
         assert metrics[GC_COLLECTIONS_GEN0] == 0
         assert metrics[GC_COLLECTIONS_GEN1] == 0
         assert metrics[GC_COLLECTIONS_GEN2] == 0
+        assert metrics[GC_COLLECTED_GEN0] == 0
+        assert metrics[GC_COLLECTED_GEN1] == 0
+        assert metrics[GC_COLLECTED_GEN2] == 0
+
+    def test_collected_delta_after_cycle_collect(self) -> None:
+        import gc
+
+        collector: GCRuntimeMetricCollector = GCRuntimeMetricCollector()
+        try:
+            collector.collect(GC_RUNTIME_METRICS)
+            a: list[object] = []
+            b: list[object] = []
+            a.append(b)
+            b.append(a)
+            del a, b
+            gc.collect()
+            raw: Optional[list[tuple[str, int | float]]] = collector.collect(GC_RUNTIME_METRICS)
+            metrics_list: Optional[list[tuple[str, int]]] = None
+            if raw is not None:
+                metrics_list = [(name, int(value)) for name, value in raw]
+        finally:
+            collector.stop()
+
+        assert metrics_list is not None
+        metrics: dict[str, int] = {name: int(value) for name, value in metrics_list}
+        assert metrics[GC_COLLECTED_GEN2] > 0
+
+    def test_collected_delta_zero_without_garbage(self) -> None:
+        import gc
+
+        collector: GCRuntimeMetricCollector = GCRuntimeMetricCollector()
+        try:
+            # Drain any pending garbage so the next full collect has nothing to reclaim.
+            gc.collect()
+            collector.collect(GC_RUNTIME_METRICS)
+            gc.collect()
+            raw: Optional[list[tuple[str, int | float]]] = collector.collect(GC_RUNTIME_METRICS)
+            metrics_list: Optional[list[tuple[str, int]]] = None
+            if raw is not None:
+                metrics_list = [(name, int(value)) for name, value in raw]
+        finally:
+            collector.stop()
+
+        assert metrics_list is not None
+        metrics: dict[str, int] = {name: int(value) for name, value in metrics_list}
+        assert metrics[GC_COLLECTED_GEN0] == 0
+        assert metrics[GC_COLLECTED_GEN1] == 0
+        assert metrics[GC_COLLECTED_GEN2] == 0
 
     def test_stop_unregisters_fork_hook(self) -> None:
         from ddtrace.internal import forksafe
@@ -324,7 +375,7 @@ class TestGCRuntimeMetricCollector(BaseTestCase):
         monitor: GCPauseMonitor = gc_pause_monitor()
         before: int = monitor._refcount
         with mock.patch(
-            "ddtrace.internal.runtime.metric_collectors._read_gc_collections",
+            "ddtrace.internal.runtime.metric_collectors._read_gc_stat",
             side_effect=RuntimeError("boom"),
         ):
             collector: GCRuntimeMetricCollector = GCRuntimeMetricCollector()
