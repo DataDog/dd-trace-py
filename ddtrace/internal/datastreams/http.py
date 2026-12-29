@@ -11,6 +11,7 @@ from typing import NamedTuple
 from typing import Optional
 
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
 from ddtrace.internal.core.events.grpc import GrpcClientSpanStarted
 from ddtrace.internal.core.events.grpc import GrpcServerSpanEnded
@@ -194,6 +195,17 @@ def _on_server_context_ended(
     exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
 ) -> None:
     _end_request(ctx.get_item(_REQUEST_KEY))
+
+
+def _end_inherited_requests() -> None:
+    request = _current_request.get()
+    while request is not None:
+        request.ended = True
+        request = request.outer_request
+    _current_request.set(None)
+
+
+forksafe.register(_end_inherited_requests)
 
 
 def _on_client_span_started(event: HttpClientSpanStarted) -> None:

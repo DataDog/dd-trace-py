@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    urllib3: Fixes an issue where distributed tracing headers were written into the headers mapping
+    passed by the application, such as the default headers of a ``PoolManager``. Requests sent from
+    several threads that share this mapping could carry the trace headers of another request. Trace
+    headers are now also sent when the application passes a read-only mapping.
