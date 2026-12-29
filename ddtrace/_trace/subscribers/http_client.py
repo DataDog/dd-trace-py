@@ -54,8 +54,8 @@ class HttpClientTracingSubscriber(TracingSubscriber[HttpClientRequestEvent]):
         if trace_utils.distributed_tracing_enabled(event.integration_config) and event.request_headers is not None:
             HTTPPropagator.inject(span_from_context(ctx).context, cast(dict[str, str], event.request_headers))
 
-        if core.has_listeners(HttpClientSpanStarted.event_name) and event.request_headers is not None:
-            publish_client_span(span_from_context(ctx), event.request_headers)
+            if core.has_listeners(HttpClientSpanStarted.event_name):
+                publish_client_span(span_from_context(ctx), event.request_headers)
 
     @classmethod
     def on_ended(
