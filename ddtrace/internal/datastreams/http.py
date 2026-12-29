@@ -201,7 +201,6 @@ def _end_inherited_requests() -> None:
     request = _current_request.get()
     while request is not None:
         request.ended = True
-        request.processor._current_context.set(request.outer)
         request = request.outer_request
     _current_request.set(None)
 
