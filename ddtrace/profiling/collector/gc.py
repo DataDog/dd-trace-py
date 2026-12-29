@@ -5,11 +5,14 @@ import logging
 import math
 import time
 from typing import Any
+from typing import Callable
 from typing import Iterator
 from typing import Optional
+import weakref
 
 from ddtrace.internal import forksafe
 from ddtrace.internal._unpatched import _threading as ddtrace_threading
+from ddtrace.internal._unpatched import threading_Lock
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.profiling import _threading
@@ -67,7 +70,7 @@ def _utf8_safe_thread_name(name: str) -> bytes:
 
 
 class GCCollector(collector.Collector):
-    """Collect CPython GC pause durations.
+    """Collect CPython GC pause durations and explicit gc.collect() call counts.
 
     The native tracker times every collection via gc.callbacks. snapshot() drains
     once per flush and emits:
@@ -81,11 +84,16 @@ class GCCollector(collector.Collector):
       only for kept pauses (native tid at pause time — the thread may exit before
       snapshot(); name is resolved then, and only kept when the live native id still
       matches, or the live thread is MainThread).
-    - A gc.config sample per flush; dropped-pause count/ns labels when the event
-      cap was hit.
+    - A gc.config sample per flush carrying the interval's explicit gc.collect()
+      tally in gc-samples, plus dropped-pause count/ns labels when the event cap
+      was hit.
 
     Thresholds, freeze count, cumulative collections, and skipped pauses are DEBUG-only.
     """
+
+    _orig_collect: Callable[..., int]
+    _installed_collect: Optional[Callable[..., int]]
+    _patch_active: bool
 
     def __init__(self, pause_event_threshold_ms: Optional[float] = None, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
@@ -95,20 +103,83 @@ class GCCollector(collector.Collector):
         )
         # inf → None: start() keeps every pause in window totals only.
         self._event_threshold_ns: Optional[int] = None if math.isinf(threshold_ms) else int(threshold_ms * 1_000_000)
+        self._explicit_count: int = 0
+        # A plain lock, not forksafe.Lock(): every gc.collect() call takes it, and the
+        # forksafe proxy makes each acquire and release many times slower. Created once: a
+        # restart that replaced it would leave a caller between its acquire and release to
+        # release the new, unheld lock, raising into gc.collect(). A fork can inherit it held
+        # by a thread that the child does not have, so _reset_after_fork resets it in place
+        # in the child.
+        self._lock: threading_Lock = threading_Lock()
+        _collectors_with_plain_locks.add(self)
 
     def _start_service(self) -> None:
         if not gc_pause.is_available:
             raise collector.CollectorUnavailable(gc_pause.failure_msg)
+        self._explicit_count = 0
+        # Set before publishing gc.collect so a concurrent/reentrant caller
+        # into _patched_collect never sees a missing attribute.
+        self._patch_active = True
+        # Bound-method lookups allocate a new object each time; cache once so
+        # teardown can identity-check the installed callable. If a later wrapper
+        # sat on top of ours at stop(), we keep _installed_collect and stay a
+        # pass-through until restart. But if the application restored the
+        # pre-profiler gc.collect while we still held that handle, treat it as
+        # uninstalled and wrap again — otherwise every later restart would skip
+        # installation and leave explicit calls uncounted.
+        installed: Optional[Callable[..., int]] = getattr(self, "_installed_collect", None)
+        orig_collect: Optional[Callable[..., int]] = getattr(self, "_orig_collect", None)
+        if installed is None or (orig_collect is not None and gc.collect is orig_collect):
+            if installed is None:
+                self._orig_collect = gc.collect
+            self._installed_collect = self._make_collect_wrapper()
+            gc.collect = self._installed_collect
         # start/stop must not overlap (Service _service_lock; one collector).
         # start() opens an empty window; last flush drains before collectors stop.
         gc_pause.start(self._event_threshold_ns)
         LOG.debug("[profiling] GCCollector started")
 
     def _stop_service(self) -> None:
+        self._patch_active = False
         # Also used by _rollback_start after a failed start.
         if gc_pause.is_available:
             gc_pause.stop()
+        installed: Optional[Callable[..., int]] = getattr(self, "_installed_collect", None)
+        if installed is not None and gc.collect is installed:
+            gc.collect = self._orig_collect
+            self._installed_collect = None
         LOG.debug("[profiling] GCCollector stopped")
+
+    def _make_collect_wrapper(self) -> Callable[..., int]:
+        patched_collect: Callable[..., int] = self._patched_collect
+
+        def collect(*args: Any, **kwargs: Any) -> int:
+            return patched_collect(*args, **kwargs)
+
+        # pickle and cloudpickle store a function by module and name. Named as the
+        # function it replaces, gc.collect still pickles as a reference to gc.collect
+        # (multiprocessing, dask client.run(gc.collect)), not as this collector and
+        # its unpicklable lock.
+        collect.__module__ = "gc"
+        collect.__name__ = "collect"
+        collect.__qualname__ = "collect"
+        return collect
+
+    def _patched_collect(self, *args: Any, **kwargs: Any) -> int:
+        # When stop cannot unwrap because a later wrapper sits on top, keep the
+        # old patch in the chain as a pass-through. Restart re-activates counting
+        # without wrapping again (that would cycle through the old bound method).
+        if self._patch_active:
+            # Skip the counter if snapshot() already holds the lock. Waiting
+            # would deadlock when a signal handler or debugger calls
+            # gc.collect on this same thread. Always forward to the original.
+            if self._lock.acquire(False):
+                try:
+                    self._explicit_count += 1
+                finally:
+                    self._lock.release()
+        # Pass on exactly what the caller gave: an earlier gc.collect wrapper may not take a generation.
+        return self._orig_collect(*args, **kwargs)
 
     def snapshot(self) -> None:  # type: ignore[override]
         if not gc_pause.is_available:
@@ -118,6 +189,15 @@ class GCCollector(collector.Collector):
         window: Optional[gc_pause.Window] = gc_pause.drain()
         if window is None:
             return
+        # The count waits for the next snapshot if a patched collect holds the lock. Waiting
+        # would hang shutdown when a signal interrupts the main thread mid-_patched_collect.
+        explicit: int = 0
+        if self._lock.acquire(False):
+            try:
+                explicit = self._explicit_count
+                self._explicit_count = 0
+            finally:
+                self._lock.release()
 
         for gen, pause_ns, end_monotonic_ns, thread_id, native_thread_id in window.events:
             event_handle: ddup.SampleHandle = ddup.SampleHandle()
@@ -147,8 +227,10 @@ class GCCollector(collector.Collector):
             pause_handle.flush_sample()
 
         config_handle: ddup.SampleHandle = ddup.SampleHandle()
-        # Holds dropped-pause labels (no explicit-collect tally here).
-        config_handle.push_gc_time(0, 0)
+        # Native GC samples carry both gc-time and gc-samples. An explicit
+        # gc.collect() has no pause duration of its own here, so add only its
+        # event count to gc-samples. Dropped-pause labels ride on the same sample.
+        config_handle.push_gc_time(0, explicit)
         config_handle.push_frame(_GC_CONFIG_FRAME, _GC_FILE, 0, 0)
         if window.dropped_pauses:
             # Labels only — window totals above already include these pauses.
@@ -164,20 +246,28 @@ class GCCollector(collector.Collector):
             stats: list[dict[str, int]] = gc.get_stats()
             total_collections: int = sum(int(s.get("collections", 0)) for s in stats)
             LOG.debug(
-                "[profiling] GCCollector snapshot: enabled=%s thresholds=%s freeze=%d total_collections=%d skipped=%d",
+                "[profiling] GCCollector snapshot: enabled=%s thresholds=%s freeze=%d total_collections=%d "
+                "explicit_collect=%d skipped=%d",
                 enabled,
                 thresholds,
                 freeze_count,
                 total_collections,
+                explicit,
                 window.skipped,
             )
+
+
+_collectors_with_plain_locks: weakref.WeakSet[GCCollector] = weakref.WeakSet()
 
 
 @forksafe.register
 def _reset_after_fork() -> Iterator[None]:
     # Wrapper so this runs before other after-fork hooks regardless of import order.
-    # Pause-time threads/locks are not in the child.
+    # Pause-time threads/locks and a collector's lock are not in the child.
     if gc_pause.is_available:
         gc_pause.reset_after_fork()
-
+    for col in list(_collectors_with_plain_locks):
+        col._lock._at_fork_reinit()  # type: ignore[attr-defined]
+        # The parent's profile reports the calls it counted.
+        col._explicit_count = 0
     yield
