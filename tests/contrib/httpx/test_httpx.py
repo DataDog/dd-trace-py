@@ -8,6 +8,7 @@ from ddtrace.contrib.internal.httpx.patch import unpatch
 from ddtrace.internal.compat import is_wrapted
 from ddtrace.internal.settings.http import HttpConfig
 from tests.utils import override_config
+from tests.utils import override_global_config
 from tests.utils import override_http_config
 
 
@@ -61,6 +62,27 @@ def test_httpx_service_name():
     with override_config("httpx", {"split_by_domain": True}):
         resp = client.get(get_url("/status/200"))
     assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_resource_quantize(test_spans):
+    url = get_url("/status/200?token=secret")
+
+    with override_global_config(dict(_http_client_resource_name_quantize=True)):
+        assert httpx.get(url).status_code == 200
+        async with httpx.AsyncClient() as client:
+            assert (await client.get(url)).status_code == 200
+
+    spans = test_spans.pop()
+    assert [span.resource for span in spans] == ["GET /status/*", "GET /status/*"]
+
+
+def test_resource_quantize_otel_semantics_take_precedence(test_spans):
+    with override_global_config(dict(_http_client_resource_name_quantize=True, _otel_trace_semantics_enabled=True)):
+        assert httpx.get(get_url("/status/200")).status_code == 200
+
+    spans = test_spans.pop()
+    assert [span.resource for span in spans] == ["GET"]
 
 
 @pytest.mark.asyncio

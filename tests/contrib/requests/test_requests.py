@@ -17,6 +17,7 @@ from ddtrace.contrib.internal.requests.connection import _extract_query_string
 from ddtrace.contrib.internal.requests.patch import patch
 from ddtrace.contrib.internal.requests.patch import unpatch
 from ddtrace.ext import http
+from ddtrace.internal import core
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from tests.utils import TracerTestCase
 from tests.utils import assert_is_measured
@@ -58,6 +59,43 @@ class TestRequests(BaseRequestTestCase, TracerTestCase):
         assert s.get_tag("component") == "requests"
         assert s.get_tag("span.kind") == "client"
         assert s.get_tag("out.host") == SOCKET
+
+    def test_resource_quantize(self):
+        with mock.patch.object(config, "_http_client_resource_name_quantize", True):
+            out = self.session.get(URL_200 + "?token=secret")
+
+        assert out.status_code == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "GET /status/*"
+
+    def test_resource_quantize_keeps_resource_set_at_span_start(self):
+        def rename(span):
+            span.resource = "custom resource"
+
+        core.on("trace.span_start", rename)
+        try:
+            with mock.patch.object(config, "_http_client_resource_name_quantize", True):
+                out = self.session.get(URL_200)
+        finally:
+            core.reset_listeners("trace.span_start", rename)
+
+        assert out.status_code == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "custom resource"
+
+    def test_resource_quantize_otel_semantics_take_precedence(self):
+        with (
+            mock.patch.object(config, "_http_client_resource_name_quantize", True),
+            mock.patch.object(config, "_otel_trace_semantics_enabled", True),
+        ):
+            out = self.session.get(URL_200)
+
+        assert out.status_code == 200
+        spans = self.pop_spans()
+        assert len(spans) == 1
+        assert spans[0].resource == "GET"
 
     def test_resource_with_otel_semantics(self):
         with mock.patch.object(config, "_otel_trace_semantics_enabled", True):

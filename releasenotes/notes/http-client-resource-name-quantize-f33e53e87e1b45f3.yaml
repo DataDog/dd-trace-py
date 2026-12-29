@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    tracing: Adds ``DD_TRACE_HTTP_CLIENT_RESOURCE_NAME_QUANTIZE`` (default ``false``). When enabled, the
+    resource name of HTTP client spans from ``aiohttp``, ``httplib``, ``httpx``, ``requests`` and ``urllib3``
+    includes the request path with variable segments replaced by ``*``, for example ``GET /users/*``.

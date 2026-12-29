@@ -3,6 +3,7 @@ from types import TracebackType
 from typing import Optional
 from typing import cast
 
+from ddtrace._trace.http_client_resource import client_resource_name
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -45,6 +46,14 @@ class HttpClientTracingSubscriber(TracingSubscriber[HttpClientRequestEvent]):
             # Preserve resources replaced by span-start callbacks.
             record_initial_instrumentation_resource(span, event.resource)
             set_otel_resource_for_method(span, event.request_method)
+        elif config._http_client_resource_name_quantize and event.request_method:
+            span = span_from_context(ctx)
+            # Set before injection so the sampling decision sees the final resource. Keep a resource
+            # that a span-start callback already replaced.
+            if span.resource == (event.resource or span.name):
+                resource = client_resource_name(event.request_method, event.request_url)
+                if resource:
+                    span.resource = resource
 
         if _http_propagation_suppressed.get():
             return
