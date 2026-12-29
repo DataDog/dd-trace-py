@@ -6,6 +6,7 @@ import grpc
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.grpc_span_events import publish_client_span
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
@@ -247,6 +248,8 @@ class _ClientInterceptor(
             HTTPPropagator.inject(span, headers)
 
         metadata.extend(headers.items())
+        if config.grpc.distributed_tracing_enabled:
+            publish_client_span(span, client_call_details.method, metadata)
 
         client_call_details = _ClientCallDetails(
             client_call_details.method,

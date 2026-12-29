@@ -2,6 +2,8 @@ import grpc
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.grpc_span_events import finish_server_span
+from ddtrace._trace.grpc_span_events import publish_server_span
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
@@ -59,7 +61,7 @@ def _wrap_response_iterator(response_iterator, server_context, span):
         _handle_server_exception(server_context, span)
         raise
     finally:
-        span.finish()
+        finish_server_span(span)
 
 
 class _TracedRpcMethodHandler(wrapt.ObjectProxy):
@@ -108,6 +110,8 @@ class _TracedRpcMethodHandler(wrapt.ObjectProxy):
         # if not found, skip using context to tag span with server state information
         server_context = args[1] if isinstance(args[1], grpc.ServicerContext) else None
 
+        publish_server_span(span, headers)
+
         try:
             response_or_iterator = behavior(*args, **kwargs)
 
@@ -120,10 +124,12 @@ class _TracedRpcMethodHandler(wrapt.ObjectProxy):
         except Exception:
             span.set_traceback()
             _handle_server_exception(server_context, span)
+            if self.__wrapped__.response_streaming:
+                finish_server_span(span)
             raise
         finally:
             if not self.__wrapped__.response_streaming:
-                span.finish()
+                finish_server_span(span)
 
         return response_or_iterator
 

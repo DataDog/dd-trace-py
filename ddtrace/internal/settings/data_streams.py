@@ -9,7 +9,7 @@ class DataStreamsConfig(DDConfig):
         "http.enabled",
         default=True,
         help_type="Boolean",
-        help="Record HTTP requests and calls when Data Streams Monitoring is enabled",
+        help="Record HTTP and gRPC requests and calls when Data Streams Monitoring is enabled",
     )
 
 

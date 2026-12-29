@@ -13,6 +13,9 @@ from typing import Optional
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
+from ddtrace.internal.core.events.grpc import GrpcClientSpanStarted
+from ddtrace.internal.core.events.grpc import GrpcServerSpanEnded
+from ddtrace.internal.core.events.grpc import GrpcServerSpanStarted
 from ddtrace.internal.core.events.http import HttpClientSpanStarted
 from ddtrace.internal.core.events.http import HttpServerSpanStarted
 from ddtrace.internal.settings.data_streams import config as data_streams_config
@@ -26,12 +29,25 @@ from .processor import PathwayScope
 
 _TAGS_IN = ["direction:in", "type:http"]
 _TAGS_OUT = ["direction:out", "type:http"]
+_GRPC_TAGS_IN = ["direction:in", "type:grpc"]
+_GRPC_TAGS_OUT = ["direction:out", "type:grpc"]
+_MEMOIZED_TYPES = ("type:http", "type:grpc")
 
 _MAX_HEADER_LENGTH = 64
 _MIN_HEADER_BYTES = 10
 _MAX_HASHES = 1024
 
 _AWS_SDK_HEADER = "amz-sdk-invocation-id"
+
+_PUBSUB_METHODS = frozenset(
+    (
+        "/google.pubsub.v1.Publisher/Publish",
+        "/google.pubsub.v1.Subscriber/Acknowledge",
+        "/google.pubsub.v1.Subscriber/ModifyAckDeadline",
+        "/google.pubsub.v1.Subscriber/Pull",
+        "/google.pubsub.v1.Subscriber/StreamingPull",
+    )
+)
 
 _REQUEST_KEY = "datastreams.http.request"
 
@@ -68,7 +84,7 @@ _current_request: ContextVar[Optional[_Request]] = ContextVar("datastreams_http_
 
 
 class _HttpPathway(DataStreamsCtx):
-    _hashes: dict[tuple[str, str, bytes, str, int], int] = {}
+    _hashes: dict[tuple[str, str, bytes, str, str, int], int] = {}
 
     @classmethod
     def continue_from(cls, pathway: DataStreamsCtx) -> "_HttpPathway":
@@ -77,9 +93,9 @@ class _HttpPathway(DataStreamsCtx):
         return copy
 
     def _compute_hash(self, tags: list[str], parent_hash: int) -> int:
-        if tags != _TAGS_IN and tags != _TAGS_OUT:
+        if len(tags) != 2 or tags[1] not in _MEMOIZED_TYPES:
             return super()._compute_hash(tags, parent_hash)
-        key = (self.service, self.env, process_tags.base_hash_bytes, tags[0], parent_hash)
+        key = (self.service, self.env, process_tags.base_hash_bytes, tags[0], tags[1], parent_hash)
         hash_value = self._hashes.get(key)
         if hash_value is None:
             hash_value = super()._compute_hash(tags, parent_hash)
@@ -130,6 +146,37 @@ def _decode(value: Optional[str]) -> Optional[tuple[int, float, float]]:
     return struct.unpack("<Q", data[:8])[0], pathway_start_ms / 1e3, edge_start_ms / 1e3
 
 
+def _start_request(
+    processor: DataStreamsProcessor, header: Optional[str], tags: list[str], span: Optional[Any]
+) -> _Request:
+    now = time.time()
+    pathway = _HttpPathway(processor, *(_decode(header) or (0, now, now)))
+    request = _Request(processor, processor.active_pathway(), _current_request.get())
+    pathway.scope = request
+    pathway.set_checkpoint(tags, now_sec=now, span=span)
+    _current_request.set(request)
+    processor._current_context.set(pathway)
+    return request
+
+
+def _end_request(request: Optional[_Request]) -> None:
+    if request is None:
+        return
+    request.ended = True
+    if _current_request.get() is request:
+        request.processor._current_context.set(request.outer)
+        _current_request.set(request.outer_request)
+    request.outer_request = None
+
+
+def _start_call(processor: DataStreamsProcessor, tags: list[str], span: Optional[Any]) -> str:
+    now = time.time()
+    active = processor.active_pathway()
+    pathway = _HttpPathway(processor, 0, now, now) if active is None else _HttpPathway.continue_from(active)
+    pathway.set_checkpoint(tags, now_sec=now, span=span)
+    return pathway.encode_b64()
+
+
 def _on_server_span_started(event: HttpServerSpanStarted) -> None:
     processor = _get_processor()
     if processor is None:
@@ -139,29 +186,15 @@ def _on_server_span_started(event: HttpServerSpanStarted) -> None:
     if event.is_websocket or found.is_websocket:
         return
 
-    now = time.time()
-    decoded = _decode(headers[found.pathway_names[0]]) if found.pathway_names else None
-    pathway = _HttpPathway(processor, *(decoded or (0, now, now)))
-    request = _Request(processor, processor.active_pathway(), _current_request.get())
-    pathway.scope = request
-    event.context.set_item(_REQUEST_KEY, request)
-    _current_request.set(request)
-    processor._current_context.set(pathway)
-    pathway.set_checkpoint(_TAGS_IN, now_sec=now, span=event.span)
+    header = headers[found.pathway_names[0]] if found.pathway_names else None
+    event.context.set_item(_REQUEST_KEY, _start_request(processor, header, _TAGS_IN, event.span))
 
 
 def _on_server_context_ended(
     ctx: core.ExecutionContext[Any],
     exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
 ) -> None:
-    request: Optional[_Request] = ctx.get_item(_REQUEST_KEY)
-    if request is None:
-        return
-    request.ended = True
-    if _current_request.get() is request:
-        request.processor._current_context.set(request.outer)
-        _current_request.set(request.outer_request)
-    request.outer_request = None
+    _end_request(ctx.get_item(_REQUEST_KEY))
 
 
 def _end_inherited_requests() -> None:
@@ -187,12 +220,27 @@ def _on_client_span_started(event: HttpClientSpanStarted) -> None:
     _remove(headers, found.pathway_names)
     if found.is_websocket:
         return
+    headers[PROPAGATION_KEY_BASE_64] = _start_call(processor, _TAGS_OUT, event.span)
 
-    now = time.time()
-    active = processor.active_pathway()
-    pathway = _HttpPathway(processor, 0, now, now) if active is None else _HttpPathway.continue_from(active)
-    pathway.set_checkpoint(_TAGS_OUT, now_sec=now, span=event.span)
-    headers[PROPAGATION_KEY_BASE_64] = pathway.encode_b64()
+
+def _on_grpc_server_span_started(event: GrpcServerSpanStarted) -> None:
+    processor = _get_processor()
+    if processor is None:
+        return
+    header = event.metadata.get(PROPAGATION_KEY_BASE_64)
+    event.span._set_ctx_item(_REQUEST_KEY, _start_request(processor, header, _GRPC_TAGS_IN, event.span))
+
+
+def _on_grpc_server_span_ended(event: GrpcServerSpanEnded) -> None:
+    _end_request(event.span._get_ctx_item(_REQUEST_KEY))
+
+
+def _on_grpc_client_span_started(event: GrpcClientSpanStarted) -> None:
+    processor = _get_processor()
+    if processor is None or event.method in _PUBSUB_METHODS:
+        return
+    event.metadata[:] = [item for item in event.metadata if item[0] != PROPAGATION_KEY_BASE_64]
+    event.metadata.append((PROPAGATION_KEY_BASE_64, _start_call(processor, _GRPC_TAGS_OUT, event.span)))
 
 
 def register(get_processor: Callable[[], Optional[DataStreamsProcessor]]) -> None:
@@ -204,8 +252,13 @@ def register(get_processor: Callable[[], Optional[DataStreamsProcessor]]) -> Non
         core.on(f"context.ended.{identifier}", _on_server_context_ended, name="datastreams.http.ended")
     core.on(HttpServerSpanStarted.event_name, _on_server_span_started, name="datastreams.http.server")
     core.on(HttpClientSpanStarted.event_name, _on_client_span_started, name="datastreams.http.client")
+    core.on(GrpcServerSpanStarted.event_name, _on_grpc_server_span_started, name="datastreams.grpc.server")
+    core.on(GrpcServerSpanEnded.event_name, _on_grpc_server_span_ended, name="datastreams.grpc.ended")
+    core.on(GrpcClientSpanStarted.event_name, _on_grpc_client_span_started, name="datastreams.grpc.client")
 
 
 def unregister() -> None:
     core.reset_listeners(HttpServerSpanStarted.event_name, _on_server_span_started)
     core.reset_listeners(HttpClientSpanStarted.event_name, _on_client_span_started)
+    core.reset_listeners(GrpcServerSpanStarted.event_name, _on_grpc_server_span_started)
+    core.reset_listeners(GrpcClientSpanStarted.event_name, _on_grpc_client_span_started)

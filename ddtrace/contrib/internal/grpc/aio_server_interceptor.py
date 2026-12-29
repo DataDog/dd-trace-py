@@ -20,6 +20,8 @@ from grpc.aio._typing import ResponseType
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.grpc_span_events import finish_server_span
+from ddtrace._trace.grpc_span_events import publish_server_span
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
@@ -140,7 +142,7 @@ async def _wrap_aio_stream_response(
         _handle_server_exception(servicer_context, span)
         raise
     finally:
-        span.finish()
+        finish_server_span(span)
 
 
 async def _wrap_aio_unary_response(
@@ -156,7 +158,7 @@ async def _wrap_aio_unary_response(
         _handle_server_exception(servicer_context, span)
         raise
     finally:
-        span.finish()
+        finish_server_span(span)
 
 
 def _wrap_stream_response(
@@ -173,7 +175,7 @@ def _wrap_stream_response(
         _handle_server_exception(servicer_context, span)
         raise
     finally:
-        span.finish()
+        finish_server_span(span)
 
 
 def _wrap_unary_response(
@@ -189,7 +191,7 @@ def _wrap_unary_response(
         _handle_server_exception(servicer_context, span)
         raise
     finally:
-        span.finish()
+        finish_server_span(span)
 
 
 def _create_span(method: str, invocation_metadata: Optional[MetadataType], method_kind: str) -> Span:
@@ -213,6 +215,8 @@ def _create_span(method: str, invocation_metadata: Optional[MetadataType], metho
 
     set_grpc_method_meta(span, method, method_kind)
     span._set_attribute(constants.GRPC_SPAN_KIND_KEY, constants.GRPC_SPAN_KIND_VALUE_SERVER)
+
+    publish_server_span(span, request_headers)
 
     return span
 
