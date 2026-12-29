@@ -144,5 +144,7 @@ def test_the_installed_library_loads():
 
     version = ddwaf_types.ddwaf_get_version().decode()
 
+    assert ddwaf_types.DDWAF_VERSION == version
     assert version.startswith("%d." % layout.ABI_MAJOR), version
+    assert layout.is_loadable(ddwaf_types.LIBDDWAF_PATH, platform.system())
     assert layout.is_loadable(build_libddwaf_filename(), platform.system())
