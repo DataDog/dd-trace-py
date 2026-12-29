@@ -2,10 +2,12 @@ from collections.abc import Mapping
 from collections.abc import MutableMapping
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 from typing import Optional
 from typing import Protocol
 from typing import Union
 
+from ddtrace.internal.core import ExecutionContext
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 
@@ -68,3 +70,21 @@ class HttpRequestBaseEvent(HttpBaseEvent):
 
     http_operation: str = event_field()
     query: Optional[str] = event_field(default=None)
+
+
+@dataclass
+class HttpServerSpanStarted(Event):
+    event_name = "http.server.span.started"
+
+    context: ExecutionContext[Any]
+    span: Any
+    headers: Optional[Mapping[str, str]]
+    is_websocket: bool
+
+
+@dataclass
+class HttpClientSpanStarted(Event):
+    event_name = "http.client.span.started"
+
+    span: Any
+    headers: MutableMapping[str, str]

@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import partial
 import importlib
 import signal
+import sys
 from types import ModuleType
 from typing import TYPE_CHECKING
 from typing import Any
@@ -86,6 +87,18 @@ def _register_integration_hooks() -> None:
     _integration_hooks_registered = True
     for integrated_library, integration in required_module_to_integration.items():
         ModuleWatchdog.register_module_hook(integrated_library, partial(_on_messaging_client_imported, integration))
+
+
+def _register_http_listeners() -> None:
+    from . import http
+
+    http.register(data_streams_processor)
+
+
+def _unregister_http_listeners() -> None:
+    http = sys.modules.get(__name__ + ".http")
+    if http is not None:
+        http.unregister()
 
 
 def _create_processor() -> DataStreamsProcessor:
@@ -174,6 +187,7 @@ def start_data_streams_processor() -> None:
         processor = data_streams_processor()
         if processor is not None:
             processor.wake()
+            _register_http_listeners()
             _report_product_activated(True)
     except Exception:  # noqa: BLE001 - never raise into the RC callback
         log.debug("failed to enable data streams monitoring at runtime", exc_info=True)
@@ -192,6 +206,7 @@ def stop_data_streams_processor() -> None:
         with _processor_lock:
             processor = _processor
         _report_product_activated(False)
+        _unregister_http_listeners()
         if processor is not None:
             processor.go_dormant()
     except Exception:  # noqa: BLE001 - never raise into the RC callback
@@ -209,5 +224,6 @@ if config._data_streams_enabled:
     else:
         _processor = _create_processor()
         _register_exit_signal_handler()
+    _register_http_listeners()
     # Last: a client imported before ddtrace runs its hook immediately, against this fully initialized package.
     _register_integration_hooks()
