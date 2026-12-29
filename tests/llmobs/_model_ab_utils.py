@@ -170,23 +170,7 @@ def _canned_response(httpx_mod, request, url: str, body: dict[str, Any], model: 
     if body.get("stream"):
         return httpx_mod.Response(200, content=_sse(path, model), request=request)
     if "/responses" in path:
-        payload = {
-            "id": "resp-test",
-            "object": "response",
-            "created_at": 0,
-            "model": model,
-            "status": "completed",
-            "output": [
-                {
-                    "id": "msg-test",
-                    "type": "message",
-                    "role": "assistant",
-                    "status": "completed",
-                    "content": [{"type": "output_text", "text": "Hello!", "annotations": []}],
-                }
-            ],
-            "usage": {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10},
-        }
+        payload = _response(model)
     elif "/chat/completions" in path:
         payload = {
             "id": "chatcmpl-test",
@@ -208,7 +192,63 @@ def _canned_response(httpx_mod, request, url: str, body: dict[str, Any], model: 
     return httpx_mod.Response(200, json=payload, request=request)
 
 
+def _response(model: Optional[str], status: str = "completed") -> dict[str, Any]:
+    message = {
+        "id": "msg-test",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "Hello!", "annotations": []}],
+    }
+    return {
+        "id": "resp-test",
+        "object": "response",
+        "created_at": 0,
+        "model": model,
+        "status": status,
+        "output": [message] if status == "completed" else [],
+        "usage": {
+            "input_tokens": 8,
+            "output_tokens": 2,
+            "total_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 0},
+        }
+        if status == "completed"
+        else None,
+    }
+
+
 def _sse(path: str, model: Optional[str]) -> bytes:
+    if "/responses" in path:
+        # The Responses API streams typed events, each named on its own line.
+        events: list[dict[str, Any]] = [
+            {"type": "response.created", "response": _response(model, status="in_progress")},
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "id": "msg-test",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "in_progress",
+                    "content": [],
+                },
+            },
+            {
+                "type": "response.output_text.delta",
+                "item_id": "msg-test",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": "Hello!",
+                "logprobs": [],
+            },
+            {"type": "response.completed", "response": _response(model)},
+        ]
+        return "".join(
+            "event: %s\ndata: %s\n\n" % (event["type"], json.dumps({**event, "sequence_number": i}))
+            for i, event in enumerate(events)
+        ).encode()
     if "/chat/completions" in path:
         chunks: list[dict[str, Any]] = [
             {
@@ -245,7 +285,8 @@ def openai_httpx():
     """The httpx module the installed openai validates ``http_client`` against."""
     from openai import _base_client
 
-    return _base_client.httpx
+    # openai>=3 vendors httpx as httpx2; older releases kept the httpx name for some time.
+    return getattr(_base_client, "httpx", None) or _base_client.httpx2
 
 
 def recording_transport(httpx_mod, captured: "CapturedRequests"):
@@ -276,7 +317,9 @@ class Integration:
 
     Adding a provider is one entry here. Note this does not multiply by framework: LangChain and the
     other orchestration libraries issue no HTTP of their own, they delegate to a provider SDK, so a
-    LangChain call over OpenAI is an OpenAI wire request already covered by this entry.
+    LangChain call over OpenAI is an OpenAI wire request already covered by this entry when the OpenAI
+    integration is enabled. Without it, the LangChain integration makes the swap itself; that path is
+    tested in test_model_ab_langchain.py.
     """
 
     name: str

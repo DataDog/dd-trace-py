@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    LLM Observability: Model A/B Online Experiments now apply to LangChain ``ChatOpenAI``, ``OpenAI``,
+    ``AzureChatOpenAI`` and ``ChatAnthropic`` calls when the provider's integration is not enabled. With it
+    enabled, the provider's integration makes the swap. They also apply to Azure OpenAI, called directly or
+    through LangChain, when the client's base URL does not name a deployment. Set
+    ``DD_LLMOBS_MODEL_AB_ENABLED=false`` to turn it off.

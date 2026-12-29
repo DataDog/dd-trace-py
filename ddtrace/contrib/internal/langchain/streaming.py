@@ -7,6 +7,7 @@ from typing import Optional
 from ddtrace.contrib._events.llm import LlmRequestEvent
 from ddtrace.contrib.internal.langchain.constants import STREAM_PULL_AFTER_EVENT
 from ddtrace.contrib.internal.langchain.constants import STREAM_PULL_BEFORE_EVENT
+from ddtrace.contrib.internal.langchain.request import send_request
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
@@ -109,6 +110,7 @@ def shared_stream(
     aiguard_before_event: Optional[str] = None,
     aiguard_started_event: Optional[str] = None,
     aiguard_finally_event: Optional[str] = None,
+    send_operation: Optional[str] = None,
 ) -> Any:
     # dispatch_end_event=False defers the ended event until the stream handler calls
     # ctx.dispatch_ended_event() in finalize_stream(). Errors before the wrapped stream is returned
@@ -118,7 +120,12 @@ def shared_stream(
             # dispatch AI Guard hook after span is created so blocked requests still emit LLMObs span
             if aiguard_before_event:
                 core.dispatch(aiguard_before_event, (instance, args, kwargs), allow_raise=True)
-            resp = func(*args, **kwargs)
+            if send_operation is None:
+                resp = func(*args, **kwargs)
+            else:
+                # astream builds its async generator without awaiting, so it is sent like a sync stream
+                is_async = inspect.isasyncgenfunction(func)
+                resp = send_request(ctx, func, instance, send_operation, args, kwargs, is_async=is_async, stream=True)
             chunk_callback = _get_chunk_callback(interface_type, args, kwargs)
             handler_kwargs = dict(
                 ctx=ctx,
