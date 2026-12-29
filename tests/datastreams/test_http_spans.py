@@ -82,12 +82,12 @@ async def asgi_request(handler, headers=None):
     await asgi_app(handler)(asgi_scope(headers), asgi_receive, asgi_send)
 
 
-def client_context(headers):
+def client_context(headers, distributed_tracing=True):
     return core.context_with_event(
         HttpClientRequestEvent(
             http_operation="test.request",
             component="test",
-            integration_config=IntegrationConfig(config, "test", distributed_tracing=False),
+            integration_config=IntegrationConfig(config, "test", distributed_tracing=distributed_tracing),
             request_method="GET",
             request_url="http://localhost/",
             request_headers=headers,
@@ -130,6 +130,14 @@ def test_calls_and_messages_of_a_request_have_the_request_as_parent(dsm):
     assert [c.payload_size for c in dsm.http("out")] == [0, 0]
 
 
+def test_client_with_header_propagation_off_is_not_recorded(dsm):
+    headers = {}
+    with client_context(headers, distributed_tracing=False):
+        pass
+    assert headers == {}
+    assert dsm.checkpoints == []
+
+
 def test_nested_client_library_is_not_recorded(dsm):
     token = _http_propagation_suppressed.set(True)
     try:
@@ -142,7 +150,7 @@ def test_nested_client_library_is_not_recorded(dsm):
 def test_nothing_is_recorded_when_tracing_is_disabled(dsm):
     with mock.patch.object(tracer, "enabled", False):
         asyncio.run(asgi_request(mock.AsyncMock()))
-        assert call() == {}
+        assert "dd-pathway-ctx-base64" not in call()
     assert dsm.checkpoints == []
 
 
