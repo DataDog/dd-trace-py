@@ -10,8 +10,12 @@ namespace Datadog {
 CodeProvenance&
 CodeProvenance::get_instance()
 {
-    static CodeProvenance instance;
-    return instance;
+    // Never destroy this object. At exit, uWSGI runs native atexit handlers
+    // before it finalizes Python, but the final profile upload still reads
+    // json_str after that point. If this static were destroyed at exit, that
+    // read would touch freed memory and the upload would be corrupted.
+    static CodeProvenance* const instance = new CodeProvenance();
+    return *instance;
 }
 
 std::string_view
