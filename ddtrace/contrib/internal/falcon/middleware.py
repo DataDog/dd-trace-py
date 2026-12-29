@@ -20,6 +20,9 @@ from ddtrace.trace import Span
 from ddtrace.trace import Tracer
 
 
+_LAST_CONTEXT_KEY = "ddtrace.falcon.last_request_context"
+
+
 class TraceMiddleware:
     def __init__(
         self, tracer: Optional[Tracer] = None, service: Optional[str] = None, distributed_tracing: Optional[bool] = None
@@ -63,9 +66,10 @@ class TraceMiddleware:
 
         with core.context_with_event(
             event,
+            parent=req.env.get(_LAST_CONTEXT_KEY),
             dispatch_end_event=False,
         ) as ctx:
-            req.env[self._request_context_key] = ctx
+            req.env[self._request_context_key] = req.env[_LAST_CONTEXT_KEY] = ctx
 
     def process_resource(self, req: Request, resp: Response, resource: Any, params: dict[str, Any]) -> None:
         ctx = req.env.get(self._request_context_key)
