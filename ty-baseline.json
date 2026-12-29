@@ -639,14 +639,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_iast/_patch_modules.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 60,
-        "endColumn": 69,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/_taint_tracking/aspects.py": [
       {
         "rule": "unused-type-ignore-comment",
