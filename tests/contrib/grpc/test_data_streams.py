@@ -6,7 +6,6 @@ import pytest
 
 from ddtrace.contrib.internal.grpc.patch import patch
 from ddtrace.contrib.internal.grpc.patch import unpatch
-from ddtrace.trace import tracer
 from tests.datastreams.utils import record_http_checkpoints
 from tests.utils import override_config
 
@@ -18,6 +17,7 @@ FORWARDED = (("dd-pathway-ctx-base64", "forwarded"), ("x-app", "1"))
 class Service(grpc.GenericRpcHandler):
     def __init__(self, dsm):
         self.dsm = dsm
+        self.pathways = []
         self.cancelled = threading.Event()
 
     def service(self, handler_call_details):
@@ -25,23 +25,30 @@ class Service(grpc.GenericRpcHandler):
         behavior = getattr(self, outcome or ("many" if kind.endswith("stream") else "one"))
         return getattr(grpc, kind + "_rpc_method_handler")(behavior)
 
-    def one(self, request, context):
+    def handle(self):
+        self.pathways.append(self.dsm.processor.active_pathway())
         self.dsm.produce()
+
+    def one(self, request, context):
+        self.handle()
         return b"ok"
 
     def many(self, request, context):
         yield b"first"
-        self.dsm.produce()
+        self.handle()
         yield b"second"
 
     def error(self, request, context):
+        self.handle()
         raise ValueError
 
     def error_in_stream(self, request, context):
         yield b"first"
+        self.handle()
         raise ValueError
 
     def wait_for_cancel(self, request, context):
+        self.handle()
         yield b"first"
         self.cancelled.wait(10)
         yield b"second"
@@ -62,8 +69,12 @@ class Client:
         answer = self.start(method)
         return answer if isinstance(answer, bytes) else list(answer)
 
-    def active_pathway_of_the_server_thread(self):
-        return self.pool.submit(self.service.dsm.processor.active_pathway).result()
+    def wait_for_handler(self):
+        self.pool.submit(int).result()
+
+    def ended(self):
+        self.wait_for_handler()
+        return [pathway.scope.ended for pathway in self.service.pathways]
 
 
 @pytest.fixture
@@ -98,7 +109,7 @@ def test_rpc_is_recorded_once_by_each_side(dsm, client, kind):
     assert received.parent == sent.hash
     assert produced.parent == received.hash
     assert dsm.http("in") == dsm.http("out") == []
-    assert client.active_pathway_of_the_server_thread() is None
+    assert client.ended() == [True]
 
 
 @pytest.mark.parametrize("method", [kind + ".error" for kind in KINDS] + ["unary_stream.error_in_stream"])
@@ -106,7 +117,7 @@ def test_failed_rpc_is_recorded_and_ends(dsm, client, method):
     with pytest.raises(grpc.RpcError):
         client.call(method)
     assert [len(dsm.grpc("out")), len(dsm.grpc("in"))] == [1, 1]
-    assert client.active_pathway_of_the_server_thread() is None
+    assert client.ended() == [True]
 
 
 def test_cancelled_rpc_is_recorded_and_ends(dsm, client):
@@ -114,14 +125,15 @@ def test_cancelled_rpc_is_recorded_and_ends(dsm, client):
     assert next(answer) == b"first"
     answer.cancel()
     client.service.cancelled.set()
-    assert client.active_pathway_of_the_server_thread() is None
+    assert client.ended() == [True]
     assert [len(dsm.grpc("out")), len(dsm.grpc("in"))] == [1, 1]
 
 
-def test_span_of_a_stream_that_fails_to_start_is_finished(client):
+def test_span_of_a_stream_that_fails_to_start_is_finished(test_spans, client):
     with pytest.raises(grpc.RpcError):
         client.call("unary_stream.error")
-    assert client.pool.submit(tracer.current_span).result() is None
+    client.wait_for_handler()
+    assert sorted(span.get_tag("span.kind") for span in test_spans.pop()) == ["client", "server"]
 
 
 def test_call_without_header_propagation_is_not_recorded(dsm, client):

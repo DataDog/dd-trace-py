@@ -74,8 +74,7 @@ def patched():
     unpatch()
 
 
-async def call(dsm, method):
-    service = Service(dsm)
+async def call(service, method):
     pool = ThreadPoolExecutor(1)
     server = aio.server(migration_thread_pool=pool, options=(("grpc.so_reuseport", 0),))
     port = server.add_insecure_port("localhost:0")
@@ -94,7 +93,6 @@ async def call(dsm, method):
     finally:
         await server.stop(None)
         pool.shutdown()
-    return service
 
 
 @pytest.mark.parametrize(
@@ -105,7 +103,8 @@ async def call(dsm, method):
 )
 async def test_rpc_is_recorded_once_by_each_side(dsm, patched, method):
     dsm.consume()
-    service = await call(dsm, method)
+    service = Service(dsm)
+    await call(service, method)
     (sent,), (received,), (consumed, produced) = dsm.grpc("out"), dsm.grpc("in"), dsm.queue
     assert sent.parent == consumed.hash
     assert received.parent == sent.hash
@@ -116,13 +115,15 @@ async def test_rpc_is_recorded_once_by_each_side(dsm, patched, method):
 
 @pytest.mark.parametrize("kind", KINDS)
 async def test_failed_rpc_is_recorded_and_ends(dsm, patched, kind):
+    service = Service(dsm)
     with pytest.raises(aio.AioRpcError):
-        await call(dsm, kind + ".error")
+        await call(service, kind + ".error")
     assert [len(dsm.grpc("out")), len(dsm.grpc("in"))] == [1, 1]
+    assert [pathway.scope.ended for pathway in service.pathways] == [True]
 
 
 async def test_call_without_header_propagation_is_not_recorded(dsm, patched):
     with override_config("grpc_aio_client", {"distributed_tracing_enabled": False}):
-        await call(dsm, "unary_unary.coroutine")
+        await call(Service(dsm), "unary_unary.coroutine")
     assert dsm.grpc("out") == []
     assert [c.parent for c in dsm.grpc("in")] == [0]
