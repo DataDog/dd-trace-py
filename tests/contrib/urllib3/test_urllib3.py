@@ -1,7 +1,9 @@
+from collections.abc import Mapping
 from unittest import mock
 
 import pytest
 import urllib3
+from urllib3._collections import HTTPHeaderDict
 
 from ddtrace import config
 from ddtrace._trace.span import _get_64_highest_order_bits_as_hex
@@ -492,6 +494,70 @@ class TestUrllib3(BaseUrllib3TestCase):
                     headers=expected_headers,
                     timeout=mock.ANY,
                 )
+
+    def test_injection_leaves_shared_headers_unchanged(self):
+        config.urllib3["distributed_tracing"] = True
+        multi_value = HTTPHeaderDict({"x-app": "1"})
+        multi_value.add("x-multi", "a")
+        multi_value.add("x-multi", "b")
+        for shared in ({"x-app": "1"}, multi_value):
+            before = list(shared.items())
+            pool = urllib3.PoolManager(headers=shared)
+            connection_pool = urllib3.connectionpool.HTTPConnectionPool(HOST, PORT)
+            for send in (
+                lambda: pool.request("GET", URL_200),
+                lambda: connection_pool.urlopen("GET", "/status/200", None, shared),
+                lambda: connection_pool.urlopen("GET", "/status/200", headers=shared),
+            ):
+                sent = []
+
+                def make_request(*args, **kwargs):
+                    sent.append(kwargs["headers"])
+                    raise ValueError
+
+                with mock.patch("urllib3.connectionpool.HTTPConnectionPool._make_request", side_effect=make_request):
+                    for _ in range(2):
+                        with pytest.raises(ValueError):
+                            send()
+
+                spans = self.pop_spans()
+                assert [h["x-datadog-parent-id"] for h in sent] == [str(s.span_id) for s in spans]
+                assert all(type(h) is type(shared) for h in sent)
+                assert [[item for item in h.items() if item[0] in shared] for h in sent] == [before] * 2
+                assert list(shared.items()) == before
+
+    def test_headers_of_any_mapping_are_all_sent(self):
+        class ReadOnly(Mapping):
+            def __getitem__(self, name):
+                return dict(self.items())[name]
+
+            def __iter__(self):
+                return (k for k, _ in self.items())
+
+            def __len__(self):
+                return 2
+
+            def items(self):
+                return [("x-multi", "a"), ("x-multi", "b")]
+
+        class Tenant(HTTPHeaderDict):
+            def __init__(self, tenant, *args):
+                super().__init__(*args)
+
+        config.urllib3["distributed_tracing"] = True
+        tenant = Tenant("t")
+        tenant.add("x-multi", "a")
+        tenant.add("x-multi", "b")
+        for headers in (ReadOnly(), tenant):
+            with mock.patch(
+                "urllib3.connectionpool.HTTPConnectionPool._make_request", side_effect=ValueError
+            ) as make_request:
+                with pytest.raises(ValueError):
+                    urllib3.PoolManager().request("GET", URL_200, headers=headers)
+            (span,) = self.pop_spans()
+            sent = make_request.call_args.kwargs["headers"]
+            assert [v for k, v in sent.items() if k == "x-multi"] == ["a", "b"]
+            assert sent["x-datadog-parent-id"] == str(span.span_id)
 
     def test_distributed_tracing_disabled(self):
         """Test with distributed tracing disabled does not propagate the headers"""

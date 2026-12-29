@@ -21,12 +21,14 @@ def get(pool, headers=None):
 def test_calls_are_recorded_except_otlp_exports():
     patch()
     try:
-        pool = urllib3.PoolManager()
+        shared = {"x-app": "1"}
+        pool = urllib3.PoolManager(headers=shared)
         with record_http_checkpoints() as dsm:
             assert HEADER in get(pool)
             assert HEADER in get(pool, {"x-app": "2"})
             assert len(dsm.http("out")) == 2
             assert HEADER not in get(pool, {OTLP_HTTP_EXPORT_HEADER: OTLP_HTTP_EXPORT_HEADER_VALUE})
             assert len(dsm.http("out")) == 2
+        assert shared == {"x-app": "1"}
     finally:
         unpatch()

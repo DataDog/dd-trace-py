@@ -11,6 +11,7 @@ from typing import NamedTuple
 from typing import Optional
 
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
 from ddtrace.internal.core.events.http import HttpClientSpanStarted
 from ddtrace.internal.core.events.http import HttpServerSpanStarted
@@ -161,6 +162,18 @@ def _on_server_context_ended(
         request.processor._current_context.set(request.outer)
         _current_request.set(request.outer_request)
     request.outer_request = None
+
+
+def _end_inherited_requests() -> None:
+    request = _current_request.get()
+    while request is not None:
+        request.ended = True
+        request.processor._current_context.set(request.outer)
+        request = request.outer_request
+    _current_request.set(None)
+
+
+forksafe.register(_end_inherited_requests)
 
 
 def _on_client_span_started(event: HttpClientSpanStarted) -> None:

@@ -172,6 +172,33 @@ def test_request_ends_in_every_copy_of_its_context(dsm):
     assert after.parent == dsm.queue[0].parent == 0
 
 
+@pytest.mark.subprocess(env={"DD_DATA_STREAMS_ENABLED": "true"}, err=None)
+def test_forked_process_does_not_continue_the_requests_of_its_parent():
+    import os
+
+    import ddtrace.auto  # noqa: F401
+    from ddtrace.internal import core
+    from ddtrace.internal.core.events.http import HttpServerSpanStarted
+    from ddtrace.internal.datastreams import data_streams_processor
+
+    processor = data_streams_processor()
+    message = processor.set_checkpoint(["direction:in", "topic:t", "type:kafka"])
+    for _ in range(2):
+        core.dispatch_event(
+            HttpServerSpanStarted(
+                context=core.ExecutionContext("web.request"), span=None, headers=None, is_websocket=False
+            )
+        )
+    request = processor.active_pathway()
+    assert request.hash != message.hash
+
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0 if processor.active_pathway().hash == message.hash else 1)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    assert processor.active_pathway() is request
+
+
 @pytest.mark.parametrize("parent", [0, PARENT, 2**64 - 1])
 @pytest.mark.parametrize("tags", [http._TAGS_IN, http._TAGS_OUT, ["direction:out", "topic:t", "type:kafka"]])
 def test_memoized_hash_is_the_shared_hash(dsm, tags, parent):

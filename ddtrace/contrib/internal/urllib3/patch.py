@@ -1,9 +1,11 @@
 from typing import Mapping
+from typing import MutableMapping
 from typing import Optional
 from typing import Union
 from urllib import parse
 
 import urllib3
+from urllib3._collections import HTTPHeaderDict
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
@@ -19,6 +21,7 @@ from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
+from ddtrace.internal.utils import set_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap as _u
 
@@ -122,6 +125,9 @@ def _wrap_urlopen(func, instance, args, kwargs):
     if request_headers is None:
         request_headers = {}
         kwargs["headers"] = request_headers
+    else:
+        request_headers = _copy_headers(request_headers)
+        args, kwargs = set_argument_value(args, kwargs, 3, "headers", request_headers)
 
     with core.context_with_event(
         HttpClientRequestEvent(
@@ -146,6 +152,15 @@ def _wrap_urlopen(func, instance, args, kwargs):
         finally:
             if response is not None:
                 ctx.event.set_response(response)
+
+
+def _copy_headers(headers: Mapping[str, str]) -> MutableMapping[str, str]:
+    if type(headers) is dict:
+        return dict(headers)
+    copy = HTTPHeaderDict()
+    for name, value in headers.items():
+        copy.add(name, value)
+    return copy
 
 
 def _is_otlp_export(headers: Optional[Mapping[str, Union[str, bytes]]]) -> bool:
