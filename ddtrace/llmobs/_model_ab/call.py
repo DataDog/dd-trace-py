@@ -9,8 +9,11 @@ model. Each provider's rules (``providers``) say which errors those are; a new o
 The retry lives here, not in ``apply``, because only the call site holds the callable to re-issue.
 """
 
+from collections.abc import AsyncIterator
+from collections.abc import Iterable
 from collections.abc import Iterator
 from typing import Any
+from typing import AsyncIterable
 from typing import Awaitable
 from typing import Callable
 
@@ -78,6 +81,101 @@ async def acall_with_assignment(
             raise
         _fall_back(span, kwargs, assignment, exc, provider)
     return await invoke()
+
+
+def stream_with_assignment(
+    span: _LLMObsSpan,
+    kwargs: dict[str, Any],
+    invoke: Callable[[], Iterable[Any]],
+    *,
+    provider: str,
+) -> Iterable[Any]:
+    """Stream form of :func:`call_with_assignment`, for a lazy stream such as a generator.
+
+    ``invoke`` builds the stream without sending anything; the request goes out when the stream is first
+    pulled. So the fallback happens there: if the first pull fails with an error that may come from the
+    assigned model, the original model is restored and a new stream is built once. Once a chunk has been
+    yielded, an error propagates unchanged, since the caller has already received part of the response.
+    """
+    assignment = apply_assignment(span, kwargs, provider)
+    if assignment is None or assignment.is_control:
+        return invoke()
+    _make_replayable(kwargs)
+    return _fall_back_on_first_pull(span, kwargs, assignment, invoke(), invoke, provider)
+
+
+def astream_with_assignment(
+    span: _LLMObsSpan,
+    kwargs: dict[str, Any],
+    invoke: Callable[[], AsyncIterable[Any]],
+    *,
+    provider: str,
+) -> AsyncIterable[Any]:
+    """Async-iterator form of :func:`stream_with_assignment`; ``invoke`` itself is not awaited."""
+    assignment = apply_assignment(span, kwargs, provider)
+    if assignment is None or assignment.is_control:
+        return invoke()
+    _make_replayable(kwargs)
+    return _afall_back_on_first_pull(span, kwargs, assignment, invoke(), invoke, provider)
+
+
+def _fall_back_on_first_pull(
+    span: _LLMObsSpan,
+    kwargs: dict[str, Any],
+    assignment: Assignment,
+    stream: Iterable[Any],
+    invoke: Callable[[], Iterable[Any]],
+    provider: str,
+) -> Iterator[Any]:
+    iterator = iter(stream)
+    try:
+        try:
+            first = next(iterator)
+        except StopIteration:
+            return
+        except Exception as exc:
+            if not is_model_attributable_error(exc, provider):
+                raise
+            _fall_back(span, kwargs, assignment, exc, provider)
+            iterator = iter(invoke())
+        else:
+            yield first
+        yield from iterator
+    finally:
+        # A caller that stops right after the first chunk closes us before yield from reaches the stream.
+        close = getattr(iterator, "close", None)
+        if close is not None:
+            close()
+
+
+async def _afall_back_on_first_pull(
+    span: _LLMObsSpan,
+    kwargs: dict[str, Any],
+    assignment: Assignment,
+    stream: AsyncIterable[Any],
+    invoke: Callable[[], AsyncIterable[Any]],
+    provider: str,
+) -> AsyncIterator[Any]:
+    iterator = stream.__aiter__()
+    try:
+        try:
+            first = await iterator.__anext__()
+        except StopAsyncIteration:
+            return
+        except Exception as exc:
+            if not is_model_attributable_error(exc, provider):
+                raise
+            _fall_back(span, kwargs, assignment, exc, provider)
+            iterator = invoke().__aiter__()
+        else:
+            yield first
+        async for chunk in iterator:
+            yield chunk
+    finally:
+        # async for does not close the iterator when the caller stops early, unlike yield from.
+        aclose = getattr(iterator, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 def _make_replayable(kwargs: dict[str, Any]) -> None:

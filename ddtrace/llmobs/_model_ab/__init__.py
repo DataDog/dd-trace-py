@@ -6,8 +6,10 @@ changing its code: an experiment on the ML app's model flag swaps the model on e
 
 from ddtrace.llmobs._model_ab.apply import apply_assignment
 from ddtrace.llmobs._model_ab.call import acall_with_assignment
+from ddtrace.llmobs._model_ab.call import astream_with_assignment
 from ddtrace.llmobs._model_ab.call import call_with_assignment
 from ddtrace.llmobs._model_ab.call import is_model_attributable_error
+from ddtrace.llmobs._model_ab.call import stream_with_assignment
 from ddtrace.llmobs._model_ab.eligibility import Eligibility
 from ddtrace.llmobs._model_ab.eligibility import check_eligibility
 from ddtrace.llmobs._model_ab.resolve import FFE_DOMAIN
@@ -26,6 +28,7 @@ __all__ = [
     "FLAG_KEY_PREFIX",
     "Subject",
     "acall_with_assignment",
+    "astream_with_assignment",
     "apply_assignment",
     "call_with_assignment",
     "check_eligibility",
@@ -33,4 +36,5 @@ __all__ = [
     "is_model_attributable_error",
     "resolve_assignment",
     "resolve_subject",
+    "stream_with_assignment",
 ]

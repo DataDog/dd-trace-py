@@ -91,4 +91,6 @@ class LlmRequestSendEvent(Event):
     instance: Optional[Any] = None
     operation_id: str = ""
     is_async: bool = False
+    # send returns the stream without awaiting; the request goes out when it is first pulled.
+    stream: bool = False
     invoke: Optional[Callable[[Callable[[], Any]], Any]] = None
