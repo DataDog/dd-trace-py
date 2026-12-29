@@ -47,7 +47,7 @@ def trace_func(resource: str) -> _RouteDecorator:
     return cast(_RouteDecorator, wrapt.function_wrapper(_trace_func))
 
 
-class WrapperComponent(wrapt.ObjectProxy):
+class WrapperComponent(wrapt.ObjectProxy):  # type: ignore[misc]
     def can_handle_parameter(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.can_handle_parameter
         cname = func_name(self.__wrapped__)
@@ -55,7 +55,7 @@ class WrapperComponent(wrapt.ObjectProxy):
         return trace_wrapped(resource, func, *args, **kwargs)
 
 
-class WrapperRenderer(wrapt.ObjectProxy):
+class WrapperRenderer(wrapt.ObjectProxy):  # type: ignore[misc]
     def render(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.render
         cname = func_name(self.__wrapped__)
@@ -63,14 +63,14 @@ class WrapperRenderer(wrapt.ObjectProxy):
         return trace_wrapped(resource, func, *args, **kwargs)
 
 
-class WrapperMiddleware(wrapt.ObjectProxy):
+class WrapperMiddleware(wrapt.ObjectProxy):  # type: ignore[misc]
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.__call__
         resource = func_name(self.__wrapped__)
         return trace_wrapped(resource, func, *args, **kwargs)
 
 
-class WrapperRouter(wrapt.ObjectProxy):
+class WrapperRouter(wrapt.ObjectProxy):  # type: ignore[misc]
     def match(self, *args: Any, **kwargs: Any) -> Any:
         func = self.__wrapped__.match
         route_and_params = func(*args, **kwargs)
