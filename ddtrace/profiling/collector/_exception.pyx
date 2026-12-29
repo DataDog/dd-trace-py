@@ -86,10 +86,11 @@ cdef long long _telemetry_events_sampled = 0
 
 
 @forksafe.register
-def _reset_telemetry_after_fork():
-    global _telemetry_events_seen, _telemetry_events_sampled
+def _reset_after_fork():
+    global _telemetry_events_seen, _telemetry_events_sampled, _collecting
     _telemetry_events_seen = 0
     _telemetry_events_sampled = 0
+    _collecting = False
 
 
 def _get_and_reset_exception_telemetry():
