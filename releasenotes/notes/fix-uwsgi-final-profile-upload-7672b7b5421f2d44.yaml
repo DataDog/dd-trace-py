@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue that could prevent the final profile from being uploaded
+    when a uWSGI worker shuts down.
