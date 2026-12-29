@@ -570,7 +570,7 @@ class TestUrllib3(BaseUrllib3TestCase):
             response = pool.urlopen(
                 "GET", f"/redirect-to?url=http://other.test:{PORT}/headers", headers=headers, assert_same_host=False
             )
-        sent = {k.lower(): v for k, v in json.loads(response.data)["headers"].items()}
+        sent = {k.lower(): "".join(v) for k, v in json.loads(response.data)["headers"].items()}
         assert (sent["x-app"], sent["x-count"], sent["x-text"]) == ("1", "5", "a")
         for span in self.pop_spans():
             assert [span.get_tag(f"http.request.headers.{name}") for name in ("x-app", "x-count", "x-text")] == [
