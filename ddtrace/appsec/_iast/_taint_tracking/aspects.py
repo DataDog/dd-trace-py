@@ -3,8 +3,10 @@ import builtins
 from builtins import bytearray as builtin_bytearray
 from builtins import bytes as builtin_bytes
 import codecs
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
+from collections.abc import Sized
 import json
 import os
 from re import Match
@@ -14,6 +16,8 @@ from types import ModuleType
 from typing import Any
 from typing import Callable
 from typing import Optional
+from typing import Protocol
+from typing import TypeVar
 from typing import Union
 
 from ddtrace.appsec._iast._constants import IAST
@@ -56,6 +60,18 @@ from ddtrace.appsec._iast_context import is_iast_request_enabled
 
 
 TEXT_TYPES = Union[str, bytes, bytearray]
+# AST-rewritten calls can dispatch to application-defined callables with arbitrary results.
+_AspectCallable = Callable[..., object]
+_Input = TypeVar("_Input", str, bytes)
+_Output = TypeVar("_Output", str, bytes)
+_CodecInput = TypeVar("_CodecInput", str, bytes, contravariant=True)
+_CodecOutput = TypeVar("_CodecOutput", str, bytes, covariant=True)
+
+
+class _CodecStep(Protocol[_CodecInput, _CodecOutput]):
+    def __call__(self, data: _CodecInput, final: bool = False, /) -> _CodecOutput: ...
+
+
 _FROZENDICT_TYPE = getattr(builtins, "frozendict", None)
 _DICT_TYPES = (dict,) if _FROZENDICT_TYPE is None else (dict, _FROZENDICT_TYPE)
 
@@ -126,7 +142,9 @@ __all__ = [
 ]
 
 
-def stringio_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> _io.StringIO:
+def stringio_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None:
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -144,7 +162,7 @@ def stringio_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
     return result
 
 
-def bytesio_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> _io.BytesIO:
+def bytesio_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None:
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -162,7 +180,7 @@ def bytesio_aspect(orig_function: Optional[Callable], flag_added_args: int, *arg
     return result
 
 
-def bytes_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> bytes:
+def bytes_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None:
         if orig_function != builtin_bytes:
             if flag_added_args > 0:
@@ -180,7 +198,9 @@ def bytes_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
     return result
 
 
-def bytearray_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> bytearray:
+def bytearray_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None:
         if orig_function != builtin_bytearray:
             if flag_added_args > 0:
@@ -198,7 +218,7 @@ def bytearray_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
     return result
 
 
-def join_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def join_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if not orig_function:
         orig_function = args[0].join
     if not isinstance(orig_function, BuiltinFunctionType):
@@ -215,7 +235,9 @@ def join_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: 
     return _join_aspect(joiner, *args, **kwargs)
 
 
-def bytearray_extend_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def bytearray_extend_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and not isinstance(orig_function, BuiltinFunctionType):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -235,21 +257,22 @@ def bytearray_extend_aspect(orig_function: Optional[Callable], flag_added_args: 
         return _extend_aspect(op1, op2)
     except Exception as e:
         iast_propagation_error_log("extend_aspect", e)
-        return op1.extend(op2)
+        extend: _AspectCallable = op1.extend
+        return extend(op2)
 
 
-def build_string_aspect(*args: list[Any]) -> TEXT_TYPES:
+def build_string_aspect(*args: str) -> object:
     return join_aspect("".join, 1, "", args)
 
 
 def _template_string_build_parts(
-    args: tuple[Any, ...],
-    interpolation_type: Any,
+    args: tuple[object, ...],
+    interpolation_type: _AspectCallable,
     use_str_aspect_for_format_spec: bool,
     collect_taint_info: bool,
-) -> tuple[list[Any], list[tuple[int, Any]]]:
-    template_parts: list[Any] = []
-    taint_info: list[tuple[int, Any]] = []
+) -> tuple[list[object], list[tuple[int, list[TaintRange_]]]]:
+    template_parts: list[object] = []
+    taint_info: list[tuple[int, list[TaintRange_]]] = []
 
     current_offset = 0
     for arg in args:
@@ -298,7 +321,7 @@ def _template_string_build_parts(
     return template_parts, taint_info
 
 
-def template_string_aspect(*args: list[Any]) -> Any:
+def template_string_aspect(*args: object) -> object:
     """
     Aspect for PEP-750 template strings (t-strings).
 
@@ -363,7 +386,7 @@ def template_string_aspect(*args: list[Any]) -> Any:
         return Template(*fallback_parts)
 
 
-def ljust_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def ljust_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if not orig_function:
         orig_function = args[0].ljust
     if not isinstance(orig_function, BuiltinFunctionType):
@@ -396,7 +419,7 @@ def ljust_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
     return result
 
 
-def zfill_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def zfill_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and not isinstance(orig_function, BuiltinFunctionType):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -445,7 +468,7 @@ def zfill_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
     return result
 
 
-def format_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def format_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is None:
         orig_function = args[0].format
 
@@ -457,25 +480,26 @@ def format_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
     if not args:
         return orig_function(*args, **kwargs)
 
-    candidate_text: str = args[0]
+    candidate_text = args[0]
     args = args[flag_added_args:]
 
     result = candidate_text.format(*args, **kwargs)
 
-    if not isinstance(candidate_text, IAST.TEXT_TYPES):
+    if not isinstance(candidate_text, str):
         return result
 
-    if isinstance(candidate_text, IAST.TEXT_TYPES):
-        try:
-            params = tuple(args) + tuple(kwargs.values())
-            return _format_aspect(candidate_text, params, *args, **kwargs)
-        except Exception as e:
-            iast_propagation_error_log("format_aspect", e)
+    try:
+        params = tuple(args) + tuple(kwargs.values())
+        return _format_aspect(candidate_text, params, *args, **kwargs)
+    except Exception as e:
+        iast_propagation_error_log("format_aspect", e)
 
     return candidate_text.format(*args, **kwargs)
 
 
-def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def format_map_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is None:
         orig_function = args[0].format_map
 
@@ -485,12 +509,12 @@ def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *
 
         return orig_function(*args, **kwargs)
 
-    candidate_text: str = args[0]
+    candidate_text = args[0]
     args = args[flag_added_args:]
 
     result = candidate_text.format_map(*args, **kwargs)
 
-    if not isinstance(candidate_text, IAST.TEXT_TYPES):
+    if not isinstance(candidate_text, str):
         return result
 
     try:
@@ -531,7 +555,7 @@ def format_map_aspect(orig_function: Optional[Callable], flag_added_args: int, *
     return result
 
 
-def repr_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def repr_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     # DEV: We call this function directly passing None as orig_function
     if orig_function is not None and not (
         orig_function is repr or getattr(orig_function, "__name__", None) == "__repr__"
@@ -562,10 +586,10 @@ def repr_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: 
 
 
 def format_value_aspect(
-    element: Any,
+    element: object,
     options: int = 0,
     format_spec: Optional[str] = None,
-) -> TEXT_TYPES:
+) -> str:
     if options == 115:
         new_text = str_aspect(str, 0, element)
     elif options == 114:
@@ -603,7 +627,12 @@ def format_value_aspect(
     return format(new_text)
 
 
-def incremental_translation(self, incr_coder, funcode, empty):
+def incremental_translation(
+    self: _Input,
+    funcode: _CodecStep[_Input, _Output],
+    join: Callable[[list[_Output]], _Output],
+    get_decoder_state: Optional[Callable[[], tuple[bytes, int]]] = None,
+) -> _Output:
     """Encode or decode self one item at a time, mapping each taint range to its output position.
 
     Ranges are expected in ascending, non-overlapping order. A range covers the output produced
@@ -644,16 +673,18 @@ def incremental_translation(self, incr_coder, funcode, empty):
                 tainted_range = next(tainted_ranges, None)
         result_list.append(funcode(self[:0], True))
     except UnicodeDecodeError as e:
-        offset = -len(incr_coder.getstate()[0])
-        raise UnicodeDecodeError(e.args[0], self, i + e.args[2] + offset, i + e.args[3] + offset, *e.args[4:])
+        if get_decoder_state is None or not isinstance(self, bytes):
+            raise
+        offset = -len(get_decoder_state()[0])
+        raise UnicodeDecodeError(e.encoding, self, i + e.start + offset, i + e.end + offset, e.reason)
     except UnicodeEncodeError:
         funcode(self)
-    result = empty.join(result_list)
+    result = join(result_list)
     taint_pyobject_with_ranges(result, tuple(new_ranges))
     return result
 
 
-def decode_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def decode_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -668,13 +699,13 @@ def decode_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
         try:
             codec = args[0] if args else "utf-8"
             inc_dec = codecs.getincrementaldecoder(codec)(**kwargs)
-            return incremental_translation(self, inc_dec, inc_dec.decode, "")
+            return incremental_translation(self, inc_dec.decode, "".join, inc_dec.getstate)
         except Exception as e:
             iast_propagation_error_log("decode_aspect", e)
     return result
 
 
-def encode_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def encode_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -689,14 +720,14 @@ def encode_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
         try:
             codec = args[0] if args else "utf-8"
             inc_enc = codecs.getincrementalencoder(codec)(**kwargs)
-            return incremental_translation(self, inc_enc, inc_enc.encode, b"")
+            return incremental_translation(self, inc_enc.encode, b"".join)
         except Exception as e:
             iast_propagation_error_log("encode_aspect", e)
 
     return result
 
 
-def upper_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def upper_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not isinstance(orig_function, BuiltinFunctionType) or not args):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -714,7 +745,7 @@ def upper_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
         return candidate_text.upper(*args, **kwargs)
 
 
-def lower_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def lower_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not isinstance(orig_function, BuiltinFunctionType) or not args):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -733,7 +764,7 @@ def lower_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
 
 
 def _distribute_ranges_and_escape(
-    split_elements: list[Optional[TEXT_TYPES]],
+    split_elements: Sequence[Union[TEXT_TYPES, int, None]],
     len_separator: int,
     ranges: Sequence[TaintRange_],
 ) -> list[Optional[TEXT_TYPES]]:
@@ -811,8 +842,8 @@ def _distribute_ranges_and_escape(
 
 
 def aspect_replace_api(
-    candidate_text: TEXT_TYPES, old_value: Any, new_value: Any, count: int, orig_result: Any
-) -> TEXT_TYPES:
+    candidate_text: TEXT_TYPES, old_value: Any, new_value: Any, count: int, orig_result: object
+) -> object:
     ranges_orig, candidate_text_ranges = are_all_text_all_ranges(candidate_text, (old_value, new_value))
     if not ranges_orig:  # Ranges in args/kwargs are checked
         return orig_result
@@ -824,10 +855,11 @@ def aspect_replace_api(
     else:
         if count == -1:
             # Convert candidate_text to list of chars/bytes
+            char_list: list[Union[str, bytes]]
             if isinstance(candidate_text, str):
                 char_list = list(candidate_text)
             else:
-                char_list = [bytes([x]) for x in candidate_text]  # type: ignore
+                char_list = [bytes([x]) for x in candidate_text]
 
             elements = (
                 [
@@ -911,7 +943,7 @@ def aspect_replace_api(
     return result
 
 
-def replace_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def replace_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not isinstance(orig_function, BuiltinFunctionType) or not args):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -979,7 +1011,9 @@ def replace_aspect(orig_function: Optional[Callable], flag_added_args: int, *arg
         return orig_result
 
 
-def swapcase_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def swapcase_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not isinstance(orig_function, BuiltinFunctionType) or not args):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -996,7 +1030,7 @@ def swapcase_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
         return candidate_text.swapcase(*args, **kwargs)
 
 
-def title_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def title_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not isinstance(orig_function, BuiltinFunctionType) or not args):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -1013,7 +1047,9 @@ def title_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
         return candidate_text.title(*args, **kwargs)
 
 
-def capitalize_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def capitalize_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not isinstance(orig_function, BuiltinFunctionType) or not args):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -1031,7 +1067,9 @@ def capitalize_aspect(orig_function: Optional[Callable], flag_added_args: int, *
         return candidate_text.capitalize(*args, **kwargs)
 
 
-def casefold_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def casefold_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None:
         if not isinstance(orig_function, BuiltinFunctionType) or not args:
             if flag_added_args > 0:
@@ -1062,7 +1100,9 @@ def casefold_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
         return candidate_text.casefold(*args, **kwargs)  # type: ignore[union-attr]
 
 
-def translate_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def translate_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not isinstance(orig_function, BuiltinFunctionType) or not args):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -1079,13 +1119,13 @@ def translate_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
         return candidate_text.translate(*args, **kwargs)
 
 
-def empty_func(*args, **kwargs):
+def empty_func(*args: object, **kwargs: object) -> None:
     pass
 
 
 def re_findall_aspect(
-    orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any
-) -> Union[TEXT_TYPES, tuple[TEXT_TYPES, int]]:
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1107,10 +1147,10 @@ def re_findall_aspect(
             # In this case, the first argument is the pattern
             # which we don't need to check for tainted ranges
             args = args[1:]
-        elif not isinstance(result, list) or not len(result):
+        elif not isinstance(result, list) or not result:
             return result
 
-        if len(args) >= 1:
+        if len(args) >= 1 and isinstance(result, (list, tuple)):
             string = args[0]
             ranges = get_tainted_ranges(string)
             if ranges:
@@ -1121,7 +1161,7 @@ def re_findall_aspect(
     return result
 
 
-def _taint_finditer_lazily(matches: Iterator, ranges: Any) -> Iterator:
+def _taint_finditer_lazily(matches: Iterable[object], ranges: Sequence[TaintRange_]) -> Iterator[object]:
     # Taint each Match object as it is yielded, keeping the underlying finditer iterator lazy.
     for match in matches:
         try:
@@ -1131,7 +1171,9 @@ def _taint_finditer_lazily(matches: Iterator, ranges: Any) -> Iterator:
         yield match
 
 
-def re_finditer_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Iterator:
+def re_finditer_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1156,7 +1198,7 @@ def re_finditer_aspect(orig_function: Optional[Callable], flag_added_args: int, 
         elif not isinstance(result, Iterator):
             return result
 
-        if len(args) >= 1:
+        if len(args) >= 1 and isinstance(result, Iterable):
             string = args[0]
             if is_pyobject_tainted(string):
                 ranges = get_ranges(string)
@@ -1169,7 +1211,7 @@ def re_finditer_aspect(orig_function: Optional[Callable], flag_added_args: int, 
     return result
 
 
-def re_sub_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def re_sub_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1191,7 +1233,7 @@ def re_sub_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
         # which we don't need to check for tainted ranges
         args = args[1:]
 
-    if len(args) >= 2 and len(result):
+    if len(args) >= 2 and isinstance(result, Sized) and len(result):
         repl = args[0]
         string = args[1]
         if is_pyobject_tainted(string):
@@ -1204,9 +1246,7 @@ def re_sub_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
     return result
 
 
-def re_subn_aspect(
-    orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any
-) -> Union[TEXT_TYPES, tuple[TEXT_TYPES, int]]:
+def re_subn_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1227,7 +1267,7 @@ def re_subn_aspect(
         # In this case, the first argument is the pattern
         # which we don't need to check for tainted ranges
         args = args[1:]
-    elif not isinstance(result, tuple) and not len(result) == 2:
+    if not isinstance(result, Sequence) or len(result) != 2:
         return result
 
     new_string, number = result
@@ -1245,7 +1285,9 @@ def re_subn_aspect(
     return (new_string, number)
 
 
-def re_match_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def re_match_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1270,7 +1312,9 @@ def re_match_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
     return result
 
 
-def re_fullmatch_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def re_fullmatch_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1295,7 +1339,9 @@ def re_fullmatch_aspect(orig_function: Optional[Callable], flag_added_args: int,
     return result
 
 
-def re_search_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def re_search_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1320,7 +1366,9 @@ def re_search_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
     return result
 
 
-def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def re_groups_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1332,7 +1380,7 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
     args = args[(flag_added_args or 1) :]
     result = orig_function(*args, **kwargs)
 
-    if not result or not isinstance(self, Match) or not is_pyobject_tainted(self):
+    if not isinstance(result, tuple) or not result or not isinstance(self, Match) or not is_pyobject_tainted(self):
         return result
 
     try:
@@ -1342,7 +1390,9 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
         return result
 
 
-def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def re_group_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1368,7 +1418,9 @@ def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
     return result
 
 
-def re_expand_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
+def re_expand_aspect(
+    orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any
+) -> object:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
@@ -1497,7 +1549,7 @@ def json_loads_aspect(*args: Any, **kwargs: Any) -> Any:
     return obj
 
 
-def lstrip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def lstrip_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and not isinstance(orig_function, BuiltinFunctionType):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -1512,7 +1564,8 @@ def lstrip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
         return result
 
     try:
-        _strip_lstrip_aspect(candidate_text, result)
+        ranges = get_ranges(candidate_text)
+        _strip_lstrip_aspect(candidate_text, result, ranges, candidate_text.index(result))
         return result
     except Exception as e:
         iast_propagation_error_log("lstrip_aspect", e)
@@ -1520,7 +1573,7 @@ def lstrip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
     return result
 
 
-def rstrip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def rstrip_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and not isinstance(orig_function, BuiltinFunctionType):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -1563,7 +1616,7 @@ def rstrip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
     return result
 
 
-def strip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> TEXT_TYPES:
+def strip_aspect(orig_function: Optional[_AspectCallable], flag_added_args: int, *args: Any, **kwargs: Any) -> object:
     if orig_function is not None and not isinstance(orig_function, BuiltinFunctionType):
         if flag_added_args > 0:
             args = args[flag_added_args:]
@@ -1577,7 +1630,8 @@ def strip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
         return result
 
     try:
-        _strip_lstrip_aspect(candidate_text, result)
+        ranges = get_ranges(candidate_text)
+        _strip_lstrip_aspect(candidate_text, result, ranges, candidate_text.index(result))
         return result
     except Exception as e:
         iast_propagation_error_log("strip_aspect", e)
@@ -1585,10 +1639,10 @@ def strip_aspect(orig_function: Optional[Callable], flag_added_args: int, *args:
     return result
 
 
-def _strip_lstrip_aspect(candidate_text, result) -> None:
-    ranges_new: list[TaintRange] = []
-    ranges = get_ranges(candidate_text)
-    start_pos = candidate_text.index(result)
+def _strip_lstrip_aspect(
+    candidate_text: TEXT_TYPES, result: TEXT_TYPES, ranges: Sequence[TaintRange_], start_pos: int
+) -> None:
+    ranges_new: list[TaintRange_] = []
     len_result = len(result)
     end_pos = start_pos + len_result
     if len_result != len(candidate_text):
