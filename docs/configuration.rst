@@ -1810,8 +1810,9 @@ Data Streams Monitoring
      description: |
          Records HTTP requests received and sent by the application in Data Streams
          Monitoring, and adds a ``dd-pathway-ctx-base64`` header to the requests it sends.
-         Only applies when Data Streams Monitoring is enabled. WebSocket connections are
-         not recorded. Set to ``False`` to record message queues only.
+         Only applies when Data Streams Monitoring is enabled. WebSocket connections and
+         the requests of HTTP clients that have distributed tracing turned off are not
+         recorded. Set to ``False`` to record message queues only.
 
 Other
 -----
