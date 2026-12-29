@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 import json
 import logging
@@ -188,6 +189,97 @@ def test_nested_different_service_web_span_uses_separate_asm_context(tracer):
                 assert child_env.entry_span is child_span
 
         assert _asm_request_context.get_active_asm_context() is parent_env
+
+
+@pytest.mark.parametrize(
+    ("mounted_service", "nested_context", "nested_service", "shared"),
+    [
+        ("svc-child", lambda: core.context_with_data("nested.framework"), "svc-child", True),
+        ("svc-child", lambda: core.context_with_data("nested.framework"), "svc-nested", False),
+        ("svc-child", contextlib.nullcontext, "svc-nested", False),
+        ("svc-parent", contextlib.nullcontext, "svc-nested", False),
+        (
+            "svc-child",
+            lambda: core.context_with_data("mounted.application", environ={}, is_subapp=True),
+            "svc-nested",
+            True,
+        ),
+        ("svc-child", lambda: core.context_with_data("separate.asgi", environ={}, is_subapp=False), "svc-child", False),
+        ("svc-child", lambda: core.context_with_data("separate.wsgi", environ={}), "svc-child", False),
+    ],
+    ids=[
+        "same_service",
+        "other_service",
+        "other_service_same_context",
+        "other_service_same_context_in_shared_service",
+        "mounted_application",
+        "separate_asgi_request",
+        "separate_wsgi_request",
+    ],
+)
+def test_mounted_application_shares_asm_context(tracer, mounted_service, nested_context, nested_service, shared):
+    with asm_context(tracer=tracer, service="svc-parent", config=config_asm):
+        parent_env = _asm_request_context.get_active_asm_context()
+        assert parent_env is not None
+
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service=mounted_service, span_type=SpanTypes.WEB) as child_span:
+                assert _asm_request_context.get_active_asm_context() is parent_env
+                with nested_context():
+                    with tracer.trace("nested", service=nested_service, span_type=SpanTypes.WEB):
+                        nested_env = _asm_request_context.get_active_asm_context()
+                        assert nested_env is not None
+                        assert (nested_env is parent_env) is shared
+                assert _asm_request_context.get_active_asm_context() is parent_env
+
+        assert child_span._service_entry_span.get_metric(APPSEC.ENABLED) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("path", "sent"), [("/changed", True), ("/original", False)], ids=["changed_uri", "unchanged_uri"]
+)
+@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
+def test_mounted_application_changed_address_is_sent_again(mock_run, tracer, path, sent):
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
+
+    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+
+    def sent_uris():
+        return [data[address] for _, data in (c.args for c in mock_run.call_args_list) if address in data]
+
+    address = "server.request.uri.raw"
+    with asm_context(tracer=tracer, service="svc-parent", config=config_asm) as span:
+        set_http_meta(span, rules.Config(), raw_uri="http://example.com/original")
+        _asm_request_context.call_waf_callback()
+        assert sent_uris() == ["/original"]
+
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service="svc-child", span_type=SpanTypes.WEB) as child_span:
+                set_http_meta(child_span, rules.Config(), raw_uri="http://example.com" + path)
+                _asm_request_context.call_waf_callback()
+                assert sent_uris() == (["/original", path] if sent else ["/original"])
+
+
+@pytest.mark.parametrize(("value", "sent"), [("original", False), ("changed", True)])
+@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
+def test_mounted_application_response_headers_are_sent_again_if_changed(mock_run, tracer, value, sent):
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
+
+    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+    config = {"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
+
+    with asm_context(tracer=tracer, service="svc-parent", config=config):
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service="svc-child", span_type=SpanTypes.WEB):
+                _asm_request_context.set_headers_response({"X-Test": "original"})
+                _asm_request_context.call_waf_callback()
+        _asm_request_context.set_headers_response([("x-test", value)])
+        _asm_request_context.call_waf_callback()
+
+        headers = [c.args[1].get("server.response.headers.no_cookies") for c in mock_run.call_args_list]
+        assert [h for h in headers if h] == [{"x-test": "original"}] + ([{"x-test": "changed"}] if sent else [])
 
 
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
