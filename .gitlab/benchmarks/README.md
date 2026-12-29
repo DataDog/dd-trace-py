@@ -107,6 +107,44 @@ independent of dd-trace-py's pipeline.
 **Generation.** `scripts/gen_gitlab_config.py` produces `microbenchmarks-gen.yml` and the
 filtered SLO file. Neither is committed; both are `tests-gen` artifacts.
 
+## Macrobenchmarks: Speedlab
+
+The root `.gitlab-ci.yml` includes the Speedlab Flask RealWorld macrobenchmark jobs from
+[DataDog/apm-reliability/speedlab](https://gitlab.ddbuild.io/DataDog/apm-reliability/speedlab)
+in the `benchmarks` stage, next to the `macrobenchmarks` and `apm-sdks-benchmarks` jobs. They
+measure this pipeline's build: each benchmark job runs the pipeline's `manylinux2014_x86_64` wheels
+(it starts after `upload manylinux2014_x86_64`) on its own EC2 host, and its convert job
+turns the results into Benchmarking Platform format.
+
+| Include | Benchmark jobs |
+|---------|----------------|
+| `ci-sdk-python-flask-realworld.yml` | `speedlab-python-flask-realworld`: Flask RealWorld with `ddtrace`, against a baseline without it |
+| `ci-sdk-python-flask-realworld-matrix.yml` | `speedlab-python-flask-realworld-matrix-{tracing,security,vulnerabilities,attacks}`: the `macrobenchmarks` suite's scenarios as four families, one host each |
+
+The jobs are allowed to fail. Setting `SPEEDLAB_RUN=true` on a pipeline starts them;
+`SPEEDLAB_RUN_JOBS`, a job-name regex, limits that to matching jobs and leaves the others manual.
+The `workflow:rules` in `.gitlab-ci.yml` set these variables per pipeline:
+
+| Pipeline | Benchmark jobs started |
+|----------|------------------------|
+| `main` nightly with pinned dependencies (`NIGHTLY_BENCHMARKS=true`) | all |
+| Release branches (`X.Y`), push and nightly | all |
+| `main` nightly with unpinned dependencies (`UNPIN_DEPENDENCIES=true`) | none (manual) |
+| `main`, any other pipeline (e.g. push) | `speedlab-python-flask-realworld` |
+| Merge queue, pull request branches, tags | none (manual) |
+
+Convert and check jobs run after their benchmark job succeeds.
+
+To start them on another pipeline, run it with the pipeline variable `SPEEDLAB_RUN=true`,
+optionally with `SPEEDLAB_RUN_JOBS=/regex/` to start only the matching jobs. Pipeline variables
+take precedence over the `workflow:rules` ones; on `main`, such a pipeline still gets the
+`SPEEDLAB_RUN_JOBS` subset above unless it also sets `SPEEDLAB_RUN_JOBS=/.*/`.
+
+`speedlab-check-*` jobs compare the results with thresholds committed in Speedlab; the attacks
+family has none. Suites, conditions and thresholds are maintained in Speedlab; see its
+`docs/sdk-ci.md` and `docs/grid.md`. The `speedlab-python-synthetic-profiling` job, included
+separately, keeps its own manual rules and is not started by these variables.
+
 ## How it fits together
 
 For microbenchmarks, on every pipeline:
