@@ -1792,6 +1792,27 @@ Feature Flagging
          controls. ``DD_FFE_INTAKE_ENABLED`` is a deprecated alias that will be
          removed in 5.0.0; when both are set, this setting takes precedence.
 
+Data Streams Monitoring
+-----------------------
+
+.. ddtrace-configuration-options::
+
+   DD_DATA_STREAMS_ENABLED:
+     type: Boolean
+     default: False
+     description: |
+         Enables Data Streams Monitoring, which measures the latency and throughput of
+         messages between the services that produce and consume them.
+
+   DD_DATA_STREAMS_HTTP_ENABLED:
+     type: Boolean
+     default: True
+     description: |
+         Records HTTP requests received and sent by the application in Data Streams
+         Monitoring, and adds a ``dd-pathway-ctx-base64`` header to the requests it sends.
+         Only applies when Data Streams Monitoring is enabled. WebSocket connections are
+         not recorded. Set to ``False`` to record message queues only.
+
 Other
 -----
 

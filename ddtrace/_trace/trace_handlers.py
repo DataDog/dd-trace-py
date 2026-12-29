@@ -17,6 +17,7 @@ from ddtrace._trace._span_link import SpanLinkKind as _SpanLinkKind
 from ddtrace._trace._span_pointer import _SpanPointerDescription
 from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace._span_pointer import _SpanPointerDirectionName
+from ddtrace._trace.http_span_events import publish_server_span
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.http_tags import set_url_tags_server
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
@@ -78,6 +79,7 @@ from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
 from ddtrace.internal.constants import MESSAGING_OPERATION
 from ddtrace.internal.constants import MESSAGING_SYSTEM
 from ddtrace.internal.constants import SPAN_LINK_KIND
+from ddtrace.internal.core.events.http import HttpServerSpanStarted
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.inferred_spans import PUBSUB_PUSH_SPAN_NAME
 from ddtrace.internal.logger import get_logger
@@ -149,6 +151,12 @@ def _start_span(ctx: core.ExecutionContext, call_trace: bool = True, **kwargs) -
         core.dispatch("inferred_proxy.finish", (ctx,))
 
     return span
+
+
+def _start_http_server_span(ctx: core.ExecutionContext) -> None:
+    span = _start_span(ctx)
+    if core.has_listeners(HttpServerSpanStarted.event_name):
+        publish_server_span(ctx, span, ctx.get_item("distributed_headers"))
 
 
 def _finish_span(
@@ -1226,6 +1234,15 @@ def _on_asgi_request(ctx: core.ExecutionContext) -> None:
         span._set_attribute(HTTP_REQUEST_UPGRADED, SpanTypes.WEBSOCKET)
         _init_websocket_message_counters(scope)
 
+    if core.has_listeners(HttpServerSpanStarted.event_name):
+        publish_server_span(
+            ctx,
+            span,
+            ctx.get_item("headers"),
+            is_websocket=scope["type"] == "websocket",
+            is_nested=bool(ctx.get_item("is_subapp")),
+        )
+
 
 def _inject_context_into_ray_serve_grpc_context(span: Span, grpc_context: Any) -> None:
     trace_headers: dict[str, str] = {}
@@ -1750,7 +1767,6 @@ def listen():
     for context_name in (
         # web frameworks
         "pyramid.request",
-        "tornado.request",
         "flask.call",
         "flask.jsonify",
         "flask.render_template",
@@ -1767,7 +1783,6 @@ def listen():
         "django.middleware.process_template_response",
         "django.middleware.process_view",
         "django.template.render",
-        "django.traced_get_response",
         "django.func.wrapped",
         "django.contrib.auth.login",
         # non web frameworks
@@ -1791,7 +1806,6 @@ def listen():
         "azure.durable_functions.patched_orchestration",
         "azure.functions.patched_cosmosdb",
         "azure.functions.patched_event_hubs",
-        "azure.functions.patched_route_request",
         "azure.functions.patched_service_bus",
         "azure.functions.patched_timer",
         "azure.servicebus.patched_producer_batch",
@@ -1803,6 +1817,13 @@ def listen():
         "ray.serve.deployment",
     ):
         core.on(f"context.started.{context_name}", _start_span)
+
+    for context_name in (
+        "azure.functions.patched_route_request",
+        "django.traced_get_response",
+        "tornado.request",
+    ):
+        core.on(f"context.started.{context_name}", _start_http_server_span)
 
     for name in (
         "asgi.request",
