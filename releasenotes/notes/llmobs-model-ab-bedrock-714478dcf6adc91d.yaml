@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    LLM Observability: Model A/B Online Experiments now apply to Amazon Bedrock ``Converse`` and
+    ``ConverseStream`` calls through botocore. ``InvokeModel`` is not swapped. Set
+    ``DD_LLMOBS_MODEL_AB_ENABLED=false`` to turn it off.

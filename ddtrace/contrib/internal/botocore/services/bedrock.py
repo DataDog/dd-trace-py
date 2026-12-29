@@ -6,6 +6,7 @@ from typing import Optional
 
 from ddtrace import config
 from ddtrace.contrib._events.llm import LlmRequestEvent
+from ddtrace.contrib._events.llm import LlmRequestSendEvent
 from ddtrace.contrib.internal.bedrock_inference_profiles import begin_resolve
 from ddtrace.contrib.internal.bedrock_inference_profiles import lookup_inference_profile
 from ddtrace.contrib.internal.bedrock_inference_profiles import record_inference_profile
@@ -756,14 +757,52 @@ def _resolve_application_inference_profile(model_id, model_provider, model_name,
     return base_model_id, new_provider, new_name
 
 
+def _request_model(model_id, instance):
+    """The (model_id, model_provider, model_name) products record for a request sending ``model_id``."""
+    model_provider, model_name = parse_model_id(model_id)
+    return _resolve_application_inference_profile(
+        model_id, model_provider, model_name, instance, llmobs_enabled=config._llmobs_enabled
+    )
+
+
+def _send(span, request, params, send_kwargs, instance, original_func, args, kwargs):
+    """Issue one attempt of the call, sending send_kwargs["model"] and recording it as the request's model.
+
+    A product taking part in sending (model A/B) may change the model between attempts. params is the dict
+    botocore builds for this call, so it is ours to change.
+    """
+    model_id = send_kwargs["model"]
+    if model_id != params.get("modelId"):
+        params["modelId"] = model_id
+        model_id, model_provider, model_name = _request_model(model_id, instance)
+        request.update(model_id=model_id, model_name=model_name, model_provider=model_provider)
+        span._set_attribute("bedrock.request.model_provider", model_provider)
+        span._set_attribute("bedrock.request.model", model_name)
+    return original_func(*args, **kwargs)
+
+
+def _send_request(ctx, request, operation, params, instance, original_func, args, kwargs):
+    """Send the request, letting a product that takes part in sending (model A/B) wrap the attempt."""
+    span = span_from_context(ctx)
+    send_kwargs = {"model": params.get("modelId")}
+    send = lambda: _send(span, request, params, send_kwargs, instance, original_func, args, kwargs)  # noqa: E731
+    if not core.has_listeners(LlmRequestSendEvent.event_name):
+        return send()
+    event = LlmRequestSendEvent(
+        component=BEDROCK_COMPONENT,
+        request_kwargs=send_kwargs,
+        span=span,
+        instance=instance,
+        operation_id=operation,
+    )
+    core.dispatch_event(event)
+    return event.invoke(send) if event.invoke is not None else send()
+
+
 def patched_bedrock_api_call(original_func, instance, args, kwargs, function_vars):
     params = function_vars.get("params")
     operation = function_vars.get("operation")
-    model_id = params.get("modelId")
-    model_provider, model_name = parse_model_id(model_id)
-    model_id, model_provider, model_name = _resolve_application_inference_profile(
-        model_id, model_provider, model_name, instance, llmobs_enabled=config._llmobs_enabled
-    )
+    model_id, model_provider, model_name = _request_model(params.get("modelId"), instance)
     # What products read when the span finishes. The response handling adds the request parameters
     # ("request_params"), the token usage ("usage") and, for Converse, the "stop_reason".
     request: dict[str, Any] = {"model_id": model_id, "model_name": model_name, "model_provider": model_provider}
@@ -790,7 +829,7 @@ def patched_bedrock_api_call(original_func, instance, args, kwargs, function_var
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
             handle_bedrock_request(request, operation, params)
-            result = original_func(*args, **kwargs)
+            result = _send_request(ctx, request, operation, params, instance, original_func, args, kwargs)
             return handle_bedrock_response(ctx, event, result)
         except Exception:
             _end_request(ctx, event, exc_info=sys.exc_info())
