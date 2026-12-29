@@ -592,7 +592,6 @@ def test_normalize_route_django_fast_path_rejects_empty_string():
     ],
 )
 def test_normalize_route_django_classify_str_bytes_as_no_info(path_params):
-    # With ``_MODE_NO_INFO`` selected, every atom is kept regardless — the result must equal the no-path_params output.
     assert normalize_route_django(r"^a/(\d+)/(\w+)$", path_params) == "/a/{param1}/{param2}"
 
 

@@ -381,32 +381,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_api_security/_normalized_route.py": [
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 11,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 16,
-        "endColumn": 33,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 27,
-        "endColumn": 38,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 16,
-        "endColumn": 37,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_api_security/api_manager.py": [
       {
         "rule": "unsupported-operator",

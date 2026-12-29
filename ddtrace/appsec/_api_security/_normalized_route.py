@@ -542,57 +542,31 @@ def _parse_django_route(route: str) -> Optional[_ParsedRoute]:
     return tuple(parsed), keep_trailing
 
 
-# ``mode`` constants for ``_param_present`` — computed once per call from the shape of ``path_params`` rather than
-# isinstance-checking per atom. Cheap int compares replace the per-atom polymorphic dispatch.
-_MODE_NO_INFO = 0  # ``path_params is None`` → assume every atom present
-_MODE_MAPPING = 1  # named-group atoms looked up by name; unnamed atoms have no signal
-_MODE_SEQUENCE = 2  # unnamed atoms looked up by ``args_index``; named atoms have no signal
-
-
-def _classify_path_params(path_params: Any) -> int:
-    # Defensive: declared as ``Any`` rather than ``_PathParams`` because the listener boundary accepts arbitrary input
-    # (a misbehaving plugin could pass anything). The branches below classify into the three modes ``_param_present``
-    # knows how to handle; anything that doesn't match falls through to "no info" rather than risk a ``TypeError`` or
-    # a wrong-shaped lookup. ``Sequence[Any]`` technically includes ``str`` / ``bytes`` so they're excluded explicitly
-    # — indexing into one of those would yield a single character / byte rather than a meaningful capture.
-    if path_params is None:
-        return _MODE_NO_INFO
-    if isinstance(path_params, Mapping):
-        return _MODE_MAPPING
-    if isinstance(path_params, (str, bytes, bytearray)):
-        return _MODE_NO_INFO
-    if isinstance(path_params, Sequence):
-        return _MODE_SEQUENCE
-    return _MODE_NO_INFO
-
-
-def _param_present(atom: _Atom, path_params: _PathParams, mode: int) -> bool:
+def _param_present(
+    atom: _Atom, named_params: Optional[Mapping[str, Any]], positional_params: Optional[Sequence[Any]]
+) -> bool:
     r"""Return True when the atom was bound to a non-empty value in this request.
 
-    ``mode`` is the pre-classified shape of ``path_params`` (see ``_classify_path_params``). Hoisting it out of this
-    function lets the caller compute the isinstance check once per request rather than once per atom — measurable on
-    routes with several parameters. A value of ``None`` or ``""`` counts as absent: matches Python regex semantics for
-    unmatched optional groups and zero-width captures. Cross cases (named atom vs. sequence ``path_params``; unnamed
-    atom vs. mapping ``path_params``) are "no signal" — Django's mixed routes drop unnamed values from both ``args``
-    and ``kwargs``, so we have no way to verify presence and must assume present.
+    A value of ``None`` or ``""`` counts as absent, matching regex semantics for unmatched optional groups and
+    zero-width captures. If the corresponding capture collection is unavailable, assume the atom is present.
+    Django's mixed routes, for example, drop unnamed values from both ``args`` and ``kwargs``.
     """
-    if mode == _MODE_NO_INFO:
-        return True
-    has_args_idx = len(atom) > 2
-    if mode == _MODE_MAPPING:
-        if has_args_idx:
+    if named_params is not None:
+        if len(atom) > 2:
             return True
         name = atom[1]
-        if name not in path_params:  # type: ignore[operator]
+        if name not in named_params:
             return False
-        value = path_params[name]  # type: ignore[index]
-    else:
-        if not has_args_idx:
+        value = named_params[name]
+    elif positional_params is not None:
+        if len(atom) <= 2:
             return True
         args_idx = atom[2]
-        if args_idx >= len(path_params):  # type: ignore[arg-type]
+        if args_idx >= len(positional_params):
             return False
-        value = path_params[args_idx]  # type: ignore[index]
+        value = positional_params[args_idx]
+    else:
+        return True
     return value is not None and value != ""
 
 
@@ -623,8 +597,14 @@ def normalize_route_django(route: Optional[str], path_params: _PathParams = None
         return None
     segments_atoms, keep_trailing = parsed
 
-    # Classify ``path_params`` once so per-atom calls into ``_param_present`` skip the isinstance dispatch.
-    mode = _classify_path_params(path_params)
+    # Resolve the capture shape once per request. String-like sequences and unexpected inputs give no capture info.
+    named_params: Optional[Mapping[str, Any]] = None
+    positional_params: Optional[Sequence[Any]] = None
+    if path_params is not None:
+        if isinstance(path_params, Mapping):
+            named_params = path_params
+        elif not isinstance(path_params, (str, bytes, bytearray)) and isinstance(path_params, Sequence):
+            positional_params = path_params
 
     out_segments: list[str] = []
     for atoms in segments_atoms:
@@ -638,7 +618,7 @@ def normalize_route_django(route: Optional[str], path_params: _PathParams = None
             kind = a[0]
             if kind == _KIND_PARAM:
                 had_params = True
-                if _param_present(a, path_params, mode):
+                if _param_present(a, named_params, positional_params):
                     kept_params.append(a)
             elif kind == _KIND_STATIC:
                 kept_statics.append(a[1])
@@ -648,7 +628,7 @@ def normalize_route_django(route: Optional[str], path_params: _PathParams = None
         # Catch-all wins the segment: the entire tail (any in-segment static prefix plus the gobbled remainder) is one
         # atomic element.
         if catch_all is not None:
-            if not _param_present(catch_all, path_params, mode):
+            if not _param_present(catch_all, named_params, positional_params):
                 # Catch-all didn't bind anything (rare; possible with custom converters) — drop the trailing segment.
                 continue
             tail = "{" + _encode_param_name(catch_all[1]) + "}"
