@@ -1808,11 +1808,12 @@ Data Streams Monitoring
      type: Boolean
      default: True
      description: |
-         Records HTTP requests received and sent by the application in Data Streams
-         Monitoring, and adds a ``dd-pathway-ctx-base64`` header to the requests it sends.
-         Only applies when Data Streams Monitoring is enabled. WebSocket connections and
-         the requests of HTTP clients that have distributed tracing turned off are not
-         recorded. Set to ``False`` to record message queues only.
+         Records HTTP and gRPC requests received and sent by the application in Data Streams
+         Monitoring, and adds a ``dd-pathway-ctx-base64`` header (gRPC metadata) to the
+         requests it sends. Only applies when Data Streams Monitoring is enabled. WebSocket
+         connections and the requests of clients that have distributed tracing turned off are
+         not recorded. A streaming RPC is recorded once, however many messages it carries.
+         Set to ``False`` to record message queues only.
 
 Other
 -----

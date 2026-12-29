@@ -14,6 +14,7 @@ from grpc.aio._typing import ResponseIterableType
 from grpc.aio._typing import ResponseType
 
 from ddtrace import config
+from ddtrace._trace.grpc_span_events import publish_client_span
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
@@ -270,6 +271,8 @@ class _ClientInterceptor:
         if client_call_details.metadata is not None:
             metadata = list(client_call_details.metadata)
         metadata.extend(headers.items())
+        if config.grpc_aio_client.distributed_tracing_enabled:
+            publish_client_span(span, method_as_str, metadata)
 
         client_call_details = aio.ClientCallDetails(
             client_call_details.method,
