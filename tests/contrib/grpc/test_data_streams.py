@@ -135,6 +135,9 @@ def test_span_of_a_stream_that_fails_to_start_is_finished(test_spans, client):
     with pytest.raises(grpc.RpcError):
         client.call("unary_stream.error")
     client.wait_for_handler()
+    deadline = time.monotonic() + 5
+    while len(test_spans.get_spans()) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert sorted(span.get_tag("span.kind") for span in test_spans.pop()) == ["client", "server"]
 
 
