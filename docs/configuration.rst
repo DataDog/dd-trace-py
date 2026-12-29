@@ -627,7 +627,8 @@ Trace Context propagation
          The supported values are ``datadog``, ``b3multi``,``b3``, ``tracecontext``, and ``none``.
 
          All provided styles are injected into the headers of outbound requests.
-         When ``none`` is the only propagator listed, injection is disabled.
+         When ``none`` is the only propagator listed, injection is disabled. Data Streams Monitoring
+         then records no HTTP and gRPC requests sent by the application, and adds no header to them.
 
          Example: ``DD_TRACE_PROPAGATION_STYLE_INJECT="datadog,b3multi"`` to inject both ``x-datadog-*`` and ``x-b3-*``
          headers into outbound requests.
@@ -1812,7 +1813,8 @@ Data Streams Monitoring
          Monitoring, and adds a ``dd-pathway-ctx-base64`` header (gRPC metadata) to the
          requests it sends. Only applies when Data Streams Monitoring is enabled. WebSocket
          connections and the requests of clients that have distributed tracing turned off are
-         not recorded. A streaming RPC is recorded once, however many messages it carries.
+         not recorded. ``DD_TRACE_PROPAGATION_STYLE_INJECT=none`` turns it off for all clients.
+         A streaming RPC is recorded once, however many messages it carries.
          Set to ``False`` to record message queues only.
 
 Other
