@@ -228,11 +228,11 @@ def _on_grpc_server_span_started(event: GrpcServerSpanStarted) -> None:
     if processor is None:
         return
     header = event.metadata.get(PROPAGATION_KEY_BASE_64)
-    event.span._set_ctx_item(_REQUEST_KEY, _start_request(processor, header, _GRPC_TAGS_IN, event.span))
+    event.context.set_item(_REQUEST_KEY, _start_request(processor, header, _GRPC_TAGS_IN, event.span))
 
 
 def _on_grpc_server_span_ended(event: GrpcServerSpanEnded) -> None:
-    _end_request(event.span._get_ctx_item(_REQUEST_KEY))
+    _end_request(event.context.get_item(_REQUEST_KEY))
 
 
 def _on_grpc_client_span_started(event: GrpcClientSpanStarted) -> None:

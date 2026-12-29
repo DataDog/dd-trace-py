@@ -112,11 +112,13 @@ class _TracedRpcMethodHandler(wrapt.ObjectProxy):
 
         publish_server_span(span, headers)
 
+        finishes_with_iterator = False
         try:
             response_or_iterator = behavior(*args, **kwargs)
 
             if self.__wrapped__.response_streaming:
                 response_or_iterator = _wrap_response_iterator(response_or_iterator, server_context, span)
+                finishes_with_iterator = True
             else:
                 # not iterator
                 if response_or_iterator is not None:
@@ -124,11 +126,9 @@ class _TracedRpcMethodHandler(wrapt.ObjectProxy):
         except Exception:
             span.set_traceback()
             _handle_server_exception(server_context, span)
-            if self.__wrapped__.response_streaming:
-                finish_server_span(span)
             raise
         finally:
-            if not self.__wrapped__.response_streaming:
+            if not finishes_with_iterator:
                 finish_server_span(span)
 
         return response_or_iterator

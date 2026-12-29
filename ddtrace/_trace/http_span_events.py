@@ -33,7 +33,11 @@ def _is_nested(ctx: core.ExecutionContext[Any]) -> bool:
     while current is not None:
         if current.identifier in _HTTP_CLIENT_CONTEXTS:
             return False
-        if current.identifier in _HTTP_SERVER_CONTEXTS and not current._end_event_dispatched:
+        if (
+            current.identifier in _HTTP_SERVER_CONTEXTS
+            and not current._end_event_dispatched
+            and not current.identifier == ctx.identifier == "asgi.request"
+        ):
             return True
         current = current.parent
     return False
