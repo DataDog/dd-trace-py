@@ -86,7 +86,8 @@ set_ranges_on_splitted(const py::object& source_str,
                        const TaintRangeRefs& source_ranges,
                        const py::list& split_result,
                        const TaintedObjectMapTypePtr& tx_map,
-                       bool include_separator = false);
+                       bool include_separator = false,
+                       std::optional<RANGE_LENGTH> separator_length = std::nullopt);
 
 template<class StrType>
 bool

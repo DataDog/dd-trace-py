@@ -1,4 +1,5 @@
 import logging
+from typing import Callable
 
 from hypothesis import given
 from hypothesis.strategies import one_of
@@ -183,6 +184,32 @@ def test_aspect_splitlines_keepend_true():
     assert get_ranges(res[0]) == [range1]
     assert get_ranges(res[1]) == [TaintRange(0, 4, Source("def\n", "sample_value", OriginType.PARAMETER))]
     assert get_ranges(res[2]) == [TaintRange(0, 4, Source("hij\n", "sample_value", OriginType.PARAMETER))]
+
+
+@pytest.mark.parametrize(
+    "aspect,text,args",
+    [
+        (_aspect_split, "abcXYtaintedXYdef", ("XY",)),
+        (_aspect_rsplit, "abcXYtaintedXYdef", ("XY",)),
+        (_aspect_split, "xyzabataintedabadef", ("aba",)),
+        (_aspect_split, "abc::tainted::def", (":",)),
+        (_aspect_split, "  abc   tainted \t def", ()),
+        (_aspect_rsplit, "abc   tainted \t def  ", ()),
+        (_aspect_splitlines, "abc\r\ntainted\r\n\r\ndef", ()),
+    ],
+)
+def test_aspect_split_variable_separator_offsets(
+    aspect: Callable[..., list[str]], text: str, args: tuple[str, ...]
+) -> None:
+    start = text.index("tainted")
+    taint_pyobject_with_ranges(text, (_build_sample_range(start, len("tainted"), "tainted"),))
+    res = wrap_somesplit(aspect, text, *args)
+    assert "tainted" in res
+    for part in res:
+        if part == "tainted":
+            assert get_ranges(part) == [TaintRange(0, 7, Source("tainted", "sample_value", OriginType.PARAMETER))]
+        else:
+            assert get_ranges(part) == []
 
 
 @pytest.mark.skip_iast_check_logs

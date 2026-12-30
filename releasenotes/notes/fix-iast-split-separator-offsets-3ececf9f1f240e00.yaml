@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where the parts returned by ``str.split``, ``str.rsplit``,
+    ``str.splitlines`` and ``os.path.split`` had wrong tainted ranges when the separator was longer
+    than one character, a run of whitespace, a ``\r\n`` line break, or several path separators.
+    This could cause false or missed vulnerability reports.

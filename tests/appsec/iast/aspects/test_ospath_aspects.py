@@ -22,6 +22,7 @@ if sys.version_info >= (3, 12) or os.name == "nt":
 if sys.version_info >= (3, 12):
     from ddtrace.appsec._iast._taint_tracking.aspects import ospathsplitroot_aspect
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
+from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject_with_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 
 
@@ -570,6 +571,17 @@ def test_ospathsplit_tainted_normal():
     assert res == ("/foo/bar", "baz")
     assert get_tainted_ranges(res[0]) == [TaintRange(0, 8, Source("test_ospath", "/foo/bar/baz", OriginType.PARAMETER))]
     assert get_tainted_ranges(res[1]) == [TaintRange(0, 3, Source("test_ospath", "/foo/bar/baz", OriginType.PARAMETER))]
+
+
+@pytest.mark.parametrize("path", ["/tainted", "foo//tainted"])
+def test_ospathsplit_tainted_tail_offset(path: str) -> None:
+    start = path.index("tainted")
+    assert taint_pyobject_with_ranges(path, (TaintRange(start, 7, Source("test_ospath", path, OriginType.PARAMETER)),))
+
+    res = ospathsplit_aspect(path)
+    assert res[1] == "tainted"
+    assert get_tainted_ranges(res[0]) == []
+    assert get_tainted_ranges(res[1]) == [TaintRange(0, 7, Source("test_ospath", path, OriginType.PARAMETER))]
 
 
 def test_ospathsplit_tainted_empty():

@@ -358,13 +358,17 @@ convert_escaped_text_to_taint_text(const StrType& taint_escaped_text, const Tain
  * @param split_result: The splitted parts of the original string.
  * @param tx_map: The taint map to apply the ranges.
  * @param include_separator: If the separator should be included in the splitted parts.
+ * @param separator_length: The length of the separator between each pair of parts, when it is fixed (explicit
+ * separator of split or rsplit). When it is not given and include_separator is false, the separator can be a run of
+ * characters of any length (whitespace, line breaks, path separators), so each part is located in source_str.
  */
 bool
 set_ranges_on_splitted(const py::object& source_str,
                        const TaintRangeRefs& source_ranges,
                        const py::list& split_result,
                        const TaintedObjectMapTypePtr& tx_map,
-                       bool include_separator)
+                       bool include_separator,
+                       std::optional<RANGE_LENGTH> separator_length)
 {
     RANGE_START offset = 0;
     bool some_set = false;
@@ -374,13 +378,33 @@ set_ranges_on_splitted(const py::object& source_str,
         return false;
     }
 
+    if (include_separator) {
+        separator_length = 0;
+    }
+    py::object find_part;
+    if (not separator_length) {
+        find_part = source_str.attr("find");
+    }
+
     for (const auto& item : split_result) {
-        if (not is_text(item.ptr()) or py::len(item) == 0) {
+        if (not is_text(item.ptr())) {
+            continue;
+        }
+        RANGE_START part_len = py::len(item);
+        RANGE_START part_start = offset;
+        if (separator_length) {
+            offset += part_len + *separator_length;
+        } else if (part_len > 0) {
+            part_start = find_part(item, offset).cast<RANGE_START>();
+            if (part_start < 0) {
+                continue;
+            }
+            offset = part_start + part_len;
+        }
+        if (part_len == 0) {
             continue;
         }
         TaintRangeRefs item_ranges;
-        RANGE_START part_len = py::len(item);
-        RANGE_START part_start = offset;
         RANGE_START part_end = part_start + part_len;
 
         // bool first = true;
@@ -404,11 +428,6 @@ set_ranges_on_splitted(const py::object& source_str,
         if (not item_ranges.empty()) {
             set_ranges(item.ptr(), item_ranges, tx_map);
             some_set = true;
-        }
-        offset += part_len;
-
-        if (!include_separator) {
-            offset += 1;
         }
     }
 
