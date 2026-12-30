@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    niquests: Adds automatic tracing and distributed context propagation for synchronous and
+    asynchronous HTTP requests made with ``niquests>=3.5.0``. Set ``DD_TRACE_NIQUESTS_ENABLED=false``
+    to disable it.

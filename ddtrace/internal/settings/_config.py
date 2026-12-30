@@ -166,6 +166,7 @@ INTEGRATION_CONFIGS = frozenset(
         "celery",
         "coverage",
         "mysqldb",
+        "niquests",
         "pynamodb",
         "anthropic",
         "aiopg",
