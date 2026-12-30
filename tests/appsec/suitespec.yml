@@ -821,7 +821,7 @@ suites:
       - tests/appsec/contrib_appsec/*
     retry: 2
     matrix:
-      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_fastapi.py::Test_FastAPI {cmdargs}
+      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_fastapi.py::Test_FastAPI tests/appsec/contrib_appsec/test_fastapi_request_body.py {cmdargs}
       env:
         AGENT_VERSION: testagent
         DD_API_SECURITY_SAMPLE_DELAY: '0'
@@ -865,7 +865,7 @@ suites:
       - tests/appsec/contrib_appsec/*
     retry: 2
     matrix:
-      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_fastapi.py::Test_FastAPI {cmdargs}
+      command: pytest -n auto --dist=load tests/appsec/contrib_appsec/test_fastapi.py::Test_FastAPI tests/appsec/contrib_appsec/test_fastapi_request_body.py {cmdargs}
       env:
         AGENT_VERSION: testagent
         DD_API_SECURITY_SAMPLE_DELAY: '0'

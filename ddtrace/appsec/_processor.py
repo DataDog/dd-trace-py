@@ -48,6 +48,8 @@ from ddtrace.internal.span_processor import SpanProcessor
 
 log = get_logger(__name__)
 
+_MOUNTED_ENTRY_SPAN = "_mounted_entry_span"
+
 
 class _DDWafNotInitialized:
     """Sentinel indicating _ddwaf has not been initialized yet (distinct from None = init failed)."""
@@ -247,11 +249,24 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
         entry_span = span._service_entry_span
         asm_context = _asm_request_context.get_active_asm_context()
-        if asm_context is not None and asm_context.entry_span is entry_span:
-            return
+        starts_mounted_application = False
+        if asm_context is not None:
+            shares_context = asm_context.entry_span is entry_span or (
+                core.find_item(_MOUNTED_ENTRY_SPAN) is entry_span
+                and (core.get_item("environ") is None or core.get_item("is_subapp"))
+            )
+            starts_mounted_application = bool(core.get_item("is_subapp")) and core.get_item(_MOUNTED_ENTRY_SPAN) is None
+            if starts_mounted_application:
+                asm_context.has_mounted_application = True
+                core.set_item(_MOUNTED_ENTRY_SPAN, entry_span)
+            if shares_context:
+                return
 
         entry_span._set_attribute(APPSEC.ENABLED, 1.0)
         entry_span._set_attribute(_RUNTIME_FAMILY, "python")
+
+        if starts_mounted_application:
+            return
 
         ctx = self._ddwaf._at_request_start()
         if ctx is not None:

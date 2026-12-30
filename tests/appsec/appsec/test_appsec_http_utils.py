@@ -150,6 +150,21 @@ def test_get_content_type(headers, expected):
     assert _http_utils.get_content_type(headers) == expected
 
 
+@pytest.mark.parametrize("name", ["content-length", "Content-Length"])
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"accept": "*/*", "CONTENT-LENGTH": "12"}, "12"),
+        ({b"content-Length": b"12"}, "12"),
+        ({"content-length": 12}, None),
+        ({"accept": "*/*"}, None),
+        (None, None),
+    ],
+)
+def test_get_header(headers, name, expected):
+    assert _http_utils.get_header(headers, name) == expected
+
+
 LAMBDA_CONFIG = {
     "_asm_enabled": True,
     "_asm_processed_span_types": {SpanTypes.SERVERLESS},

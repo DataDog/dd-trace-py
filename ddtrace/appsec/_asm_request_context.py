@@ -28,6 +28,7 @@ from ddtrace.appsec._metrics import set_waf_request_metrics
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import Telemetry_result
 from ddtrace.appsec._utils import is_parsable_response
+from ddtrace.appsec._waf_headers import normalize_waf_headers
 from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
@@ -86,6 +87,11 @@ log_extra = {"product": "appsec", "stack_limit": 4, "exec_limit": 4}
 
 
 _WAF_ADDRESSES: Literal["waf_addresses"] = "waf_addresses"
+_ADDRESS_KEYS: dict[str, str] = {address: key for key, address in SPAN_DATA_NAMES}
+_HEADER_ADDRESSES: tuple[str, ...] = (
+    SPAN_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES,
+    SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES,
+)
 _TELEMETRY: Literal["telemetry"] = "telemetry"
 API_SEC_CALLBACK: Optional[Callable[["ASM_Environment"], None]] = None
 API_SEC_MAY_COLLECT: Optional[Callable[["ASM_Environment"], Optional[bool]]] = None
@@ -169,6 +175,7 @@ class ASM_Environment:
         self.block_callable: Optional[Callable[[], None]] = None
         self.telemetry: Telemetry_result = Telemetry_result()
         self.addresses_sent: set[str] = set()
+        self.has_mounted_application: bool = False
         self.waf_triggers: list[WafEvent] = []
         self.blocked: Optional[Block_config] = None
         self.finalized: bool = False
@@ -592,20 +599,45 @@ def set_body_response(body_response: Any) -> None:
     )
 
 
+def _clear_sent_if_changed(env: ASM_Environment, address: str, previous: Any) -> None:
+    """Forget that the WAF received an address if its value changed, so that the next call sends it again."""
+    key = _ADDRESS_KEYS.get(address, "")
+    if previous is None or key not in env.addresses_sent:
+        return
+    with iast_disabled_taint_sources():
+        current = env.waf_addresses[address]
+        if address in _HEADER_ADDRESSES:
+            previous, current = normalize_waf_headers(previous), normalize_waf_headers(current)
+        if previous != current:
+            env.addresses_sent.discard(key)
+
+
 def set_waf_address(address: str, value: Any) -> None:
     env = _get_asm_context()
     if env is None:
         extra = {"product": "appsec", "more_info": f"::{address}", "stack_limit": 4}
         logger.debug("asm_context::set_waf_address::no_active_context", extra=extra, stack_info=True)
         return
+    previous = env.waf_addresses.get(address)
     if address == SPAN_DATA_NAMES.REQUEST_URI_RAW:
         parse_address = parse.urlparse(value)
         no_scheme = parse.ParseResult("", "", *parse_address[2:])
         env.waf_addresses[address] = parse.urlunparse(no_scheme)
     else:
         env.waf_addresses[address] = value
+    if env.has_mounted_application:
+        _clear_sent_if_changed(env, address, previous)
     if address in (SPAN_DATA_NAMES.REQUEST_HTTP_IP, SPAN_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES_CASE):
         core.set_item(address, value)
+
+
+def report_truncated_request_body(size: int, limit: int) -> None:
+    """Record that a request body was not analyzed: the bytes received or announced so far are over the limit."""
+    env = get_active_asm_context()
+    if env is None:
+        return
+    env.entry_span._set_attribute(APPSEC.TRUNCATED_REQUEST_BODY, size)
+    env.entry_span._set_attribute(APPSEC.TRUNCATED_LIMIT, limit)
 
 
 def get_waf_address(address: str, default: Any = None) -> Any:

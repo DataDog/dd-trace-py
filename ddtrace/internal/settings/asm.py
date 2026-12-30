@@ -134,6 +134,13 @@ class ASMConfig(DDConfig):
         help_type="float",
         help="Cumulative timeout in milliseconds shared across all RASP evaluations in a request (0 for unlimited)",
     )
+    _body_parsing_size_limit = DDConfig.var(
+        int,
+        "DD_APPSEC_BODY_PARSING_SIZE_LIMIT",
+        default=10 << 20,
+        help_type="int",
+        help="Maximum size in bytes of the request bodies analyzed by the WAF (0 or less disables the analysis)",
+    )
     _asm_deduplication_enabled = DDConfig.var(bool, "_DD_APPSEC_DEDUPLICATION_ENABLED", default=True)
     _asm_obfuscation_parameter_key_regexp = DDConfig.var(
         str, "DD_APPSEC_OBFUSCATION_PARAMETER_KEY_REGEXP", default=WAF_DEFAULTS.OBFUSCATION_PARAMETER_KEY_REGEXP
@@ -244,6 +251,8 @@ class ASMConfig(DDConfig):
         "_dr_body_limit_per_request",
         "_waf_timeout",
         "_rasp_timeout",
+        "_body_parsing_size_limit",
+        "_fast_api_async_body_timeout",
         "_iast_redaction_enabled",
         "_iast_redaction_name_pattern",
         "_iast_redaction_value_pattern",

@@ -41,6 +41,8 @@ class APPSEC(metaclass=Constant_Class):
     TRUNCATION_STRING_LENGTH: Literal["_dd.appsec.truncated.string_length"] = "_dd.appsec.truncated.string_length"
     TRUNCATION_CONTAINER_SIZE: Literal["_dd.appsec.truncated.container_size"] = "_dd.appsec.truncated.container_size"
     TRUNCATION_CONTAINER_DEPTH: Literal["_dd.appsec.truncated.container_depth"] = "_dd.appsec.truncated.container_depth"
+    TRUNCATED_REQUEST_BODY: Literal["_dd.appsec.truncated.req.body"] = "_dd.appsec.truncated.req.body"
+    TRUNCATED_LIMIT: Literal["_dd.appsec.truncated.limit"] = "_dd.appsec.truncated.limit"
     ORIGIN_VALUE: Literal["appsec"] = "appsec"
     CUSTOM_EVENT_PREFIX: Literal["appsec.events"] = "appsec.events"
     USER_LOGIN_EVENT_PREFIX: Literal["_dd.appsec.events.users.login"] = "_dd.appsec.events.users.login"
@@ -83,6 +85,7 @@ class WAF_DATA_NAMES(metaclass=Constant_Class):
 
     # PERSISTENT ADDRESSES
     REQUEST_BODY: Literal["server.request.body"] = "server.request.body"
+    REQUEST_BODY_BYTE_LENGTH: Literal["server.request.body.byte_length"] = "server.request.body.byte_length"
     REQUEST_QUERY: Literal["server.request.query"] = "server.request.query"
     REQUEST_HEADERS_NO_COOKIES: Literal["server.request.headers.no_cookies"] = "server.request.headers.no_cookies"
     REQUEST_URI_RAW: Literal["server.request.uri.raw"] = "server.request.uri.raw"
@@ -107,6 +110,7 @@ class WAF_DATA_NAMES(metaclass=Constant_Class):
     PERSISTENT_ADDRESSES = frozenset(
         (
             REQUEST_BODY,
+            REQUEST_BODY_BYTE_LENGTH,
             REQUEST_QUERY,
             REQUEST_HEADERS_NO_COOKIES,
             REQUEST_URI_RAW,
@@ -156,6 +160,7 @@ class SPAN_DATA_NAMES(metaclass=Constant_Class):
     """string names used by the library for tagging data from requests in context or span"""
 
     REQUEST_BODY: Literal["http.request.body"] = "http.request.body"
+    REQUEST_BODY_BYTE_LENGTH: Literal["http.request.body.byte_length"] = "http.request.body.byte_length"
     REQUEST_QUERY: Literal["http.request.query"] = "http.request.query"
     REQUEST_HEADERS_NO_COOKIES: Literal["http.request.headers"] = "http.request.headers"
     REQUEST_HEADERS_NO_COOKIES_CASE: Literal["http.request.headers_case_sensitive"] = (
