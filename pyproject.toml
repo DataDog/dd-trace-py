@@ -99,6 +99,7 @@ vertexai = "ddtrace.llmobs._contrib.vertexai"
 vllm = "ddtrace.llmobs._contrib.vllm"
 httplib = "ddtrace.internal.appsec.integration_hooks.httplib"
 requests = "ddtrace.internal.appsec.integration_hooks.requests"
+selenium = "ddtrace.testing.internal.browser"
 
 [project.entry-points.'ddtrace.feature_flag_providers']
 openfeature = "ddtrace.internal.openfeature._feature_flags"
