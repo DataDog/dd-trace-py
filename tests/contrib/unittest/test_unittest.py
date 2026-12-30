@@ -1,4 +1,5 @@
 import functools
+import importlib
 import sys
 import unittest
 from unittest import mock
@@ -8,15 +9,13 @@ import pytest
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib.internal.unittest.constants import COMPONENT_VALUE
 from ddtrace.contrib.internal.unittest.constants import FRAMEWORK
-from ddtrace.contrib.internal.unittest.constants import KIND
 from ddtrace.contrib.internal.unittest.constants import MODULE_OPERATION_NAME
 from ddtrace.contrib.internal.unittest.constants import SESSION_OPERATION_NAME
 from ddtrace.contrib.internal.unittest.constants import SUITE_OPERATION_NAME
 from ddtrace.contrib.internal.unittest.constants import TEST_OPERATION_NAME
-from ddtrace.contrib.internal.unittest.patch import _set_tracer
 from ddtrace.contrib.internal.unittest.patch import patch
+from ddtrace.contrib.internal.unittest.patch import unpatch
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import test
 from ddtrace.ext.ci import RUNTIME_VERSION
@@ -26,9 +25,14 @@ from ddtrace.internal.ci_visibility._api_client import TestVisibilityAPISettings
 from ddtrace.internal.ci_visibility.constants import MODULE_ID
 from ddtrace.internal.ci_visibility.constants import SESSION_ID
 from ddtrace.internal.ci_visibility.constants import SUITE_ID
+from ddtrace.internal.ci_visibility.test_events import _set_tracer
 from ddtrace.internal.constants import COMPONENT
 from tests.utils import TracerTestCase
 from tests.utils import override_env
+
+
+COMPONENT_VALUE = "unittest"
+KIND = "test"
 
 
 def _disable_ci_visibility(f):
@@ -1032,3 +1036,80 @@ class UnittestTestCase(TracerTestCase):
             assert spans[i].get_tag(MODULE_ID) == expected_result[i].get(MODULE_ID, None)
             assert spans[i].get_tag(SUITE_ID) == expected_result[i].get(SUITE_ID, None)
             assert spans[i].get_tag(test.FRAMEWORK_VERSION) == _get_runtime_and_os_metadata()[RUNTIME_VERSION]
+
+    @_disable_ci_visibility
+    def test_unittest_unskippable_with_other_conditional_skips(self):
+        """The unskippable mark counts wherever it is among the conditional skips of a test."""
+        _set_tracer(self.tracer)
+        self.testdir.makepyfile(
+            stacked_skips="""
+            import unittest
+
+            unskippable = unittest.skipIf(False, "datadog_itr_unskippable")
+            unmet = unittest.skipIf(False, "not on this platform")
+
+            class StackedSkips(unittest.TestCase):
+                @unmet
+                def test_not_marked(self):
+                    pass
+
+                @unmet
+                @unskippable
+                def test_marked_first(self):
+                    pass
+
+                @unskippable
+                @unmet
+                def test_marked_last(self):
+                    pass
+            """
+        )
+        self.monkeypatch.syspath_prepend(self.testdir.tmpdir)
+        self.monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "1")
+        self.monkeypatch.setenv("_DD_CIVISIBILITY_ITR_SUITE_MODE", "false")
+        # Some CI jobs set this, which turns the skipping off.
+        self.monkeypatch.delenv("_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING", raising=False)
+        recorder = "ddtrace.internal.ci_visibility.recorder.CIVisibility"
+        with (
+            mock.patch(
+                f"{recorder}._check_enabled_features",
+                return_value=TestVisibilityAPISettings(False, True, False, True),
+            ),
+            mock.patch(f"{recorder}._fetch_tests_to_skip"),
+            mock.patch(f"{recorder}._should_skip_path", return_value=True),
+        ):
+            suite = unittest.TestLoader().loadTestsFromModule(importlib.import_module("stacked_skips"))
+            unittest.TextTestRunner(verbosity=0).run(suite)
+
+        tags = (test.STATUS, test.ITR_UNSKIPPABLE, test.ITR_FORCED_RUN)
+        results = {
+            span.get_tag(test.NAME): tuple(span.get_tag(tag) for tag in tags)
+            for span in self.pop_spans()
+            if span.name == TEST_OPERATION_NAME
+        }
+        assert results == {
+            "test_not_marked": (test.Status.SKIP.value, None, None),
+            "test_marked_first": (test.Status.PASS.value, "true", "true"),
+            "test_marked_last": (test.Status.PASS.value, "true", "true"),
+        }
+
+
+def test_unpatch_keeps_ci_visibility_that_something_else_enabled(monkeypatch):
+    monkeypatch.setenv("DD_API_KEY", "notanapikey")
+    unpatch()
+    recorder = "ddtrace.internal.ci_visibility.recorder"
+    with (
+        mock.patch(
+            f"{recorder}.CIVisibility._check_enabled_features",
+            return_value=TestVisibilityAPISettings(False, False, False, False),
+        ),
+        # Enabling must not start the process that uploads the git metadata.
+        mock.patch(f"{recorder}.CIVisibilityGitClient"),
+    ):
+        CIVisibility.enable()
+        try:
+            patch()
+            unpatch()
+            assert CIVisibility.enabled
+        finally:
+            CIVisibility.disable()
