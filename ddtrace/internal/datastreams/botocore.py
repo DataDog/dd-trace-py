@@ -15,6 +15,7 @@ from ddtrace.internal.core.events.aws import AwsMessageSendEvent
 from ddtrace.internal.core.events.aws import AwsMessagesReceivedEvent
 from ddtrace.internal.core.events.aws import request_message_header_attribute
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleListener
+from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -304,27 +305,36 @@ def handle_kinesis_receive(
         log.warning("Failed to report data streams monitoring info for kinesis", exc_info=True)
 
 
-def on_aws_message_send(event: AwsMessageSendEvent) -> None:
-    call = event.call
-    if call.endpoint_name == "kinesis":
-        handle_kinesis_produce(get_stream(call.params), event.carrier, event.message)
-    elif call.endpoint_name == "events":
-        handle_eventbridge_produce(event.carrier, event.message)
-    else:
-        handle_sqs_sns_produce(call.endpoint_name, event.carrier, call.params, event.message)
+class AwsMessageSendSubscriber(Subscriber):
+    event_names = (AwsMessageSendEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: AwsMessageSendEvent) -> None:
+        call = event_instance.call
+        carrier, message = event_instance.carrier, event_instance.message
+        if call.endpoint_name == "kinesis":
+            handle_kinesis_produce(get_stream(call.params), carrier, message)
+        elif call.endpoint_name == "events":
+            handle_eventbridge_produce(carrier, message)
+        else:
+            handle_sqs_sns_produce(call.endpoint_name, carrier, call.params, message)
 
 
-def on_aws_messages_received(event: AwsMessagesReceivedEvent) -> None:
-    call = event.call
-    if event.headers is None:
-        handle_sqs_receive(call.params, call.response)
-        return
-    for record, headers in zip(call.response["Records"], event.headers):
-        time_estimate = record.get("ApproximateArrivalTimestamp", datetime.now()).timestamp()
-        handle_kinesis_receive(call.params, time_estimate, headers, record)
+class AwsMessagesReceivedSubscriber(Subscriber):
+    event_names = (AwsMessagesReceivedEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: AwsMessagesReceivedEvent) -> None:
+        call = event_instance.call
+        if event_instance.headers is None:
+            handle_sqs_receive(call.params, call.response)
+            return
+        for record, headers in zip(call.response["Records"], event_instance.headers):
+            time_estimate = record.get("ApproximateArrivalTimestamp", datetime.now()).timestamp()
+            handle_kinesis_receive(call.params, time_estimate, headers, record)
 
 
-class AwsApiCallListener(SpanLifecycleListener):
+class AwsApiCallSubscriber(SpanLifecycleListener):
     """Asks for headers in the messages of integrations that do not write them for tracing alone."""
 
     event_names = ("aws.api_call", "aws.messaging")
@@ -337,10 +347,3 @@ class AwsApiCallListener(SpanLifecycleListener):
         call.write_message_headers = True
         if call.params and call.endpoint_name == "sqs" and call.operation == "ReceiveMessage":
             handle_sqs_prepare(call.params)
-
-
-# Subscribed unconditionally so remote config can enable DSM at runtime; each
-# handler is a no-op while DSM is disabled.
-core.on(AwsMessageSendEvent.event_name, on_aws_message_send)
-core.on(AwsMessagesReceivedEvent.event_name, on_aws_messages_received)
-AwsApiCallListener.register()

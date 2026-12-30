@@ -11,6 +11,7 @@ from typing import Optional
 from ddtrace.internal import atexit
 from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi
+from ddtrace.internal.datastreams._registration import INTEGRATION_SUBSCRIBERS
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.service import ServiceStatusError
@@ -69,6 +70,8 @@ def _on_messaging_client_imported(integration: str, module: ModuleType) -> None:
     """Load the DSM hook module of an imported messaging client. Never raises into the import."""
     try:
         importlib.import_module("ddtrace.internal.datastreams.%s" % integration)
+        if (subscribers := INTEGRATION_SUBSCRIBERS.get(integration)) is not None:
+            subscribers.register()
     except Exception:  # noqa: BLE001 - an incompatible client must not break the application import
         log.debug("failed to load data streams hook module for %s", module.__name__, exc_info=True)
 
