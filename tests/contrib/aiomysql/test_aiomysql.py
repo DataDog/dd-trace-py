@@ -100,6 +100,27 @@ async def test_context_managers(tracer, test_spans):
 
 
 @pytest.mark.asyncio
+async def test_async_iteration_matches_fetchall(patched_conn, test_spans):
+    query = "select 1 union all select 2"
+
+    cursor = await patched_conn.cursor()
+    await cursor.execute(query)
+    fetched = list(await cursor.fetchall())
+    (fetchall_span,) = test_spans.pop()
+
+    await cursor.execute(query)
+    iterated = [row async for row in cursor]
+    (iteration_span,) = test_spans.pop()
+
+    assert iterated == fetched == [(1,), (2,)]
+    for attribute in ("name", "service", "resource", "span_type", "error", "parent_id"):
+        assert getattr(iteration_span, attribute) == getattr(fetchall_span, attribute)
+    # The runtime id and similar process-wide tags are equal as well, so all the tags can be compared.
+    assert iteration_span.get_tags() == fetchall_span.get_tags()
+    assert iteration_span.get_metrics() == fetchall_span.get_metrics()
+
+
+@pytest.mark.asyncio
 async def test_cursor_cancelled_before_it_runs(patched_conn):
     task = asyncio.ensure_future(patched_conn.cursor())
     task.cancel()
