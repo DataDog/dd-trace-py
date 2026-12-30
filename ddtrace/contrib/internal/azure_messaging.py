@@ -1,6 +1,8 @@
 """Producer tracing shared by the Azure Event Hubs and Service Bus clients, sync and async."""
 
 from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 from typing import Optional
@@ -48,19 +50,19 @@ class AzureMessaging:
         # Stringify bytes and UUIDs, strip strings, and map empty strings to None.
         return (str(message_id).strip() or None) if message_id else None
 
-    def _injector(self, messages: list[Any]) -> Callable[[dict[str, str]], None]:
-        def inject(headers: dict[str, str]) -> None:
-            for message in messages:
+    def _add_headers(self, messages: list[Any], headers: dict[str, str]) -> None:
+        for message in messages:
+            # Leave anything else for the library to accept or reject.
+            if isinstance(message, (self.message, self.amqp_message)):
                 attr = self.properties_attr(message)
                 if not getattr(message, attr):
                     setattr(message, attr, {})
                 getattr(message, attr).update(headers)
 
-        return inject
-
+    @contextmanager
     def producer_context(
         self, operation: str, resource: str, namespace: Optional[str], message: Any
-    ) -> core.ExecutionContext[Any]:
+    ) -> Generator[None, None, None]:
         """Open the span of a call that sends or adds message, which can be one message, a list or a batch."""
         operation_name = f"{self.ext.CLOUD}.{self.ext.SERVICE}.{operation}"
         service = ext_service(None, self.config)
@@ -75,26 +77,31 @@ class AzureMessaging:
                 resource=resource,
                 measured=False,
             )
-            return core.context_with_event(event)
+            with core.context_with_event(event):
+                yield
+            return
 
         message_id: Optional[str] = None
         batch_count: Optional[str] = None
-        inject: Optional[Callable[[dict[str, str]], None]] = None
+        # The messages that get the propagation headers.
+        messages: list[Any] = []
+        # Stays empty when propagation is disabled.
+        headers: dict[str, str] = {}
         link_carriers: list[Any] = []
         if isinstance(message, (self.message, self.amqp_message)):
             message_id = self._message_id(message)
-            inject = self._injector([message])
+            messages = [message]
         elif isinstance(message, self.batch):
-            messages = getattr(message, self.batch_messages)
-            batch_count = str(len(messages))
+            batched = getattr(message, self.batch_messages)
+            batch_count = str(len(batched))
             if distributed_tracing_enabled(self.config):
-                link_carriers = [self._carrier(m) for m in messages]
+                link_carriers = [self._carrier(m) for m in batched]
         elif isinstance(message, list):
             batch_count = str(len(message))
             if message and isinstance(message[0], (self.message, self.amqp_message)):
-                inject = self._injector(message)
+                messages = message
 
-        return core.context_with_event(
+        with core.context_with_event(
             MessagingProducerEvent(
                 component=self.config.integration_name,
                 integration_config=self.config,
@@ -108,10 +115,14 @@ class AzureMessaging:
                 message_id=message_id,
                 batch_count=batch_count,
                 target_name=namespace,
-                inject_headers=inject,
+                # An injection makes the sampling decision, so only sends that carry the headers ask for one.
+                distributed_headers=headers if messages else None,
                 link_carriers=link_carriers,
             )
-        )
+        ):
+            if headers:
+                self._add_headers(messages, headers)
+            yield
 
     def producer_wrapper(self, operation: str, message_arg: str, target: Target) -> Callable[..., Any]:
         def wrapper(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:

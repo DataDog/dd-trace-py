@@ -3,13 +3,11 @@ from typing import Any
 from typing import Callable
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.internal import core
-from ddtrace.internal.core.events.update import OperationError
 from ddtrace.internal.schema import schematize_messaging_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
@@ -64,21 +62,20 @@ def traced_queue_enqueue_job(
     else:
         resource = func_name
 
-    with core.context_with_event(
-        MessagingProducerEvent(
-            component=config.rq.integration_name,
-            integration_config=config.rq,
-            messaging_operation="rq.queue.enqueue_job",
-            provider="rq",
-            service=trace_utils.int_service(None, config.rq),
-            service_mode=ServiceMode.RESOLVE_ONCE,
-            resource=resource,
-            measured=False,
-            # A synchronous queue runs the job in this process, so its trace is already active.
-            distributed_headers=job.meta if instance.is_async else None,
-            tags={QUEUE_NAME: instance.name, JOB_ID: job.id, JOB_FUNC_NAME: job.func_name},
-        )
-    ):
+    event = MessagingProducerEvent(
+        component=config.rq.integration_name,
+        integration_config=config.rq,
+        messaging_operation="rq.queue.enqueue_job",
+        provider="rq",
+        service=trace_utils.int_service(None, config.rq),
+        resource=resource,
+        measured=False,
+        # A synchronous queue runs the job in this process, so its trace is already active.
+        distributed_headers=job.meta if instance.is_async else None,
+        tags={QUEUE_NAME: instance.name, JOB_ID: job.id, JOB_FUNC_NAME: job.func_name},
+    )
+    event.resolve_service_on_end = False
+    with core.context_with_event(event):
         return func(*args, **kwargs)
 
 
@@ -108,22 +105,21 @@ def traced_perform_job(func: Callable[..., Any], instance: Any, args: tuple[Any,
     # `perform_job` is executed in a freshly forked, short-lived instance
     job: Any = get_argument_value(args, kwargs, 0, "job")
 
-    with core.context_with_event(
-        MessagingConsumeEvent(
-            component=config.rq.integration_name,
-            integration_config=config.rq_worker,
-            messaging_operation="rq.worker.perform_job",
-            service=trace_utils.int_service(None, config.rq_worker),
-            service_mode=ServiceMode.RESOLVE_ONCE,
-            resource=job.func_name,
-            measured=False,
-            request_headers=job.meta,
-            activate_distributed_headers=True,
-            # The process `os.exit()`s immediately after this method returns
-            flush_on_end=True,
-            tags={JOB_ID: job.id},
-        )
-    ) as ctx:
+    event = MessagingConsumeEvent(
+        component=config.rq.integration_name,
+        integration_config=config.rq_worker,
+        messaging_operation="rq.worker.perform_job",
+        service=trace_utils.int_service(None, config.rq_worker),
+        resource=job.func_name,
+        measured=False,
+        request_headers=job.meta,
+        activate_distributed_headers=True,
+        # The process `os.exit()`s immediately after this method returns
+        flush_on_end=True,
+        tags={JOB_ID: job.id},
+    )
+    event.resolve_service_on_end = False
+    with core.context_with_event(event) as ctx:
         try:
             return func(*args, **kwargs)
         finally:
@@ -136,7 +132,7 @@ def traced_perform_job(func: Callable[..., Any], instance: Any, args: tuple[Any,
                 status = None
             with contextlib.suppress(Exception):
                 if job.is_failed:
-                    ctx.event.error = OperationError()
+                    ctx.event.failed = True
             # get_status() returns None when ttl=0
             ctx.event.tags.update({"job.status": status or "None", "job.origin": job.origin})
 

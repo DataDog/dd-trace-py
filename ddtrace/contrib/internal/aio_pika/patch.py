@@ -236,7 +236,7 @@ def _consume_event(
         tags[rabbitmqx.QUEUE] = queue
     if redelivered is not None:
         tags[rabbitmqx.REDELIVERED] = "true" if redelivered else "false"
-    return MessagingConsumeEvent(
+    event = MessagingConsumeEvent(
         messaging_operation=operation_name,
         provider=rabbitmqx.PROVIDER,
         direction=direction,
@@ -254,8 +254,9 @@ def _consume_event(
         message_headers=[dict(message_headers)] if message_headers else [],
         propagation_as_span_links=bool(config.aio_pika.propagation_as_span_links),
         use_context_without_ids=True,
-        start_ns=start_ns,
     )
+    event.start_ns = start_ns
+    return event
 
 
 def _process_event(message: Any, queue: str = "") -> MessagingConsumeEvent:

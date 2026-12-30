@@ -57,7 +57,7 @@ class FunctionInvocationSubscriber(TracingSubscriber[FunctionInvocationEvent]):
     event_names = (FunctionInvocationEvent.event_name,)
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: FunctionInvocationEvent = ctx.event
         event.tags["aas.function.name"] = event.function_name  # codespell:ignore
         event.tags["aas.function.trigger"] = event.trigger  # codespell:ignore
@@ -69,7 +69,7 @@ class FunctionInvocationSubscriber(TracingSubscriber[FunctionInvocationEvent]):
             if parent_context is not None:
                 event.parent = parent_context
                 break
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:

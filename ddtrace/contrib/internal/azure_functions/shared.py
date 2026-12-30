@@ -191,10 +191,10 @@ def wrap_orchestration_trigger(
     func: Callable[..., Any], function_name: str, trigger_arg_name: str
 ) -> Callable[..., Any]:
     def orchestration_event(
-        args: tuple[Any, ...], kwargs: dict[str, Any], orchestration_data: Optional[dict[str, Any]], **fields: Any
+        args: tuple[Any, ...], kwargs: dict[str, Any], orchestration_data: Optional[dict[str, Any]]
     ) -> Any:
         carriers = _get_orchestration_carriers(args, kwargs, trigger_arg_name, orchestration_data)
-        return _invocation_event(function_name, "Orchestration", SpanKind.SERVER, parent_carriers=carriers, **fields)
+        return _invocation_event(function_name, "Orchestration", SpanKind.SERVER, parent_carriers=carriers)
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -207,7 +207,9 @@ def wrap_orchestration_trigger(
         try:
             return func(*args, **kwargs)
         except BaseException:
-            with core.context_with_event(orchestration_event(args, kwargs, orchestration_data, start_ns=start_ns)):
+            event = orchestration_event(args, kwargs, orchestration_data)
+            event.start_ns = start_ns
+            with core.context_with_event(event):
                 raise
 
     return wrapper

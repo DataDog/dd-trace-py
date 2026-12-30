@@ -52,10 +52,10 @@ class MessagingSubscriber(TracingSubscriber[Any]):
     """Tags the message data that producers and consumers share, at the start and again for what is learned later."""
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         # Tags must be on the span before on_started injects headers, which triggers sampling.
         _populate_messaging_tags(ctx.event)
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
 
     @classmethod
     def _on_context_ended(
@@ -78,19 +78,11 @@ class MessagingProduceSubscriber(MessagingSubscriber):
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: MessagingProducerEvent = ctx.event
 
-        if (
-            event.distributed_headers is not None or event.inject_headers is not None
-        ) and trace_utils.distributed_tracing_enabled(event.integration_config):
-            context = span_from_context(ctx).context
-            if event.inject_headers is None:
-                HTTPPropagator.inject(context, cast(dict[str, str], event.distributed_headers))
-            else:
-                # distributed_headers can also hold headers of the message, which inject_headers must not copy.
-                headers: dict[str, str] = {}
-                HTTPPropagator.inject(context, headers)
-                if event.distributed_headers is not None:
-                    event.distributed_headers.update(headers)
-                event.inject_headers(headers)
+        if event.distributed_headers is not None and trace_utils.distributed_tracing_enabled(event.integration_config):
+            HTTPPropagator.inject(
+                span_from_context(ctx).context,
+                cast(dict[str, str], event.distributed_headers),
+            )
         link_message_carriers(ctx)
 
     @classmethod
@@ -127,7 +119,7 @@ class MessagingConsumeSubscriber(MessagingSubscriber):
         return bool(event.message_headers) and event.integration_config.distributed_tracing_enabled
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: MessagingConsumeEvent = ctx.event
         if cls._propagates(event) and not event.propagation_as_span_links:
             parent = cls._extract_context(event.message_headers[0])
@@ -142,7 +134,7 @@ class MessagingConsumeSubscriber(MessagingSubscriber):
                 event.parent = parent
                 if event.activate:
                     ctx.set_item("displaced_context", (tracer.context_provider.active(),))
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
 
     @classmethod
     def _on_context_ended(

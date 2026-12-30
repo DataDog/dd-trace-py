@@ -101,23 +101,33 @@ like this::
 
 The names of these events follow the pattern ``context.[started|ended].<context_name>``.
 
-Some operations finish after the ``with`` block exits, for example in a callback. Call ``keep_open`` in the
-block: the context then stays open when the block succeeds, and still ends when it raises. Whoever finishes the
-operation calls ``dispatch_ended_event``::
+For async integrations, ``context.ended`` may need to be emitted later, for example, from a callback,
+after the ``with`` block exits. For example::
+
+    with core.context_with_data("integration.operation", dispatch_end_event=False) as ctx:
+
+        try:
+            future = await async_func(*args, **kwargs)
+        except BaseException as e:
+            ctx.dispatch_ended_event(type(e), e, e.__traceback__)
+            raise
+
+        def done_callback(f):
+            try:
+                ctx.dispatch_ended_event()
+            except Exception as e:
+                ctx.dispatch_ended_event(type(e), e, e.__traceback__)
+
+        future.add_done_callback(done_callback)
+        return future
+
+If the context stays open only when the block succeeds, for example for a stream, call ``keep_open`` in the block
+instead. An exception that leaves the block then still ends the context::
 
     with core.context_with_event(IntegrationOperationEvent(...)) as ctx:
         stream = wrapped(*args, **kwargs)
         ctx.keep_open()
         return TracedStream(stream, ctx)
-
-``end_when_done`` does both for an operation that returns a future::
-
-    with core.context_with_event(IntegrationOperationEvent(...)) as ctx:
-        future = wrapped(*args, **kwargs)
-        ctx.end_when_done(future)
-        return future
-
-When the start and the end are in different callbacks of a library, use ``start_context``.
 """
 
 from collections.abc import Generator
@@ -199,15 +209,17 @@ class ExecutionContext(Generic[ContextEventType_co]):
             self._token = _CURRENT_CONTEXT.set(self)
         try:
             dispatch("context.started." + self.identifier, (self,))
-        except BaseException as e:
-            # If dispatch raises, __exit__ won't be called. End the context ourselves, so that listeners release
-            # what they started, for example a span.
-            try:
-                with contextlib.suppress(Exception):
-                    self.dispatch_ended_event(type(e), e, e.__traceback__)
-            finally:
-                # The context has ended, so this only restores the previous one.
-                self.__exit__(type(e), e, e.__traceback__)
+        except BaseException:
+            # If dispatch raises, __exit__ won't be called — reset the context ourselves
+            # to avoid leaving _CURRENT_CONTEXT pointing at this partially-entered context.
+            if self._token is not None:
+                try:
+                    _CURRENT_CONTEXT.reset(self._token)
+                except ValueError:
+                    log.debug("Encountered ValueError resetting context in __enter__ error path for %s", self)
+                except LookupError:
+                    log.debug("Encountered LookupError resetting context in __enter__ error path for %s", self)
+                self._token = None
             raise
         return self
 
@@ -242,10 +254,10 @@ class ExecutionContext(Generic[ContextEventType_co]):
                 and (exc_type is not None or not self._keep_open)
             ):
                 # PERF: inline `dispatch_ended_event` here to avoid function call overhead in this branch
-                self._end_event_dispatched = True
                 try:
                     dispatch("context.ended." + self.identifier, (self, (exc_type, exc_value, traceback)))
                 finally:
+                    self._end_event_dispatched = True
                     self._event = None
         finally:
             try:
@@ -281,11 +293,10 @@ class ExecutionContext(Generic[ContextEventType_co]):
         """
         if self._end_event_dispatched:
             return
-        # Set it first: a listener can end the context again, for example from a callback of the span it finishes.
-        self._end_event_dispatched = True
         try:
             dispatch("context.ended." + self.identifier, (self, (exc_type, exc_value, traceback)))
         finally:
+            self._end_event_dispatched = True
             self._event = None
 
     def keep_open(self) -> None:
@@ -307,6 +318,9 @@ class ExecutionContext(Generic[ContextEventType_co]):
         """
 
         def _end(future: Union["asyncio.Future[Any]", "concurrent.futures.Future[Any]"]) -> None:
+            if self._end_event_dispatched:
+                # The block raised after this call, which ended the context.
+                return
             error: Optional[BaseException] = None
             try:
                 # exception() and not result(), which would add this function to the traceback.
@@ -479,17 +493,6 @@ def context_with_event(
     return _CONTEXT_CLASS(
         identifier, parent=(parent or _CURRENT_CONTEXT.get()), event=event, dispatch_end_event=dispatch_end_event
     )
-
-
-def start_context(event: "EventType") -> ExecutionContext[EventType]:
-    """Start a context that outlives the calling code, without leaving it as the current one.
-
-    Its owner ends it with ctx.dispatch_ended_event().
-    """
-    ctx = context_with_event(event, dispatch_end_event=False)
-    with ctx:
-        pass
-    return ctx
 
 
 @contextlib.contextmanager

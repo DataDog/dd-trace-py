@@ -648,40 +648,6 @@ def test_keep_open_ends_on_exception(ended, keep_open_first):
     assert ended == [(KeyboardInterrupt, True)]
 
 
-def test_start_context(ended):
-    ctx = core.start_context(DeferredEvent())
-    assert core.current is not ctx
-    assert ended == []
-    ctx.dispatch_ended_event()
-    assert ended == [(None, False)]
-
-
-def test_context_ends_once(clean_event_hub):
-    calls = []
-
-    def end_again(ctx, exc_info):
-        calls.append(exc_info)
-        ctx.dispatch_ended_event()
-
-    core.on("context.ended.test.deferred", end_again)
-    with core.context_with_event(DeferredEvent()):
-        pass
-    core.start_context(DeferredEvent()).dispatch_ended_event()
-    assert len(calls) == 2
-
-
-def test_failed_start_restores_the_current_context(clean_event_hub):
-    def fail(*args):
-        raise KeyboardInterrupt
-
-    core.on("context.started.test.deferred", fail)
-    core.on("context.ended.test.deferred", fail)
-    previous = core.current
-    with pytest.raises(KeyboardInterrupt):
-        core.context_with_event(DeferredEvent()).__enter__()
-    assert core.current is previous
-
-
 @pytest.mark.parametrize("done_first", (True, False))
 @pytest.mark.parametrize(
     "error,on_result,expected",
@@ -808,6 +774,18 @@ def test_end_when_done_error_has_traceback(clean_event_hub, make_future, raised)
     assert traceback is not None
     # Nothing of ddtrace is in the traceback of an exception that already has one.
     assert (traceback.tb_frame.f_code.co_filename == __file__) is raised
+
+
+def test_end_when_done_after_the_block_raised(ended):
+    results = []
+    future: Future[str] = Future()
+    with pytest.raises(ValueError):
+        with core.context_with_event(DeferredEvent()) as ctx:
+            ctx.end_when_done(future, results.append)
+            raise ValueError("error")
+    future.set_result("result")
+    assert ended == [(ValueError, True)]
+    assert results == []
 
 
 def test_event_result_bool(clean_event_hub):

@@ -180,9 +180,9 @@ async def traced_getone(func, instance, args, kwargs):
         component=config.aiokafka.integration_name,
         integration_config=config.aiokafka,
         service=trace_utils.ext_service(None, config.aiokafka),
-        start_ns=start_ns,
         error=err,
     )
+    event.start_ns = start_ns
 
     with core.context_with_event(event) as ctx:
         core.set_item("kafka_cluster_id", cluster_id)
