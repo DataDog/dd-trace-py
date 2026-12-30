@@ -5,11 +5,13 @@ import dramatiq
 
 from ddtrace import config
 from ddtrace._trace.events import ServiceMode
-from ddtrace.contrib._events.messaging import MessagingProducerEvent
+from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
+from ddtrace.ext import SpanKind
+from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 
 
@@ -59,12 +61,14 @@ def _traced_send_with_options(
         return func(*args, **kwargs)
 
     with core.context_with_event(
-        MessagingProducerEvent(
+        TracingEvent.create(
             # dramatiq spans have no component tag and are not measured.
             component=None,
             measured=False,
             integration_config=config.dramatiq,
-            messaging_operation="dramatiq.Actor.send_with_options",
+            operation_name="dramatiq.Actor.send_with_options",
+            span_type=SpanTypes.WORKER,
+            span_kind=SpanKind.PRODUCER,
             service=ext_service(None, config.dramatiq),
             service_mode=ServiceMode.RESOLVE_AFTER_START,
             tags={"actor.name": instance.actor_name, "actor.options": instance.options},
