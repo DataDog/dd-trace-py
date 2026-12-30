@@ -677,6 +677,8 @@ detect_circular_imports:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
   script:
+    # Standalone analyzers need no package overrides; base checkout removes the branch config.
+    - unset UV_CONFIG_FILE
     - cd ..
     # Keep copies of PR scripts so they survive the git checkout of the base branch below
     - cp dd-trace-py/scripts/import-analysis/cycles.py cycles.py
@@ -716,6 +718,8 @@ detect_layering_violations:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
   script:
+    # Standalone analyzers need no package overrides; base checkout removes the branch config.
+    - unset UV_CONFIG_FILE
     - cd ..
     # Keep copies of PR scripts (and their config) so they survive the git checkout of the base branch below
     - cp dd-trace-py/scripts/import-analysis/layers.py layers.py
