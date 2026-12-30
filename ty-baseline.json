@@ -141,18 +141,6 @@
         "startColumn": 26,
         "endColumn": 34,
         "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 11,
-        "endColumn": 17,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 20,
-        "endColumn": 29,
-        "lineCount": 1
       }
     ],
     "ddtrace/_trace/tracer.py": [
@@ -1068,18 +1056,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 16,
         "endColumn": 68,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 47,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 47,
-        "endColumn": 62,
         "lineCount": 1
       },
       {

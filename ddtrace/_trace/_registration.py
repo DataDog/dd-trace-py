@@ -13,6 +13,10 @@ WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
         "WebRequestUpdateSubscriber",
     ),
 )
+WEBSOCKET_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace._trace.subscribers.websocket",
+    subscribers=("WebSocketMessageSubscriber",),
+)
 SPAN_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
     subscribers=(
@@ -82,6 +86,7 @@ SPAN_EXCEPTION_SUBSCRIBERS = SubscriberBundle(
 
 MANUAL_SUBSCRIBER_BUNDLES = (
     SPAN_EXCEPTION_SUBSCRIBERS,
+    WEBSOCKET_SUBSCRIBERS,
     SPAN_SUBSCRIBERS,
     HTTP_CLIENT_SUBSCRIBERS,
     DATABASE_SUBSCRIBERS,
