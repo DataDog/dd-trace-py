@@ -1,14 +1,18 @@
 import base64
 from collections.abc import Mapping
-from http.cookies import SimpleCookie
 import json
+import re
 from typing import Any
 from typing import Optional
+from typing import Union
 from urllib.parse import parse_qs
 
 from ddtrace.internal.utils import http as http_utils
 from ddtrace.internal.utils.http import MediaType
 from ddtrace.internal.utils.http import classify_media_type
+
+
+_COOKIE_ESCAPE = re.compile(r"\\(?:([0-3][0-7][0-7])|(.))")
 
 
 def get_header(headers: object, name: str) -> Optional[str]:
@@ -87,16 +91,57 @@ def parse_http_body(
         return None
 
 
-def parse_cookies_from_headers(normalized_headers: Mapping[str, Optional[str]]) -> Optional[dict[str, str]]:
-    """Parse the cookie header of normalized request headers, or set-cookie of response headers.
+def single_or_list(fields: dict[str, list[Any]]) -> dict[str, Any]:
+    return {key: values[0] if len(values) == 1 else values for key, values in fields.items()}
 
-    The headers are left untouched: cookies are stripped from the WAF header addresses when those
-    are serialized for the WAF.
-    """
-    for name in ("cookie", "set-cookie"):
-        if name in normalized_headers:
-            cookie: SimpleCookie = SimpleCookie()
-            if header := normalized_headers[name]:
-                cookie.load(header)
-            return {k: v.value for k, v in cookie.items()}
+
+def _unquote_cookie(value: str) -> str:
+    if len(value) < 2 or value[0] != '"' or value[-1] != '"':
+        return value
+    return _COOKIE_ESCAPE.sub(lambda m: chr(int(m[1], 8)) if m[1] else m[2], value[1:-1])
+
+
+def _closing_quote(raw: str, index: int) -> Optional[int]:
+    while index < len(raw):
+        if raw[index] == "\\":
+            index += 2
+        elif raw[index] == '"':
+            return index
+        else:
+            index += 1
     return None
+
+
+def _split_cookies(raw: str) -> list[str]:
+    chunks: list[str] = []
+    start = 0
+    while start <= len(raw):
+        end = raw.find(";", start)
+        end = len(raw) if end < 0 else end
+        equal = raw.find("=", start, end)
+        if equal >= 0:
+            value = equal + 1
+            while value < end and raw[value] in " \t":
+                value += 1
+            if raw.startswith('"', value) and (closing := _closing_quote(raw, value + 1)) is not None:
+                end = raw.find(";", closing)
+                end = len(raw) if end < 0 else end
+        chunks.append(raw[start:end])
+        start = end + 1
+    return chunks
+
+
+def parse_cookie_header(header: str) -> dict[str, Union[str, list[str]]]:
+    """Parse a Cookie request header leniently, so a malformed cookie never hides the others.
+
+    A cookie without "=" gets an empty name, and the values of a repeated name are kept in a list.
+    """
+    cookies: dict[str, list[str]] = {}
+    for chunk in _split_cookies(header):
+        key, separator, value = chunk.partition("=")
+        if not separator:
+            key, value = "", key
+        key, value = key.strip(), value.strip()
+        if key or value:
+            cookies.setdefault(key, []).append(_unquote_cookie(value))
+    return single_or_list(cookies)

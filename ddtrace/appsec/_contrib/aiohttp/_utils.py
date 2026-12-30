@@ -3,15 +3,12 @@ from typing import Union
 from urllib.parse import parse_qsl
 
 from ddtrace.appsec._ddwaf.ddwaf_types import DDWAF_MAX_STRING_LENGTH
+from ddtrace.appsec._http_utils import single_or_list
 from ddtrace.internal.utils.http import is_utf8_charset
 
 
 # One character past the WAF limit, so the WAF still reports the value as truncated.
 _MAX_STORED_LENGTH = DDWAF_MAX_STRING_LENGTH + 1
-
-
-def single_or_list(fields: dict[str, list[Any]]) -> dict[str, Any]:
-    return {key: values[0] if len(values) == 1 else values for key, values in fields.items()}
 
 
 def decode_text(data: Union[bytes, bytearray], charset: str) -> str:
