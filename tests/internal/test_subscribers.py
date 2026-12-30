@@ -1,5 +1,3 @@
-import asyncio
-import contextlib
 from dataclasses import InitVar
 from dataclasses import dataclass
 import sys
@@ -7,10 +5,11 @@ import sys
 import pytest
 
 from ddtrace import config
+from ddtrace._trace import trace_handlers
 from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers._base import ContextUpdateSubscriber
-from ddtrace._trace.subscribers._base import SpanExceptionSubscriber
+from ddtrace._trace.subscribers._base import SpanLifecycleSubscriber
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
@@ -18,12 +17,11 @@ from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core import event_hub
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
-from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.core.events.update import ContextUpdateEvent
-from ddtrace.internal.core.events.update import OperationError
 from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.span_bus import store_span_on_context
 from ddtrace.trace import tracer
 
 
@@ -32,9 +30,8 @@ called: list[str] = []
 
 @pytest.fixture(autouse=True)
 def reset_event_hub():
-    """Reset event hub before and after each test to prevent listener leakage between tests."""
+    """Reset event hub after each test to prevent listener leakage between tests."""
     core._reset_context()
-    event_hub.reset()
     yield
     event_hub.reset()
     called.clear()
@@ -420,29 +417,45 @@ def test_span_context_event_with_exception(test_spans):
     assert span._get_str_attribute("error.message") == "test error"
 
 
-@pytest.mark.parametrize("failure", (AttributeError, asyncio.CancelledError))
-def test_failing_is_error_finishes_the_span_as_an_error(test_spans, monkeypatch, failure):
-    def fail(error):
-        raise failure("status")
+def test_span_replaced_while_the_context_is_open(test_spans):
+    """The span that the context has when it ends is finished, not the one it started with."""
 
+    class ReplacingSubscriber(TracingSubscriber):
+        event_names = ("span.lifecycle",)
+
+        @classmethod
+        def on_ended(cls, ctx, exc_info):
+            store_span_on_context(ctx, replacement)
+
+    ReplacingSubscriber.register()
+    replacement = tracer.start_span("replacement")
+    event = TracingEvent.create(
+        component="test", integration_config={}, operation_name="worker.run", span_type="worker", span_kind="internal"
+    )
+    with core.context_with_event(event) as ctx:
+        original = span_from_context(ctx)
+    assert (replacement.finished, original.finished) == (True, False)
+    original.finish()
+
+
+def test_start_ns_is_set_after_the_event_is_created(test_spans):
+    @dataclass
+    class WorkerEvent(TracingEvent):
+        event_name = "worker"
+
+    with pytest.raises(TypeError, match="start_ns"):
+        WorkerEvent(component="test", integration_config={}, start_ns=1)
     TracingSubscriber.register()
-    # Outside of tests, dispatch does not raise what a listener raises.
-    monkeypatch.setattr(config, "_raise", False)
     event = TracingEvent.create(
         component="test",
-        integration_config=None,
+        integration_config={},
         operation_name="worker.run",
         span_type="worker",
         span_kind="internal",
-        is_error=fail,
+        start_ns=1,
     )
-    with pytest.raises(ValueError):
-        with core.context_with_event(event) as ctx:
-            span = span_from_context(ctx)
-            raise ValueError("error")
-    assert test_spans.pop() == [span]
-    assert (span.error, span.get_tag("error.type")) == (1, "builtins.ValueError")
-    assert tracer.current_span() is None
+    with core.context_with_event(event) as ctx:
+        assert span_from_context(ctx).start_ns == 1
 
 
 def test_span_parent_child_default(test_spans):
@@ -592,6 +605,63 @@ def test_context_exception_does_not_create_or_borrow_span(test_spans):
     assert test_spans.pop() == [parent]
 
 
+@pytest.mark.parametrize(
+    "service_mode,service,at_start,at_end",
+    (
+        (ServiceMode.RESOLVE, "worker-default", ("worker-default", "worker", None), "worker-default"),
+        (ServiceMode.RESOLVE_AFTER_START, "worker-default", ("worker-default", "worker", "1.2"), "application"),
+        (ServiceMode.KEEP, None, ("web", "m", "1.2"), "application"),
+    ),
+)
+def test_service_mode(test_spans, monkeypatch, service_mode, service, at_start, at_end):
+    """What differs is the source, the version, and who wins if the application replaces the service."""
+    TracingSubscriber.register()
+    monkeypatch.setattr(config, "service", "web")
+    monkeypatch.setattr(config, "version", "1.2")
+    with tracer.trace("web.request", service="web"):
+        event = TracingEvent.create(
+            component="worker",
+            integration_config={"_default_service": "worker-default", "integration_name": "worker"},
+            operation_name="worker.run",
+            span_type="worker",
+            span_kind="internal",
+            service=service,
+            service_mode=service_mode,
+        )
+        with core.context_with_event(event) as ctx:
+            span = span_from_context(ctx)
+            assert (span.service, span.get_tag("_dd.svc_src"), span.get_tag("version")) == at_start
+            span.service = "application"
+    assert span.service == at_end
+
+
+def test_service_replaced_during_the_operation_is_kept(test_spans):
+    @dataclass
+    class WorkerEvent(TracingEvent):
+        event_name = "span.lifecycle"
+        span_type = "worker"
+        span_kind = "internal"
+
+        def __post_init__(self):
+            self.operation_name = "worker.run"
+
+    @dataclass
+    class KeepingEvent(WorkerEvent):
+        resolve_service_on_end = False
+
+    TracingSubscriber.register()
+    events = [cls(component="worker", integration_config={}, service="worker") for cls in (WorkerEvent, KeepingEvent)]
+    events.append(WorkerEvent(component="worker", integration_config={}, service="worker"))
+    events[2].resolve_service_on_end = False
+    services = []
+    for event in events:
+        with core.context_with_event(event) as ctx:
+            span = span_from_context(ctx)
+            span.service = "application"
+        services.append(span.service)
+    assert services == ["worker", "application", "application"]
+
+
 def _worker_event(**kwargs):
     return TracingEvent.create(
         operation_name="worker.run",
@@ -603,10 +673,16 @@ def _worker_event(**kwargs):
     )
 
 
+def _open_context(event):
+    with core.context_with_event(event, dispatch_end_event=False) as ctx:
+        pass
+    return ctx
+
+
 @pytest.mark.parametrize("kind", ("open_context", "ended_context", "span", "trace_context"))
 def test_explicit_parent(test_spans, kind):
     TracingSubscriber.register()
-    parent_ctx = core.start_context(_worker_event(activate=False))
+    parent_ctx = _open_context(_worker_event(activate=False))
     parent_span = span_from_context(parent_ctx)
     if kind == "ended_context":
         parent_ctx.dispatch_ended_event()
@@ -643,80 +719,6 @@ def test_unchanged_event_keeps_user_resource(test_spans):
     assert span.resource == "user"
 
 
-@pytest.mark.parametrize("ignored", (False, True))
-@pytest.mark.parametrize(
-    "error,expected",
-    (
-        (OperationError("rejected", "no capacity"), ("rejected", "no capacity")),
-        (OperationError(message="no capacity"), ("builtins.ValueError", "no capacity")),
-        (KeyError("other"), ("builtins.ValueError", "raised")),
-    ),
-)
-def test_event_error(test_spans, error, expected, ignored):
-    """The library's own error wins over the exception that ends the context, another exception does not."""
-    TracingSubscriber.register()
-    event = _worker_event(ignored_exceptions=(ValueError,) if ignored else ())
-    if isinstance(error, KeyError):
-        try:
-            raise error
-        except KeyError:
-            pass
-    event.error = error
-    with pytest.raises(ValueError):
-        with core.context_with_event(event) as ctx:
-            span = span_from_context(ctx)
-            raise ValueError("raised")
-    assert span.error == 1
-    if ignored:
-        expected = ("builtins.KeyError", "'other'") if isinstance(error, KeyError) else error
-    assert (span.get_tag("error.type"), span.get_tag("error.message")) == tuple(expected)
-    assert (span.get_tag("error.stack") is None) is (ignored and isinstance(error, OperationError))
-
-
-class _NoMessage(Exception):
-    def __str__(self):
-        raise ValueError("no message")
-
-
-@pytest.mark.parametrize("while_open", (True, False))
-@pytest.mark.parametrize(
-    "error,expected",
-    (
-        (RuntimeError("failed"), (1, "builtins.RuntimeError", "failed")),
-        (_NoMessage(), (1, f"{__name__}._NoMessage", "_NoMessage")),
-        (SystemExit(1), (1, "builtins.SystemExit", "1")),
-        # These are not errors when they are raised either.
-        (SystemExit(0), (0, None, None)),
-        (KeyError("ignored"), (0, None, None)),
-    ),
-)
-def test_error_that_was_never_raised(test_spans, while_open, error, expected):
-    TracingSubscriber.register()
-    ContextUpdateSubscriber.register()
-    event = _worker_event(ignored_exceptions=(KeyError,))
-    with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
-        if while_open:
-            core.dispatch_event(ContextUpdateEvent(context=ctx, error=error))
-        else:
-            event.error = error
-    assert (span.error, span.get_tag("error.type"), span.get_tag("error.message")) == expected
-    assert span.get_tag("error.stack") is None
-
-
-def test_ignored_exceptions(test_spans):
-    TracingSubscriber.register()
-    with pytest.raises(ValueError):
-        with core.context_with_event(_worker_event(ignored_exceptions=(ValueError,))) as ctx:
-            span = span_from_context(ctx)
-            try:
-                raise ValueError("raised")
-            except ValueError:
-                span.set_traceback()
-                raise
-    assert (span.error, span.get_tag("error.type")) == (0, None)
-
-
 @pytest.mark.parametrize("active_span", (False, True))
 def test_context_update(test_spans, active_span):
     TracingSubscriber.register()
@@ -728,125 +730,76 @@ def test_context_update(test_spans, active_span):
                 context=None if active_span else ctx,
                 resource="updated",
                 tags={"text": "a", "number": 1.5},
-                error=OperationError(message="failed"),
-                keep=True,
             )
         )
         assert (span.resource, span.get_tag("text"), span.get_metric("number")) == ("updated", "a", 1.5)
-        assert (span.error, span.get_tag("error.message")) == (1, "failed")
-        assert span.context.sampling_priority == 2
-        assert (other.get_tag("text"), other.error) == (None, 0)
+        assert other.get_tag("text") is None
     assert span.resource == "updated"
 
 
-def test_exception_in_a_started_hook_ends_the_span(test_spans):
-    """A product can block an operation when it starts, which must not leave its span open and active."""
+@pytest.mark.parametrize("base", (TracingSubscriber, SpanLifecycleSubscriber))
+def test_signal_to_stop_in_a_started_handler_ends_the_span(test_spans, base):
+    """The with block is not entered, so nothing else ends the span."""
 
-    class Blocked(BaseException):
-        pass
+    class StoppedSubscriber(base):
+        event_names = ("span.lifecycle",)
 
-    def block(ctx):
-        raise Blocked("blocked")
+        @classmethod
+        def on_started(cls, ctx):
+            raise KeyboardInterrupt("stop")
 
-    TracingSubscriber.register()
-    core.on("span.started.span.lifecycle", block)
-    with pytest.raises(Blocked, match="blocked"):
-        core.start_context(_worker_event())
-    (span,) = test_spans.pop()
-    assert (span.error, span.get_tag("error.message")) == (1, "blocked")
-    assert tracer.current_span() is None
+    StoppedSubscriber.register()
+    with tracer.trace("enclosing") as enclosing:
+        with pytest.raises(KeyboardInterrupt):
+            core.context_with_event(_worker_event()).__enter__()
+        assert tracer.current_span() is enclosing
+    span = next(span for span in test_spans.pop() if span is not enclosing)
+    assert (span.error, span.get_tag("error.message")) == (1, "stop")
+    assert (enclosing.error, enclosing.get_tag("error.type")) == (0, None)
 
 
-@pytest.mark.parametrize("error", (ValueError, KeyboardInterrupt))
-def test_failed_start_leaves_the_enclosing_span_alone(test_spans, monkeypatch, error):
-    ended = []
+def test_error_in_a_started_handler_does_not_end_the_span(test_spans, monkeypatch):
+    """dispatch does not raise it to the application, so the operation still runs under its span."""
 
     class FailingSubscriber(TracingSubscriber):
         event_names = ("span.lifecycle",)
 
         @classmethod
-        def _prepare_span(cls, ctx):
-            raise error("before the span exists")
-
-        @classmethod
-        def on_ended(cls, ctx, exc_info):
-            ended.append(ctx)
+        def on_started(cls, ctx):
+            raise ValueError("handler")
 
     FailingSubscriber.register()
-    # Outside of tests, dispatch only lets BaseException through, so the context ends as after a successful start.
-    monkeypatch.setattr(config, "_raise", False)
-    with tracer.trace("enclosing") as enclosing:
-        with contextlib.suppress(KeyboardInterrupt):
-            with core.context_with_event(_worker_event()):
-                pass
-        assert (enclosing.finished, enclosing.error) == (False, 0)
-        assert tracer.current_span() is enclosing
-    assert ended == []
-    assert test_spans.pop() == [enclosing]
-
-
-def test_error_without_exception(test_spans):
-    TracingSubscriber.register()
-    event = _worker_event()
-    with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
-        event.error = OperationError()
-    assert span.error == 1
-    assert not any(key.startswith("error.") for key in span.get_tags())
-
-
-def test_span_sees_event_changes_of_products(test_spans):
-    """Subscribers derive the span from the event after products changed it."""
-
-    class QueueSubscriber(TracingSubscriber):
-        event_names = ("span.lifecycle",)
-
-        @classmethod
-        def _prepare_span(cls, ctx):
-            ctx.event.tags["queue"] = ctx.event.resource
-
-    def change(ctx):
-        ctx.event.resource = "changed"
-
-    QueueSubscriber.register()
-    core.on("span.starting.span.lifecycle", change)
-    with core.context_with_event(_worker_event(resource="queue")) as ctx:
-        span = span_from_context(ctx)
-        assert (span.resource, span.get_tag("queue")) == ("changed", "changed")
-
-
-def test_context_exception_that_is_not_an_error(test_spans):
-    TracingSubscriber.register()
-    SpanExceptionSubscriber.register()
-    with core.context_with_event(_worker_event(is_error=lambda error: str(error) == "error")) as ctx:
-        span = span_from_context(ctx)
-        for message, expected in (("control flow", 0), ("error", 1)):
-            try:
-                raise ValueError(message)
-            except ValueError:
-                core.dispatch_event(ContextExceptionEvent(context=ctx, exc_info=sys.exc_info()))
-            assert span.error == expected
-
-
-def test_failing_is_error_while_the_context_is_open(test_spans, monkeypatch):
-    def fail(error):
-        raise AttributeError("status")
-
-    TracingSubscriber.register()
-    SpanExceptionSubscriber.register()
     # Outside of tests, dispatch does not raise what a listener raises.
     monkeypatch.setattr(config, "_raise", False)
-    with pytest.raises(ValueError):
-        with core.context_with_event(_worker_event(is_error=fail)) as ctx:
-            span = span_from_context(ctx)
-            try:
-                raise ValueError("error")
-            except ValueError:
-                core.dispatch_event(ContextExceptionEvent(context=ctx, exc_info=sys.exc_info()))
-                assert span.error == 1
-                raise
+    with core.context_with_event(_worker_event()) as ctx:
+        span = span_from_context(ctx)
+        assert tracer.current_span() is span
+        assert not span.finished
     assert test_spans.pop() == [span]
-    assert (span.error, span.get_tag("error.type")) == (1, "builtins.ValueError")
+    assert span.error == 0
+
+
+def test_signal_to_stop_before_the_span_exists_leaves_the_enclosing_span_alone(test_spans, monkeypatch):
+    """A context of trace_handlers.py that is interrupted before it has a span does not end the active one."""
+
+    def stop(ctx):
+        raise SystemExit(1)
+
+    monkeypatch.setattr(trace_handlers, "_get_parameters_for_new_span_directly_from_context", stop)
+    core.on("context.started.django.middleware.__call__", trace_handlers._start_span)
+    core.on("context.ended.django.middleware.__call__", trace_handlers._finish_span)
+    with tracer.trace("web.request", service="web") as request:
+        with pytest.raises(SystemExit):
+            with core.context_with_data(
+                "django.middleware.__call__",
+                span_name="django.middleware",
+                service="django",
+                integration_config=config.django,
+            ):
+                pass
+        assert (request.finished, request.error, request.service) == (False, 0, "web")
+        assert tracer.current_span() is request
+    assert test_spans.pop() == [request]
 
 
 @pytest.mark.parametrize("service_mode", list(ServiceMode))

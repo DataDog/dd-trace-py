@@ -27,7 +27,6 @@ from ddtrace.appsec._iast._langchain import langchain_listen
 from ddtrace.appsec._iast.taint_sinks.sql_injection import _on_report_sqli
 from ddtrace.appsec._iast.taint_sinks.sql_injection import _on_sql_patch
 from ddtrace.internal import core
-from ddtrace.internal.core.events.web import WebRequestReturnedEvent
 
 
 def iast_instrumentation_listen() -> None:
@@ -47,9 +46,6 @@ def iast_listen() -> None:
         _exc_info: tuple[Optional[type[BaseException]], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         _iast_end_request(ctx)
-
-    def _on_web_request_returned(event: WebRequestReturnedEvent) -> None:
-        _iast_end_request(event.context)
 
     core.on("grpc.client.response.message", _on_grpc_response)
     core.on("grpc.server.response.message", _on_grpc_server_response)
@@ -82,7 +78,6 @@ def iast_listen() -> None:
     core.on("aiohttp.request.start", _on_aiohttp_request_start)
 
     core.on("wsgi.application.returned", _iast_context_end)
-    core.on(WebRequestReturnedEvent.event_name, _on_web_request_returned)
     core.on("context.ended.asgi.__call__", _iast_context_end)
 
     # Sink points
