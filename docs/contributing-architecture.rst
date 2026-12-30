@@ -403,10 +403,10 @@ compatibility aliases of the contracts in ``ddtrace/internal/core/events/``.
 Tracing context storage
 -----------------------
 
-Core keeps the ContextVars and native provider construction private. It exposes
-``get_current_value``, ``set_current_value``, and
-``reset_current_value`` for code that needs direct access to a tracing product's
-active value. APM, CI Visibility, and LLMObs each have a separate ContextVar.
+Core owns product context storage alongside its execution-context state. The
+ContextVars and native provider construction remain private. Core exposes
+``get_current_value``, ``set_current_value``, and ``reset_current_value`` for code
+that needs direct access to a tracing product's active value. APM, CI Visibility, and LLMObs each have a separate ContextVar.
 Set returns a ContextVar token, and reset restores only that variable.
 
 Use the product's context provider for normal activation and active span lookup.

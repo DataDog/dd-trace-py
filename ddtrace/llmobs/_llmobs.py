@@ -37,7 +37,6 @@ from ddtrace.internal import core
 from ddtrace.internal import forksafe
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
 from ddtrace.internal.constants import MAX_UINT_64BITS
-from ddtrace.internal.core._execution_context import _create_context_provider
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
@@ -699,7 +698,7 @@ class LLMObs(Service):
     ) -> None:
         super().__init__()
         self.tracer = tracer or ddtrace.tracer
-        self._llmobs_context_provider = _create_context_provider(
+        self._llmobs_context_provider = core._create_context_provider(
             core.Product.LLMOBS,
             ancestor_span_type=SpanTypes.LLM,
             reactivate_parent_context=False,

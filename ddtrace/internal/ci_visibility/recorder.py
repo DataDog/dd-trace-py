@@ -61,8 +61,8 @@ from ddtrace.internal.ci_visibility.writer import CIVisibilityCoverageReportClie
 from ddtrace.internal.ci_visibility.writer import CIVisibilityEventClient
 from ddtrace.internal.ci_visibility.writer import CIVisibilityWriter
 from ddtrace.internal.codeowners import Codeowners
-from ddtrace.internal.core._execution_context import Product
-from ddtrace.internal.core._execution_context import _create_context_provider
+from ddtrace.internal.core import Product
+from ddtrace.internal.core import _create_context_provider
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH_V4
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_EVENT_VALUE
