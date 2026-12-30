@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 from dataclasses import InitVar
 from dataclasses import dataclass
@@ -419,9 +420,10 @@ def test_span_context_event_with_exception(test_spans):
     assert span._get_str_attribute("error.message") == "test error"
 
 
-def test_failing_is_error_finishes_the_span_as_an_error(test_spans, monkeypatch):
+@pytest.mark.parametrize("failure", (AttributeError, asyncio.CancelledError))
+def test_failing_is_error_finishes_the_span_as_an_error(test_spans, monkeypatch, failure):
     def fail(error):
-        raise AttributeError("status")
+        raise failure("status")
 
     TracingSubscriber.register()
     # Outside of tests, dispatch does not raise what a listener raises.
