@@ -606,11 +606,11 @@ def test_context_exception_does_not_create_or_borrow_span(test_spans):
     (
         (ServiceMode.RESOLVE, "worker-default", ("worker-default", "worker", None), "worker-default"),
         (ServiceMode.RESOLVE_AFTER_START, "worker-default", ("worker-default", "worker", "1.2"), "application"),
-        (ServiceMode.KEEP, None, ("web", None, "1.2"), "application"),
+        (ServiceMode.KEEP, None, ("web", "m", "1.2"), "application"),
     ),
 )
 def test_service_mode(test_spans, monkeypatch, service_mode, service, at_start, at_end):
-    """What differs is the version, that of the service at creation, and who wins if the application replaces it."""
+    """What differs is the source, the version, and who wins if the application replaces the service."""
     TracingSubscriber.register()
     monkeypatch.setattr(config, "service", "web")
     monkeypatch.setattr(config, "version", "1.2")
