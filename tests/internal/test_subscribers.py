@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import InitVar
 from dataclasses import dataclass
 import sys
@@ -757,6 +758,50 @@ def test_signal_to_stop_in_a_started_handler_ends_the_span(test_spans, base):
         assert tracer.current_span() is enclosing
     span = next(span for span in test_spans.pop() if span is not enclosing)
     assert (span.error, span.get_tag("error.message")) == (1, "stop")
+    assert (enclosing.error, enclosing.get_tag("error.type")) == (0, None)
+
+
+@pytest.mark.parametrize("error", (KeyboardInterrupt, asyncio.CancelledError))
+@pytest.mark.parametrize("interrupted", ("span.starting", "on_started", "span.started"))
+def test_signal_to_stop_in_a_lifecycle_phase_ends_the_span_once(test_spans, interrupted, error):
+    calls = []
+
+    def phase(name):
+        calls.append(name)
+        if name == interrupted:
+            raise error("stop")
+
+    class LifecycleSubscriber(SpanLifecycleSubscriber):
+        event_names = ("span.lifecycle",)
+
+        @classmethod
+        def on_started(cls, ctx):
+            phase("on_started")
+
+        @classmethod
+        def on_ended(cls, ctx, exc_info):
+            phase("on_ended")
+
+    LifecycleSubscriber.register()
+    for name in ("span.starting", "span.started", "span.finishing"):
+        core.on(f"{name}.span.lifecycle", lambda ctx, name=name: phase(name))
+    with tracer.trace("enclosing") as enclosing:
+        core.on("trace.span_finish", lambda span: calls.append("finished"))
+        with pytest.raises(error):
+            core.context_with_event(_worker_event()).__enter__()
+        core.reset_listeners("trace.span_finish")
+        assert tracer.current_span() is enclosing
+        assert not enclosing.finished
+    spans = [span for span in test_spans.pop() if span is not enclosing]
+    started = ["span.starting", "on_started", "span.started"]
+    expected = started[: started.index(interrupted) + 1]
+    if interrupted == "span.starting":
+        # There is no span yet, so nothing ends.
+        assert spans == []
+    else:
+        expected += ["span.finishing", "on_ended", "finished"]
+        assert [(span.error, span.get_tag("error.message")) for span in spans] == [(1, "stop")]
+    assert calls == expected
     assert (enclosing.error, enclosing.get_tag("error.type")) == (0, None)
 
 
