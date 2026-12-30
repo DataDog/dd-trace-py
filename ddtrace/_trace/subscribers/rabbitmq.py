@@ -12,6 +12,10 @@ from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.ext import net
 from ddtrace.ext import rabbitmq as rabbitmqx
 from ddtrace.internal import core
+from ddtrace.internal.constants import MESSAGING_DESTINATION_NAME
+from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
+from ddtrace.internal.constants import MESSAGING_OPERATION
+from ddtrace.internal.constants import MESSAGING_SYSTEM
 from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import tracer
@@ -22,7 +26,7 @@ from ddtrace.trace import tracer
 _ROBUST_ANON_QUEUE_RE = re.compile(r"^amq_(?:0x[0-9a-f]{1,32}|[0-9a-f]{32})$")
 
 
-def _safe_resource(destination: Optional[str]) -> Optional[str]:
+def _safe_resource(destination: str) -> Optional[str]:
     if (
         not destination
         or destination.startswith(("amq.gen-", "amq.rabbitmq.reply-to"))
@@ -33,14 +37,19 @@ def _safe_resource(destination: Optional[str]) -> Optional[str]:
 
 
 def _populate_common_tags(event: RabbitMQEvent) -> None:
-    event.messaging_system = rabbitmqx.PROVIDER
     tags = event.tags
+    tags[MESSAGING_SYSTEM] = rabbitmqx.PROVIDER
+    if event.messaging_op:
+        tags[MESSAGING_OPERATION] = event.messaging_op
+    tags[MESSAGING_DESTINATION_NAME] = event.destination
     if event.exchange is not None:
         tags[rabbitmqx.EXCHANGE] = event.exchange
     if event.routing_key is not None:
         tags[rabbitmqx.ROUTING_KEY] = event.routing_key
     if event.queue:
         tags[rabbitmqx.QUEUE] = event.queue
+    if event.message_id is not None:
+        tags[MESSAGING_MESSAGE_ID] = event.message_id
     if event.host:
         tags[net.TARGET_HOST] = event.host
     if event.vhost:
@@ -115,6 +124,8 @@ class RabbitMQConsumeSubscriber(MessagingConsumeSubscriber):
             return
         if event.port is not None:
             span._set_attribute(net.TARGET_PORT, event.port)
+        if event.start_ns is not None:
+            span.start_ns = event.start_ns
 
     @classmethod
     def _on_context_ended(
