@@ -12,6 +12,11 @@ import pytest
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.propagation._utils import get_wsgi_header
 from tests.appsec.contrib_appsec import utils
+from tests.appsec.contrib_appsec.asgi_client import STALL
+from tests.appsec.contrib_appsec.asgi_client import AsgiClient
+from tests.appsec.contrib_appsec.asgi_client import chunk
+import tests.appsec.rules as rules
+from tests.utils import override_global_config
 from tests.utils import scoped_tracer
 
 
@@ -291,6 +296,20 @@ class Test_Django(_Test_Django_Base, utils.Contrib_TestClass_For_Threats):
             assert tag == "/asm/{param_int}/{param_str}/", (
                 f"normalized_route missing on ASGI-served parameterized request: {tag!r}"
             )
+
+    @pytest.mark.skipif(django.VERSION < (3, 1, 0), reason="get_asgi_application is instrumented from Django 3.1")
+    @pytest.mark.parametrize("stall", [False, True])
+    def test_request_body_asgi(self, interface, entry_span, get_entry_span_tag, stall):
+        from django.core.asgi import get_asgi_application
+
+        body = b'{"padding": "xxxxxxxxxxxxxxxx", "attack": "yqrweytqwreasldhkuqwgervflnmlnli"}'
+        with override_global_config(
+            dict(_asm_enabled=True, _asm_static_rule_file=rules.RULES_SRB, _fast_api_async_body_timeout=0.01)
+        ):
+            self.update_tracer(interface)
+            steps = [chunk(body[:20], True), *([STALL] if stall else []), chunk(body[20:])]
+            response = AsgiClient(get_asgi_application()).post("/asm/", steps)
+            self.assert_blocked(response, entry_span, get_entry_span_tag, "tst-037-003")
 
 
 class Test_Django_RC(_Test_Django_Base, utils.Contrib_TestClass_For_Threats_RC):

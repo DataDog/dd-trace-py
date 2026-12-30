@@ -106,6 +106,16 @@ def span_from_scope(scope: Mapping[str, Any]) -> Optional[Span]:
     return scope.get("datadog", {}).get("request_spans", [None])[0]
 
 
+def _is_block_of_another_request(exc: BlockingException, scope: Mapping[str, Any]) -> bool:
+    """Tell if the application was interrupted by the block of another request, whose body it was reading.
+
+    A mounted application shares the "datadog" item of the scope of its parent, because it handles the same request.
+    """
+    if exc.request_context is None:
+        return False
+    return exc.request_context.get_item("scope").get("datadog") is not scope.get("datadog")
+
+
 async def _blocked_asgi_app(scope: Mapping[str, Any], receive: Callable, send: Callable):
     await send({"type": "http.response.start", "status": 403, "headers": []})
     await send({"type": "http.response.body", "body": b""})
@@ -419,6 +429,8 @@ class TraceMiddleware:
                         if "datadog" not in scope or "current_receive_span" not in scope["datadog"]:
                             recv_span.finish()
 
+            blocked_by_parent = False
+
             @wraps(send)
             async def wrapped_send(message: Mapping[str, Any]):
                 """
@@ -440,6 +452,7 @@ class TraceMiddleware:
                     - Each sent message is attached to the current context
                     - Close spans include additional metadata like close codes and reasons
                 """
+                nonlocal blocked_by_parent
                 send_directly = False
                 try:
                     if (
@@ -474,6 +487,8 @@ class TraceMiddleware:
                     response_headers = None
                 if send_directly:
                     return await send(message)
+                if message.get("type") == "http.response.start":
+                    ctx.set_item("response_started", True)
                 self._handle_http_response(scope, message, span, method, response_headers)
                 core.dispatch("asgi.finalize_response", (message.get("body"), response_headers, is_subapp))
                 blocked = get_blocked()
@@ -481,6 +496,10 @@ class TraceMiddleware:
                     raise BlockingException(blocked)
                 try:
                     return await send(message)
+                except BaseException as exception:
+                    if find_exception(exception, BlockingException):
+                        blocked_by_parent = True
+                    raise
                 finally:
                     # Per asgi spec, "more_body" is used if there is still data to send
                     # Close the span if "http.response.body" has no more data left to send in the
@@ -508,6 +527,7 @@ class TraceMiddleware:
                 else:
                     status, headers, content = 403, [], b""
                 if span and message.get("type") == "http.response.start":
+                    ctx.set_item("response_started", True)
                     message["headers"] = headers
                     message["status"] = int(status)
                     core.dispatch("asgi.finalize_response", (None, headers, is_subapp))
@@ -533,6 +553,8 @@ class TraceMiddleware:
                 # Do not block right here. Wait for route to be resolved in starlette/patch.py
                 return await self.app(scope, wrapped_recv, wrapped_send)
             except BlockingException as e:
+                if blocked_by_parent or _is_block_of_another_request(e, scope):
+                    raise
                 set_blocked(e.args[0])
                 return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
             except Exception as exc:
@@ -543,6 +565,8 @@ class TraceMiddleware:
             except BaseException as exception:
                 # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
                 if exc := find_exception(exception, BlockingException):
+                    if blocked_by_parent or _is_block_of_another_request(exc, scope):
+                        raise
                     set_blocked(exc.args[0])
                     return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
                 span.set_exc_info(*sys.exc_info())

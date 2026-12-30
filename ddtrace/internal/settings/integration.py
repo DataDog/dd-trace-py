@@ -1,3 +1,4 @@
+from typing import Any
 from typing import Optional
 
 from ddtrace.internal.settings import env
@@ -34,7 +35,7 @@ class IntegrationConfig(AttrDict):
         config.flask.service_name = 'my-service-name'
     """
 
-    def __init__(self, global_config, name, *args, **kwargs):
+    def __init__(self, global_config: Any, name: str, *args: Any, **kwargs: Any) -> None:
         """
         :param global_config:
         :type global_config: Config

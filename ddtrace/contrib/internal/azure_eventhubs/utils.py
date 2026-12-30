@@ -1,6 +1,7 @@
 from typing import Any
 from typing import Optional
 from typing import Union
+from typing import cast
 from uuid import UUID
 
 from azure.eventhub import EventData
@@ -23,8 +24,8 @@ def create_context(
     context_name: str,
     operation_name: str,
     resource: Optional[str] = None,
-    integration_config: Optional[dict] = None,
-) -> core.ExecutionContext:
+    integration_config: Optional[dict[str, Any]] = None,
+) -> core.ExecutionContext[core.Event]:
     return core.context_with_data(
         context_name,
         span_name=operation_name,
@@ -40,7 +41,7 @@ def handle_event_hubs_event_data_context(
     event_data_arg_value: Union[
         EventData, AmqpAnnotatedMessage, list[Union[EventData, AmqpAnnotatedMessage]], EventDataBatch
     ],
-):
+) -> None:
     if isinstance(event_data_arg_value, (EventData, AmqpAnnotatedMessage)):
         inject_context(span, event_data_arg_value)
     elif (
@@ -63,10 +64,10 @@ def handle_event_hubs_event_data_context(
 
 def extract_context(event_data: Union[EventData, AmqpAnnotatedMessage]) -> Context:
     msg = event_data if isinstance(event_data, AmqpAnnotatedMessage) else event_data._message
-    return HTTPPropagator.extract(msg.application_properties)
+    return cast(Context, HTTPPropagator.extract(msg.application_properties))
 
 
-def inject_context(span: Span, event_data: Union[EventData, AmqpAnnotatedMessage]):
+def inject_context(span: Span, event_data: Union[EventData, AmqpAnnotatedMessage]) -> None:
     """
     EventData.properties is of type Dict[str | bytes, Any] | None
     AmqpAnnotatedMessage.application_properties is of type Dict[str | bytes, Any] | None
@@ -75,7 +76,7 @@ def inject_context(span: Span, event_data: Union[EventData, AmqpAnnotatedMessage
     Inject the context into an empty dictionary and merge it with properties or application_properties
     to preserve the original type.
     """
-    inject_carrier = {}
+    inject_carrier: dict[str, str] = {}
     HTTPPropagator.inject(span.context, inject_carrier)
 
     if isinstance(event_data, EventData):
@@ -119,14 +120,14 @@ def handle_event_data_attributes(
 
 
 def dispatch_message_modifier(
-    ctx: core.ExecutionContext,
-    args: Any,
-    kwargs: Any,
+    ctx: core.ExecutionContext[core.Event],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
     message_operation: str,
     resource_name: str,
     fully_qualified_namespace: str,
     event_data_arg: str,
-):
+) -> None:
     event_data_arg_value = get_argument_value(args, kwargs, 0, event_data_arg, True)
     if event_data_arg_value is None:
         return

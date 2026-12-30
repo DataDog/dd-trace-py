@@ -19,6 +19,19 @@ experiments:
         run: fail_on_breach
         scenarios:
 
+          # appsecasgirequestbody
+          - name: appsecasgirequestbody-json-small
+            thresholds:
+              - execution_time < 0.028 ms
+          - name: appsecasgirequestbody-json-chunked
+            thresholds:
+              - execution_time < 0.38 ms
+          - name: appsecasgirequestbody-json-over-limit
+            thresholds:
+              - execution_time < 2.8 ms
+          - name: appsecasgirequestbody-binary
+            thresholds:
+              - execution_time < 0.0068 ms
           # djangosimple
           - name: djangosimple-appsec
             thresholds:

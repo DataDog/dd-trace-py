@@ -5,7 +5,6 @@ from typing import Literal  # noqa:F401
 
 from ddtrace.internal.constants import REQUEST_PATH_PARAMS
 from ddtrace.internal.constants import RESPONSE_HEADERS
-from ddtrace.internal.constants import STATUS_403_TYPE_AUTO
 from ddtrace.internal.constants import Constant_Class  # noqa:F401
 from ddtrace.internal.security._constants import ENABLED_ORIGIN
 from ddtrace.internal.security._constants import LOGIN_EVENTS_MODE as LOGIN_EVENTS_MODE
@@ -41,6 +40,8 @@ class APPSEC(metaclass=Constant_Class):
     TRUNCATION_STRING_LENGTH: Literal["_dd.appsec.truncated.string_length"] = "_dd.appsec.truncated.string_length"
     TRUNCATION_CONTAINER_SIZE: Literal["_dd.appsec.truncated.container_size"] = "_dd.appsec.truncated.container_size"
     TRUNCATION_CONTAINER_DEPTH: Literal["_dd.appsec.truncated.container_depth"] = "_dd.appsec.truncated.container_depth"
+    TRUNCATED_REQUEST_BODY: Literal["_dd.appsec.truncated.req.body"] = "_dd.appsec.truncated.req.body"
+    TRUNCATED_LIMIT: Literal["_dd.appsec.truncated.limit"] = "_dd.appsec.truncated.limit"
     ORIGIN_VALUE: Literal["appsec"] = "appsec"
     CUSTOM_EVENT_PREFIX: Literal["appsec.events"] = "appsec.events"
     USER_LOGIN_EVENT_PREFIX: Literal["_dd.appsec.events.users.login"] = "_dd.appsec.events.users.login"
@@ -83,6 +84,7 @@ class WAF_DATA_NAMES(metaclass=Constant_Class):
 
     # PERSISTENT ADDRESSES
     REQUEST_BODY: Literal["server.request.body"] = "server.request.body"
+    REQUEST_BODY_BYTE_LENGTH: Literal["server.request.body.byte_length"] = "server.request.body.byte_length"
     REQUEST_QUERY: Literal["server.request.query"] = "server.request.query"
     REQUEST_HEADERS_NO_COOKIES: Literal["server.request.headers.no_cookies"] = "server.request.headers.no_cookies"
     REQUEST_URI_RAW: Literal["server.request.uri.raw"] = "server.request.uri.raw"
@@ -107,6 +109,7 @@ class WAF_DATA_NAMES(metaclass=Constant_Class):
     PERSISTENT_ADDRESSES = frozenset(
         (
             REQUEST_BODY,
+            REQUEST_BODY_BYTE_LENGTH,
             REQUEST_QUERY,
             REQUEST_HEADERS_NO_COOKIES,
             REQUEST_URI_RAW,
@@ -156,6 +159,7 @@ class SPAN_DATA_NAMES(metaclass=Constant_Class):
     """string names used by the library for tagging data from requests in context or span"""
 
     REQUEST_BODY: Literal["http.request.body"] = "http.request.body"
+    REQUEST_BODY_BYTE_LENGTH: Literal["http.request.body.byte_length"] = "http.request.body.byte_length"
     REQUEST_QUERY: Literal["http.request.query"] = "http.request.query"
     REQUEST_HEADERS_NO_COOKIES: Literal["http.request.headers"] = "http.request.headers"
     REQUEST_HEADERS_NO_COOKIES_CASE: Literal["http.request.headers_case_sensitive"] = (
@@ -189,34 +193,16 @@ class API_SECURITY(metaclass=Constant_Class):
     REQUEST_BODY: Literal["_dd.appsec.s.req.body"] = "_dd.appsec.s.req.body"
     RESPONSE_HEADERS_NO_COOKIES: Literal["_dd.appsec.s.res.headers"] = "_dd.appsec.s.res.headers"
     RESPONSE_BODY: Literal["_dd.appsec.s.res.body"] = "_dd.appsec.s.res.body"
-    SAMPLE_RATE: Literal["DD_API_SECURITY_REQUEST_SAMPLE_RATE"] = "DD_API_SECURITY_REQUEST_SAMPLE_RATE"
     MAX_PAYLOAD_SIZE: Literal[0x1000000] = 0x1000000  # 16MB maximum size
-    ENDPOINT_COLLECTION: Literal["DD_API_SECURITY_ENDPOINT_COLLECTION_ENABLED"] = (
-        "DD_API_SECURITY_ENDPOINT_COLLECTION_ENABLED"
-    )
-    ENDPOINT_COLLECTION_LIMIT: Literal["DD_API_SECURITY_ENDPOINT_COLLECTION_MESSAGE_LIMIT"] = (
-        "DD_API_SECURITY_ENDPOINT_COLLECTION_MESSAGE_LIMIT"
-    )
 
 
 class WAF_ACTIONS(metaclass=Constant_Class):
     """string identifier for actions returned by the waf"""
 
-    BLOCK: Literal["block"] = "block"
-    PARAMETERS: Literal["parameters"] = "parameters"
     TYPE: Literal["type"] = "type"
-    ID: Literal["id"] = "id"
-    DEFAULT_PARAMETERS = STATUS_403_TYPE_AUTO
     BLOCK_ACTION: Literal["block_request"] = "block_request"
     REDIRECT_ACTION: Literal["redirect_request"] = "redirect_request"
     STACK_ACTION: Literal["generate_stack"] = "generate_stack"
-    DEFAULT_ACTIONS = {
-        BLOCK: {
-            ID: BLOCK,
-            TYPE: BLOCK_ACTION,
-            PARAMETERS: DEFAULT_PARAMETERS,
-        }
-    }
 
 
 class DEFAULT(metaclass=Constant_Class):
@@ -226,7 +212,6 @@ class DEFAULT(metaclass=Constant_Class):
     WAF_TIMEOUT = WAF_DEFAULTS.TIMEOUT
     APPSEC_OBFUSCATION_PARAMETER_KEY_REGEXP = WAF_DEFAULTS.OBFUSCATION_PARAMETER_KEY_REGEXP
     APPSEC_OBFUSCATION_PARAMETER_VALUE_REGEXP = WAF_DEFAULTS.OBFUSCATION_PARAMETER_VALUE_REGEXP
-    ENDPOINT_COLLECTION_LIMIT = 300
 
 
 class EXPLOIT_PREVENTION(metaclass=Constant_Class):

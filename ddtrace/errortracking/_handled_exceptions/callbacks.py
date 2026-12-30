@@ -10,6 +10,7 @@ from ddtrace import tracer
 from ddtrace.errortracking._handled_exceptions.events import HandledExceptionSpanProtocol
 from ddtrace.errortracking._handled_exceptions.events import SpanEventData
 from ddtrace.errortracking._handled_exceptions.events import capture_exception_event
+from ddtrace.internal.utils.formats import format_exception_type
 from ddtrace.internal.utils.time import Time
 
 
@@ -57,7 +58,7 @@ def _generate_span_event(
             "exception",
             {
                 "exception.message": str(exc),
-                "exception.type": "%s.%s" % (exc.__class__.__module__, exc.__class__.__name__),
+                "exception.type": format_exception_type(exc.__class__),
                 "exception.stacktrace": tb,
             },
             Time.time_ns(),

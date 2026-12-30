@@ -93,7 +93,6 @@ components:
     - ddtrace/internal/monitoring.py
     - ddtrace/internal/native/*
     - ddtrace/internal/packages.py
-    - ddtrace/internal/third-party.tar.gz
     - ddtrace/internal/periodic.py
     - ddtrace/internal/products.py
     - ddtrace/internal/rate_limiter.py
@@ -257,6 +256,15 @@ suites:
       - '@core'
       - '@tracing'
       - benchmarks/rate_limiter/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+  appsec_asgi_request_body:
+    paths:
+      - '@bootstrap'
+      - '@core'
+      - '@appsec'
+      - benchmarks/appsec_asgi_request_body/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'

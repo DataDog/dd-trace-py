@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security: Fixes false positive insecure cookie, missing HttpOnly and missing SameSite findings
+    when the ``secure``, ``httponly`` or ``samesite`` arguments of ``set_cookie`` are passed
+    positionally in Django, Flask or Starlette.

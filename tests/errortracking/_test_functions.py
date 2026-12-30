@@ -168,3 +168,19 @@ def main_user_code(value):
     value += numpy.numpy_f()
     return value
 """
+
+
+class _UserClient:
+    class Error(Exception):
+        pass
+
+
+_UserClientError = _UserClient.Error
+
+
+def test_nested_exception_f(value):
+    try:
+        raise _UserClient.Error("request failed")
+    except _UserClientError:
+        value = 10
+    return value

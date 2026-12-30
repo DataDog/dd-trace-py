@@ -494,6 +494,11 @@ def test_settings_are_merged_by_specificity(tracer_identity: None) -> None:
         ("maxStackDepth", 16, 1.5),
         ("pythonMemoryMemDomain", False, 1),
         ("pythonMemoryMemDomain", False, "false"),
+        ("uploadInterval", 15, True),
+        ("uploadInterval", 15, "30"),
+        ("uploadInterval", 15, -1),
+        ("uploadInterval", 15, 30.5),
+        ("uploadInterval", 15, 10**400),
     ],
 )
 def test_invalid_setting_is_ignored(tracer_identity: None, key: str, valid: t.Any, invalid: t.Any) -> None:
@@ -505,6 +510,19 @@ def test_invalid_setting_is_ignored(tracer_identity: None, key: str, valid: t.An
     )
 
     assert merged["settings"][key] == valid
+
+
+@pytest.mark.parametrize("value,expected", [(0, 10.0), (1, 10.0), (9, 10.0), (10, 10.0), (11, 11.0), (86400, 86400.0)])
+def test_upload_interval_has_a_minimum_but_no_maximum(tracer_identity: None, value: int, expected: float) -> None:
+    merged = remoteconfig._merge_configs([_profiling_content({"env": ENV}, {}, {"uploadInterval": value})])
+
+    assert merged["settings"]["uploadInterval"] == expected
+
+
+def test_upload_interval_minimum_does_not_apply_to_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(profiling_config.parsed, "upload_interval", 1.0)
+
+    assert remoteconfig._merge_configs([])["settings"]["uploadInterval"] == 1.0
 
 
 @pytest.mark.parametrize("key", ["adaptiveSampling", "uploadIntervalSeconds"])
@@ -1134,6 +1152,56 @@ def test_remote_config_all_off_stops_gc_only_profiler() -> None:
     assert lifecycle.current_profiler() is None
     assert gc_collectors[0].status is ServiceStatus.STOPPED
     assert _gc_pause._state()["installed"] == 0
+
+
+@pytest.mark.subprocess(
+    env={"DD_PROFILING_ENABLED": "false", "DD_PROFILING_UPLOAD_INTERVAL": "3600"},
+    err=None,
+)
+def test_remote_config_upload_interval_schedules_uploads() -> None:
+    import threading
+    from typing import Any
+    from typing import Optional
+    from unittest import mock
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.profiling import lifecycle
+    from ddtrace.internal.profiling import remoteconfig
+    from ddtrace.internal.remoteconfig import ConfigMetadata
+    from ddtrace.internal.remoteconfig import Payload
+
+    uploaded: threading.Event = threading.Event()
+
+    def upload(*args: Any, **kwargs: Any) -> tuple[str, Optional[str]]:
+        uploaded.set()
+        return "", None
+
+    def apply(content: Optional[dict[str, Any]]) -> None:
+        metadata = ConfigMetadata(id="id", product_name="DEBUG", sha256_hash=None, length=None, tuf_version=1)
+        remoteconfig.ProfilingRCCallback()([Payload(metadata=metadata, path="path", content=content)])
+
+    def configured_interval() -> float:
+        profiler = lifecycle.current_profiler()
+        assert profiler is not None
+        assert profiler._profiler._scheduler is not None
+        return profiler._profiler._scheduler._configured_interval
+
+    with (
+        mock.patch.object(ddup, "upload", upload),
+        # Do not wait 10 seconds for the first upload.
+        mock.patch.dict(remoteconfig._SETTING_MINIMUMS, {"uploadInterval": 1.0}),
+    ):
+        # No profiler runs yet, so only the scheduler of the new one can upload.
+        apply({"profilers": {"locks": True}, "settings": {"uploadInterval": 1}})
+        assert configured_interval() == 1.0
+        assert uploaded.wait(30), "the profiler did not upload at the interval from remote config"
+
+        # Without the setting, the interval from the environment applies again.
+        apply({"profilers": {"locks": True}})
+        assert configured_interval() == 3600.0
+
+        apply(None)
+        assert lifecycle.current_profiler() is None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")

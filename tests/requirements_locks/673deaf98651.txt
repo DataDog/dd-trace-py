@@ -8,8 +8,8 @@ iniconfig==2.3.1
 mock==5.2.0
 packaging==26.4
 pluggy==1.7.0
-protobuf==7.37.0
-pygments==2.21.0
+protobuf==7.37.1
+pygments==2.21.1
 pytest==9.2.0
 pytest-cov==7.1.0
 pytest-mock==3.17.0

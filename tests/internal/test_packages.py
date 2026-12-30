@@ -76,7 +76,7 @@ def test_get_distributions():
 
 def test_filename_to_package(packages) -> None:
     package = packages.filename_to_package(packages.__file__)
-    assert package is None or package.name == "ddtrace"
+    assert package is not None and package.name == "ddtrace-internal"
     package = packages.filename_to_package(pytest.__file__)
     assert package.name == "pytest"
 

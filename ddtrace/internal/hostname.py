@@ -1,18 +1,17 @@
-import socket
+"""Keep the legacy import path for :mod:`_ddtrace_internal.hostname`."""
 
-from ddtrace.internal.settings import env
-
-
-_hostname = env.get("DD_HOSTNAME", "")
-
-
-def get_hostname() -> str:
-    global _hostname
-    if not _hostname:
-        _hostname = socket.gethostname()
-    return _hostname
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-def _reset() -> None:
-    global _hostname
-    _hostname = ""
+if TYPE_CHECKING:
+    import socket as socket
+
+    from _ddtrace_internal.hostname import _hostname as _hostname
+    from _ddtrace_internal.hostname import _reset as _reset
+    from _ddtrace_internal.hostname import get_hostname as get_hostname
+
+    from ddtrace.internal.settings import env as env
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.hostname")

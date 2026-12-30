@@ -86,6 +86,8 @@ aspect_join(PyObject* sep, PyObject* result, PyObject* iterable_elements, const 
     for (size_t i = 0; i < len_iterable; i++) {
         PyObject* element = GetElement(iterable_elements, i);
         if (!element) {
+            // Hashing an element can run Python code that shrinks the list.
+            PyErr_Clear();
             break;
         }
 

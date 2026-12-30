@@ -1183,6 +1183,10 @@ def test_baggage_span_tagging_baggage_api(client, tracer, test_spans):
     parse_version(starlette.__version__) < parse_version("0.24.0"),
     reason="Starlette < 0.24.0 has middleware initialization incompatible with copyreg.dispatch_table fix",
 )
+# cloudpickle serializes a module-level TypeVar (reachable from the app's lifespan annotations) as
+# ``getattr(module, name)``. The integration registry fixture replaces ``builtins.getattr`` with a closure,
+# which cloudpickle then cannot serialize, so this test must run with the real ``getattr``.
+@pytest.mark.no_getattr_patch
 def test_fastapi_app_is_picklable(tracer):
     """Validate FastAPI apps remain picklable after ddtrace instrumentation."""
     cloudpickle = pytest.importorskip("cloudpickle")
