@@ -1,0 +1,30 @@
+id: contrib-no-tracing-subscriber-imports
+valid:
+  - from ddtrace._trace.events import TracingEvent
+  - from ddtrace._trace.span import Span
+  - from ddtrace._trace.http_tags import set_instrumentation_resource
+  - from ddtrace._trace import trace_handlers as _
+  - from ddtrace._trace import context
+  - from ddtrace.internal import core
+  - from ddtrace._trace.subscribersx import Foo
+  - from ddtrace._trace.productivity import Foo
+  - import ddtrace._trace.events
+  - import ddtrace._trace.span as span
+
+invalid:
+  - from ddtrace._trace.subscribers import web_framework
+  - from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
+  - from ddtrace._trace.subscribers.http_client import HttpClientTracingSubscriber as Sub
+  - from ddtrace._trace._registration import register_subscribers
+  - from ddtrace._trace.product import start
+  - from ddtrace._trace import subscribers
+  - from ddtrace._trace import subscribers as subs
+  - from ddtrace._trace import context, _registration
+  - from ddtrace._trace import product
+  - import ddtrace._trace.subscribers
+  - import ddtrace._trace.subscribers.kafka
+  - import ddtrace._trace.subscribers as subs
+  - import os, ddtrace._trace._registration
+  - |
+    def patch():
+        from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
