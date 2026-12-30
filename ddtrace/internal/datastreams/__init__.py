@@ -11,7 +11,6 @@ from typing import Optional
 from ddtrace.internal import atexit
 from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi
-from ddtrace.internal.datastreams._registration import INTEGRATION_SUBSCRIBERS
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.service import ServiceStatusError
@@ -69,6 +68,9 @@ def _register_exit_signal_handler() -> None:
 def _on_messaging_client_imported(integration: str, module: ModuleType) -> None:
     """Load the DSM hook module of an imported messaging client. Never raises into the import."""
     try:
+        # Imported here because "import ddtrace" loads this package, and must not load the event core with it.
+        from ddtrace.internal.datastreams._registration import INTEGRATION_SUBSCRIBERS
+
         importlib.import_module("ddtrace.internal.datastreams.%s" % integration)
         if (subscribers := INTEGRATION_SUBSCRIBERS.get(integration)) is not None:
             subscribers.register()
