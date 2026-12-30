@@ -3,11 +3,11 @@ from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
 from ddtrace._trace.events import ServiceMode
+from ddtrace.contrib._events.database import trace_connect
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbFetchTracedCursor
 from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbTracedCursor
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
-from ddtrace.contrib.internal.trace_utils import trace_connect
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core

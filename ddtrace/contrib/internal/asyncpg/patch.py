@@ -9,10 +9,10 @@ from typing import Callable
 import asyncpg
 
 from ddtrace import config
-from ddtrace.contrib.internal.trace_utils import database_operation_event
+from ddtrace.contrib._events.database import database_operation_event
+from ddtrace.contrib._events.database import trace_connect
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
-from ddtrace.contrib.internal.trace_utils import trace_connect
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import db

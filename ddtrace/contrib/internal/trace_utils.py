@@ -5,7 +5,6 @@ This module contains utility functions for writing ddtrace integrations.
 from __future__ import annotations
 
 from collections import deque
-from contextlib import nullcontext
 from typing import Any  # noqa:F401
 from typing import Callable  # noqa:F401
 from typing import Generator  # noqa:F401
@@ -19,8 +18,6 @@ from urllib import parse
 
 import wrapt
 
-from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.http_meta import _IP_HEADERS  # noqa:F401
 from ddtrace._trace.http_meta import IP_PATTERNS  # noqa:F401
 from ddtrace._trace.http_meta import NORMALIZE_PATTERN  # noqa:F401
@@ -49,7 +46,6 @@ from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name  # noq
 from ddtrace.contrib.internal.trace_utils_base import _set_url_tag  # noqa:F401
 from ddtrace.contrib.internal.trace_utils_base import _store_security_testing_headers  # noqa:F401
 from ddtrace.contrib.internal.trace_utils_base import set_user  # noqa:F401
-from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.compat import ensure_text
@@ -243,50 +239,6 @@ def _normalize_db_tags(db_tags: Optional[Mapping[str, Any]]) -> dict[str, Any]:
         except (ValueError, TypeError):
             pass
     return tags
-
-
-def database_operation_event(
-    int_config: Any,
-    operation_name: str,
-    tags: Optional[dict[str, Any]] = None,
-    *,
-    resource: Any = None,
-    measured: bool = True,
-    service: Optional[str] = None,
-    service_mode: ServiceMode = ServiceMode.RESOLVE,
-) -> DatabaseOperationEvent:
-    """Build the event of a database span with the service every integration resolves the same way."""
-    return DatabaseOperationEvent(
-        component=int_config.integration_name,
-        integration_config=int_config,
-        operation_name=operation_name,
-        service=service or ext_service(None, int_config),
-        resource=resource,
-        measured=measured,
-        tags=tags if tags is not None else {},
-        service_mode=service_mode,
-    )
-
-
-def trace_connect(
-    int_config: Any,
-    operation_name: str,
-    db_system: Optional[str] = None,
-    measured: bool = True,
-    service_mode: ServiceMode = ServiceMode.RESOLVE,
-) -> Any:
-    """Return the context of a connect span, or a no-op context when tracing or ``trace_connect`` is off."""
-    if not is_tracing_enabled() or not int_config.get("trace_connect", True):
-        return nullcontext()
-    return core.context_with_event(
-        database_operation_event(
-            int_config,
-            operation_name,
-            {db.SYSTEM: db_system} if db_system else None,
-            measured=measured,
-            service_mode=service_mode,
-        )
-    )
 
 
 def check_module_path(module, attr_path):

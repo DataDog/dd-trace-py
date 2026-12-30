@@ -4,8 +4,8 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import ServiceMode
+from ddtrace.contrib._events.database import database_operation_event
 from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
-from ddtrace.contrib.internal.trace_utils import database_operation_event
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db as dbx
 from ddtrace.ext import net

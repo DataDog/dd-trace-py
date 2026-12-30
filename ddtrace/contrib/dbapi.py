@@ -28,8 +28,8 @@ from ddtrace.internal.utils.deprecations import deprecate
 
 from ..ext import db
 from ..ext import sql
+from ._events.database import database_operation_event
 from .internal.trace_utils import _normalize_db_tags
-from .internal.trace_utils import database_operation_event
 from .internal.trace_utils import is_tracing_enabled
 from .internal.trace_utils import iswrapped
 

@@ -2,13 +2,13 @@ from contextlib import nullcontext
 
 from ddtrace import config
 from ddtrace.contrib import dbapi
+from ddtrace.contrib._events.database import trace_connect
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg2FetchTracedCursor
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg2TracedCursor
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg3FetchTracedCursor
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg3TracedCursor
 from ddtrace.contrib.internal.psycopg.extensions import _patch_extensions
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
-from ddtrace.contrib.internal.trace_utils import trace_connect
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.ext import sql

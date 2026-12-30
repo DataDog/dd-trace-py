@@ -13,8 +13,8 @@ from sqlalchemy.event import listen
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace._trace.events import ServiceMode
+from ddtrace.contrib._events.database import database_operation_event
 from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
-from ddtrace.contrib.internal.trace_utils import database_operation_event
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import net as netx
 from ddtrace.ext import sql as sqlx
