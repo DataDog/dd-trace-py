@@ -1,6 +1,5 @@
 from collections.abc import Sequence
 from types import TracebackType
-from typing import Any
 from typing import ClassVar
 from typing import Generic
 from typing import Optional
@@ -109,34 +108,33 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
             override=getattr(event, "distributed_headers_config_override", None),
         )
 
-    # Without a config nothing sets the service after the start.
-    inherit_service = event.service_mode is ServiceMode.RESOLVE_AFTER_START and integration_config is not None
-    span_kwargs: dict[str, Any] = {
-        "span_type": event.span_type,
-        "resource": event.resource,
-        "service": None if inherit_service else event.service,
-        "activate": event.activate,
-    }
-
+    child_of: Optional[Union[Span, Context]] = None
     if config._inferred_proxy_services_enabled:
         # TODO(IDM): Subscriber should be added for Inferred Proxy span handling
         # dispatch event for checking headers and possibly making an inferred proxy span
-        core.dispatch("inferred_proxy.start", (ctx, span_kwargs, event.use_active_context))
-        # re-get span_kwargs in case an inferred span was created and we have a new span_kwargs.child_of field
-        span_kwargs = ctx.get_item("span_kwargs", span_kwargs)
-
-    default_child_of: Optional[Union[Span, Context]]
-    if event.parent is not None:
+        core.dispatch("inferred_proxy.start", (ctx, {}, event.use_active_context))
+        # an inferred span that was created is the parent
+        child_of = ctx.get_item("span_kwargs", {}).get("child_of")
+    if child_of is None:
         parent = event.parent
-        default_child_of = find_span_on_context(parent) if isinstance(parent, core.ExecutionContext) else parent
-    elif event.use_active_context:
-        default_child_of = tracer.context_provider.active()
-    else:
-        default_child_of = event.distributed_context
-    if default_child_of is not None:
-        span_kwargs.setdefault("child_of", default_child_of)
+        if parent is not None:
+            child_of = find_span_on_context(parent) if isinstance(parent, core.ExecutionContext) else parent
+        elif event.use_active_context:
+            child_of = tracer.context_provider.active()
+        else:
+            child_of = event.distributed_context
 
-    span = tracer.start_span(event.operation_name, **span_kwargs)
+    # Without a config nothing sets the service after the start.
+    inherit_service = event.service_mode is ServiceMode.RESOLVE_AFTER_START and integration_config is not None
+    # PERF: positional arguments avoid a temporary dict for every span.
+    span = tracer.start_span(
+        event.operation_name,
+        child_of,
+        None if inherit_service else event.service,
+        event.resource,
+        event.span_type,
+        event.activate,
+    )
     if event.start_ns is not None:
         span.start_ns = event.start_ns
     if event.component is not None:

@@ -5067,12 +5067,6 @@
         "startColumn": 43,
         "endColumn": 57,
         "lineCount": 1
-      },
-      {
-        "rule": "unused-type-ignore-comment",
-        "startColumn": 31,
-        "endColumn": 45,
-        "lineCount": 1
       }
     ],
     "ddtrace/internal/symbol_db/symbols.py": [

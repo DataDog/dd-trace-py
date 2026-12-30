@@ -920,9 +920,14 @@ class Config:
             return self._integration_configs[name]
         elif name in INTEGRATION_CONFIGS:
             # Allows for accessing integration configs before an integration is patched
-            self._integration_configs[name] = IntegrationConfig(self, name)
-            return self._integration_configs[name]
+            return self._set_integration_config(name, IntegrationConfig(self, name))
         raise AttributeError(f"{type(self)} object has no attribute {name}, {name} is not a valid configuration")
+
+    def _set_integration_config(self, name: str, integration_config: IntegrationConfig) -> IntegrationConfig:
+        self._integration_configs[name] = integration_config
+        # PERF: integrations read config.<name> for every span. A real attribute avoids __getattr__.
+        self.__dict__[name] = integration_config
+        return integration_config
 
     def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
         # (AIPTS-1715): The config object is a process-global singleton.
@@ -990,9 +995,9 @@ class Config:
             # True
             merged = IntegrationConfig(self, integration, _deepmerge(existing, settings))
             object.__setattr__(merged, "http", getattr(existing, "http", merged.http))
-            self._integration_configs[integration] = merged
+            self._set_integration_config(integration, merged)
         else:
-            self._integration_configs[integration] = IntegrationConfig(self, integration, settings)
+            self._set_integration_config(integration, IntegrationConfig(self, integration, settings))
 
         self._recompute_integration_default_services()
 
