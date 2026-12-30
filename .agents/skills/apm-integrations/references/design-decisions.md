@@ -112,8 +112,7 @@ headers are known, so completion does not overwrite later changes. Event subclas
 
 Direct-span integrations moved onto events keep the spans they emit today. `ServiceMode` in
 `ddtrace/_trace/events.py` covers their service and version tags: `KEEP` for spans that never called
-`set_service_and_source`, `RESOLVE_AFTER_START` for spans that called it after `tracer.trace()`, `RESOLVE_ONCE` for a
-single event as `resolve_service_on_end = False` for its class. A `component` or
+`set_service_and_source`, `RESOLVE_AFTER_START` for spans that called it after `tracer.trace()`. A `component` or
 `span_type` of `None`, or an empty `span_kind`, leaves that value off the span, and `measured=False` leaves it
 unmeasured. `start_ns`, set after creating the event, backdates a span.
 New integrations use the defaults.

@@ -36,8 +36,6 @@ class ServiceMode(Enum):
 
     # Start with event.service, then apply service mapping and set the source, again when the span finishes.
     RESOLVE = "resolve"
-    # As RESOLVE, but only when the span starts, as with resolve_service_on_end = False.
-    RESOLVE_ONCE = "resolve_once"
     # Start with the inherited service, then apply event.service as RESOLVE does, once. The span gets the version
     # tag of the service it inherited. Without an integration config, start with event.service.
     RESOLVE_AFTER_START = "resolve_after_start"
@@ -59,7 +57,8 @@ class TracingEvent(Event):
     span_kind: ClassVar[str]
     # If False, finishing the span does not resolve its service again. Events whose spans
     # outlive the code that set the service (for example, streamed responses) disable it.
-    resolve_service_on_end: ClassVar[bool] = True
+    # Set it on the class, or on a single event after creating it.
+    resolve_service_on_end: bool = field(default=True, init=False)
 
     # These attributes are required but can be known only at instance-creation time.
     # None leaves the span without a component tag.

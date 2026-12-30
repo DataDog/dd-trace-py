@@ -609,7 +609,6 @@ def test_context_exception_does_not_create_or_borrow_span(test_spans):
     "service_mode,service,at_start,at_end",
     (
         (ServiceMode.RESOLVE, "worker-default", ("worker-default", "worker", None), "worker-default"),
-        (ServiceMode.RESOLVE_ONCE, "worker-default", ("worker-default", "worker", None), "application"),
         (ServiceMode.RESOLVE_AFTER_START, "worker-default", ("worker-default", "worker", "1.2"), "application"),
         (ServiceMode.KEEP, None, ("web", "m", "1.2"), "application"),
     ),
@@ -634,6 +633,33 @@ def test_service_mode(test_spans, monkeypatch, service_mode, service, at_start, 
             assert (span.service, span.get_tag("_dd.svc_src"), span.get_tag("version")) == at_start
             span.service = "application"
     assert span.service == at_end
+
+
+def test_service_replaced_during_the_operation_is_kept(test_spans):
+    @dataclass
+    class WorkerEvent(TracingEvent):
+        event_name = "span.lifecycle"
+        span_type = "worker"
+        span_kind = "internal"
+
+        def __post_init__(self):
+            self.operation_name = "worker.run"
+
+    @dataclass
+    class KeepingEvent(WorkerEvent):
+        resolve_service_on_end = False
+
+    TracingSubscriber.register()
+    events = [cls(component="worker", integration_config={}, service="worker") for cls in (WorkerEvent, KeepingEvent)]
+    events.append(WorkerEvent(component="worker", integration_config={}, service="worker"))
+    events[2].resolve_service_on_end = False
+    services = []
+    for event in events:
+        with core.context_with_event(event) as ctx:
+            span = span_from_context(ctx)
+            span.service = "application"
+        services.append(span.service)
+    assert services == ["worker", "application", "application"]
 
 
 def _worker_event(**kwargs):
