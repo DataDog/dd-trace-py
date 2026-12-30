@@ -7,30 +7,22 @@ from urllib import parse
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.otel.http.tags import otel_client_url
-from ddtrace._trace.otel.http.tags import set_method_tag
-from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
-from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib import trace_utils
+from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
 from ddtrace.internal.constants import _HTTPLIB_NO_TRACE_REQUEST
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.core.events.web import WebRequestUpdateEvent
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.schema import schematize_url_operation
-from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
+from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
-from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import tracer
 
-
-span_name = "http.client.request"
-span_name = schematize_url_operation(span_name, protocol="http", direction=SpanDirection.OUTBOUND)
 
 log = get_logger(__name__)
 
@@ -71,135 +63,124 @@ def _wrap_getresponse(func, instance, args, kwargs):
         resp = func(*args, **kwargs)
         return resp
     finally:
-        try:
-            # Get the span attached to this instance, if available
-            span = getattr(instance, "_datadog_span", None)
-            if span:
+        ctx = instance.__dict__.get("_datadog_ctx")
+        if ctx is not None:
+            try:
                 if resp:
-                    trace_utils.set_http_meta(
-                        span, config.httplib, status_code=resp.status, response_headers=resp.getheaders()
-                    )
-
-                span.finish()
-                delattr(instance, "_datadog_span")
-        except Exception:
-            log.debug("error applying request tags", exc_info=True)
+                    ctx.event.response_status_code = resp.status
+                    ctx.event.response_headers = dict(resp.getheaders())
+            except Exception:
+                log.debug("error reading response data", exc_info=True)
+            _end_request(instance)
 
 
-def _finish_span(instance, exc_info=None):
-    """Finish the connection's span and detach it: _wrap_putrequest adopts any span still
-    attached, so a finished one left behind silences the next request on that connection.
-    """
-    span = getattr(instance, "_datadog_span", None)
-    if span is None:
-        return
-    if exc_info is not None:
-        span.set_exc_info(*exc_info)
-    span.finish()
-    delattr(instance, "_datadog_span")
+def _end_request(instance, exc_info=(None, None, None)):
+    """End the request context and detach it: a finished one left on the connection would be adopted."""
+    instance.__dict__.pop("_datadog_ctx").dispatch_ended_event(*exc_info)
+
+
+def _argument(args, kwargs, position, name):
+    try:
+        return get_argument_value(args, kwargs, position, name)
+    except ArgumentError:
+        return None
+
+
+def _request_event(instance, method, headers=None):
+    return HttpClientRequestEvent(
+        http_operation="http.client.request",
+        measured=False,
+        service_mode=ServiceMode.KEEP,
+        component=config.httplib.integration_name,
+        integration_config=config.httplib,
+        request_method=method,
+        request_headers=headers if hasattr(headers, "__setitem__") else None,
+        request_url=None,
+        tagged_by_updates=True,
+        # The library above has its own span. The parent of the server span is this one, which sends the request.
+        inject_if_suppressed=True,
+    )
+
+
+def _request_url(instance, path):
+    """The URL without the query, and the query. None if they cannot be read, as http.client rejects such calls."""
+    if path is None:
+        return None, None
+    try:
+        scheme = "https" if isinstance(instance, httplib.HTTPSConnection) else "http"
+        port = f":{instance.port}"
+        if (scheme == "http" and instance.port == 80) or (scheme == "https" and instance.port == 443):
+            port = ""
+        url = otel_client_url(f"{scheme}://{instance.host}{port}{path}", scheme, instance.host, instance.port, path)
+        parsed = parse.urlparse(url)
+        # The query is tagged separately, according to the settings.
+        return parse.urlunparse((*parsed[:4], None, parsed.fragment)), parsed.query
+    except Exception:
+        log.debug("error reading request data", exc_info=True)
+        return None, None
+
+
+def _start_request(call, instance, event):
+    """Call under the request context, which stays open until the response is read."""
+    with core.context_with_event(event) as ctx:
+        instance._datadog_ctx = ctx
+        try:
+            result = call()
+        except BaseException:
+            # AppSec RASP blocks an outgoing request by raising BlockingException, which
+            # derives from BaseException, so this guard must not be narrowed to Exception. The context
+            # ends with the exception on leaving the block.
+            instance.__dict__.pop("_datadog_ctx", None)
+            raise
+        ctx.keep_open()
+        return result
 
 
 def _wrap_request(func, instance, args, kwargs):
     if should_skip_request(instance):
         return func(*args, **kwargs)
 
-    cfg = config.httplib
-
     try:
-        # Create a new span and attach to this instance (so we can retrieve/update/close later on the response)
-        span = tracer.trace(span_name, span_type=SpanTypes.HTTP)
-
-        span._set_attribute(COMPONENT, config.httplib.integration_name)
-
-        # set span.kind to the type of operation being performed
-        span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-        instance._datadog_span = span
-
-        if config._otel_trace_semantics_enabled:
-            # Name the span before injection: the sampling decision made there must see the
-            # OTel resource.
-            method = get_argument_value(args, kwargs, 0, "method")
-            if isinstance(method, str):
-                set_method_tag(span, method)
-                set_otel_resource_for_method(span, method)
-
-        # propagate distributed tracing headers
-        if cfg.get("distributed_tracing"):
-            if len(args) > 3:
-                headers = args[3]
-            else:
-                headers = kwargs.setdefault("headers", {})
-            HTTPPropagator.inject(span.context, headers)
-    except Exception:
-        log.debug("error configuring request", exc_info=True)
-        _finish_span(instance)
-
-    try:
-        return func(*args, **kwargs)
-    except BaseException:
-        # AIDEV-NOTE: AppSec RASP blocks an outgoing request by raising BlockingException, which
-        # derives from BaseException, so this guard must not be narrowed to Exception.
-        _finish_span(instance, sys.exc_info())
-        raise
+        headers = get_argument_value(args, kwargs, 3, "headers")
+    except ArgumentError:
+        headers = kwargs.setdefault("headers", {})
+    event = _request_event(instance, _argument(args, kwargs, 0, "method"), headers)
+    return _start_request(lambda: func(*args, **kwargs), instance, event)
 
 
 def _wrap_putrequest(func, instance, args, kwargs):
     if should_skip_request(instance):
         return func(*args, **kwargs)
 
-    try:
-        if hasattr(instance, "_datadog_span"):
-            # Reuse an existing span set in _wrap_request
-            span = instance._datadog_span
-        else:
-            # Create a new span and attach to this instance (so we can retrieve/update/close later on the response)
-            span = tracer.trace(span_name, span_type=SpanTypes.HTTP)
+    method = _argument(args, kwargs, 0, "method")
 
-            span._set_attribute(COMPONENT, config.httplib.integration_name)
-
-            # set span.kind to the type of operation being performed
-            span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-            instance._datadog_span = span
-
-        method, path = args[:2]
-        scheme = "https" if isinstance(instance, httplib.HTTPSConnection) else "http"
-        port = f":{instance.port}"
-
-        if (scheme == "http" and instance.port == 80) or (scheme == "https" and instance.port == 443):
-            port = ""
-        url = otel_client_url(f"{scheme}://{instance.host}{port}{path}", scheme, instance.host, instance.port, path)
-
-        # sanitize url
-        parsed = parse.urlparse(url)
-        sanitized_url = parse.urlunparse(
-            (parsed.scheme, parsed.netloc, parsed.path, parsed.params, None, parsed.fragment)  # drop query
+    def call():
+        url, query = _request_url(instance, _argument(args, kwargs, 1, "url"))
+        core.dispatch_event(
+            WebRequestUpdateEvent(
+                context=instance._datadog_ctx, method=method, url=url, query=query, target_host=instance.host
+            )
         )
-        trace_utils.set_http_meta(
-            span, config.httplib, method=method, url=sanitized_url, target_host=instance.host, query=parsed.query
-        )
-
-    except Exception:
-        log.debug("error applying request tags", exc_info=True)
-
-        # Close the span to prevent memory leaks.
-        _finish_span(instance)
-
-    try:
         return func(*args, **kwargs)
+
+    ctx = getattr(instance, "_datadog_ctx", None)
+    if ctx is None:
+        return _start_request(call, instance, _request_event(instance, method))
+
+    # The request() that started the context, or a connection reused without reading the response.
+    try:
+        return call()
     except BaseException:
-        # AIDEV-NOTE: see the anchor in _wrap_request; a RASP block raises BaseException.
-        _finish_span(instance, sys.exc_info())
+        # Outside request(), nothing else ends the context.
+        if instance.__dict__.get("_datadog_ctx") is ctx:
+            _end_request(instance, sys.exc_info())
         raise
 
 
 def _wrap_putheader(func, instance, args, kwargs):
-    span = getattr(instance, "_datadog_span", None)
-    if span:
-        request_headers = {args[0]: args[1]}
-        trace_utils.set_http_meta(span, config.httplib, request_headers=request_headers)
-
+    ctx = getattr(instance, "_datadog_ctx", None)
+    if ctx is not None:
+        core.dispatch_event(WebRequestUpdateEvent(context=ctx, request_headers={args[0]: args[1]}))
     return func(*args, **kwargs)
 
 

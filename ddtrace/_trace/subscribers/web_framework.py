@@ -199,6 +199,7 @@ class WebRequestUpdateSubscriber(Subscriber):
             integration_config=event.config,
             method=event.method,
             url=event.url,
+            target_host=event.target_host,
             raw_uri=event.raw_uri,
             query=event.query,
             parsed_query=event.parsed_query,

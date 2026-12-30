@@ -1,5 +1,9 @@
+import pytest
 from requests_mock import Adapter
+import urllib3
 
+from ddtrace.contrib.internal.httplib.patch import patch as httplib_patch
+from ddtrace.contrib.internal.httplib.patch import unpatch as httplib_unpatch
 from ddtrace.contrib.internal.urllib3.patch import patch as urllib3_patch
 from ddtrace.contrib.internal.urllib3.patch import unpatch as urllib3_unpatch
 from ddtrace.internal.settings.standalone import standalone_config
@@ -227,3 +231,18 @@ class TestRequestsDistributed(BaseRequestTestCase, TracerTestCase):
                     resp = self.session.get("mock://datadog/foo")
                     assert 200 == resp.status_code
                     assert "bar" == resp.text
+
+    @pytest.mark.skipif(urllib3.__version__ >= "2", reason="urllib3 2 does not send through HTTPConnection.request")
+    def test_httplib_span_is_the_parent_of_the_server(self):
+        httplib_patch()
+        try:
+            for distributed_tracing in (True, False):
+                with self.override_config("requests", dict(distributed_tracing=distributed_tracing)):
+                    response = self.session.get(f"http://{HOST_AND_PORT}/headers")
+                spans = self.pop_spans()
+                assert [span.name for span in spans] == ["requests.request", "http.client.request"]
+                parent_id = str(spans[1].span_id)
+                # go-httpbin lists header values, the original httpbin does not.
+                assert response.json()["headers"]["X-Datadog-Parent-Id"] in ([parent_id], parent_id)
+        finally:
+            httplib_unpatch()

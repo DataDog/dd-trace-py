@@ -5,22 +5,20 @@ import consul
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
+from ddtrace._trace.events import ServiceMode
+from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import consul as consulx
 from ddtrace.ext import net
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal import core
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema import schematize_url_operation
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.wrappers import unwrap as _u
-from ddtrace.trace import tracer
 
 
 _KV_FUNCS = ["put", "get", "delete"]
@@ -64,24 +62,18 @@ def wrap_function(name: str) -> Callable[..., Any]:
         path: Any = get_argument_value(args, kwargs, 0, "key")
         resource = name.upper()
 
-        with tracer.trace(
-            schematize_url_operation(consulx.CMD, protocol="http", direction=SpanDirection.OUTBOUND),
-            resource=resource,
+        event = TracingEvent.create(
+            component=config.consul.integration_name,
+            integration_config=config.consul,
+            operation_name=schematize_url_operation(consulx.CMD, protocol="http", direction=SpanDirection.OUTBOUND),
             span_type=SpanTypes.HTTP,
-        ) as span:
-            set_service_and_source(
-                span, ext_service(None, config.consul, default=schematize_service_name(consulx.SERVICE)), config.consul
-            )
-            span._set_attribute(COMPONENT, config.consul.integration_name)
-
-            span._set_attribute(net.TARGET_HOST, instance.agent.http.host)
-
-            # set span.kind to the type of request being performed
-            span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-            span._set_attribute(_SPAN_MEASURED_KEY, 1)
-            span._set_attribute(consulx.KEY, path)
-            span._set_attribute(consulx.CMD, resource)
+            span_kind=SpanKind.CLIENT,
+            service=ext_service(None, config.consul, default=schematize_service_name(consulx.SERVICE)),
+            resource=resource,
+            service_mode=ServiceMode.RESOLVE_AFTER_START,
+            tags={net.TARGET_HOST: instance.agent.http.host, consulx.KEY: path, consulx.CMD: resource},
+        )
+        with core.context_with_event(event):
             return wrapped(*args, **kwargs)
 
     return trace_func

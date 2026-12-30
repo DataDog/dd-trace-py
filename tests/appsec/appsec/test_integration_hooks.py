@@ -116,10 +116,10 @@ def test_httplib_integration_wrapper_does_no_appsec_analysis(traced, test_spans)
     wrapped.assert_called_once()
     assert wrapped.call_args.args == ("GET", "/")
     analyze.assert_not_called()
-    span = getattr(instance, "_datadog_span", None)
-    assert (span is not None) is traced
-    if span is not None:
-        span.finish()
+    ctx = getattr(instance, "_datadog_ctx", None)
+    assert (ctx is not None) is traced
+    if ctx is not None:
+        ctx.dispatch_ended_event()
 
 
 def test_httplib_patched_request_is_blocked_through_both_wrappers(test_spans):

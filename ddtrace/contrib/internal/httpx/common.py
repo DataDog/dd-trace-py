@@ -35,6 +35,27 @@ class HttpxPatcher:
         self._module = module
         self._integration_config = integration_config
 
+    def _send_event(self, request: Any) -> HttpClientSendEvent:
+        return HttpClientSendEvent(
+            request_url=httpx_url_to_str(request.url),
+            request_method=request.method,
+            request_headers=request.headers,
+            request_body=lambda: request.content,
+        )
+
+    def _request_event(self, request: Any) -> HttpClientRequestEvent:
+        return HttpClientRequestEvent(
+            http_operation="http.request",
+            service=httpx_get_service_name(request, self._integration_config),
+            component=self._integration_config.integration_name,
+            request_method=request.method,
+            request_headers=request.headers,
+            integration_config=self._integration_config,
+            request_url=httpx_url_to_str(request.url),
+            query=ensure_text(request.url.query),
+            target_host=request.url.host,
+        )
+
     def _wrapped_sync_send_single_request(
         self,
         wrapped: Callable[..., Any],
@@ -45,12 +66,7 @@ class HttpxPatcher:
         request = get_argument_value(args, kwargs, 0, "request")
 
         with core.context_with_event(
-            event=HttpClientSendEvent(
-                request_url=httpx_url_to_str(request.url),
-                request_method=request.method,
-                request_headers=request.headers,
-                request_body=lambda: request.content,
-            ),
+            event=self._send_event(request),
             context_name_override=HttpClientEvents.HTTPX_SEND_REQUEST.value,
         ) as ctx:
             response = None
@@ -71,12 +87,7 @@ class HttpxPatcher:
         request = get_argument_value(args, kwargs, 0, "request")
 
         with core.context_with_event(
-            event=HttpClientSendEvent(
-                request_url=httpx_url_to_str(request.url),
-                request_method=request.method,
-                request_headers=request.headers,
-                request_body=lambda: request.content,
-            ),
+            event=self._send_event(request),
             context_name_override=HttpClientEvents.HTTPX_SEND_REQUEST.value,
         ) as ctx:
             response = None
@@ -97,17 +108,7 @@ class HttpxPatcher:
         request = get_argument_value(args, kwargs, 0, "request")
 
         with core.context_with_event(
-            HttpClientRequestEvent(
-                http_operation="http.request",
-                service=httpx_get_service_name(request, self._integration_config),
-                component=self._integration_config.integration_name,
-                request_method=request.method,
-                request_headers=request.headers,
-                integration_config=self._integration_config,
-                request_url=httpx_url_to_str(request.url),
-                query=ensure_text(request.url.query),
-                target_host=request.url.host,
-            ),
+            self._request_event(request),
             context_name_override=HttpClientEvents.HTTPX_REQUEST.value,
         ) as ctx:
             response = None
@@ -128,17 +129,7 @@ class HttpxPatcher:
         request = get_argument_value(args, kwargs, 0, "request")
 
         with core.context_with_event(
-            HttpClientRequestEvent(
-                component=self._integration_config.integration_name,
-                http_operation="http.request",
-                service=httpx_get_service_name(request, self._integration_config),
-                request_method=request.method,
-                request_headers=request.headers,
-                integration_config=self._integration_config,
-                request_url=httpx_url_to_str(request.url),
-                query=ensure_text(request.url.query),
-                target_host=request.url.host,
-            ),
+            self._request_event(request),
             context_name_override=HttpClientEvents.HTTPX_REQUEST.value,
         ) as ctx:
             response = None
