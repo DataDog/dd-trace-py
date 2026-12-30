@@ -403,18 +403,20 @@ compatibility aliases of the contracts in ``ddtrace/internal/core/events/``.
 Tracing context storage
 -----------------------
 
-Core owns product context storage alongside its execution-context state. The
-ContextVars and native provider construction remain private. Core exposes
+The native ``DefaultContextProvider(product=...)`` owns product context storage and
+keeps ContextVar selection private. ``Product`` lives in
+``_ddtrace_internal.constants`` and is re-exported by Core. The enum imports only
+the standard library, and the native package does not depend on it. Core exposes
 ``get_current_value``, ``set_current_value``, and ``reset_current_value`` for code
-that needs direct access to a tracing product's active value. APM, CI Visibility, and LLMObs each have a separate ContextVar.
-Set returns a ContextVar token, and reset restores only that variable.
+that needs direct access to a tracing product's active value. APM, CI Visibility,
+and LLMObs each have a separate ContextVar. Set returns a token, and reset restores only that variable.
 
 Use the product's context provider for normal activation and active span lookup.
 Providers handle finished spans and notify activation listeners. APM uses the
 native default provider and ``DD_CONTEXTVAR``. CI Visibility and LLMObs use
-the same native provider with independent storage. CI Visibility retains
-distributed-parent restoration. LLMObs disables that restoration and selects
-only unfinished LLM ancestors after a span finishes. Activation notifications
+the same native provider with ``Product.CI_VISIBILITY`` and ``Product.LLMOBS``.
+CI Visibility retains distributed-parent restoration. LLMObs disables that restoration
+and selects only unfinished LLM ancestors after a span finishes. Activation notifications
 include the provider instance that owns the repair. Product initialization
-clears its own storage silently. Direct Core storage operations are silent and support
-temporary scopes such as LLMObs stream or tool callbacks.
+clears its own storage silently. Direct Core storage operations are silent and
+support temporary scopes such as LLMObs stream or tool callbacks.

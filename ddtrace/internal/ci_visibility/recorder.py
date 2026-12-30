@@ -62,13 +62,13 @@ from ddtrace.internal.ci_visibility.writer import CIVisibilityEventClient
 from ddtrace.internal.ci_visibility.writer import CIVisibilityWriter
 from ddtrace.internal.codeowners import Codeowners
 from ddtrace.internal.core import Product
-from ddtrace.internal.core import _create_context_provider
 from ddtrace.internal.core import set_current_value
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH_V4
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_EVENT_VALUE
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_NAME
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._native import DefaultContextProvider
 from ddtrace.internal.service import Service
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings import env
@@ -193,14 +193,14 @@ class CIVisibility(Service, CIVisibilityProtocol):
                 set_current_value(Product.CI_VISIBILITY, None)
                 self.tracer.context_provider = cast(
                     BaseContextProvider,
-                    _create_context_provider(Product.CI_VISIBILITY),
+                    DefaultContextProvider(product=Product.CI_VISIBILITY),
                 )
             elif asbool(env.get("DD_CIVISIBILITY_USE_BETA_WRITER")):
                 self.tracer = CIVisibilityTracer()
                 set_current_value(Product.CI_VISIBILITY, None)
                 self.tracer.context_provider = cast(
                     BaseContextProvider,
-                    _create_context_provider(Product.CI_VISIBILITY),
+                    DefaultContextProvider(product=Product.CI_VISIBILITY),
                 )
             else:
                 self.tracer = ddtrace.tracer

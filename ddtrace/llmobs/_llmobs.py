@@ -41,6 +41,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
 from ddtrace.internal.native._native import Context
+from ddtrace.internal.native._native import DefaultContextProvider
 from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
 from ddtrace.internal.service import Service
@@ -699,8 +700,8 @@ class LLMObs(Service):
         super().__init__()
         self.tracer = tracer or ddtrace.tracer
         core.set_current_value(core.Product.LLMOBS, None)
-        self._llmobs_context_provider = core._create_context_provider(
-            core.Product.LLMOBS,
+        self._llmobs_context_provider = DefaultContextProvider(
+            product=core.Product.LLMOBS,
             ancestor_span_type=SpanTypes.LLM,
             reactivate_parent_context=False,
         )
