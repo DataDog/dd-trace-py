@@ -10,13 +10,17 @@ if t.TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def get_span() -> t.Optional["Span"]:
+def find_context_with_span() -> t.Optional[core.ExecutionContext[t.Any]]:
+    """Return the current context or its nearest parent that has a span. Spans of the application have no context."""
     current: t.Optional[core.ExecutionContext[t.Any]] = core.current
-    while current is not None:
-        if current.get_item("_inner_span") is not None:
-            return current["_inner_span"]  # type: ignore
+    while current is not None and find_span_on_context(current) is None:
         current = current._parent
-    return None
+    return current
+
+
+def get_span() -> t.Optional["Span"]:
+    ctx = find_context_with_span()
+    return None if ctx is None else find_span_on_context(ctx)
 
 
 def get_root_span() -> t.Optional["Span"]:

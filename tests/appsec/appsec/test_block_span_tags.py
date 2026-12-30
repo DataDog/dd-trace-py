@@ -6,13 +6,16 @@ import pytest
 from ddtrace import config
 from ddtrace.appsec._contrib.fastapi import _asgi_make_block_content
 from ddtrace.appsec._contrib.flask import _on_flask_blocked_request
-from ddtrace.appsec._contrib.flask import _wsgi_make_block_content
+from ddtrace.appsec._contrib.web import _on_request_blocked
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.web import WebRequestBlockedEvent
 from ddtrace.internal.otel_semantics import http as otel_http
+from ddtrace.internal.span_bus import store_span_on_context
 from ddtrace.trace import Span
 from ddtrace.trace import tracer
 from tests.utils import override_global_config
@@ -148,7 +151,6 @@ def test_flask_blocked_request_tags_keep_status_when_request_unreadable(otel_ena
 @pytest.mark.parametrize("otel_enabled", [False, True])
 def test_wsgi_block_content_tags(otel_enabled):
     span = _new_span()
-    middleware = SimpleNamespace(_config=config.flask)
     # The WSGI middleware passes its request context, whose event carries the headers.
     event = WSGIRequestEvent(
         component="flask",
@@ -160,14 +162,19 @@ def test_wsgi_block_content_tags(otel_enabled):
         headers_case_sensitive=True,
         query=None,
     )
-    ctx = core.ExecutionContext(event.event_name, event=event, middleware=middleware, req_span=span, environ=_ENVIRON)
+    ctx = core.ExecutionContext(event.event_name, event=event)
+    store_span_on_context(ctx, span)
+    blocked = WebRequestBlockedEvent(
+        context=ctx, exception=BlockingException({}), method="GET", get_url=lambda: _URL, query=_QUERY
+    )
     with (
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("flask", {"trace_query_string": True}),
     ):
-        status, _, _ = _wsgi_make_block_content(ctx, lambda environ: _URL)
+        _on_request_blocked(blocked)
 
-    assert status == 403
+    assert blocked.response_override is not None
+    assert blocked.response_override[0] == 403
     _assert_block_tags(span, otel_enabled)
 
 

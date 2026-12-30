@@ -5064,12 +5064,6 @@
     "ddtrace/internal/span_bus.py": [
       {
         "rule": "unused-type-ignore-comment",
-        "startColumn": 43,
-        "endColumn": 57,
-        "lineCount": 1
-      },
-      {
-        "rule": "unused-type-ignore-comment",
         "startColumn": 31,
         "endColumn": 45,
         "lineCount": 1

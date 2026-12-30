@@ -217,9 +217,13 @@ restores listeners after a reset without caching registration state.
 ### WSGI request lifecycle
 
 Flask and WSGI open a `WSGIRequestEvent` context (defined in `ddtrace._trace.wsgi`) that
-stays open until the response iterable completes, with a nested `TracingEvent.create`
-context for the response span.
-- AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
+stays open until the response iterable completes. The application and response spans are
+sibling `TracingEvent.create` contexts below it; the application context closes when the
+application returns.
+- Products act on the point events of `ddtrace.internal.core.events.web`. Integrations send
+  the response of a blocked request that `blocked_response()` returns, without knowing which
+  product blocked it.
+- AppSec and IAST finalize on `WebRequestReturnedEvent`, at application return, before
   the response is iterated.
 - Completion does not tag HTTP metadata. Request attributes, the response status and
   headers, and the service are tagged at entry or by `start_response` hooks, so changes

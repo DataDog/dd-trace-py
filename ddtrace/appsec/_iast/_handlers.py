@@ -20,10 +20,12 @@ from ddtrace.appsec._iast._taint_utils import taint_dictionary
 from ddtrace.appsec._iast._taint_utils import taint_structure
 from ddtrace.appsec._iast.secure_marks.sanitizers import cmdi_sanitizer
 from ddtrace.internal import core
+from ddtrace.internal.core.events.web import WebRequestHandleEvent
+from ddtrace.internal.core.events.web import WebResponseBodyEvent
+from ddtrace.internal.core.events.web import WebViewCallEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings.asm import config as asm_config
-from ddtrace.internal.span_bus import span_from_context
 
 
 MessageMapContainer = None
@@ -130,7 +132,7 @@ def _on_flask_patch(flask_version):
 
             iast_funcs.patch()
 
-            # Instrumented on _ddtrace.appsec._asm_request_context._on_wrapped_view
+            # Instrumented on _iast_on_view_call
             _set_metric_iast_instrumented_source(OriginType.PATH_PARAMETER)
 
             # Instrumented on _on_set_request_tags_iast
@@ -143,19 +145,14 @@ def _on_flask_patch(flask_version):
             iast_instrumentation_wrapt_debug_log("Unexpected exception while patching Flask", exc_info=True)
 
 
-def _iast_on_wrapped_view(kwargs):
+def _iast_on_view_call(event: WebViewCallEvent) -> None:
     # If IAST is enabled, taint the Flask function kwargs (path parameters)
-    if kwargs and asm_config._iast_enabled:
-        if not is_iast_request_enabled():
-            return kwargs
-
-        _kwargs = {}
-        for k, v in kwargs.items():
-            _kwargs[k] = taint_pyobject(
-                pyobject=v, source_name=k, source_value=v, source_origin=OriginType.PATH_PARAMETER
-            )
-        return _kwargs
-    return kwargs
+    if event.framework != "flask" or not event.kwargs or not is_iast_request_enabled():
+        return
+    event.kwargs = {
+        k: taint_pyobject(pyobject=v, source_name=k, source_value=v, source_origin=OriginType.PATH_PARAMETER)
+        for k, v in event.kwargs.items()
+    }
 
 
 def _on_wsgi_environ(wrapped, _instance, args, kwargs):
@@ -511,9 +508,9 @@ def _on_aiohttp_response(request, response):
         )
 
 
-def _on_pre_tracedrequest_iast(ctx):
-    current_span = span_from_context(ctx)
-    _on_set_request_tags_iast(ctx.get_item("flask_request"), current_span, ctx.get_item("flask_config"))
+def _on_flask_request_handle(event: WebRequestHandleEvent) -> None:
+    if event.framework == "flask":
+        _on_set_request_tags_iast(event.request, None, None)
 
 
 def _on_set_request_tags_iast(request, span, flask_config):
@@ -574,8 +571,9 @@ def _on_django_technical_500_response(request, response, exc_type, exc_value, tb
         )
 
 
-def _on_flask_finalize_request_post(response, _):
-    if not response or not is_iast_request_enabled() or get_iast_stacktrace_reported():
+def _on_flask_response_body(event: WebResponseBodyEvent) -> None:
+    response = event.body
+    if event.framework != "flask" or not response or not is_iast_request_enabled() or get_iast_stacktrace_reported():
         return
 
     try:

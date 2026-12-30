@@ -337,8 +337,7 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
         # (rstrip "/") since the production code reads ``request.script_root`` directly.
         from unittest.mock import Mock
 
-        from ddtrace import config
-        from ddtrace._trace.trace_handlers import _set_flask_request_tags
+        from ddtrace.contrib.internal.flask.patch import _report_route
         from ddtrace.internal.constants import FLASK_RESOURCE_FULL
         from ddtrace.internal.constants import FLASK_URL_RULE
         from ddtrace.trace import tracer
@@ -351,7 +350,7 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
         request.view_args = None
 
         with tracer.trace("flask.request") as span:
-            _set_flask_request_tags(request, span, config.flask)
+            _report_route(request)
 
         assert span.resource == "GET /users"
         assert span.get_tag(FLASK_URL_RULE) == "/users"

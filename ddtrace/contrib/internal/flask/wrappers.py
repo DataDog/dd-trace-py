@@ -1,12 +1,13 @@
 from wrapt import function_wrapper
 
 from ddtrace import config
+from ddtrace._trace.events import ServiceMode
+from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.core.events.web import WebViewCallEvent
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.importlib import func_name
 
 
@@ -14,57 +15,54 @@ log = get_logger(__name__)
 
 
 def wrap_view(instance, func, name=None, resource=None):
-    return _wrap_call_with_tracing_check(func, instance, name or func_name(func), resource=resource, do_dispatch=True)
+    return _wrap_call_with_tracing_check(func, instance, name or func_name(func), resource=resource, is_view=True)
 
 
-def _wrap_call(wrapped, name, resource=None, signal=None, span_type=None, do_dispatch=False, args=None, kwargs=None):
+def flask_span_event(operation_name, span_type=None, service_mode=ServiceMode.RESOLVE_ONCE, **fields):
+    """A span of the Flask integration below the request span, other than templates."""
+    return TracingEvent.create(
+        component=config.flask.integration_name,
+        integration_config=config.flask,
+        operation_name=operation_name,
+        span_type=span_type,
+        span_kind="",
+        measured=False,
+        # Application code can change the service of these spans while they run.
+        service_mode=service_mode,
+        **fields,
+    )
+
+
+def _wrap_call(wrapped, name, resource=None, signal=None, span_type=None, is_view=False, args=None, kwargs=None):
     args = args or []
     kwargs = kwargs or {}
-    tags = {COMPONENT: config.flask.integration_name}
-    if signal:
-        tags["flask.signal"] = signal
-    with (
-        core.context_with_data(
-            "flask.call",
-            span_name=name,
-            resource=resource,
-            service=trace_utils.int_service(None, config.flask),
-            span_type=span_type,
-            tags=tags,
-            integration_config=config.flask,
-        ) as ctx,
-        span_from_context(ctx),
-    ):
-        if do_dispatch:
-            dispatch = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                "flask.wrapped_view", (kwargs,)
-            )
-
-            # Appsec blocks the request
-            result = dispatch.callbacks
-            if result:
-                callback_block = result.value
-                if callback_block:
-                    return callback_block()
-            # IAST overrides the kwargs
-            result = dispatch.check_kwargs
-            if result:
-                _kwargs = result.value
-                if _kwargs:
-                    for k in kwargs:
-                        kwargs[k] = _kwargs[k]
+    event = flask_span_event(
+        name,
+        span_type=span_type,
+        resource=resource,
+        service=trace_utils.int_service(None, config.flask),
+        tags={"flask.signal": signal} if signal else None,
+    )
+    with core.context_with_event(event) as ctx:
+        if is_view and core.has_listeners(WebViewCallEvent.event_name):
+            call = WebViewCallEvent(context=ctx, kwargs=kwargs)
+            core.dispatch_event(call)
+            if call.response_override is not None:
+                # Returning a tuple avoids Flask's error handling (handle_exception, handle_http_exception), which
+                # would create extra spans.
+                status, headers, body = call.response_override
+                return body, status, headers
+            kwargs = call.kwargs
 
         return wrapped(*args, **kwargs)
 
 
-def _wrap_call_with_tracing_check(func, instance, name, resource=None, signal=None, do_dispatch=False):
+def _wrap_call_with_tracing_check(func, instance, name, resource=None, signal=None, is_view=False):
     @function_wrapper
     def patch_func(wrapped, _instance, args, kwargs):
         if not is_tracing_enabled():
             return wrapped(*args, **kwargs)
-        return _wrap_call(
-            wrapped, name, resource=resource, signal=signal, do_dispatch=do_dispatch, args=args, kwargs=kwargs
-        )
+        return _wrap_call(wrapped, name, resource=resource, signal=signal, is_view=is_view, args=args, kwargs=kwargs)
 
     return patch_func(func)
 
