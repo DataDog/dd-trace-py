@@ -754,6 +754,18 @@ def gen_pre_checks() -> None:
             "scripts/test_check_dependency_ci_coverage.py",
         },
     )
+    # Keep this job out of prechecks. Test jobs need prechecks, so a failure
+    # there skips the tests and a temporary dev pin is never exercised.
+    # An empty needs list lets this job fail the pipeline on its own.
+    dependency_version_paths: set[str] = {
+        "pyproject.toml",
+        "requirements.csv",
+        "lib-injection/sources/requirements.csv",
+        ".uv/*",
+        "tests/requirements_locks/*",
+        "scripts/check_dependency_versions.py",
+    }
+    run_dependency_version_check: bool = pr_matches_patterns(dependency_version_paths)
     check(
         name="Check package version",
         command="scripts/verify-package-version",
@@ -769,13 +781,14 @@ def gen_pre_checks() -> None:
         command="scripts/lint hook-tests",
         paths={"hooks/scripts/*.sh", "hooks/pre-commit/*", "hooks/tests/*", "scripts/lint"},
     )
-    if not checks:
+    if not checks and not run_dependency_version_check:
         return
 
     no_proxy_additions = ",".join(NO_PROXY_ADDITIONS)
     with TESTS_GEN.open("a") as f:
-        f.write(
-            """
+        if checks:
+            f.write(
+                """
 prechecks:
   extends: .testrunner
   stage: setup
@@ -784,8 +797,8 @@ prechecks:
     - !reference [.testrunner, before_script]
     - |
       no_proxy_additions="""
-            + no_proxy_additions
-            + """
+                + no_proxy_additions
+                + """
       no_proxy_existing="${NO_PROXY:-${no_proxy:-}}"
       export NO_PROXY="${no_proxy_existing:+${no_proxy_existing},}${no_proxy_additions}"
       export no_proxy="${no_proxy_existing:+${no_proxy_existing},}${no_proxy_additions}"
@@ -797,9 +810,9 @@ prechecks:
       pip cache info
       echo -e "\\e[0Ksection_end:`date +%s`:pip_cache_info\\r\\e[0K"
         """
-        )
-        f.write(
-            """
+            )
+            f.write(
+                """
     - |
       # Build the shared lint environment once up front: the checks below run
       # in parallel and would otherwise all queue behind the uv environment
@@ -810,27 +823,38 @@ prechecks:
       # output and prints it as a collapsible section (failed checks stay
       # expanded), followed by a summary; it exits non-zero if any check fails.
       scripts/run-parallel-prechecks.py - <<'EOF'
+        """
+            )
+            # The check list is passed to the runner on stdin, one JSON
+            # object per line: {"name": ..., "command": ...}. The six-space
+            # indent matches the YAML block above so the heredoc body starts
+            # at column zero; the runner strips each line before parsing as
+            # defense against indentation drift.
+            for name, command in checks:
+                f.write("      " + json.dumps({"name": name, "command": command}) + "\n")
+            f.write(
+                """      EOF
 """
-        )
-        # The check list is passed to the runner on stdin, one JSON
-        # object per line: {"name": ..., "command": ...}. The six-space
-        # indent matches the YAML block above so the heredoc body starts
-        # at column zero; the runner strips each line before parsing as
-        # defense against indentation drift.
-        for name, command in checks:
-            f.write("      " + json.dumps({"name": name, "command": command}) + "\n")
-        f.write(
-            """      EOF
-"""
-        )
-        f.write(
-            """
+            )
+            f.write(
+                """
   cache:
     key: v2-precheck-pip-cache
     paths:
       - .cache
 """
-        )
+            )
+        if run_dependency_version_check:
+            f.write(
+                """
+check_dependency_versions:
+  extends: .ci_utils
+  stage: setup
+  needs: []
+  script:
+    - scripts/check_dependency_versions.py
+"""
+            )
 
 
 # -----------------------------------------------------------------------------
