@@ -1,4 +1,4 @@
-from ddtrace._trace.subscribers._base import TracingSubscriber
+from ddtrace._trace.subscribers._base import SpanLifecycleSubscriber
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib._events.llm import LlmRequestEvent
 from ddtrace.internal import core
@@ -6,7 +6,7 @@ from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.span_bus import span_from_context
 
 
-class LlmTracingSubscriber(TracingSubscriber["LlmRequestEvent"]):
+class LlmTracingSubscriber(SpanLifecycleSubscriber["LlmRequestEvent"]):
     """Shared tracing logic for all LLM integrations.
 
     Handles span creation and finishing. Products tag the span through
