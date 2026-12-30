@@ -6,8 +6,12 @@ from typing import Union
 import pytest
 
 from ddtrace.appsec._iast._taint_tracking import OriginType
+from ddtrace.appsec._iast._taint_tracking import Source
+from ddtrace.appsec._iast._taint_tracking import TaintRange
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
+from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject_with_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
+from ddtrace.appsec._iast._taint_tracking.aspects import join_aspect
 from tests.appsec.iast.iast_utils import _end_iast_context_and_oce
 from tests.appsec.iast.iast_utils import _iast_patched_module
 from tests.utils import override_global_config
@@ -582,3 +586,25 @@ def test_propagate_ranges_with_no_context_with_equal_var(caplog):
 def test_join_bytes_wrong_element_type_raises(joiner: Union[bytes, bytearray]) -> None:
     with pytest.raises(TypeError):
         mod.do_join(joiner, ["a"])
+
+
+def test_join_list_shrunk_while_propagating() -> None:
+    items: list[str] = []
+
+    class ShrinkingStr(str):
+        armed = False
+
+        def __hash__(self) -> int:
+            if ShrinkingStr.armed and len(items) > 1:
+                items.pop()
+            return str.__hash__(self)
+
+    tainted = ShrinkingStr("tainted")
+    assert taint_pyobject_with_ranges(tainted, (TaintRange(0, 7, Source("joined", "tainted", OriginType.PARAMETER)),))
+    items.extend([tainted, "abc", "def"])
+    ShrinkingStr.armed = True
+
+    result = join_aspect("-".join, 1, "-", items)
+
+    assert result == "tainted-abc-def"
+    assert get_tainted_ranges(result) == [TaintRange(0, 7, Source("joined", "tainted", OriginType.PARAMETER))]
