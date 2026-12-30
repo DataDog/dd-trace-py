@@ -15,6 +15,13 @@ from ddtrace.internal.native._native import SpanData
 ContextTypeValue = Optional[Union[Context, SpanData]]
 
 
+# Annotation registrations use APM trace baggage for lookup. Track which
+# registrations are active in this task so deferred tools can keep their scope.
+_ACTIVE_ANNOTATION_IDS: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
+    "llmobs_active_annotation_ids", default=()
+)
+
+
 class LLMObsContextProvider(DefaultContextProvider):
     """Context provider that retrieves contexts from a context variable.
     It is suitable for synchronous programming and for asynchronous executors
