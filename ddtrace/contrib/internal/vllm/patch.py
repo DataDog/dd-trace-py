@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import Awaitable
+from typing import Callable
 from typing import Optional
 
 import vllm
@@ -84,7 +86,7 @@ def _uses_input_processor() -> bool:
     return uses_new
 
 
-def traced_engine_init(func, instance, args, kwargs):
+def traced_engine_init(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """Inject model name into OutputProcessor and force-enable stats for tracing."""
     # Force log_stats=True to enable vLLM's internal stats collection.
     # We need these stats for:
@@ -105,7 +107,9 @@ def traced_engine_init(func, instance, args, kwargs):
     return result
 
 
-def _inject_trace_headers_arg(args, kwargs, position: int):
+def _inject_trace_headers_arg(
+    args: tuple[Any, ...], kwargs: dict[str, Any], position: int
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """Inject the active trace context into the trace_headers argument."""
     if len(args) > position:
         injected_headers = inject_trace_context(tracer, args[position])
@@ -115,13 +119,17 @@ def _inject_trace_headers_arg(args, kwargs, position: int):
     return args, kwargs
 
 
-def traced_processor_process_inputs(func, instance, args, kwargs):
+def traced_processor_process_inputs(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     """Inject Datadog trace context into trace_headers for propagation."""
     args, kwargs = _inject_trace_headers_arg(args, kwargs, ARG_POSITION_TRACE_HEADERS)
     return func(*args, **kwargs)
 
 
-async def traced_async_llm_add_request(func, instance, args, kwargs):
+async def traced_async_llm_add_request(
+    func: Callable[..., Awaitable[Any]], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     """Inject Datadog trace context into trace_headers before AsyncLLM preprocesses the request.
 
     Skipped on vLLM >= 0.33: it drops trace_headers here when no OTLP traces endpoint is set (and logs a warning),
@@ -133,7 +141,9 @@ async def traced_async_llm_add_request(func, instance, args, kwargs):
     return await func(*args, **kwargs)
 
 
-def traced_input_processor_init(func, instance, args, kwargs):
+def traced_input_processor_init(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
     """Inject the trace context before process_inputs is handed to vLLM's thread pool.
 
     InputProcessor.process_inputs_async runs process_inputs in a thread that does not get the contextvars of the
@@ -145,7 +155,7 @@ def traced_input_processor_init(func, instance, args, kwargs):
     if process_inputs_async is None:
         return
 
-    async def _traced_process_inputs_async(*a, **kw):
+    async def _traced_process_inputs_async(*a: Any, **kw: Any) -> Any:
         if getattr(vllm, ATTR_DATADOG_PATCH, False):
             a, kw = _inject_trace_headers_arg(a, kw, ARG_POSITION_TRACE_HEADERS)
         return await process_inputs_async(*a, **kw)
@@ -245,7 +255,9 @@ def _create_finished_spans(
                 logger.warning("Failed to tag vLLM span for request %s", req_id, exc_info=True)
 
 
-def traced_output_processor_process_outputs(func, instance, args, kwargs):
+def traced_output_processor_process_outputs(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     """Create Datadog spans for finished requests."""
     engine_core_outputs = args[0] if args else kwargs.get("engine_core_outputs")
 
@@ -272,7 +284,7 @@ def traced_output_processor_process_outputs(func, instance, args, kwargs):
     return result
 
 
-def patch():
+def patch() -> None:
     """Patch vLLM V1 library for Datadog tracing."""
     if getattr(vllm, ATTR_DATADOG_PATCH, False):
         return
@@ -330,7 +342,7 @@ def patch():
     integration_hooks.on_patch(COMPONENT)
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(vllm, ATTR_DATADOG_PATCH, False):
         return
 
