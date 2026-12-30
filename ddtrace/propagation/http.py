@@ -107,6 +107,7 @@ _TRACEPARENT_HEX_REGEX = re.compile(
      """,
     re.VERBOSE,
 )
+_LAST_DD_PARENT_ID_REGEX = re.compile(r"[a-f0-9]{16}")
 
 
 def _extract_header_value(
@@ -769,6 +770,9 @@ class _TraceContext:
 
             # Get last datadog parent id, this field is used to reconnect traces with missing spans
             lpid = dd.get("p")
+            if lpid is not None and not _LAST_DD_PARENT_ID_REGEX.fullmatch(lpid):
+                log.debug("received invalid last datadog parent id in tracestate: %r", lpid)
+                lpid = None
 
             # need to convert from t. to _dd.p.
             other_propagated_tags = {
