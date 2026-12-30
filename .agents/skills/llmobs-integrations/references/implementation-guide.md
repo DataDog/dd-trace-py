@@ -363,3 +363,11 @@ Use provider IDs when available and bounded arrival-order pairing when unambiguo
 Keep a bounded session audio window. Attach only attributable audio to the
 connection span within its shared encoded budget, and keep transcript output on
 the segment workflows. Preserve completed segments when the transport later closes or fails.
+
+### Native context provider
+
+LLMObs uses the native `DefaultContextProvider` with Core's LLMObs ContextVar,
+`ancestor_span_type="llm"`, and `reactivate_parent_context=False`. Use the existing
+service provider for activation so listeners receive that provider instance.
+Raw Core get/set/reset calls remain silent. Annotation registrations use the
+separate `_ACTIVE_ANNOTATION_IDS` ContextVar and must retain their task scope.

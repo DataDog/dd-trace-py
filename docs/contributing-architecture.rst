@@ -403,14 +403,18 @@ compatibility aliases of the contracts in ``ddtrace/internal/core/events/``.
 Tracing context storage
 -----------------------
 
-Core exposes ``get_current_value``, ``set_current_value``, and
+Core exposes ``get_context_var`` to configure a native provider with a product's
+ContextVar. It also exposes ``get_current_value``, ``set_current_value``, and
 ``reset_current_value`` for code that needs direct access to a tracing product's
 active value. APM, CI Visibility, and LLMObs each have a separate ContextVar.
 Set returns a ContextVar token, and reset restores only that variable.
 
 Use the product's context provider for normal activation and active span lookup.
 Providers handle finished spans and notify activation listeners. APM uses the
-native default provider and its ContextVar. CI Visibility reuses the native
-finished-span traversal with independent storage. LLMObs selects unfinished
-LLMObs ancestors. Direct Core storage operations are silent and support
+native default provider and ``DD_CONTEXTVAR``. CI Visibility and LLMObs use
+the same native provider with independent storage. CI Visibility retains
+distributed-parent restoration. LLMObs disables that restoration and selects
+only unfinished LLM ancestors after a span finishes. Activation notifications
+include the provider instance that owns the repair. Product initialization
+clears its own storage silently. Direct Core storage operations are silent and support
 temporary scopes such as LLMObs stream or tool callbacks.

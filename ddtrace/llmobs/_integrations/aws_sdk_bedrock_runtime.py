@@ -8,11 +8,11 @@ from ddtrace.internal import core
 from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
+from ddtrace.internal.native._native import DefaultContextProvider
 from ddtrace.llmobs._constants import CAPTURED_USER
 from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY
 from ddtrace.llmobs._constants import LLMOBS_PROPAGATION_TAG_PREFIXES
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
-from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime_utils import SonicState
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
 from ddtrace.llmobs._routing import get_routing_context
@@ -97,7 +97,7 @@ class AwsSdkBedrockRuntimeIntegration(BaseLLMIntegration):
 
 def on_bidirectional_stream(
     event: BedrockBidirectionalStreamEvent,
-    context_provider: LLMObsContextProvider,
+    context_provider: DefaultContextProvider,
     capture_context: Callable[[bool], Optional[Context]],
     apm_context_provider: BaseContextProvider,
     capture_annotations: Callable[[], tuple[dict[str, Any], ...]],

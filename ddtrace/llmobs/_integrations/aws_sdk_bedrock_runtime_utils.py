@@ -20,6 +20,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
+from ddtrace.internal.native._native import DefaultContextProvider
 from ddtrace.llmobs._constants import AUDIO_FALLBACK_MARKER
 from ddtrace.llmobs._constants import LLMOBS_PROPAGATION_TAG_PREFIXES
 from ddtrace.llmobs._constants import LLMOBS_SAMPLING
@@ -28,7 +29,6 @@ from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_NAME_KEY
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLE_RATE
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLING_DECISION
-from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
 from ddtrace.llmobs._integrations.audio_utils import format_audio_part_with_guard
 from ddtrace.llmobs._integrations.audio_utils import pcm16_to_wav
@@ -235,7 +235,7 @@ class SonicState:
         integration: Any,
         model: str,
         parent: Any,
-        context_provider: Optional[LLMObsContextProvider] = None,
+        context_provider: Optional[DefaultContextProvider] = None,
         llmobs_context: Optional[Context] = None,
         routing_context: Optional[RoutingContextType] = None,
         capture_context: Optional[Callable[[bool], Optional[Context]]] = None,

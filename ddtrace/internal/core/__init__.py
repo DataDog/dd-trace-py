@@ -136,6 +136,7 @@ from typing import TypeVar
 
 from . import event_hub as event_hub
 from ._execution_context import Product as Product
+from ._execution_context import get_context_var as get_context_var
 from ._execution_context import get_current_value as get_current_value
 from ._execution_context import reset_current_value as reset_current_value
 from ._execution_context import set_current_value as set_current_value

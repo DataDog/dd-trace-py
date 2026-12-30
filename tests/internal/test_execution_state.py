@@ -2,10 +2,11 @@ import contextvars
 
 import pytest
 
+from ddtrace._trace.provider import _DD_CONTEXTVAR
 from ddtrace.internal import core
-from ddtrace.internal.ci_visibility.context import CIContextProvider
 from ddtrace.internal.core import Product
-from ddtrace.llmobs._context import LLMObsContextProvider
+from ddtrace.internal.native._native import DefaultContextProvider
+from ddtrace.llmobs._context import _ACTIVE_ANNOTATION_IDS
 from ddtrace.trace import Context
 
 
@@ -56,7 +57,9 @@ def test_reset_preserves_other_product_updates_from_finalizers(key):
 
 
 def test_llmobs_repairs_finished_span_and_notifies_once(tracer, mocker):
-    provider = LLMObsContextProvider()
+    provider = DefaultContextProvider(
+        context_var=core.get_context_var(Product.LLMOBS), ancestor_span_type="llm", reactivate_parent_context=False
+    )
     with tracer.trace("parent", span_type="llm") as parent:
         with tracer.start_span("middle", child_of=parent) as middle:
             with tracer.start_span("child", child_of=middle) as child:
@@ -76,7 +79,7 @@ def test_llmobs_repairs_finished_span_and_notifies_once(tracer, mocker):
 
 def test_ci_provider_restores_context_without_changing_apm(tracer):
     with tracer.trace("apm") as apm_span:
-        provider = CIContextProvider()
+        provider = DefaultContextProvider(context_var=core.get_context_var(Product.CI_VISIBILITY))
         ci_parent = Context(trace_id=1, span_id=2)
         ci_parent._reactivate = True
         try:
@@ -89,3 +92,27 @@ def test_ci_provider_restores_context_without_changing_apm(tracer):
             assert tracer.current_span() is apm_span
         finally:
             provider.activate(None)
+
+
+def test_annotation_ids_are_independent_of_product_storage():
+    def check():
+        token = _ACTIVE_ANNOTATION_IDS.set((1,))
+        try:
+            child = contextvars.copy_context()
+            child.run(_ACTIVE_ANNOTATION_IDS.set, (1, 2))
+            for product in Product:
+                value_token = core.set_current_value(product, "active")
+                core.reset_current_value(product, value_token)
+            assert _ACTIVE_ANNOTATION_IDS.get() == (1,)
+            assert child.run(_ACTIVE_ANNOTATION_IDS.get) == (1, 2)
+        finally:
+            _ACTIVE_ANNOTATION_IDS.reset(token)
+        assert _ACTIVE_ANNOTATION_IDS.get() == ()
+
+    contextvars.Context().run(check)
+
+
+def test_native_provider_context_variables_are_distinct():
+    assert core.get_context_var(Product.APM) is _DD_CONTEXTVAR
+    variables = [core.get_context_var(product) for product in Product]
+    assert len({id(variable) for variable in variables}) == len(Product)

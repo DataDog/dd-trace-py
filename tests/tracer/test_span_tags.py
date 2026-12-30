@@ -20,7 +20,7 @@ from ddtrace.constants import USER_KEEP
 from ddtrace.constants import USER_REJECT
 from ddtrace.constants import VERSION_KEY
 from ddtrace.ext import http
-from ddtrace.internal.ci_visibility.context import CIContextProvider
+from ddtrace.internal import core
 from ddtrace.trace import Span
 from tests.utils import assert_is_measured
 from tests.utils import assert_is_not_measured
@@ -190,7 +190,13 @@ def test_tags_not_string():
     s.set_tag("a", Foo())
 
 
-@pytest.mark.parametrize("context_provider_class", [DefaultContextProvider, CIContextProvider])
+@pytest.mark.parametrize(
+    "context_provider_class",
+    [
+        DefaultContextProvider,
+        lambda: DefaultContextProvider(context_var=core.get_context_var(core.Product.CI_VISIBILITY)),
+    ],
+)
 @pytest.mark.parametrize("setter", ["set_tag", "_set_attributes", "_set_default_attributes"])
 def test_attribute_string_coercion_can_read_active_span(tracer, context_provider_class, setter):
     tracer.context_provider = context_provider_class()

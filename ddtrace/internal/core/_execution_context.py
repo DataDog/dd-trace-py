@@ -22,6 +22,10 @@ _PRODUCT_CONTEXTVARS = {
 }
 
 
+def get_context_var(product: Product) -> contextvars.ContextVar[Any]:
+    return _PRODUCT_CONTEXTVARS[product]
+
+
 def get_current_value(product: Product) -> Any:
     return _PRODUCT_CONTEXTVARS[product].get()
 
