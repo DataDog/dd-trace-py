@@ -2,20 +2,12 @@
 
 from dataclasses import dataclass
 from typing import Any
-from typing import NamedTuple
 from typing import Optional
 from typing import Union
 
 from ddtrace.internal import core
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
-
-
-class OperationError(NamedTuple):
-    """An error that the library reported without an exception."""
-
-    type: Optional[str] = None
-    message: Optional[str] = None
 
 
 @dataclass
@@ -33,6 +25,3 @@ class ContextUpdateEvent(Event):
     context: Optional[core.ExecutionContext[Any]] = event_field(default=None)
     resource: Optional[str] = event_field(default=None)
     tags: dict[str, Union[str, int, float]] = event_field(default_factory=dict)
-    error: Optional[Union[BaseException, OperationError]] = event_field(default=None)
-    # Keep the trace whatever the sampling rules say.
-    keep: bool = event_field(default=False)

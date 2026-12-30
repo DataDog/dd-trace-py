@@ -32,7 +32,10 @@ and `ddtrace/_trace/subscribers/`. Read concrete contrib examples such as
 `ddtrace/contrib/internal/httpx/patch.py` and `ddtrace/contrib/internal/aiohttp/patch.py`.
 See `ddtrace/internal/core/__init__.py` for the API. An event is available through
 its synchronous `context.ended` subscriber dispatch and is released immediately
-afterward. See "Operations that outlive the call" for contexts that end later.
+afterward. Deferred integrations must set `dispatch_end_event=False`, or call `ctx.keep_open()` once the operation has
+started, and call `ctx.dispatch_ended_event()` only after they have attached all final event data. After `keep_open`, an
+exception that leaves the `with` block still ends the context. If the start and the end are in different callbacks,
+`core.start_context(event)` starts the context without leaving it as the current one.
 Report deferred exceptions synchronously through ContextExceptionEvent from
 ddtrace.internal.core.events.exception rather than retaining exceptions or tracebacks on a deferred context.
 The previous ddtrace.contrib._events.exception import remains a compatibility alias. Use span_bus.find_span_on_context
@@ -106,43 +109,17 @@ Integrations whose response outlives the handler (a streamed body) can also set
 `tag_response_on_start=True` and dispatch `WebFrameworkResponseStartedEvent` when the status and
 headers are known, so completion does not overwrite later changes. Event subclasses can set
 `tag_http_meta_on_end = False` to skip completion tagging entirely, and
-`service_mode: ServiceMode = ServiceMode.RESOLVE_ONCE` to keep a service changed during the request.
+`resolve_service_on_end = False` to keep a service changed during the request.
 
 Direct-span integrations moved onto events keep the spans they emit today. `ServiceMode` in
 `ddtrace/_trace/events.py` covers their service and version tags: `KEEP` for spans that never called
 `set_service_and_source`, `RESOLVE_AFTER_START` for spans that called it after `tracer.trace()`. A `component` or
 `span_type` of `None`, or an empty `span_kind`, leaves that value off the span, and `measured=False` leaves it
-unmeasured. `start_ns` and `finish_time` backdate a span, and `is_error` decides which exceptions mark it as failed.
+unmeasured. `start_ns`, set after creating the event, backdates a span.
 New integrations use the defaults.
 
-Products can take part in the spans of a registered `TracingSubscriber`. Spans opened with `tracer.trace()` do not have
-these phases. The subscriber dispatches each phase with `(ctx,)`, in this order:
-
-- `span.starting.<event_name>` runs before the span exists. Listeners can still change the event, and the subscriber
-  derives the parent, resource and tags of the span from the changed fields.
-- `span.started.<event_name>` runs after the span exists and the `on_started` handlers ran. A handler that
-  injects propagation headers has sampled the trace, so changed tags no longer affect sampling.
-- `span.finishing.<event_name>` runs when the context ends, before the `on_ended` handlers run, the exception is recorded
-  and the span finishes.
-
-### Operations that outlive the call
-
-A `with` block ends the context, and with it the span. If the operation continues after the block, pick the first of
-these that fits:
-
-- `ctx.end_when_done(future, on_result=None)` for an `asyncio` or `concurrent.futures` future. The context ends with the
-  exception of the future, or with `CancelledError` if it is cancelled. `on_result` gets the result while the event can
-  still be changed.
-- `ctx.keep_open()` inside the block, once the operation has started and something else ends the context, for example the
-  wrapper of a stream. An exception that leaves the block still ends the context.
-- `core.start_context(event)`, if the start and the end are in different callbacks. It restores the execution context
-  that was current before the call, so code that runs in between does not see this one in `core.current`. It does not
-  touch the active span: `event.activate` decides whether the new span stays active until it finishes. Set it to `False`
-  if the end can run in another task or thread.
-
-After `keep_open` and `start_context` the new owner calls `ctx.dispatch_ended_event(*exc_info)` on every path, also for
-`BaseException`. Only the first end counts. Attach all final event data before. Set `event.error` for an error that the
-library reports without raising it.
+Change `event.tags` and `event.resource` for what the integration learns during the operation: the span gets the changes
+when it finishes, before `on_ended` handlers run. Dispatch `ContextUpdateEvent` if they must be on the span earlier.
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
