@@ -20,6 +20,7 @@ components:
   anyio:
     - ddtrace/contrib/internal/anyio/*
   asgi:
+    - ddtrace/_trace/websocket.py
     - ddtrace/contrib/asgi.py
     - ddtrace/contrib/internal/asgi/*
   asyncio:
@@ -114,6 +115,7 @@ components:
     - ddtrace/contrib/falcon.py
     - ddtrace/contrib/internal/falcon/*
   fastapi:
+    - ddtrace/_trace/websocket.py
     - ddtrace/contrib/internal/fastapi/*
   flask:
     - ddtrace/contrib/internal/flask/*
@@ -219,6 +221,7 @@ components:
   sqlite3:
     - ddtrace/contrib/internal/sqlite3/*
   starlette:
+    - ddtrace/_trace/websocket.py
     - ddtrace/contrib/internal/starlette/*
   structlog:
     - ddtrace/contrib/internal/structlog/*

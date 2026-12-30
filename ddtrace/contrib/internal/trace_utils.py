@@ -37,7 +37,6 @@ from ddtrace._trace.http_meta import set_http_meta  # noqa:F401
 from ddtrace._trace.propagation import activate_distributed_headers  # noqa:F401
 from ddtrace._trace.propagation import distributed_tracing_enabled  # noqa:F401
 from ddtrace._trace.span import Span
-from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.contrib._events.web_framework import WebFrameworkEvents
 from ddtrace.contrib.internal.trace_utils_base import USER_AGENT_PATTERNS  # noqa:F401
 from ddtrace.contrib.internal.trace_utils_base import _get_header_value_case_insensitive  # noqa:F401
@@ -50,12 +49,9 @@ from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.compat import ensure_text
 from ddtrace.internal.constants import _WEB_REQUEST_STARTING_DISPATCHED
-from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
-from ddtrace.internal.constants import W3C_TRACESTATE_KEY
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import config  # noqa:F401
 from ddtrace.internal.settings.standalone import standalone_config
-from ddtrace.internal.utils.http import w3c_get_tracestate_list_member
 
 # Re-exported for backwards compatibility; the real implementations live in
 # ddtrace.internal.utils.service since they have no contrib-specific dependencies.
@@ -133,35 +129,6 @@ def with_traced_module(func):
 def is_tracing_enabled() -> bool:
     tracer = core.root.get_item("tracer")
     return tracer is not None and (tracer.enabled or standalone_config.apm_opt_out)
-
-
-def _copy_trace_level_tags(target_span: Span, parent: Span):
-    """
-    Copies baggage, tags, origin, sampling decision from parent span to target span.
-    """
-    for key, value in parent.context._baggage.items():
-        target_span.context.set_baggage_item(key, value)
-        target_span._set_attribute(f"baggage.{key}", value)
-
-    if parent.context.sampling_priority is not None:
-        target_span.context.sampling_priority = parent.context.sampling_priority
-
-    # Materialize a deferred local decision before detaching it from the parent trace.
-    _ = parent.context._tracestate
-    raw_tracestate = parent.context._meta.get(W3C_TRACESTATE_KEY, "")
-    ot_value = w3c_get_tracestate_list_member(raw_tracestate, "ot")
-    if ot_value is not None:
-        # WebSocket message spans start independent traces. Copy only canonical ot=
-        # sampling data; other vendor members describe the parent trace.
-        target_span.context._meta[W3C_TRACESTATE_KEY] = "ot=" + ot_value
-
-    if parent.context._meta.get(_ORIGIN_KEY):
-        target_span._set_attribute(_ORIGIN_KEY, parent.context._meta[_ORIGIN_KEY])
-
-    if parent.context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY):
-        target_span._set_attribute(
-            SAMPLING_DECISION_TRACE_TAG_KEY, parent.context._meta[SAMPLING_DECISION_TRACE_TAG_KEY]
-        )
 
 
 def _flatten(

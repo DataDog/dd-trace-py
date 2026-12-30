@@ -16,6 +16,7 @@ from hypothesis.strategies import tuples
 import pytest
 
 from ddtrace import config
+from ddtrace._trace.subscribers.websocket import _copy_trace_level_tags
 from ddtrace.contrib import trace_utils as public_trace_utils
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.contrib.internal import trace_utils_async
@@ -53,7 +54,7 @@ def test_copy_trace_level_tags_copies_independent_otel_tracestate():
     parent.context.sampling_priority = 1
     parent.context._publish_sampling_decision(1, 0.1, True)
 
-    trace_utils._copy_trace_level_tags(target, parent)
+    _copy_trace_level_tags(target, parent)
 
     assert target.context.sampling_priority == parent.context.sampling_priority
     assert target.context._meta[W3C_TRACESTATE_KEY] == parent.context._meta[W3C_TRACESTATE_KEY]
@@ -72,7 +73,7 @@ def test_copy_trace_level_tags_preserves_inherited_otel_fields():
     parent.context.sampling_priority = 1
     parent.context._meta[W3C_TRACESTATE_KEY] = "congo=value,ot=rv:1234567890abcd;th:e6666666666668;future:value"
 
-    trace_utils._copy_trace_level_tags(target, parent)
+    _copy_trace_level_tags(target, parent)
 
     assert target.context._meta[W3C_TRACESTATE_KEY] == "ot=rv:1234567890abcd;th:e6666666666668;future:value"
     assert target.context._tracestate == "dd=s:1,ot=rv:1234567890abcd;th:e6666666666668;future:value"
