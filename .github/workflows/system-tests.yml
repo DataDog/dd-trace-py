@@ -87,6 +87,16 @@ jobs:
 
       - name: Build datadog_lambda layer
         run: |
+          # The layer build copies these wheels into /build/artifacts inside Docker.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          dockerfile = Path("Dockerfile")
+          source = dockerfile.read_text()
+          install = "RUN pip install --no-cache-dir ."
+          assert install in source, "Lambda Dockerfile install step changed"
+          dockerfile.write_text(source.replace(install, "RUN PIP_FIND_LINKS=/build/artifacts pip install --no-cache-dir .", 1))
+          PYTHON
           wheel_path=$(find ./artifacts -name "ddtrace-*cp313*manylinux*.whl" | head -n 1)
           ARCH=amd64 PYTHON_VERSION=3.13 DD_TRACE_WHEEL=$wheel_path ./scripts/build_layers.sh
 
