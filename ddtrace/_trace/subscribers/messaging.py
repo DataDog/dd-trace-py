@@ -49,14 +49,12 @@ class MessagingProduceSubscriber(TracingSubscriber[MessagingProducerEvent]):
             event.distributed_headers is not None or event.inject_headers is not None
         ) and trace_utils.distributed_tracing_enabled(event.integration_config):
             context = span_from_context(ctx).context
-            if event.inject_headers is None:
+            if event.distributed_headers is not None:
                 HTTPPropagator.inject(context, cast(dict[str, str], event.distributed_headers))
-            else:
-                # distributed_headers can also hold headers of the message, which inject_headers must not copy.
+            if event.inject_headers is not None:
+                # Not those of distributed_headers, which can also hold headers of one message.
                 headers: dict[str, str] = {}
                 HTTPPropagator.inject(context, headers)
-                if event.distributed_headers is not None:
-                    event.distributed_headers.update(headers)
                 event.inject_headers(headers)
 
     @classmethod

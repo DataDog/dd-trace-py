@@ -39,7 +39,10 @@ def _is_error(event: TracingEvent, exc: BaseException) -> bool:
     """Ask event.is_error. If it fails, the exception is an error, and the span still finishes."""
     try:
         return event.is_error is None or event.is_error(exc)
-    except Exception:
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:
+        # Not only Exception: reading a cancelled future raises asyncio.CancelledError.
         log.debug("is_error failed for %r", type(exc), exc_info=True)
         return True
 
