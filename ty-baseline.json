@@ -495,14 +495,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_contrib/fastapi/__init__.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 66,
-        "endColumn": 105,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_contrib/grpc/__init__.py": [
       {
         "rule": "truthiness-test-of-iterable",
