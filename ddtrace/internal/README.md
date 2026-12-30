@@ -107,9 +107,9 @@ web request bundle.
 
 Product-neutral subscriber machinery (`Subscriber`, `ContextSubscriber`, and
 `SubscriberBundle`) lives in `ddtrace.internal.core.subscriber`. Keep shared
-dispatch and registration behavior there. The span-creating base (`TracingSubscriber`)
-and span exception handling remain in `ddtrace._trace.subscribers._base`, alongside the
-tracing subscribers that use them.
+dispatch and registration behavior there. Span-creating bases (`TracingSubscriber`
+and `SpanLifecycleSubscriber`) and span exception handling remain in
+`ddtrace._trace.subscribers._base`, alongside the tracing subscribers that use them.
 
 Products can group related subscribers with `SubscriberBundle` from
 `ddtrace.internal.core.subscriber`:
@@ -213,6 +213,10 @@ remote activation, and runtime switches share `load_appsec()` / `disable_appsec(
 product `stop()` also removes the operation listeners. These bundles do not own
 request cleanup, whose listeners remain registered separately. Repeated activation
 restores listeners after a reset without caching registration state.
+
+The subscribers of the web request events are in the `REQUEST_SUBSCRIBERS` bundles of the
+same module. AppSec registers them once, when it loads its listeners, and keeps them after it
+is disabled: requests that are running at that moment still need them to finish.
 
 ### WSGI request lifecycle
 

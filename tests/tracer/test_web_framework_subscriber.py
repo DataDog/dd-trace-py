@@ -4,7 +4,6 @@ from typing import Any
 import pytest
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace.ext import http
@@ -22,7 +21,7 @@ class _NoCompletionTaggingEvent(WebFrameworkRequestEvent):
 
 @dataclass
 class _NoCompletionServiceEvent(WebFrameworkRequestEvent):
-    service_mode: ServiceMode = ServiceMode.RESOLVE_ONCE
+    resolve_service_on_end = False
 
 
 def _event(event_type: type[WebFrameworkRequestEvent] = WebFrameworkRequestEvent, **fields: Any) -> Any:
@@ -69,6 +68,19 @@ def test_request_is_tagged_at_completion_by_default(test_spans: Any) -> None:
     assert span.get_tag(http.URL) == "http://localhost/path?q=1"
     assert span.get_tag(http.QUERY_STRING) == "q=1"
     assert span.get_tag(http.STATUS_CODE) == "200"
+    assert test_spans.pop() == [span]
+
+
+@pytest.mark.parametrize("fields", ({"resource": "GET /path"}, {"allow_default_resource": True}))
+def test_completion_keeps_what_the_application_replaced_after_updates(test_spans: Any, fields: dict[str, Any]) -> None:
+    event = _event(tagged_by_updates=True, **fields)
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        span.resource = "application"
+        span._set_attribute(http.METHOD, "OVERRIDE")
+        event.response_status_code = 200
+    assert span.resource == "application"
+    assert span.get_tag(http.METHOD) == "OVERRIDE"
     assert test_spans.pop() == [span]
 
 
@@ -144,7 +156,7 @@ def test_response_started_without_span_is_ignored() -> None:
 
 
 def test_completion_tagging_can_be_disabled(test_spans: Any) -> None:
-    event = _event(_NoCompletionTaggingEvent, resource="GET /path", tags={"extra": "tag"})
+    event = _event(_NoCompletionTaggingEvent, resource="GET /path", additional_tags={"extra": "tag"})
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
         event.response_status_code = 200

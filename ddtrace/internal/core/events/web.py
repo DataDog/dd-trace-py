@@ -1,12 +1,13 @@
-"""Point events of a web request, shared by the server integrations and the products that act on requests.
+"""Events of a web request, shared by the server integrations and the products that act on requests.
 
-Integrations dispatch them inside the request context, or a context below it, and fill the fields with library data.
+Each event marks one moment of a request, and WebRequestBaseEvent holds the fields that they share. Integrations
+dispatch them inside the request context, or a context below it, and fill the fields with library data.
 Products listen and answer through the fields documented as written by products. Dispatching is always synchronous;
 only WebRequestBodyEvent.pending is awaited, by async integrations.
 
 Contracts import neither the settings nor the blocking exception, so an IntegrationConfig is typed as Any here and a
 BlockingException as BaseException. Listeners read the configuration from the config property, and those that need
-framework objects check WebPointEvent.framework.
+framework objects check WebRequestBaseEvent.framework.
 """
 
 from collections.abc import Awaitable
@@ -19,7 +20,6 @@ from typing import Optional
 from typing import Union
 
 from ddtrace.internal import core
-from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 from ddtrace.internal.core.events.update import ContextUpdateEvent
@@ -38,7 +38,7 @@ def _reporting_config(integration_config: Any, context: Optional[core.ExecutionC
 
 
 @dataclass
-class WebPointEvent(Event):
+class WebRequestBaseEvent(Event):
     """Fields shared by the events that need the request context. Pass all fields by keyword."""
 
     context: core.ExecutionContext[Any] = event_field()
@@ -65,11 +65,10 @@ class WebRequestUpdateEvent(ContextUpdateEvent):
 
     event_name = "web.request.update"
 
-    # As in WebPointEvent. Required without a context.
+    # As in WebRequestBaseEvent. Required without a context.
     integration_config: Any = event_field(default=None)
     # The route in resource. OTel semantics name the span from it, also when the span does not report http.route.
     resource_route: Optional[str] = event_field(default=None)
-    measured: bool = event_field(default=False)
     method: Optional[str] = event_field(default=None)
     url: Optional[str] = event_field(default=None)
     # The host that an HTTP client connects to.
@@ -95,7 +94,7 @@ class WebRequestUpdateEvent(ContextUpdateEvent):
 
 
 @dataclass
-class WebRequestBodyEvent(WebPointEvent):
+class WebRequestBodyEvent(WebRequestBaseEvent):
     """The request body can be read, before the application reads it.
 
     A product that consumes the body must leave it readable: rewind or replace wsgi.input in environ, or replace
@@ -115,7 +114,7 @@ class WebRequestBodyEvent(WebPointEvent):
 
 
 @dataclass
-class WebRequestHandleEvent(WebPointEvent):
+class WebRequestHandleEvent(WebRequestBaseEvent):
     """The framework is about to run application code with this request object."""
 
     event_name = "web.request.handle"
@@ -124,7 +123,7 @@ class WebRequestHandleEvent(WebPointEvent):
 
 
 @dataclass
-class WebRequestInspectEvent(WebPointEvent):
+class WebRequestInspectEvent(WebRequestBaseEvent):
     """The metadata reported so far is complete enough to decide whether the request goes on."""
 
     event_name = "web.inspect"
@@ -137,20 +136,7 @@ class WebRequestInspectEvent(WebPointEvent):
 
 
 @dataclass
-class WebViewCallEvent(WebPointEvent):
-    """A view is about to be called."""
-
-    event_name = "web.view.call"
-
-    # Written by products to change the arguments of the view.
-    args: tuple[Any, ...] = event_field(default=())
-    kwargs: dict[str, Any] = event_field(default_factory=dict)
-    # Written by products to replace the call.
-    response_override: Optional[ResponseOverride] = event_field(default=None)
-
-
-@dataclass
-class WebResponseBodyEvent(WebPointEvent):
+class WebResponseBodyEvent(WebRequestBaseEvent):
     """The application produced the response body, or a part of it, and it was not sent yet.
 
     Integrations that know the status at this point set status_code: products then judge the status and headers, and
@@ -175,16 +161,7 @@ class WebResponseBodyEvent(WebPointEvent):
 
 
 @dataclass
-class WebRequestReturnedEvent(WebPointEvent):
-    """The application returned or failed. Its response may still have to be iterated."""
-
-    event_name = "web.request.returned"
-
-    exc_info: ExcInfoType = event_field()
-
-
-@dataclass
-class WebRequestBlockedEvent(WebPointEvent):
+class WebRequestBlockedEvent(WebRequestBaseEvent):
     """Asks for the response of a blocked request. Integrations call blocked_response() instead of dispatching it."""
 
     event_name = "web.request.blocked"
