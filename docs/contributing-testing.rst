@@ -64,6 +64,18 @@ You can access it and run repository tools with commands such as:
     $ scripts/ddtest scripts/lint style
 
 
+How do I test split-package changes before a release?
+-----------------------------------------------------
+
+Pin the prerequisite package versions and add their commit-specific wheel indexes to
+``tool.uv.find-links`` in ``pyproject.toml``. CI installs that use pip also need
+``PIP_FIND_LINKS``; cibuildwheel receives it through ``CIBW_ENVIRONMENT``.
+
+The dependency-wheel staging script copies matching pinned platform wheels and universal
+Python wheels from these indexes into downstream test artifacts. Development pins can
+also use the private prerelease index. Remove the branch's index overrides after the
+pinned versions are published.
+
 How do I run only the tests I care about?
 -----------------------------------------
 

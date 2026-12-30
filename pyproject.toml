@@ -134,6 +134,11 @@ Homepage = "https://github.com/DataDog/dd-trace-py"
 "Source Code" = "https://github.com/DataDog/dd-trace-py/"
 
 [tool.uv]
+# Prerequisite wheels for this branch until both package versions are released.
+find-links = [
+    "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-native.html",
+    "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-internal.html",
+]
 # The test agent used by lint pins an older SDK than the logging extra supports.
 conflicts = [[{ extra = "opentelemetry" }, { group = "lint" }]]
 

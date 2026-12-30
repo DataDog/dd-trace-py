@@ -56,6 +56,9 @@ jobs:
       # to be the only way getting debug symbols out from the container while
       # we don't mess up with RECORD file.
       CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: python scripts/zip_filter.py "{wheel}" "*.c" "*.cpp" "*.cc" "*.h" "*.hpp" "*.pyx" "*.md" && mv "{wheel}" "{dest_dir}"
+      CIBW_ENVIRONMENT: >-
+        PIP_FIND_LINKS="https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-native.html https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-internal.html"
+        UV_FIND_LINKS="https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-native.html https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-internal.html"
       CIBW_TEST_COMMAND: "python {project}/tests/smoke_test.py"
 
     steps:
