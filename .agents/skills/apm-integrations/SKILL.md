@@ -47,7 +47,8 @@ may have mypy exemptions, so passing checks alone does not establish that new co
   manifests, test environments, and documentation.
 - [Anti-patterns](references/anti-patterns.md): patch, configuration, and deferred-event pitfalls.
 - [Design decisions](references/design-decisions.md): event ownership and package boundaries.
-- [Contributor guide](../../../docs/contributing-integrations.rst): compatibility and manifest policy.
+- [Contributor guide](../../../docs/contributing-integrations.rst): compatibility and manifest policy,
+  including required validation against the public v1 JSON Schema.
 
 Use `run-tests`, `lint`, and `releasenote` for validation and PR preparation. Version bumps (adding a
 newer library version to the tested matrix) do not need a release note. Match current signatures
