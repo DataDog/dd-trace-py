@@ -127,10 +127,22 @@ class WebSocketMessageSubscriber(TracingSubscriber[WebSocketMessageEvent]):
     event_names = (WebSocketMessageEvent.event_name,)
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[WebSocketMessageEvent]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[WebSocketMessageEvent]) -> None:
         request_span = find_span_on_context(ctx.event.request_context)
         if request_span is not None:
             ctx.event.service = request_span.service
+        super()._on_context_started(ctx)
+
+    @classmethod
+    def _on_context_ended(
+        cls,
+        ctx: core.ExecutionContext[WebSocketMessageEvent],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+    ) -> None:
+        if exc_info[1] is not None and not isinstance(exc_info[1], Exception):
+            # Servers cancel a pending receive when they shut down or the request ends. That is not an error.
+            exc_info = (None, None, None)
+        super()._on_context_ended(ctx, exc_info)
 
     @classmethod
     def on_ended(

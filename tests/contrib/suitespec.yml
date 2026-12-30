@@ -66,7 +66,6 @@ components:
     - ddtrace/contrib/internal/consul/*
     - ddtrace/ext/consul.py
   contrib:
-    - ddtrace/_trace/messaging.py
     # Shared package infrastructure (not covered by any specific component)
     - ddtrace/contrib/__init__.py
     - ddtrace/contrib/trace_utils.py
@@ -75,6 +74,7 @@ components:
     - ddtrace/contrib/internal/trace_utils.py
     - ddtrace/contrib/internal/trace_utils_async.py
     - ddtrace/contrib/internal/trace_utils_base.py
+    - ddtrace/contrib/internal/web_blocking.py
     # Shared ext files used broadly across many integrations
     - ddtrace/ext/__init__.py
     - ddtrace/ext/http.py
@@ -143,6 +143,7 @@ components:
   integration_registry:
     - scripts/integration_registry/*
   jinja2:
+    - ddtrace/_trace/template.py
     - ddtrace/contrib/internal/jinja2/*
   kafka:
     - ddtrace/contrib/internal/kafka/*
@@ -158,6 +159,7 @@ components:
   loguru:
     - ddtrace/contrib/internal/loguru/*
   mako:
+    - ddtrace/_trace/template.py
     - ddtrace/contrib/internal/mako/*
   mlflow:
     - ddtrace/contrib/internal/mlflow/*
