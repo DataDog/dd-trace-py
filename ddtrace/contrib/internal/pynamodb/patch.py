@@ -2,26 +2,27 @@
 Trace queries to botocore api done via a pynamodb client
 """
 
+from typing import Any
+from typing import Callable
+from typing import Optional
+
 import pynamodb.connection.base
 import wrapt
 
 from ddtrace import config
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib import trace_utils
+from ddtrace._trace.events import DatastoreOperationEvent
+from ddtrace._trace.events import ServiceMode
+from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
 from ddtrace.contrib.internal.trace_utils import unwrap
-from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_cloud_api_operation
 from ddtrace.internal.schema import schematize_service_name
-from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import deep_getattr
-from ddtrace.trace import tracer
 
 
 # Pynamodb connection class
@@ -57,47 +58,43 @@ def unpatch():
         unwrap(pynamodb.connection.base.Connection, "_make_api_call")
 
 
-def patched_api_call(original_func, instance, args, kwargs):
+def patched_api_call(
+    original_func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     if not is_tracing_enabled():
         return original_func(*args, **kwargs)
 
-    with tracer.trace(
-        schematize_cloud_api_operation("pynamodb.command", cloud_provider="aws", cloud_service="dynamodb"),
-        span_type=SpanTypes.HTTP,
-    ) as span:
-        set_service_and_source(span, trace_utils.ext_service(None, config.pynamodb, "pynamodb"), config.pynamodb)
-        span._set_attribute(COMPONENT, config.pynamodb.integration_name)
-        span._set_attribute(db.SYSTEM, "dynamodb")
+    operation: Optional[str] = get_argument_value(args, kwargs, 0, "operation_name", optional=True)
+    operation_kwargs: Any = get_argument_value(args, kwargs, 1, "operation_kwargs", optional=True)
 
-        # set span.kind to the type of operation being performed
-        span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
+    resource = operation if isinstance(operation, str) else "Unknown"
+    tags: dict[str, Any] = {db.SYSTEM: "dynamodb"}
+    table_name = operation_kwargs.get("TableName") if isinstance(operation_kwargs, dict) else None
+    if isinstance(table_name, str):
+        tags["table_name"] = tags["tablename"] = table_name
+        resource = f"{resource} {table_name}"
 
-        span._set_attribute(_SPAN_MEASURED_KEY, 1)
-
-        try:
-            operation = get_argument_value(args, kwargs, 0, "operation_name")
-            span.resource = operation
-
-            if args[1] and "TableName" in args[1]:
-                table_name = args[1]["TableName"]
-                span._set_attribute("table_name", table_name)
-                span._set_attribute("tablename", table_name)
-                span.resource = span.resource + " " + table_name
-
-        except ArgumentError:
-            span.resource = "Unknown"
-            operation = None
-
+    with core.context_with_event(
+        DatastoreOperationEvent(
+            component=config.pynamodb.integration_name,
+            integration_config=config.pynamodb,
+            operation_name=schematize_cloud_api_operation(
+                "pynamodb.command", cloud_provider="aws", cloud_service="dynamodb"
+            ),
+            span_type=SpanTypes.HTTP,
+            service=ext_service(None, config.pynamodb, "pynamodb"),
+            service_mode=ServiceMode.RESOLVE_AFTER_START,
+            resource=resource,
+            tags=tags,
+        )
+    ) as ctx:
+        # The first access to the client creates it, which is part of the operation: it takes time and can fail.
         region_name = deep_getattr(instance, "client.meta.region_name")
-
-        meta = {
+        request_tags: dict[str, Any] = {
             "aws.agent": "pynamodb",
             "aws.operation": operation,
             "aws.region": region_name,
             "region": region_name,
         }
-        span.set_tags(meta)
-
-        result = original_func(*args, **kwargs)
-
-        return result
+        core.dispatch_event(ContextUpdateEvent(context=ctx, tags=request_tags))
+        return original_func(*args, **kwargs)
