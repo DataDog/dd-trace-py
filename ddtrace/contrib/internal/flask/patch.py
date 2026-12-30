@@ -40,6 +40,7 @@ from ddtrace import config
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.contrib.internal.wsgi.wsgi import _DDWSGIMiddlewareBase
+from ddtrace.contrib.internal.wsgi.wsgi import construct_url
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
@@ -124,10 +125,10 @@ class _FlaskWSGIMiddleware(_DDWSGIMiddlewareBase):
             if block_config := get_blocked():
                 # response code must be set here, or it will be too late
                 result_content = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "flask.block.request.content", ()
-                ).block_requested
+                    "wsgi.block.started", (ctx, construct_url)
+                ).status_headers_content
                 if result_content:
-                    _, status, response_headers = result_content.value
+                    status, response_headers, _ = result_content.value
                     result = start_response(str(status), response_headers)
                 else:
                     response_headers = (
