@@ -38,3 +38,4 @@ class RabbitMQConsumeEvent(MessagingConsumeEvent, RabbitMQEvent):
     redelivered: Optional[bool] = event_field(default=None)
     message_headers: Optional[dict[str, Any]] = event_field(default=None)
     propagation_as_span_links: bool = event_field(default=False)
+    start_ns: Optional[int] = event_field(default=None)
