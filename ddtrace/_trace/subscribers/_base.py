@@ -91,7 +91,10 @@ def _is_error(event: Optional[TracingEvent], exc: BaseException) -> bool:
     is_error = getattr(event, "is_error", None)
     try:
         return is_error is None or is_error(exc)
-    except Exception:
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:
+        # Not only Exception: reading a cancelled future raises asyncio.CancelledError.
         log.debug("is_error failed for %r", type(exc), exc_info=True)
         return True
 
