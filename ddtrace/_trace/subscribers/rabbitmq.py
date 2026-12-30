@@ -51,12 +51,12 @@ class RabbitMQProduceSubscriber(MessagingProduceSubscriber):
     event_names = (RabbitMQProducerEvent.event_name,)
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: RabbitMQProducerEvent = ctx.event
         # Populate resource and tags before MessagingProduceSubscriber.on_started injects headers and triggers sampling.
         event.resource = _safe_resource(event.destination)
         _populate_common_tags(event)
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:
@@ -81,7 +81,7 @@ class RabbitMQConsumeSubscriber(MessagingConsumeSubscriber):
         )
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: RabbitMQConsumeEvent = ctx.event
         event.resource = _safe_resource(event.destination)
         _populate_common_tags(event)
@@ -105,7 +105,7 @@ class RabbitMQConsumeSubscriber(MessagingConsumeSubscriber):
                     event.use_active_context = False
         if event.activate and event.distributed_context is not None:
             ctx.set_item("previous_active_context", tracer.context_provider.active())
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:

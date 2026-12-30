@@ -3,8 +3,8 @@ from enum import Enum
 from typing import Any
 from typing import Optional
 
-from ddtrace._trace.messaging import MessagingEvent
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
+from ddtrace.contrib._events.messaging import MessagingEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.internal.core.events import event_field
 
@@ -38,3 +38,4 @@ class RabbitMQConsumeEvent(MessagingConsumeEvent, RabbitMQEvent):
     redelivered: Optional[bool] = event_field(default=None)
     message_headers: Optional[dict[str, Any]] = event_field(default=None)
     propagation_as_span_links: bool = event_field(default=False)
+    start_ns: Optional[int] = event_field(default=None)
