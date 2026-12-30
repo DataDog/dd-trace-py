@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where dictionary entries whose key is an instance of a ``str`` subclass
+    were not inspected.
+  - |
+    App and API Protection: Fixes an issue where deeply nested inputs could be reported as exceeding the container
+    size limit when they did not.
