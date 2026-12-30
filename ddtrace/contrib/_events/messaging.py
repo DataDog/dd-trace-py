@@ -23,57 +23,37 @@ class MessagingEvents(str, Enum):
     CONSUME = "messaging.consume"
 
 
-def _span_name(messaging_operation: str, provider: Optional[str], direction: SpanDirection) -> str:
-    """Schematize the operation, or keep it as a literal span name when there is no provider."""
-    if provider is None:
-        return messaging_operation
-    return schematize_messaging_operation(messaging_operation, provider=provider, direction=direction)
-
-
 @dataclass
-class MessagingEvent(TracingEvent):
-    """Message data that producers and consumers share. The messaging subscribers tag the fields that are set."""
-
-    # Override ClassVar from TracingEvent with an instance field, since some message spans have no type.
-    span_type: Optional[str] = event_field(default=SpanTypes.WORKER)  # type: ignore[misc]  # ty: ignore[incompatible-attribute-override]
-
-    # Upstream trace headers, read when activate_distributed_headers is set.
-    request_headers: Optional[MutableMapping[str, Any]] = event_field(default=None)
-
-    messaging_system: Optional[str] = event_field(default=None)
-    destination: Optional[str] = event_field(default=None)
-    # The messaging.operation tag, for example "send". It does not affect the span name.
-    messaging_op: Optional[str] = event_field(default=None)
-    # Can be set until the span finishes, for clients that learn the id from the broker.
-    message_id: Optional[str] = event_field(default=None)
-
-
-@dataclass
-class MessagingProducerEvent(MessagingEvent):
+class MessagingProducerEvent(TracingEvent):
     event_name = MessagingEvents.PRODUCE.value
     span_kind = SpanKind.PRODUCER
+    span_type = SpanTypes.WORKER
 
     messaging_operation: InitVar[str] = event_field()
-    # None keeps messaging_operation as the literal span name.
-    provider: InitVar[Optional[str]] = event_field(default=None)
+    provider: InitVar[str] = event_field()
 
-    def __post_init__(self, messaging_operation: str, provider: Optional[str]) -> None:
-        self.operation_name = _span_name(messaging_operation, provider, SpanDirection.OUTBOUND)
+    def __post_init__(self, messaging_operation: str, provider: str) -> None:
+        self.operation_name = schematize_messaging_operation(
+            messaging_operation, provider=provider, direction=SpanDirection.OUTBOUND
+        )
 
     distributed_headers: Optional[MutableMapping[str, Any]] = event_field(default=None)
 
 
 @dataclass
-class MessagingConsumeEvent(MessagingEvent):
+class MessagingConsumeEvent(TracingEvent):
     event_name = MessagingEvents.CONSUME.value
     span_kind = SpanKind.CONSUMER
+    span_type = SpanTypes.WORKER
 
+    request_headers: Optional[MutableMapping[str, Any]] = event_field(default=None)
     span_links: list["Context"] = event_field(default_factory=list)
 
     messaging_operation: InitVar[str] = event_field()
-    # None keeps messaging_operation as the literal span name.
-    provider: InitVar[Optional[str]] = event_field(default=None)
+    provider: InitVar[str] = event_field()
     direction: InitVar[SpanDirection] = event_field(default=SpanDirection.PROCESSING)
 
-    def __post_init__(self, messaging_operation: str, provider: Optional[str], direction: SpanDirection) -> None:
-        self.operation_name = _span_name(messaging_operation, provider, direction)
+    def __post_init__(self, messaging_operation: str, provider: str, direction: SpanDirection) -> None:
+        self.operation_name = schematize_messaging_operation(
+            messaging_operation, provider=provider, direction=direction
+        )

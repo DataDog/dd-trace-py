@@ -116,9 +116,6 @@ Direct-span integrations moved onto events keep the spans they emit today. `Serv
 unmeasured. `start_ns`, set after creating the event, backdates a span.
 New integrations use the defaults.
 
-Producers that send several messages, or whose messages need another container, set `distributed_headers` to an empty dict
-and copy it to the messages right after the context opens.
-
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
 listeners consume to create spans. Used by botocore,
