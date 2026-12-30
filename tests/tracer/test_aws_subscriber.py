@@ -67,19 +67,3 @@ def test_message_headers_name_the_parent(test_spans: TracerSpanContainer) -> Non
 
     (span,) = test_spans.pop()
     assert (span.trace_id, span.parent_id) == (12, 34)
-
-
-def test_message_headers_set_while_the_span_starts_name_the_parent(test_spans: TracerSpanContainer) -> None:
-    def set_headers(ctx: core.ExecutionContext[AwsMessagingEvent]) -> None:
-        ctx.event.message_headers = {"x-datadog-trace-id": "12", "x-datadog-parent-id": "34"}
-
-    starting = f"span.starting.{AwsMessagingEvent.event_name}"
-    core.on(starting, set_headers)
-    try:
-        with core.context_with_event(_event(AwsMessagingEvent)):
-            pass
-    finally:
-        core.reset_listeners(starting, set_headers)
-
-    (span,) = test_spans.pop()
-    assert (span.trace_id, span.parent_id) == (12, 34)

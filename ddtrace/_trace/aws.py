@@ -3,7 +3,6 @@ from typing import Any
 from typing import Callable
 from typing import Optional
 
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
@@ -18,8 +17,7 @@ class AwsApiCallEvent(AwsApiCallBaseEvent, TracingEvent):
     event_name = "aws.api_call"
     span_type = SpanTypes.HTTP
     span_kind = SpanKind.CLIENT
-
-    service_mode: ServiceMode = event_field(default=ServiceMode.RESOLVE_ONCE)
+    resolve_service_on_end = False
 
     # Integrations pass the schematized name.
     operation_name: str = event_field()

@@ -79,11 +79,11 @@ class AwsMessagingSubscriber(AwsApiCallSubscriber):
     event_names = (AwsMessagingEvent.event_name,)
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: AwsMessagingEvent = ctx.event
         if event.message_headers is not None:
             # HTTPPropagator.extract has no return annotation in the legacy propagation API.
             parent = HTTPPropagator.extract(event.message_headers)  # type: ignore[no-untyped-call]
             if parent.trace_id is not None:
                 event.parent = parent
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
