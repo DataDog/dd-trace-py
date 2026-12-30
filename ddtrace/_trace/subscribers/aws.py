@@ -4,7 +4,7 @@ from typing import Optional
 
 from ddtrace._trace.aws import AwsApiCallEvent
 from ddtrace._trace.aws import AwsMessagingEvent
-from ddtrace._trace.subscribers._base import TracingSubscriber
+from ddtrace._trace.subscribers._base import SpanLifecycleSubscriber
 from ddtrace.internal import core
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.propagation.http import HTTPPropagator
@@ -14,7 +14,7 @@ from ddtrace.propagation.http import HTTPPropagator
 # functions, which load this module with ddtrace.
 
 
-class AwsApiCallSubscriber(TracingSubscriber[AwsApiCallEvent]):
+class AwsApiCallSubscriber(SpanLifecycleSubscriber[AwsApiCallEvent]):
     event_names = (AwsApiCallEvent.event_name,)
 
     @classmethod
@@ -79,11 +79,11 @@ class AwsMessagingSubscriber(AwsApiCallSubscriber):
     event_names = (AwsMessagingEvent.event_name,)
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: AwsMessagingEvent = ctx.event
         if event.message_headers is not None:
             # HTTPPropagator.extract has no return annotation in the legacy propagation API.
             parent = HTTPPropagator.extract(event.message_headers)  # type: ignore[no-untyped-call]
             if parent.trace_id is not None:
                 event.parent = parent
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
