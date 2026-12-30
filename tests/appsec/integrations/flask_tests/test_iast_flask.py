@@ -1387,7 +1387,7 @@ class FlaskAppSecIASTEnabledTestCase(BaseFlaskTestCase):
             resp = Response("OK")
 
             # label test_flask_insecure_cookie
-            resp.set_cookie("insecure", "cookie", secure=False, httponly=True, samesite="Strict")
+            resp.set_cookie("insecure", "cookie", None, None, "/", None, False, True, "Strict")
             return resp
 
         with override_global_config(
@@ -1428,7 +1428,7 @@ class FlaskAppSecIASTEnabledTestCase(BaseFlaskTestCase):
             tainted_string = request.form.get("name")
             assert is_pyobject_tainted(tainted_string)
             resp = Response("OK")
-            resp.set_cookie("insecure", "", secure=False, httponly=True, samesite="Strict")
+            resp.set_cookie("insecure", "", None, None, "/", None, False, True, "Strict")
             return resp
 
         with override_global_config(
@@ -1458,7 +1458,7 @@ class FlaskAppSecIASTEnabledTestCase(BaseFlaskTestCase):
             resp = Response("OK")
 
             # label test_flask_no_http_only_cookie
-            resp.set_cookie("insecure", "cookie", secure=True, httponly=False, samesite="Strict")
+            resp.set_cookie("insecure", "cookie", None, None, "/", None, True, False, "Strict")
             return resp
 
         with override_global_config(
@@ -1497,7 +1497,7 @@ class FlaskAppSecIASTEnabledTestCase(BaseFlaskTestCase):
             tainted_string = request.form.get("name")
             assert is_pyobject_tainted(tainted_string)
             resp = Response("OK")
-            resp.set_cookie("insecure", "", secure=True, httponly=False, samesite="Strict")
+            resp.set_cookie("insecure", "", None, None, "/", None, True, False, "Strict")
             return resp
 
         with override_global_config(
@@ -1528,7 +1528,7 @@ class FlaskAppSecIASTEnabledTestCase(BaseFlaskTestCase):
             resp = Response("OK")
 
             # label test_flask_no_samesite_cookie
-            resp.set_cookie("insecure", "cookie", secure=True, httponly=True, samesite="None")
+            resp.set_cookie("insecure", "cookie", None, None, "/", None, True, True, "None")
             return resp
 
         with override_global_config(
@@ -1568,7 +1568,7 @@ class FlaskAppSecIASTEnabledTestCase(BaseFlaskTestCase):
             tainted_string = request.form.get("name")
             assert is_pyobject_tainted(tainted_string)
             resp = Response("OK")
-            resp.set_cookie("insecure", "", secure=True, httponly=True, samesite="None")
+            resp.set_cookie("insecure", "", None, None, "/", None, True, True, "None")
             return resp
 
         with override_global_config(
@@ -1594,7 +1594,7 @@ class FlaskAppSecIASTEnabledTestCase(BaseFlaskTestCase):
             tainted_string = request.form.get("name")
             assert is_pyobject_tainted(tainted_string)
             resp = Response("OK")
-            resp.set_cookie("insecure", "cookie", secure=True, httponly=True, samesite="Strict")
+            resp.set_cookie("insecure", "cookie", None, None, "/", None, True, True, "Strict")
             return resp
 
         with override_global_config(
