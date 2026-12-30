@@ -7,6 +7,7 @@ factory function along with the stream to wrap.
 from abc import ABC
 from abc import abstractmethod
 from asyncio import CancelledError
+import builtins
 import sys
 from typing import Optional
 from typing import Union
@@ -24,6 +25,28 @@ log = get_logger(__name__)
 # Do not use BaseException here: KeyboardInterrupt/SystemExit/GeneratorExit
 # should not be tagged as stream errors.
 _RECORDED_STREAM_ERRORS = (Exception, CancelledError, DDBlockException)
+
+# Python 3.11+. asyncio.TaskGroup wraps BaseException members such as
+# DDBlockException in a BaseExceptionGroup, which is not an Exception.
+_BaseExceptionGroup = getattr(builtins, "BaseExceptionGroup", None)
+
+
+def _is_recorded_stream_error(exception: Optional[BaseException]) -> bool:
+    if isinstance(exception, _RECORDED_STREAM_ERRORS):
+        return True
+    # A group is a stream error if any member is; a group of only control-flow
+    # exceptions (GeneratorExit, KeyboardInterrupt, SystemExit) is not. Walk the
+    # tree iteratively: subgroup() recurses and can raise RecursionError on deeply
+    # nested groups, which would skip close_stream and leave the span open.
+    if _BaseExceptionGroup is not None and isinstance(exception, _BaseExceptionGroup):
+        pending = list(exception.exceptions)
+        while pending:
+            member = pending.pop()
+            if isinstance(member, _RECORDED_STREAM_ERRORS):
+                return True
+            if isinstance(member, _BaseExceptionGroup):
+                pending.extend(member.exceptions)
+    return False
 
 
 def _safe_close_from_context_exit(handler, exception, message):
@@ -97,6 +120,15 @@ class BaseStreamHandler(ABC):
         """
         pass
 
+    def wrap_iterator(self, iterator):
+        """Return the object TracedStream pulls chunks from.
+
+        Default returns it unchanged. Override to run code around each pull while
+        the traced stream keeps proxying the original object, so callers can still
+        use its other attributes and its context-manager protocol.
+        """
+        return iterator
+
     def should_yield_chunk(self, chunk) -> bool:
         """Whether a processed chunk should be surfaced to the caller.
 
@@ -140,7 +172,7 @@ class BaseStreamHandler(ABC):
         # to the caller, not the LLM span.
         # CancelledError and DDBlockException are BaseException, so an
         # Exception-only check would finish an abort/cancel as success.
-        if isinstance(exception, _RECORDED_STREAM_ERRORS) and not getattr(self, "_finalized", False):
+        if _is_recorded_stream_error(exception) and not getattr(self, "_finalized", False):
             self.handle_exception(exception)
         self.close_stream(exception)
 
@@ -214,7 +246,7 @@ class TracedStream(wrapt.ObjectProxy):
         super().__init__(wrapped)
         self._self_handler = handler
         self._self_on_stream_created = on_stream_created
-        self._self_stream_iter = self.__wrapped__
+        self._self_stream_iter = handler.wrap_iterator(self.__wrapped__)
         # Tracks whether `handler.start_stream()` has fired.
         # Guards against double-firing when both ``__iter__`` and ``__next__``
         # are used on the same stream. It also ensures the hook does not run
@@ -285,7 +317,7 @@ class TracedStream(wrapt.ObjectProxy):
         if result is self.__wrapped__:
             return self
         # update iterator in case we are wrapping a stream manager
-        self._self_stream_iter = result
+        self._self_stream_iter = self._self_handler.wrap_iterator(result)
         traced_stream = TracedStream(result, self._self_handler, self._self_on_stream_created)
         return _bind_entered_stream(self, traced_stream)
 
@@ -339,7 +371,7 @@ class TracedAsyncStream(wrapt.ObjectProxy):
         super().__init__(wrapped)
         self._self_handler = handler
         self._self_on_stream_created = on_stream_created
-        self._self_async_stream_iter = self.__wrapped__
+        self._self_async_stream_iter = handler.wrap_iterator(self.__wrapped__)
         # see ``TracedStream._self_started`` for rationale.
         self._self_started = False
         self._self_entered_stream: Optional[TracedAsyncStream] = None
@@ -403,7 +435,7 @@ class TracedAsyncStream(wrapt.ObjectProxy):
         if result is self.__wrapped__:
             return self
         # update iterator in case we are wrapping a stream manager
-        self._self_async_stream_iter = result
+        self._self_async_stream_iter = self._self_handler.wrap_iterator(result)
         traced_stream = TracedAsyncStream(result, self._self_handler, self._self_on_stream_created)
         return _bind_entered_stream(self, traced_stream)
 

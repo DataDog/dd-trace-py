@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where the OpenAI Agents agent manifest did not list the agent's MCP servers.
+  - |
+    LLM Observability: Fixes an issue where OpenAI Agents traces from ``openai-agents`` 0.14 and later did not show the
+    run and its agent loop turns.
+  - |
+    LLM Observability: Fixes an issue where an OpenAI Agents MCP tool call that returned an error result was shown as
+    successful.
+  - |
+    LLM Observability: Fixes an issue where OpenAI Agents model calls were counted twice, doubling their token counts
+    and estimated cost, when the OpenAI integration was also enabled.

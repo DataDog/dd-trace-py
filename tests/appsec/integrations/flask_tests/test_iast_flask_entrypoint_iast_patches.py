@@ -77,9 +77,13 @@ def test_ddtrace_iast_flask_patch_iast_disabled():
     from tests.utils import override_global_config
 
     def _uninstall_watchdog_and_reload():
-        if len(ModuleWatchdog._instance._pre_exec_module_hooks) > 0:
-            ModuleWatchdog._instance._pre_exec_module_hooks.pop()
-        assert ModuleWatchdog._instance._pre_exec_module_hooks == set()
+        watchdog = ModuleWatchdog._instance
+        if watchdog is None:
+            # A plain `import ddtrace` no longer installs the watchdog, so no pre-exec hook can be registered.
+            return
+        if watchdog._pre_exec_module_hooks:
+            watchdog._pre_exec_module_hooks.pop()
+        assert watchdog._pre_exec_module_hooks == set()
 
     _uninstall_watchdog_and_reload()
     with override_global_config(dict(_iast_enabled=False)), override_env(dict(DD_IAST_ENABLED="false")):
@@ -104,9 +108,13 @@ def test_ddtrace_iast_flask_no_patch():
     from tests.utils import override_global_config
 
     def _uninstall_watchdog_and_reload():
-        if len(ModuleWatchdog._instance._pre_exec_module_hooks) > 0:
-            ModuleWatchdog._instance._pre_exec_module_hooks.pop()
-        assert ModuleWatchdog._instance._pre_exec_module_hooks == set()
+        watchdog = ModuleWatchdog._instance
+        if watchdog is None:
+            # A plain `import ddtrace` no longer installs the watchdog, so no pre-exec hook can be registered.
+            return
+        if watchdog._pre_exec_module_hooks:
+            watchdog._pre_exec_module_hooks.pop()
+        assert watchdog._pre_exec_module_hooks == set()
 
     _uninstall_watchdog_and_reload()
     with (
@@ -136,9 +144,13 @@ def test_ddtrace_iast_flask_app_create_app_patch_auto():
     from tests.utils import override_global_config
 
     def _uninstall_watchdog_and_reload():
-        if len(ModuleWatchdog._instance._pre_exec_module_hooks) > 0:
-            ModuleWatchdog._instance._pre_exec_module_hooks.pop()
-        assert ModuleWatchdog._instance._pre_exec_module_hooks == set()
+        watchdog = ModuleWatchdog._instance
+        if watchdog is None:
+            # A plain `import ddtrace` no longer installs the watchdog, so no pre-exec hook can be registered.
+            return
+        if watchdog._pre_exec_module_hooks:
+            watchdog._pre_exec_module_hooks.pop()
+        assert watchdog._pre_exec_module_hooks == set()
 
     _uninstall_watchdog_and_reload()
     with override_global_config(dict(_iast_enabled=True)), override_env(dict(DD_IAST_ENABLED="true")):

@@ -1,0 +1,7 @@
+---
+other:
+  - |
+    App and API Protection: Reduces Exploit Prevention overhead for requests that run the same SQL statement
+    several times, such as ORM N+1 query loops. A recently run statement that was checked without finding an
+    attack is not checked again until the request provides new data, so these requests report fewer SQL
+    injection evaluations in telemetry.

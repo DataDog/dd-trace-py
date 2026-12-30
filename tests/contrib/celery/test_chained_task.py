@@ -1,9 +1,12 @@
 import os
 import re
 import subprocess
+import tempfile
 import time
 
 from celery import Celery
+
+from tests.utils import terminate_process_group
 
 
 # Ensure that when we call Celery chains, the root span has celery specific span tags
@@ -19,36 +22,39 @@ def test_task_chain_task_call_task():
     # The commands need to run from the directory where this test file lives
     current_directory = str(os.path.dirname(__file__))
 
-    worker_process = subprocess.Popen(
-        celery_worker_cmd.split(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        preexec_fn=os.setsid,
-        close_fds=True,
-        cwd=current_directory,
-    )
+    with tempfile.TemporaryFile() as worker_logs_file:
+        worker_process = subprocess.Popen(
+            celery_worker_cmd.split(),
+            stdout=subprocess.DEVNULL,
+            stderr=worker_logs_file,
+            start_new_session=True,
+            close_fds=True,
+            cwd=current_directory,
+        )
+        try:
+            max_wait_time = 10
+            waited_so_far = 0
+            # {app.control.inspect().active() returns {'celery@uniquename1': []} when the worker is running}
+            while app.control.inspect().active() is None and waited_so_far < max_wait_time:
+                time.sleep(1)
+                waited_so_far += 1
 
-    max_wait_time = 10
-    waited_so_far = 0
-    # {app.control.inspect().active() returns {'celery@uniquename1': []} when the worker is running}
-    while app.control.inspect().active() is None and waited_so_far < max_wait_time:
-        time.sleep(1)
-        waited_so_far += 1
+            # The task should only run after the Celery worker has sufficient time to start up
+            task_runner_process = subprocess.Popen(
+                celery_task_runner_cmd.split(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                preexec_fn=os.setsid,
+                close_fds=True,
+                cwd=current_directory,
+            )
 
-    # The task should only run after the Celery worker has sufficient time to start up
-    task_runner_process = subprocess.Popen(
-        celery_task_runner_cmd.split(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        preexec_fn=os.setsid,
-        close_fds=True,
-        cwd=current_directory,
-    )
-
-    task_runner_process.communicate()
-    # Kill the process so it starts to send traces to the Trace Agent
-    worker_process.kill()
-    _, worker_logs = worker_process.communicate()
+            task_runner_process.communicate()
+        finally:
+            # Stop the worker even if the test fails, so it does not stay on the default queue.
+            terminate_process_group(worker_process)
+        worker_logs_file.seek(0)
+        worker_logs = worker_logs_file.read()
 
     # Check that the root span was created with one of the Celery specific tags, such as celery.correlation_id
     # Some versions of python seem to require escaping when using `re.search`:

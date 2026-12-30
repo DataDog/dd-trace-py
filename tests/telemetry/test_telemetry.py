@@ -220,7 +220,9 @@ libc = ctypes.CDLL(None)
 libc.fork.restype = ctypes.c_int
 pid = libc.fork()
 if pid == 0:
-    for _ in range(4096):
+    # Keep the unflushed burst below libdd-telemetry's 2048-slot MetricRing capacity,
+    # which drops points on overflow instead of blocking.
+    for _ in range(512):
         worker.add_point(context, 1)
         worker.add_point_with_tags(context, 1, ["fork:child"])
     telemetry_writer.periodic(force_flush=True)
@@ -251,7 +253,7 @@ assert os.waitstatus_to_exitcode(status) == 0
     ]
     assert len(child_metrics) == 1, child_metrics
     assert child_metrics[0]["type"] == "count"
-    assert child_metrics[0]["points"][0][1] == 4096
+    assert child_metrics[0]["points"][0][1] == 512
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires native atfork handlers")
@@ -1018,7 +1020,9 @@ if pid == 0:
     def produce_metrics():
         try:
             barrier.wait(timeout=2)
-            for _ in range(512):
+            # Keep total unflushed points across all threads (8 * 64 * 2 = 1024) below
+            # libdd-telemetry's 2048-slot drop-on-full MetricRing capacity.
+            for _ in range(64):
                 worker.add_point(context, 1)
                 worker.add_point_with_tags(context, 1, ["fork:child"])
         except Exception as e:
@@ -1059,4 +1063,4 @@ assert os.waitstatus_to_exitcode(status) == 0
     ]
     assert len(child_metrics) == 1, child_metrics
     assert child_metrics[0]["type"] == "count"
-    assert child_metrics[0]["points"][0][1] == 4096
+    assert child_metrics[0]["points"][0][1] == 512

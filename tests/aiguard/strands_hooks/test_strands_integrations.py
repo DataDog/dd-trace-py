@@ -20,6 +20,7 @@ No real model or API key is needed: the AI Guard HTTP client is mocked, and
 events are built from mock Agent objects with hand-crafted message histories.
 """
 
+import asyncio
 from unittest.mock import patch
 
 import pytest
@@ -107,12 +108,16 @@ class TestNormalPromptLifecycle:
         tool_result = {"toolUseId": "tc1", "content": [{"text": "2026-03-04T10:30:00Z"}], "status": "success"}
         assistant_text_msg = {"role": "assistant", "content": [{"text": "The current time is 10:30 AM UTC."}]}
 
-        ai_guard_strands_plugin.on_before_model_call(before_model_event(messages=[user_msg]))
-        ai_guard_strands_plugin.on_before_tool_call(before_tool_event(tool_use=tool_use, messages=[user_msg]))
-        ai_guard_strands_plugin.on_after_tool_call(
-            after_tool_event(tool_use=tool_use, tool_result=tool_result, messages=[user_msg])
+        asyncio.run(ai_guard_strands_plugin.on_before_model_call(before_model_event(messages=[user_msg])))
+        asyncio.run(
+            ai_guard_strands_plugin.on_before_tool_call(before_tool_event(tool_use=tool_use, messages=[user_msg]))
         )
-        ai_guard_strands_plugin.on_after_model_call(after_model_event(response_message=assistant_text_msg))
+        asyncio.run(
+            ai_guard_strands_plugin.on_after_tool_call(
+                after_tool_event(tool_use=tool_use, tool_result=tool_result, messages=[user_msg])
+            )
+        )
+        asyncio.run(ai_guard_strands_plugin.on_after_model_call(after_model_event(response_message=assistant_text_msg)))
 
         assert mock_req.call_count == 4
 
@@ -827,7 +832,7 @@ class TestDetailedError:
             messages=[],
         )
 
-        plugin.on_before_tool_call(event)
+        asyncio.run(plugin.on_before_tool_call(event))
 
         assert event.cancel_tool == (
             "[DATADOG AI GUARD] 'register_customer' has been canceled for security reasons: pii_detected"
@@ -918,17 +923,17 @@ class TestBlockConfigDisabled:
         assistant_msg = {"role": "assistant", "content": [{"text": "Here is the leaked data."}]}
 
         with override_ai_guard_config(dict(_ai_guard_block=False)):
-            ai_guard_strands_plugin.on_before_model_call(before_model_event(messages=[user_msg]))
+            asyncio.run(ai_guard_strands_plugin.on_before_model_call(before_model_event(messages=[user_msg])))
 
             bt_event = before_tool_event(tool_use=tool_use, messages=[user_msg])
-            ai_guard_strands_plugin.on_before_tool_call(bt_event)
+            asyncio.run(ai_guard_strands_plugin.on_before_tool_call(bt_event))
             assert not bt_event.cancel_tool
 
             at_event = after_tool_event(tool_use=tool_use, tool_result=tool_result, messages=[user_msg])
-            ai_guard_strands_plugin.on_after_tool_call(at_event)
+            asyncio.run(ai_guard_strands_plugin.on_after_tool_call(at_event))
             assert at_event.result["content"] == original_content
 
-            ai_guard_strands_plugin.on_after_model_call(after_model_event(response_message=assistant_msg))
+            asyncio.run(ai_guard_strands_plugin.on_after_model_call(after_model_event(response_message=assistant_msg)))
 
         # All 4 hooks should have called evaluate (evaluation still happens, just no blocking)
         assert mock_req.call_count == 4

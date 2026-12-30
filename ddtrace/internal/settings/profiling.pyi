@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Any
 from typing import Optional
 
@@ -33,6 +34,7 @@ class ProfilingConfig(DDConfig):
     memory: ProfilingConfigMemory
     heap: ProfilingConfigHeap
     native_heap: ProfilingConfigNativeHeap
+    gc_time: ProfilingConfigGCTime
     pytorch: ProfilingConfigPytorch
     exception: ProfilingConfigException
     install: bool
@@ -82,6 +84,9 @@ class ProfilingConfigNativeHeap(DDConfig):
 
     enabled: bool
 
+class ProfilingConfigGCTime(DDConfig):
+    enabled: bool
+
 class ProfilingConfigPytorch(DDConfig):
     parsed: ProfilingConfigPytorch
 
@@ -105,5 +110,7 @@ exception_failure_msg: str
 exception_is_available: bool
 
 def config_str(config: ProfilingConfig) -> str: ...
+def heap_sample_size_for_total_memory(minimum: int = ...) -> int: ...
 def _is_python_embedded() -> bool: ...
 def _is_platform_supported() -> tuple[str, bool]: ...
+def _should_arm(source: Mapping[str, str]) -> bool: ...

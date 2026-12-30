@@ -23,8 +23,9 @@ updates:
         patterns:
           - "*"
     ignore:
-      - dependency-name: "DataDog/commit-headless:*"
-        update-types: ["version-update:semver-major"]
+      # Bump commit-headless manually; its action is pinned to an
+      # `action/vX.Y.Z` tag that Dependabot should not try to update.
+      - dependency-name: "DataDog/commit-headless"
     # Only `default-days` is supported for non-semver ecosystems such as
     # github-actions; the `semver-*-days` keys are rejected by Dependabot here.
     cooldown:

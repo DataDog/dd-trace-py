@@ -123,3 +123,33 @@ def test_environment_announcement_is_flushed_before_the_environment_runs(runner,
     assert runner._run_environments([_environment("aaa")], {}, ["--", "--ddtrace"], rebuild=False)
 
     assert "Running test environment: aaa" in flushed_at_run[0]
+
+
+class TestConfigureCIITREnvironment:
+    def test_feature_branch_job_opt_in_allows_test_skipping(self, run_tests_mod):
+        env = {"DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB": "true"}
+        with mock.patch.dict(run_tests_mod.os.environ, {"CI_COMMIT_BRANCH": "feature/x"}):
+            run_tests_mod._configure_ci_itr_environment(env, "3.12", "hash")
+
+        assert env["DD_CIVISIBILITY_ITR_ENABLED"] == "true"
+        assert env["_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"] == "0"
+
+    def test_feature_branch_without_job_opt_in_prevents_test_skipping(self, run_tests_mod):
+        env = {}
+        with mock.patch.dict(run_tests_mod.os.environ, {"CI_COMMIT_BRANCH": "feature/x"}):
+            run_tests_mod._configure_ci_itr_environment(env, "3.12", "hash")
+
+        assert env["DD_CIVISIBILITY_ITR_ENABLED"] == "true"
+        assert env["_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"] == "1"
+
+    @pytest.mark.parametrize("branch", ["main", "mq-working-branch-1234", "gh-readonly-queue/main/0123456789abcdef"])
+    def test_protected_branch_forces_full_suite_despite_job_opt_in(self, run_tests_mod, branch):
+        # main and the merge queue always run the full test suite: the per-job
+        # opt-in must not defeat the protected-branch guard.
+        env = {"DD_TRACE_PY_ENABLE_ITR_TEST_SKIPPING_FOR_JOB": "true"}
+        with mock.patch.dict(run_tests_mod.os.environ, {"CI_COMMIT_BRANCH": branch}):
+            run_tests_mod._configure_ci_itr_environment(env, "3.12", "hash")
+
+        assert env["DD_CIVISIBILITY_ITR_ENABLED"] == "true"
+        assert env["_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"] == "1"
+        assert env["_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE"] == "true"

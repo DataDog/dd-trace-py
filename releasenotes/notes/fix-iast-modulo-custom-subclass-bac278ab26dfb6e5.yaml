@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security (IAST): Fixes an issue where ``%`` formatting on ``str``, ``bytes``, or ``bytearray``
+    subclasses overriding ``__mod__`` or ``__rmod__`` (such as ``markupsafe.Markup``) bypasses the
+    subclass's formatting and returns a plain value instead of the subclass result when operands are tainted.

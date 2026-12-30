@@ -74,11 +74,14 @@ def entry_span(test_spans):
 
 @pytest.fixture
 def check_waf_timeout(request):
-    # change timeout to 50 seconds to avoid flaky timeouts
+    # change timeouts to 50 seconds to avoid flaky timeouts
     previous_timeout = asm_config._waf_timeout
+    previous_rasp_timeout = asm_config._rasp_timeout
     asm_config._waf_timeout = 50_000.0
+    asm_config._rasp_timeout = 50_000.0
     yield
     asm_config._waf_timeout = previous_timeout
+    asm_config._rasp_timeout = previous_rasp_timeout
 
 
 API10_SERVER_SCRIPT = str(Path(__file__).with_name("api10_server.py"))

@@ -1,3 +1,5 @@
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._probe.registry import ProbeRegistry
 from ddtrace.internal import runtime
 from tests.debugging.probe.test_status import DummyProbeStatusLogger
@@ -53,7 +55,7 @@ def test_registry_reset_pending():
         registry.set_installed(probe)
     # Installing a probe more than once must not track it more than once
     registry.set_installed(installed_probes[0])
-    registry.set_emitting(installed_probes[0])
+    registry.set_emitting(installed_probes[0], installed_probes[0].version)
 
     # An unregistered installed probe must not come back as pending
     registry.unregister(installed_probes[2])
@@ -111,3 +113,164 @@ def test_registry_location_error():
             },
         }
     ]
+
+
+def _budget_probe(version=0):
+    return create_snapshot_line_probe(
+        probe_id="budget-probe",
+        version=version,
+        source_file=__file__,
+        line=1,
+        budget_spec=BudgetSpec(500, BudgetUnit.DAY),
+    )
+
+
+def _spend(probe):
+    while probe.budget.try_acquire():
+        pass
+
+
+def _statuses(status_logger):
+    statuses = [e["debugger"]["diagnostics"]["status"] for e in status_logger.queue]
+    status_logger.clear()
+    return statuses
+
+
+def test_registry_budget_status():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe, probe.version)
+    assert _statuses(status_logger) == ["RECEIVED", "INSTALLED", "EMITTING"]
+
+    # Reported once, not for every dropped event.
+    _spend(probe)
+    registry.set_budget_exceeded(probe, probe.version)
+    registry.set_budget_exceeded(probe, probe.version)
+    (entry,) = status_logger.queue
+    assert entry["message"] == "Probe budget-probe has exceeded its budget of 500 events (DAY)."
+    assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
+
+    # The periodic status reports the exhaustion.
+    registry.log_probes_status()
+    assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
+
+    # The next emission reports that the probe has capacity again.
+    registry.set_emitting(probe, probe.version)
+    registry.set_emitting(probe, probe.version)
+    assert _statuses(status_logger) == ["EMITTING"]
+
+    registry.log_probes_status()
+    assert _statuses(status_logger) == ["EMITTING"]
+
+
+def test_registry_budget_status_reset_on_update():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe, probe.version)
+    _spend(probe)
+    registry.set_budget_exceeded(probe, probe.version)
+    _statuses(status_logger)
+
+    registry.update(_budget_probe(version=1))
+
+    # The new version starts with a full budget.
+    assert _statuses(status_logger) == ["EMITTING"]
+
+    # A firing that the previous version's budget turned away, reported after
+    # the update, says nothing about the new one.
+    registry.set_budget_exceeded(probe, probe.version)
+    assert _statuses(status_logger) == []
+
+    _spend(probe)
+    registry.set_budget_exceeded(probe, probe.version)
+    assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
+
+
+def test_registry_budget_status_of_removed_probe():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.unregister(probe)
+    _statuses(status_logger)
+
+    _spend(probe)
+    registry.set_budget_exceeded(probe, probe.version)
+    assert _statuses(status_logger) == []
+
+
+def test_registry_budget_status_of_probe_without_budget():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = create_snapshot_line_probe(probe_id="no-budget-probe", source_file=__file__, line=1, budget_spec=None)
+    assert probe.budget is None
+
+    registry.register(probe)
+    _statuses(status_logger)
+
+    registry.set_budget_exceeded(probe, probe.version)
+    assert _statuses(status_logger) == []
+
+
+def test_registry_reset_after_fork():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = create_snapshot_line_probe(
+        probe_id="budget-probe",
+        source_file=__file__,
+        line=1,
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+    )
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe, probe.version)
+    assert probe.budget.try_acquire()
+    assert not probe.budget.try_acquire()
+    registry.set_budget_exceeded(probe, probe.version)
+    _statuses(status_logger)
+
+    registry.reset_after_fork()
+
+    # The child starts with a full budget, so its status is not exceeded.
+    assert probe.budget.try_acquire()
+    registry.log_probes_status()
+    assert _statuses(status_logger) == ["EMITTING"]
+
+
+def test_registry_ignores_firings_of_a_replaced_probe():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe, probe.version)
+    _spend(probe)
+    registry.set_budget_exceeded(probe, probe.version)
+    _statuses(status_logger)
+
+    # A firing at a version that has been replaced since.
+    registry.update(_budget_probe(version=1))
+    _statuses(status_logger)
+    _spend(probe)
+    registry.set_budget_exceeded(probe, 0)
+    assert _statuses(status_logger) == []
+
+    # The same probe ID registered again, with a different probe object.
+    registry.unregister(probe)
+    other = _budget_probe(version=1)
+    registry.register(other)
+    registry.set_installed(other)
+    _statuses(status_logger)
+    registry.set_emitting(probe, probe.version)
+    assert _statuses(status_logger) == []

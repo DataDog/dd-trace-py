@@ -1,3 +1,6 @@
+from types import ModuleType
+from typing import TYPE_CHECKING
+
 from ddtrace.appsec._iast._logs import iast_compiling_debug_log
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
@@ -5,12 +8,15 @@ from ddtrace.internal.settings.asm import config as asm_config
 from ._ast.ast_patching import astpatch_module
 
 
+if TYPE_CHECKING:
+    from ddtrace.internal.module import _ImportHookChainedLoader
+
 log = get_logger(__name__)
 
 IS_IAST_ENABLED = asm_config._iast_enabled
 
 
-def _exec_iast_patched_module(module_watchdog, module):
+def _exec_iast_patched_module(module_watchdog: "_ImportHookChainedLoader", module: ModuleType) -> None:
     """Execute a Python module with IAST (Interactive Application Security Testing) instrumentation.
 
     This function performs dynamic code transformation using AST (Abstract Syntax Tree) patching
@@ -44,14 +50,12 @@ def _exec_iast_patched_module(module_watchdog, module):
             module_path, patched_ast = astpatch_module(module)
         except Exception:
             iast_compiling_debug_log("Unexpected exception while AST patching", exc_info=True)
-            patched_ast = None
     if patched_ast:
         try:
             # Patched source is compiled in order to execute it
             compiled_code = compile(patched_ast, module_path, "exec")
         except Exception:
             iast_compiling_debug_log("Unexpected exception while compiling patched code", exc_info=True)
-            compiled_code = None
 
     if compiled_code:
         iast_compiling_debug_log(f"INSTRUMENTED CODE. executing {module_path}")
@@ -60,7 +64,11 @@ def _exec_iast_patched_module(module_watchdog, module):
             exec(compiled_code, module.__dict__)  # nosec B102
         except TypeError:
             iast_compiling_debug_log("INSTRUMENTED CODE. Unexpected exception", exc_info=True)
-            module_watchdog.loader.exec_module(module)
+            if module_watchdog.loader is not None:
+                module_watchdog.loader.exec_module(module)
+            else:
+                iast_compiling_debug_log(f"Module loader is not available, cannot execute module {module}")
+                raise
     elif module_watchdog.loader is not None:
         try:
             iast_compiling_debug_log(f"DEFAULT CODE. executing {module}")

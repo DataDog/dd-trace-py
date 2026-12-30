@@ -2,6 +2,7 @@ from collections.abc import Mapping
 import json
 import logging
 import signal
+import sys
 from typing import Any
 from typing import Callable
 from typing import Optional
@@ -15,6 +16,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal import service
 from ddtrace.internal import uwsgi
 from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings import env as _env
@@ -25,6 +27,7 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.profiling import collector
 from ddtrace.profiling import scheduler
 from ddtrace.profiling.collector import exception
+from ddtrace.profiling.collector import gc as gc_collector
 from ddtrace.profiling.collector import memalloc
 from ddtrace.profiling.collector import pytorch
 from ddtrace.profiling.collector import stack
@@ -32,6 +35,16 @@ from ddtrace.profiling.collector import threading
 
 
 LOG = logging.getLogger(__name__)
+
+# CPython runs the multiprocessing resource tracker as
+# python -c "from multiprocessing.resource_tracker import main;main(<fd>)".
+_RESOURCE_TRACKER_COMMAND = "from multiprocessing.resource_tracker import main"
+
+
+def _is_multiprocessing_resource_tracker() -> bool:
+    # sys.orig_argv is only available on Python 3.10+.
+    argv: list[str] = getattr(sys, "orig_argv", [])
+    return any(_RESOURCE_TRACKER_COMMAND in arg for arg in argv)
 
 
 class Profiler:
@@ -60,6 +73,11 @@ class Profiler:
                     "[profiling] A profiler is already running. Only one profiler instance can be active at a time. "
                     "The second profiler will not be started."
                 )
+                return
+
+            if _is_multiprocessing_resource_tracker():
+                # The tracker only runs CPython's cleanup loop, so there is nothing to profile.
+                LOG.debug("[profiling] Not starting the profiler in the multiprocessing resource tracker")
                 return
 
             try:
@@ -147,12 +165,14 @@ class Profiler:
             return
 
         try:
+            self._profiler._in_signal_handler = True
             self._profiler.stop(flush=True)
         except service.ServiceStatusError:
             pass
         except Exception:
             LOG.debug("[profiling] Exception while stopping profiler on exit signal", exc_info=True)
         finally:
+            self._profiler._in_signal_handler = False
             if Profiler._active_instance is self:
                 Profiler._active_instance = None
             telemetry_writer.product_activated(TELEMETRY_APM_PRODUCT.PROFILER, False)
@@ -203,6 +223,7 @@ class _ProfilerInstance(service.Service):
         _exception_profiling_enabled: Optional[bool] = None,
         enable_code_provenance: Optional[bool] = None,
         endpoint_collection_enabled: Optional[bool] = None,
+        _gc_collector_enabled: Optional[bool] = None,
     ) -> None:
         super().__init__()
         # User-supplied values
@@ -221,6 +242,9 @@ class _ProfilerInstance(service.Service):
         )
         self._lock_collector_enabled: bool = (
             _lock_collector_enabled if _lock_collector_enabled is not None else profiling_config.lock.enabled
+        )
+        self._gc_collector_enabled: bool = (
+            _gc_collector_enabled if _gc_collector_enabled is not None else profiling_config.gc_time.enabled
         )
         self._pytorch_collector_enabled: bool = (
             _pytorch_collector_enabled if _pytorch_collector_enabled is not None else profiling_config.pytorch.enabled
@@ -246,6 +270,7 @@ class _ProfilerInstance(service.Service):
         self._collectors_on_import: Optional[list[tuple[str, Callable[[Any], None]]]] = None
         self._collectors_on_import_armed: list[tuple[str, Callable[[Any], None]]] = []
         self._scheduler: Optional[Union[scheduler.Scheduler, scheduler.ServerlessScheduler]] = None
+        self._in_signal_handler: bool = False
         self._lambda_function_name: Optional[str] = _env.get("AWS_LAMBDA_FUNCTION_NAME")
 
         self.process_tags: Optional[str] = process_tags.process_tags or None
@@ -264,13 +289,20 @@ class _ProfilerInstance(service.Service):
         if self._lambda_function_name is not None:
             self.tags.update({"functionname": self._lambda_function_name})
 
-        # Build the list of enabled Profiling features and send along as a tag
-        profiler_config = config_str(profiling_config)
+        # Build the list of enabled Profiling features and send along as a tag.
+        # Reflect this instance's GC choice: remote all-off can suppress bootstrap GC
+        # without clearing the env opt-in that config_str reads.
+        profiler_config: str = config_str(profiling_config)
+        if not self._gc_collector_enabled:
+            features: list[str] = [f for f in profiler_config.split("_") if f != "gctime"]
+            profiler_config = "_".join(features)
         self.tags.update({"profiler_config": profiler_config})
 
         if self.endpoint_collection_enabled:
             self.tracer._endpoint_call_counter_span_processor.enable()
 
+        # GC sample types sit in SampleType::All (like GPU): empty columns when the
+        # collector is off; no late add_type / reserve path.
         ddup.config(
             env=self.env,
             service=self.service,
@@ -290,12 +322,16 @@ class _ProfilerInstance(service.Service):
         # snapshot at startup; runtime-mutable values (e.g. the adaptive
         # sampling interval) are already exposed via ProfilerStats fields.
         try:
-            settings = profiling_config.dump_settings()
+            settings: dict[str, Any] = profiling_config.dump_settings()
             # Drop `tags`: user/process tags already ride on the upload event's
             # dedicated tag channel and would otherwise be duplicated into
             # `info.profiler.settings.tags.*` for no extra signal.
             settings.pop("tags", None)
-            info_payload = {"profiler": {"settings": settings}}
+            # Match profiler_config: remote suppress can leave the env opt-in true
+            # while this instance has no GC collector.
+            if not self._gc_collector_enabled:
+                settings["gc_time.enabled"] = False
+            info_payload: dict[str, Any] = {"profiler": {"settings": settings}}
             ddup.set_profiler_settings_json(json.dumps(info_payload))
         except Exception:
             LOG.debug("[profiling] Failed to publish profiler settings to info channel", exc_info=True)
@@ -309,6 +345,18 @@ class _ProfilerInstance(service.Service):
             except Exception:
                 LOG.error("[profiling] Failed to start ExceptionCollector, disabling.", exc_info=True)
 
+        if self._gc_collector_enabled and not gc_pause.is_available:
+            LOG.debug("[profiling] GCCollector unavailable: %s", gc_pause.failure_msg)
+            self._gc_collector_enabled = False
+
+        if self._gc_collector_enabled:
+            LOG.debug("[profiling] Profiling GCCollector enabled")
+            try:
+                self._collectors.append(gc_collector.GCCollector())
+                LOG.debug("[profiling] Profiling GCCollector initialized")
+            except Exception:
+                LOG.error("[profiling] Failed to start GCCollector, disabling.", exc_info=True)
+
         if self._stack_collector_enabled:
             LOG.debug("[profiling] Profiling StackCollector enabled")
             try:
@@ -320,11 +368,11 @@ class _ProfilerInstance(service.Service):
         if self._lock_collector_enabled:
             # These collectors require the import of modules, so we create them
             # if their import is detected at runtime.
-            def start_collector(collector_class: type[collector.Collector]) -> None:
+            def start_collector(collector_class: type[collector.Collector], **kwargs: Any) -> None:
                 with self._service_lock:
                     if any(type(c) is collector_class for c in self._collectors):
                         return
-                    col = collector_class(tracer=self.tracer)
+                    col = collector_class(tracer=self.tracer, **kwargs)
 
                     if self.status == service.ServiceStatus.RUNNING:
                         # The profiler is already running so we need to start the collector
@@ -350,11 +398,11 @@ class _ProfilerInstance(service.Service):
                 start_collector(getattr(asyncio, collector_name))
 
             self._collectors_on_import = [
-                ("threading", lambda _: start_collector(threading.ThreadingLockCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingRLockCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingSemaphoreCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingBoundedSemaphoreCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingConditionCollector)),
+                ("threading", lambda m: start_collector(threading.ThreadingLockCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingRLockCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingSemaphoreCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingBoundedSemaphoreCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingConditionCollector, module=m)),
                 ("asyncio", lambda _: start_asyncio_collector("AsyncioLockCollector")),
                 ("asyncio", lambda _: start_asyncio_collector("AsyncioSemaphoreCollector")),
                 ("asyncio", lambda _: start_asyncio_collector("AsyncioBoundedSemaphoreCollector")),
@@ -395,8 +443,12 @@ class _ProfilerInstance(service.Service):
             ]
             self._collectors_on_import.extend(torch_hooks)
 
+        # _memory_collector_enabled keeps the requested value, which remote config compares with the one it wants.
         if self._memory_collector_enabled:
-            self._collectors.append(memalloc.MemoryCollector())
+            if profiling_config.heap.sample_size > 0:
+                self._collectors.append(memalloc.MemoryCollector())
+            else:
+                LOG.debug("[profiling] heap sample size is 0, not starting the memory collector")
 
         scheduler_class: type[Union[scheduler.Scheduler, scheduler.ServerlessScheduler]] = (
             scheduler.ServerlessScheduler if self._lambda_function_name else scheduler.Scheduler
@@ -456,6 +508,7 @@ class _ProfilerInstance(service.Service):
         "_memory_collector_enabled",
         "_stack_collector_enabled",
         "_lock_collector_enabled",
+        "_gc_collector_enabled",
         "_pytorch_collector_enabled",
         "_exception_profiling_enabled",
     )
@@ -543,6 +596,16 @@ class _ProfilerInstance(service.Service):
     def _start_service(self) -> None:
         """Start the profiler."""
 
+        # Discard any pending telemetry counters left by a previous profiler
+        # instance that stopped without flushing (e.g. signal-driven shutdown,
+        # flush=False, or collectors that recorded events after the discard).
+        try:
+            from ddtrace.profiling.telemetry import discard_pending_telemetry
+
+            discard_pending_telemetry()
+        except Exception:
+            LOG.debug("[profiling] Failed to discard pending telemetry on start", exc_info=True)
+
         self._arm_native_heap_profiling()
 
         try:
@@ -591,7 +654,9 @@ class _ProfilerInstance(service.Service):
             if flush:
                 # Do not stop the collectors before flushing, they might be needed (snapshot)
                 try:
-                    self._scheduler.flush()
+                    # Skip telemetry emission when stopping from a signal handler to avoid
+                    # deadlocking on the telemetry writer's metric-registration lock.
+                    self._scheduler.flush(emit_telemetry=(not self._in_signal_handler))
                 except Exception:
                     LOG.error("Error while flushing the last profile", exc_info=True)
 

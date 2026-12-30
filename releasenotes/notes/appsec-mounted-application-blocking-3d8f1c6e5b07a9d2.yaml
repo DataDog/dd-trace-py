@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes a regression introduced in v4.14.0 where requests to an application mounted in
+    another ASGI application, such as FastAPI or Starlette, were not fully analyzed, or not blocked, when the mounted
+    application has a different service name. Security events and API Security schemas for these requests are now
+    reported on the service of the parent application.
+  - |
+    App and API Protection: Fixes an issue where changes made by a parent ASGI application to the request headers of a
+    mounted application, or to the status or the headers of its response, were not always analyzed.

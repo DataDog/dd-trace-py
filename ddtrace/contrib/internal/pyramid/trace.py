@@ -1,5 +1,12 @@
+from typing import Any
+from typing import Callable
+
+from pyramid.config import Configurator
 from pyramid.httpexceptions import HTTPException
+from pyramid.registry import Registry
 import pyramid.renderers
+from pyramid.request import Request
+from pyramid.response import Response
 from pyramid.settings import asbool
 import wrapt
 
@@ -26,11 +33,11 @@ log = get_logger(__name__)
 DD_TWEEN_NAME = "ddtrace.contrib.pyramid:trace_tween_factory"
 
 
-def trace_pyramid(config):
+def trace_pyramid(config: Configurator) -> None:
     config.include("ddtrace.contrib.pyramid")
 
 
-def includeme(config):
+def includeme(config: Configurator) -> None:
     # Add our tween just before the default exception handler
     config.add_tween(DD_TWEEN_NAME, over=pyramid.tweens.EXCVIEW)
     # ensure we only patch the renderer once.
@@ -38,7 +45,7 @@ def includeme(config):
         wrapt.wrap_function_wrapper("pyramid.renderers", "RendererHelper.render", trace_render)
 
 
-def trace_render(func, instance, args, kwargs):
+def trace_render(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     # If the request is not traced, we do not trace
     request = kwargs.get("request", {})
     if not request:
@@ -51,7 +58,7 @@ def trace_render(func, instance, args, kwargs):
         return func(*args, **kwargs)
 
 
-def trace_tween_factory(handler, registry):
+def trace_tween_factory(handler: Callable[[Request], Response], registry: Registry) -> Callable[[Request], Response]:
     # configuration
     settings = registry.settings
     service = settings.get(SETTINGS_SERVICE) or schematize_service_name("pyramid")
@@ -62,7 +69,7 @@ def trace_tween_factory(handler, registry):
 
     if enabled:
         # make a request tracing function
-        def trace_tween(request):
+        def trace_tween(request: Request) -> Response:
             with core.context_with_event(
                 WebFrameworkRequestEvent(
                     http_operation="pyramid.request",

@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    CI visibility: Fixes an issue introduced in 4.18.0rc1 where pytest sessions with code
+    coverage enabled could abort with ``INTERNALERROR`` when importing namespace packages.

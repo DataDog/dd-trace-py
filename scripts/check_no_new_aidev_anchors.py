@@ -21,7 +21,9 @@ from typing import Optional
 # Deliberately match any occurrence in added lines. False positives are
 # preferable to allowing a new deprecated label to bypass the check.
 ANCHOR_RE: re.Pattern[str] = re.compile(r"AIDE" r"V")
-STRING_RE: re.Pattern[str] = re.compile(r"""(["'`])(?:\\.|(?!\1).)*\1""")
+# Each quote form excludes its own quote and the backslash from the plain branch, so every
+# character has exactly one way to match and the regex cannot backtrack exponentially.
+STRING_RE: re.Pattern[str] = re.compile(r"""\"(?:[^"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`""")
 TRIPLE_STRING_RE: re.Pattern[str] = re.compile(r'^\s*[rRuUbBfF]{0,2}(?:\'\'\'|""").*AIDE' r"V")
 
 # Paths allowed to mention deprecated anchors in added lines: policy docs and the
@@ -29,6 +31,7 @@ TRIPLE_STRING_RE: re.Pattern[str] = re.compile(r'^\s*[rRuUbBfF]{0,2}(?:\'\'\'|""
 EXCLUDED_PATHS: frozenset[str] = frozenset(
     {
         "AGENTS.md",
+        "docs/contributing.rst",
         "scripts/check_no_new_aidev_anchors.py",
         "tests/internal/test_check_no_new_aidev_anchors.py",
     }
@@ -115,7 +118,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     for path, content in violations:
         print(f"  - {path}: {content}", file=sys.stderr)
     print(
-        "\nUse a plain inline comment instead (see AGENTS.md — Docstrings and Comments).",
+        "\nUse a plain inline comment instead (see 'Docstrings and Comments' in docs/contributing.rst).",
         file=sys.stderr,
     )
     return 1

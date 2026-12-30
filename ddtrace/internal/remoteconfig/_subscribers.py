@@ -6,6 +6,7 @@ from typing import Optional
 
 from ddtrace import config
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native_exceptions import is_recoverable_error
 from ddtrace.internal.periodic import PeriodicService
 
 
@@ -54,7 +55,11 @@ class RemoteConfigSubscriber(PeriodicService):
             enabled = self._enabled_products()
             records = self._reader.read(enabled)
             self._dispatch(records, enabled)
-        except Exception:
+        except BaseException as e:
+            # The thread ends for good if this raises, and the child then stops
+            # following the configuration. A Rust panic is not an Exception.
+            if not is_recoverable_error(e):
+                raise
             log.error(
                 "[PID %d | PPID %d] %s error consuming remote config",
                 os.getpid(),

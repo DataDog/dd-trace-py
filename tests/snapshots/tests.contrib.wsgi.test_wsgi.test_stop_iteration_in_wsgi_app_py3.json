@@ -79,8 +79,7 @@
        "meta": {
          "_dd.base_service": "tests.contrib.wsgi",
          "_dd.svc_src": "wsgi",
-         "component": "wsgi",
-         "result_class": "tuple"
+         "component": "wsgi"
        },
        "duration": 36875,
        "start": 1777051659419519093

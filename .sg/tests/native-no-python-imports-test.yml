@@ -1,0 +1,50 @@
+id: native-no-python-imports
+# Suppression directives are not applied to test snippets by `ast-grep test`,
+# so the inline `// ast-grep-ignore` behavior is not covered here: it is
+# exercised by `scripts/lint sg` against the exempted site in
+# src/native/span/wire.rs.
+valid:
+  # String literals naming ddtrace modules are fine when no import touches
+  # them: dispatch strings, log messages, pyo3 class metadata.
+  - 'const ACTIVATE_EVENT: &str = "ddtrace.context_provider.activate";'
+  - |
+    log_meta_struct_drop("ddtrace.internal._encoding.packb is unavailable");
+  - |
+    #[pyclass(module = "ddtrace.internal.native._native")]
+    pub struct Foo;
+  - |
+    #[pyo3::pyclass(module = "ddtrace.internal.native._native")]
+    pub struct Foo;
+  # A Rust module of the same name is not a Python import.
+  - |
+    use crate::encoding::import;
+    import::pack(value);
+  # Neither is a method or function named import.
+  - 'let x = crate::encoding::pack(import);'
+  # A field of the same name is not a Python import either.
+  - |
+    self.import.dispatch("ddtrace.internal._encoding");
+invalid:
+  - 'py.import("ddtrace.internal._encoding")?;'
+  - 'let m = PyModule::import(py, "json")?;'
+  - |
+    let m = pyo3::types::PyModule::import(py, "json")?;
+  # Associated-function spellings of the method form.
+  - 'let m = Python::import(py, "ddtrace.internal.core")?;'
+  - 'let m = pyo3::Python::import(py, "ddtrace.internal.core")?;'
+  - 'let m = <Python>::import(py, "json")?;'
+  - |
+    use pyo3::Python as P;
+    let m = P::import(py, "json")?;
+  # Turbofish on either form.
+  - 'let m = py.import::<&str>("json")?;'
+  - 'let m = Python::import::<&str>(py, "json")?;'
+  # A name computed at runtime still imports a Python module.
+  - |
+    let name = String::from("ddtrace.internal._encoding");
+    let m = py.import(name.as_str())?;
+  # A multiline method chain: the import call spans its own line.
+  - |
+    let f = py
+        .import("ddtrace.internal._encoding")
+        .and_then(|m| m.getattr("packb"));

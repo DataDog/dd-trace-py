@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 from wrapt import FunctionWrapper
 
+from ddtrace.appsec._asm_request_context import _RASP_SUBCONTEXT
 import ddtrace.appsec._common_module_patches as cmp
 from ddtrace.appsec._common_module_patches import _RaspContext
 from ddtrace.appsec._common_module_patches import _ScopedRaspContext
@@ -20,8 +21,8 @@ from ddtrace.appsec._common_module_patches import patch_common_modules
 from ddtrace.appsec._common_module_patches import unpatch_common_modules
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import WAF_ACTIONS
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import _observator
+from ddtrace.appsec._ddwaf import DDWaf_result
+from ddtrace.appsec._ddwaf import _observator
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_at_least_py
@@ -34,6 +35,8 @@ from ddtrace.internal.wrapping.hooks import _MODULE_HOOKS
 from ddtrace.internal.wrapping.hooks import _WRAPPING_CONTEXTS
 from ddtrace.internal.wrapping.hooks import try_unwrap_context
 from ddtrace.internal.wrapping.hooks import try_wrap_context
+from tests.appsec.utils import assert_nested_request_isolated
+from tests.appsec.utils import local_http_server
 
 
 def test_patch_read():
@@ -1047,11 +1050,6 @@ def test_webbrowser_open_is_wrapped_with_a_context_not_wrapt():
 
 
 def test_each_webbrowser_call_gets_its_own_rasp_subcontext():
-    """open_rasp_subcontext_scope is reentrant, so it must be called per outgoing request.
-
-    Without a per-call core context the first call creates the holder and every later call in the
-    same request reuses it, so they are all grouped as one outgoing request.
-    """
     import webbrowser
 
     from ddtrace.appsec._asm_request_context import _RASP_SUBCONTEXT
@@ -1078,6 +1076,95 @@ def test_each_webbrowser_call_gets_its_own_rasp_subcontext():
     assert len(holders) == 2, holders
     assert all(holder is not None for holder in holders)
     assert holders[0] is not holders[1], "both calls shared one subcontext"
+
+
+def _request_with_requests(url):
+    import requests
+
+    requests.get(url, timeout=5)
+
+
+def _request_with_urllib(url):
+    import urllib.request
+
+    urllib.request.urlopen(url, timeout=5).read()
+
+
+@pytest.mark.parametrize("nested_request", [_request_with_requests, _request_with_urllib])
+def test_a_request_made_from_a_requests_hook_gets_its_own_rasp_subcontext(nested_request):
+    """libddwaf does not report a rule twice in one subcontext, so sharing would hide the nested match."""
+    import requests
+
+    calls = []
+
+    def record(addresses, rule_type=None, **kwargs):
+        calls.append((rule_type, addresses.get(EXPLOIT_PREVENTION.ADDRESS.SSRF), core.find_item(_RASP_SUBCONTEXT)))
+
+    def hook(response, **kwargs):
+        if response.url.endswith("/outer"):
+            nested_request(f"{base}/nested")
+
+    unpatch_common_modules()
+    try_wrap_function_wrapper("requests", "Session.request", cmp.wrapped_request_D8CB81E472AF98A2)
+    try:
+        patch_common_modules()
+        with (
+            local_http_server() as base,
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "_get_asm_context", return_value=mock.Mock()),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
+            mock.patch.object(cmp, "should_analyze_body_response", return_value=False),
+            mock.patch.object(cmp, "call_waf_callback", side_effect=record),
+            requests.Session() as session,
+        ):
+            session.hooks["response"].append(hook)
+            session.get(f"{base}/outer", timeout=5)
+    finally:
+        unpatch_common_modules()
+        try_unwrap("requests", "Session.request")
+
+    assert_nested_request_isolated(calls, f"{base}/nested")
+
+
+def test_a_urllib3_pool_request_from_another_clients_hook_gets_its_own_rasp_subcontext():
+    """urllib3 inherits only from the layers that drive it, so a bare pool call (the way botocore
+    uses urllib3) made from an httpx hook is a separate request.
+    """
+    from urllib.parse import urlsplit
+
+    import urllib3
+
+    from ddtrace.appsec._asm_request_context import SsrfLayer
+    from ddtrace.appsec._asm_request_context import open_rasp_subcontext_scope
+
+    calls = []
+
+    def record(addresses, rule_type=None, **kwargs):
+        calls.append((rule_type, addresses.get(EXPLOIT_PREVENTION.ADDRESS.SSRF), core.find_item(_RASP_SUBCONTEXT)))
+
+    unpatch_common_modules()
+    try:
+        patch_common_modules()
+        with (
+            local_http_server() as base,
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
+            mock.patch.object(cmp, "call_waf_callback", side_effect=record),
+            # The request context of an httpx request whose hooks are running.
+            core.context_with_data("test.httpx_hook"),
+        ):
+            open_rasp_subcontext_scope(SsrfLayer.HTTPX, inherit_from=())
+            httpx_holder = core.find_item(_RASP_SUBCONTEXT)
+            url = urlsplit(base)
+            with urllib3.HTTPConnectionPool(url.hostname, url.port) as pool:
+                pool.urlopen("GET", "/nested").read()
+    finally:
+        unpatch_common_modules()
+
+    nested_holders = [holder for _, ssrf_url, holder in calls if ssrf_url == f"{base}/nested"]
+    assert len(nested_holders) == 1, calls
+    assert nested_holders[0] is not None, calls
+    assert nested_holders[0] is not httpx_holder, calls
 
 
 def test_a_custom_installed_opener_still_publishes_the_url():
@@ -1182,64 +1269,62 @@ def test_a_rewriting_opener_publishes_the_url_it_actually_requests():
     assert "http://127.0.0.1:1/rewritten" in published, published
 
 
-def test_a_redirect_publishes_the_redirected_url():
+@pytest.mark.parametrize("httplib_enabled", [False, True])
+def test_a_redirect_publishes_the_redirected_url(httplib_enabled):
     """urllib follows a redirect by calling OpenerDirector.open again with the new URL.
 
     The deduplication must not suppress that hop: the redirect target is a different destination
     and has to be evaluated on its own. It works because the http.client hook discards full_url
     once it has consumed it, so the nested call no longer sees a matching URL.
+
+    Both hops and the final response still share one subcontext, including when the httplib
+    integration wraps http.client underneath urllib.
     """
-    from http.server import BaseHTTPRequestHandler
-    from http.server import ThreadingHTTPServer
-    import threading
     import urllib.request
 
-    class _Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path == "/source":
-                self.send_response(302)
-                self.send_header("Location", "/target")
-                self.end_headers()
-            else:
-                self.send_response(200)
-                self.send_header("Content-Length", "2")
-                self.end_headers()
-                self.wfile.write(b"ok")
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    from ddtrace.contrib.internal.httplib.patch import patch as httplib_patch
+    from ddtrace.contrib.internal.httplib.patch import unpatch as httplib_unpatch
 
     published = []
+    calls = []
     original = _ScopedRaspContext._open_core_context
+
+    def record(addresses, rule_type=None, **kwargs):
+        calls.append((rule_type, core.find_item(_RASP_SUBCONTEXT)))
 
     def recording_open(self, name, **kwargs):
         published.append(kwargs.get("full_url"))
         return original(self, name, **kwargs)
 
     unpatch_common_modules()
+    httplib_unpatch()
     try:
+        if httplib_enabled:
+            httplib_patch()
         patch_common_modules()
         with (
+            local_http_server() as base,
+            mock.patch.object(asm_config, "_asm_enabled", True),
+            mock.patch.object(asm_config, "_ep_enabled", True),
             mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "_get_asm_context", return_value=mock.Mock()),
             mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
-            mock.patch.object(cmp, "call_waf_callback", return_value=None),
+            mock.patch.object(cmp, "should_analyze_body_response", return_value=False),
+            mock.patch.object(cmp, "call_waf_callback", side_effect=record),
             mock.patch.object(_ScopedRaspContext, "_open_core_context", recording_open),
         ):
-            with contextlib.suppress(Exception):
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/source", timeout=5)
+            with urllib.request.urlopen(f"{base}/source", timeout=5) as response:
+                assert response.read() == b"{}"
     finally:
         unpatch_common_modules()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        httplib_unpatch()
 
-    assert f"http://127.0.0.1:{port}/source" in published, published
+    assert f"{base}/source" in published, published
     assert any(url and url.endswith("/target") for url in published), published
+    assert {rule_type for rule_type, _ in calls} == {EXPLOIT_PREVENTION.TYPE.SSRF_REQ, EXPLOIT_PREVENTION.TYPE.SSRF_RES}
+    holders = [holder for _, holder in calls]
+    assert len(holders) >= 2 and holders[0] is not None
+    assert all(holder is holders[0] for holder in holders)
 
 
 def _v1_make_request(self, conn, method, url, timeout=None, chunked=False, **httplib_request_kw):
@@ -1362,3 +1447,228 @@ def test_urllib3_traceback_frames_come_only_from_the_tracing_contrib():
         with contextlib.suppress(Exception):
             urllib3_contrib.unpatch()
         unpatch_common_modules()
+
+
+@contextlib.contextmanager
+def _body_analysis_hook(ctx_cls, target):
+    """Wrap target with ctx_cls inside a downstream request context that analyzes bodies."""
+    ctx = ctx_cls(target)
+    ctx.wrap()
+    try:
+        with (
+            core.context_with_data("test.downstream_request", full_url="https://example.test/items", use_body=True),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
+            mock.patch.object(cmp, "call_waf_callback", return_value=None) as call_waf,
+        ):
+            yield call_waf
+    finally:
+        ctx.unwrap()
+
+
+def test_http_client_parses_json_body_with_any_content_type_casing():
+    def fake_request(self, method, url, body=None, headers=None):
+        return None
+
+    with _body_analysis_hook(_SsrfHttpConnectionRequest, fake_request) as call_waf:
+        fake_request(mock.Mock(), "POST", "/items", body='{"k": 1}', headers={"CONTENT-TYPE": "application/json"})
+
+    assert call_waf.call_args.args[0]["DOWN_REQ_BODY"] == {"k": 1}
+
+
+def test_urllib3_parses_json_body_with_any_content_type_casing():
+    def fake_make_request(self, conn, method, url, body=None, headers=None):
+        return None
+
+    with _body_analysis_hook(_SsrfUrllib3MakeRequest, fake_make_request) as call_waf:
+        fake_make_request(
+            mock.Mock(),
+            mock.Mock(),
+            "POST",
+            "/items",
+            body='{"k": 2}',
+            headers={"CONTENT-TYPE": "application/json; charset=utf-8"},
+        )
+
+    addresses = call_waf.call_args.args[0]
+    assert addresses["DOWN_REQ_BODY"] == {"k": 2}
+
+
+def test_parse_http_response_body_accepts_json_content_type_with_charset():
+    payload = b'{"ok": true}'
+    response = mock.Mock(
+        length=len(payload),
+        headers={"content-type": "Application/JSON; charset=utf-8"},
+        read=lambda: payload,
+    )
+    assert cmp._parse_http_response_body(response) == {"ok": True}
+
+
+@contextlib.contextmanager
+def _chunked_stream_server(lines, gate_timeout=5.0):
+    """Serve /stream as an event-gated chunked HTTP/1.1 stream and /json as a JSON response."""
+    from http.server import BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer
+    import threading
+
+    gates = types.SimpleNamespace(
+        allow_first_chunk=threading.Event(),
+        allow_remaining_chunks=threading.Event(),
+        first_chunk_sent=threading.Event(),
+        stream_finished=threading.Event(),
+    )
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.close_connection = True
+            if self.path == "/json":
+                body = b'{"hello": "world"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Test-Header", "buffered")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("X-Test-Header", "streamed")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.flush()
+            try:
+                if not gates.allow_first_chunk.wait(timeout=gate_timeout):
+                    return
+                if lines:
+                    first = lines[0]
+                    self.wfile.write(f"{len(first):x}\r\n".encode("ascii") + first + b"\r\n")
+                    self.wfile.flush()
+                    gates.first_chunk_sent.set()
+                if not gates.allow_remaining_chunks.wait(timeout=gate_timeout):
+                    return
+                for line in lines[1:]:
+                    self.wfile.write(f"{len(line):x}\r\n".encode("ascii") + line + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                gates.stream_finished.set()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", gates
+    finally:
+        gates.allow_first_chunk.set()
+        gates.allow_remaining_chunks.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def _requests_downstream_body_analysis_context():
+    """Enable requests RASP wrapping via the requests integration lifecycle with 100% body sampling."""
+    from ddtrace.appsec._asm_request_context import UINT64_MAX
+    from ddtrace.appsec._asm_request_context import DownstreamRequests
+    from ddtrace.contrib.internal.requests.patch import patch as requests_patch
+    from ddtrace.contrib.internal.requests.patch import unpatch as requests_unpatch
+
+    calls = []
+
+    def record(addresses, rule_type=None, **kwargs):
+        calls.append((rule_type, dict(addresses)))
+
+    env = mock.Mock(downstream_requests=0)
+    unpatch_common_modules()
+    requests_unpatch()
+    try:
+        patch_common_modules()
+        with (
+            mock.patch.object(asm_config, "_load_modules", True),
+            mock.patch.object(asm_config, "_dr_sample_rate", 1.0),
+            mock.patch.object(DownstreamRequests, "sampling_rate", int(1.0 * UINT64_MAX)),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "_get_asm_context", return_value=env),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=env),
+            mock.patch.object(cmp, "call_waf_callback", side_effect=record),
+        ):
+            requests_patch()
+            yield calls
+    finally:
+        requests_unpatch()
+        unpatch_common_modules()
+
+
+@pytest.mark.parametrize("use_session_stream", [False, True])
+def test_requests_streamed_response_is_not_drained_for_downstream_body_analysis(use_session_stream):
+    """Streamed requests responses must not be read by downstream body inspection."""
+    import requests
+
+    lines = [b'{"line": 1}\n', b'{"line": 2}\n', b'{"line": 3}\n']
+    with (
+        _chunked_stream_server(lines) as (base, gates),
+        _requests_downstream_body_analysis_context() as calls,
+    ):
+        with requests.Session() if use_session_stream else contextlib.nullcontext() as session:
+            if use_session_stream:
+                session.stream = True
+                response_ctx = session.get(f"{base}/stream", timeout=5)
+            else:
+                response_ctx = requests.get(f"{base}/stream", stream=True, timeout=5)
+
+            with response_ctx as response:
+                assert not gates.first_chunk_sent.is_set(), "first chunk was read before get() returned"
+                assert not gates.stream_finished.is_set(), "stream was drained before get() returned"
+                assert response._content_consumed is False
+
+                gates.allow_first_chunk.set()
+                line_iter = response.iter_lines()
+                first_line = next(line_iter)
+                assert first_line == b'{"line": 1}'
+                assert not gates.stream_finished.is_set(), "first line arrived only after stream ended"
+
+                gates.allow_remaining_chunks.set()
+                remaining_lines = list(line_iter)
+                assert remaining_lines == [b'{"line": 2}', b'{"line": 3}']
+
+        assert gates.stream_finished.wait(timeout=5)
+
+    res_calls = [addresses for rule_type, addresses in calls if rule_type == EXPLOIT_PREVENTION.TYPE.SSRF_RES]
+    assert len(res_calls) == 1, calls
+    assert res_calls[0]["DOWN_RES_STATUS"] == "200"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["Content-Type"] == "application/json"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["X-Test-Header"] == "streamed"
+    assert "DOWN_RES_BODY" not in res_calls[0]
+
+
+def test_requests_non_streamed_json_response_sends_down_res_body():
+    """Non-streamed JSON responses must still pass DOWN_RES_BODY to the WAF."""
+    import requests
+
+    with (
+        _chunked_stream_server([]) as (base, _),
+        _requests_downstream_body_analysis_context() as calls,
+    ):
+        response = requests.get(f"{base}/json", timeout=5)
+        assert response.status_code == 200
+        assert response.json() == {"hello": "world"}
+
+    res_calls = [addresses for rule_type, addresses in calls if rule_type == EXPLOIT_PREVENTION.TYPE.SSRF_RES]
+    assert len(res_calls) == 1, calls
+    assert res_calls[0]["DOWN_RES_STATUS"] == "200"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["Content-Type"] == "application/json"
+    assert res_calls[0]["DOWN_RES_HEADERS"]["X-Test-Header"] == "buffered"
+    assert res_calls[0]["DOWN_RES_BODY"] == {"hello": "world"}

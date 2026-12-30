@@ -9,6 +9,7 @@ from flask import abort
 from flask import jsonify
 from flask import make_response
 import pytest
+from werkzeug.test import EnvironBuilder
 
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import USER_KEEP
@@ -19,7 +20,7 @@ from ddtrace.propagation.http import HTTP_HEADER_PARENT_ID
 from ddtrace.propagation.http import HTTP_HEADER_TRACE_ID
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
 from tests.contrib.otel_http_server import OTEL_SERVER_ENV
-from tests.tracer.utils_inferred_spans.test_helpers import assert_web_and_inferred_aws_api_gateway_span_data
+from tests.contrib.utils import assert_web_and_inferred_aws_api_gateway_span_data
 from tests.utils import assert_is_measured
 from tests.utils import assert_span_http_status_code
 
@@ -1227,6 +1228,28 @@ class FlaskRequestTestCase(BaseFlaskTestCase):
         assert traces[0][-3].name == "hello_0"
         assert traces[0][-2].name == "hello_1"
         assert traces[0][-1].name == "hello_2"
+
+    def test_request_streaming_early_close_error_finishes_trace(self):
+        def close():
+            raise RuntimeError("close failure")
+
+        @self.app.route("/streamed")
+        def streamed():
+            response = self.app.response_class(iter([b"first", b"second"]))
+            response.call_on_close(close)
+            return response
+
+        environ = EnvironBuilder(path="/streamed").get_environ()
+        response = self.app(environ, lambda status, headers, exc_info=None: None)
+        assert next(iter(response)) == b"first"
+        with pytest.raises(RuntimeError, match="close failure"):
+            response.close()
+
+        spans = {span.name: span for span in self.pop_spans()}
+        assert spans["flask.request"].finished
+        assert spans["flask.request"].error == 0
+        assert spans["flask.response"].finished
+        assert spans["flask.response"].error == 1
 
 
 @pytest.mark.parametrize(

@@ -29,7 +29,7 @@ from ddtrace.propagation import http as http_propagation
 from ddtrace.trace import tracer
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
 from tests.contrib.otel_http_server import OTEL_SERVER_ENV
-from tests.tracer.utils_inferred_spans.test_helpers import assert_web_and_inferred_aws_api_gateway_span_data
+from tests.contrib.utils import assert_web_and_inferred_aws_api_gateway_span_data
 from tests.utils import override_config
 from tests.utils import override_global_config
 from tests.utils import override_http_config
@@ -550,6 +550,34 @@ async def test_otel_semantics_preserves_query_without_datadog_query_tracing(scop
 
     request_span = test_spans.pop_traces()[0][0]
     assert request_span.get_tag("url.query") == "q=public"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [{"type": "websocket.accept"}, {"type": "websocket.close", "code": 1000, "reason": ""}],
+)
+async def test_websocket_send_propagates_transport_error_without_retry(message, caplog, test_spans):
+    sent = []
+
+    async def app(scope, receive, send):
+        assert await receive() == {"type": "websocket.connect"}
+        await send(message)
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(event):
+        sent.append(event)
+        raise OSError("client disconnected")
+
+    scope = {"type": "websocket", "scheme": "ws", "path": "/live", "headers": [], "client": ("127.0.0.1", 32767)}
+    with override_config("asgi", {"trace_asgi_websocket_messages": True}):
+        with pytest.raises(OSError, match="client disconnected"):
+            await TraceMiddleware(app)(scope, receive, send)
+
+    assert sent == [message]
+    assert "failed to extract response headers" not in caplog.text
 
 
 @pytest.mark.asyncio

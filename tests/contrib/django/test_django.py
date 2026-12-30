@@ -41,7 +41,7 @@ from ddtrace.propagation.http import HTTP_HEADER_PARENT_ID
 from ddtrace.propagation.http import HTTP_HEADER_SAMPLING_PRIORITY
 from ddtrace.propagation.http import HTTP_HEADER_TRACE_ID
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
-from tests.tracer.utils_inferred_spans.test_helpers import assert_web_and_inferred_aws_api_gateway_span_data
+from tests.contrib.utils import assert_web_and_inferred_aws_api_gateway_span_data
 from tests.utils import override_config
 from tests.utils import override_env
 from tests.utils import override_global_config
@@ -148,21 +148,16 @@ def test_otel_semantics_keeps_async_request_resource_stable_during_application()
     from unittest import mock
 
     from ddtrace._trace.otel.http.resource import INSTRUMENTATION_HTTP_RESOURCE
-    from ddtrace._trace.pin import Pin
     from ddtrace.contrib.internal.django import response as django_response
     from ddtrace.ext import SpanTypes
     from ddtrace.trace import tracer
 
     captured = {}
 
-    class Handler:
-        pass
-
     class Request:
         pass
 
-    handler = Handler()
-    Pin().onto(handler)
+    handler = object()
 
     with tracer.start_span("django.request", resource="GET", span_type=SpanTypes.WEB) as span:
         span._set_ctx_item(INSTRUMENTATION_HTTP_RESOURCE, "GET")
@@ -546,6 +541,38 @@ def test_middleware_trace_error_500(client, test_spans):
     assert mw_span.get_tag(ERROR_MSG) is not None
     assert mw_span.get_tag(ERROR_TYPE) is not None
     assert mw_span.get_tag(ERROR_STACK) is not None
+
+
+def test_class_view_http404_not_flagged_as_error(client, test_spans):
+    """
+    Http404 raised from a class-based view is converted to a 404 response by Django,
+    so it must not flag any view span as errored (same as function-based views).
+    """
+    assert client.get("/404-class-view/").status_code == 404
+
+    root = test_spans.get_root_span()
+    assert root.error == 0
+    assert root.get_tag("http.status_code") == "404"
+
+    view_spans = [s for s in test_spans.spans if s.name.startswith("django.view")]
+    assert {s.name for s in view_spans} >= {"django.view", "django.view.dispatch", "django.view.get"}
+    for span in view_spans:
+        assert span.error == 0, span.name
+        assert span.get_tag(ERROR_TYPE) is None, span.name
+        assert span.get_tag(ERROR_MSG) is None, span.name
+        assert span.get_tag(ERROR_STACK) is None, span.name
+
+
+def test_class_view_exception_flagged_as_error(client, test_spans):
+    """Exceptions other than Http404 raised from a class-based view still flag the view spans."""
+    with pytest.raises(ValueError):
+        client.get("/error-class-view/")
+
+    for name in ("django.view", "django.view.dispatch", "django.view.get"):
+        spans = list(test_spans.filter_spans(name=name))
+        assert len(spans) == 1, name
+        assert spans[0].error == 1, name
+        assert spans[0].get_tag(ERROR_TYPE) == "builtins.ValueError", name
 
 
 def test_middleware_handled_view_exception_success(client, test_spans):
@@ -3004,6 +3031,32 @@ async def test_async_class_view(test_spans):
         resource="tests.contrib.django.views.AsyncView.get",
         error=0,
     )
+
+
+@pytest.mark.skipif(django.VERSION < (4, 1, 0), reason="async views require Django 4.1+")
+@pytest.mark.asyncio
+async def test_async_class_view_http404_not_flagged_as_error(test_spans):
+    """Http404 raised from an async class-based view must not flag any view span as errored."""
+    from django.test import AsyncClient
+
+    async_client = AsyncClient()
+    resp = await async_client.get("/async-404-view/")
+    assert resp.status_code == 404
+
+    root = test_spans.get_root_span()
+    assert root.error == 0
+
+    assert len(list(test_spans.filter_spans(name="django.view"))) == 1
+    get_spans = list(test_spans.filter_spans(name="django.view.get"))
+    assert len(get_spans) == 1
+    assert get_spans[0].resource == "tests.contrib.django.views.AsyncNotFoundView.get"
+
+    view_spans = [s for s in test_spans.spans if s.name.startswith("django.view")]
+    for span in view_spans:
+        assert span.error == 0, span.name
+        assert span.get_tag(ERROR_TYPE) is None, span.name
+        assert span.get_tag(ERROR_MSG) is None, span.name
+        assert span.get_tag(ERROR_STACK) is None, span.name
 
 
 @pytest.mark.skipif(django.VERSION < (4, 1, 0), reason="async views require Django 4.1+")

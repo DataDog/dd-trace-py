@@ -1,6 +1,8 @@
 from functools import partial
 import importlib.metadata as importlib_metadata
 from typing import Any
+from typing import Callable
+from typing import cast
 
 import google.cloud.pubsub_v1 as pubsub_v1
 from google.pubsub_v1.services.publisher.client import PublisherClient as GapicPublisher
@@ -79,10 +81,12 @@ def _supported_versions() -> dict[str, str]:
     return {"google.cloud.pubsub_v1": ">=2.10.0"}
 
 
-def _traced_subscribe_callback(callback, project_id, subscription_id, subscription, message):
+def _traced_subscribe_callback(
+    callback: Callable[..., Any], project_id: str, subscription_id: str, subscription: Any, message: Any
+) -> None:
     propagated_context = None
     if config.google_cloud_pubsub.distributed_tracing_enabled and message.attributes:
-        ctx = HTTPPropagator.extract(dict(message.attributes))
+        ctx = HTTPPropagator.extract(dict(message.attributes))  # type: ignore[no-untyped-call]
         if ctx.trace_id is not None and ctx.span_id is not None:
             propagated_context = ctx
 
@@ -97,13 +101,14 @@ def _traced_subscribe_callback(callback, project_id, subscription_id, subscripti
         propagated_context=propagated_context if config.google_cloud_pubsub.propagation_as_span_links else None,
         project_id=project_id,
         subscription_id=subscription_id,
+        subscription_path=subscription,
         message=message,
     ) as ctx:
         core.dispatch("google_cloud_pubsub.receive.pre", (subscription, message, span_from_context(ctx)))
         callback(message)
 
 
-def _get_nested_attr(obj: object, parts: list[str]):
+def _get_nested_attr(obj: Any, parts: list[str]) -> Any:
     """Walk `parts` to extract a nested value from a proto message or plain dict
 
     Each step in the for loop resolves one level of nesting
@@ -125,10 +130,10 @@ def _get_nested_attr(obj: object, parts: list[str]):
     return obj
 
 
-def _make_admin_wrapper(resource_name: str, request_attr: list[str]):
+def _make_admin_wrapper(resource_name: str, request_attr: list[str]) -> Callable[..., Any]:
     """Factory that creates a traced wrapper for a Pub/Sub admin/management method."""
 
-    def wrapper(func, instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]):
+    def wrapper(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         # GAPIC methods support three calling conventions:
         # 1. create_topic(request=CreateTopicRequest(name="...")) - supported by get_argument_value
         # 2. create_topic(CreateTopicRequest(name="..."))         - supported by get_argument_value
@@ -153,7 +158,9 @@ def _make_admin_wrapper(resource_name: str, request_attr: list[str]):
     return wrapper
 
 
-def _wrap_methods(module_path: str, cls: type[Any], methods: dict[str, tuple[str, list[str]]], optional: bool = False):
+def _wrap_methods(
+    module_path: str, cls: type[Any], methods: dict[str, tuple[str, list[str]]], optional: bool = False
+) -> None:
     """Wrap multiple methods on a class. Skip missing methods when optional=True."""
     for method_name, (resource_name, request_attr) in methods.items():
         if optional and not hasattr(cls, method_name):
@@ -165,7 +172,7 @@ def _wrap_methods(module_path: str, cls: type[Any], methods: dict[str, tuple[str
         )
 
 
-def _unwrap_methods(cls: type[Any], methods: dict[str, tuple[str, list[str]]], optional: bool = False):
+def _unwrap_methods(cls: type[Any], methods: dict[str, tuple[str, list[str]]], optional: bool = False) -> None:
     """Unwrap multiple methods on a class."""
     for method_name in methods:
         if optional and not hasattr(cls, method_name):
@@ -175,7 +182,7 @@ def _unwrap_methods(cls: type[Any], methods: dict[str, tuple[str, list[str]]], o
             _u(cls, method_name)
 
 
-def patch():
+def patch() -> None:
     if getattr(pubsub_v1, "_datadog_patch", False):
         return
     pubsub_v1._datadog_patch = True
@@ -194,7 +201,7 @@ def patch():
     )
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(pubsub_v1, "_datadog_patch", False):
         return
     pubsub_v1._datadog_patch = False
@@ -208,7 +215,7 @@ def unpatch():
     _unwrap_methods(SchemaServiceClient, _SCHEMA_OPTIONAL_METHODS, optional=True)
 
 
-def _traced_publish(func, instance, args, kwargs):
+def _traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     topic = get_argument_value(args, kwargs, 0, "topic")
     project_id, topic_id = parse_resource_path(topic)
 
@@ -222,6 +229,7 @@ def _traced_publish(func, instance, args, kwargs):
         child_of=tracer.context_provider.active(),
         project_id=project_id,
         topic_id=topic_id,
+        topic_path=topic,
         publish_kwargs=kwargs,
     ) as ctx:
         core.dispatch("google_cloud_pubsub.send.pre", (args, kwargs, span_from_context(ctx)))
@@ -231,7 +239,7 @@ def _traced_publish(func, instance, args, kwargs):
             core.dispatch("google_cloud_pubsub.send.completed", (ctx, (type(e), e, e.__traceback__), None))
             raise
 
-        def sent_callback(future):
+        def sent_callback(future: Any) -> None:
             try:
                 message_id = future.result()
                 core.dispatch("google_cloud_pubsub.send.completed", (ctx, (None, None, None), message_id))
@@ -242,9 +250,9 @@ def _traced_publish(func, instance, args, kwargs):
         return result
 
 
-def _traced_subscribe(func, instance, args, kwargs):
+def _traced_subscribe(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     subscription = get_argument_value(args, kwargs, 0, "subscription")
-    callback = get_argument_value(args, kwargs, 1, "callback")
+    callback = cast(Callable[..., Any], get_argument_value(args, kwargs, 1, "callback"))
     project_id, subscription_id = parse_resource_path(subscription)
     traced_callback = partial(_traced_subscribe_callback, callback, project_id, subscription_id, subscription)
     args, kwargs = set_argument_value(args, kwargs, 1, "callback", traced_callback)

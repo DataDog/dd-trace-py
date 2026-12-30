@@ -1,11 +1,14 @@
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.ext import db
 from ddtrace.ext import net
+from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.formats import asbool
@@ -47,9 +50,10 @@ class _SFTracedCursor(TracedCursor):
     def executemany(self, command: str, *args: object, **kwargs: object) -> object:
         return super().executemany(command, *args, **kwargs)
 
-    def _set_post_execute_tags(self, span):
-        super()._set_post_execute_tags(span)
-        span._set_attribute("sfqid", self.__wrapped__.sfqid)
+    def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
+        result = super()._get_post_execute_result(context)
+        result.tags["sfqid"] = self.__wrapped__.sfqid
+        return result
 
 
 def patch():
@@ -64,7 +68,9 @@ def patch():
         return
     c._datadog_patch = True
 
-    wrapt.wrap_function_wrapper(c, "Connect", patched_connect)
+    # snowflake-connector-python 5.0 removed the Connect alias.
+    if hasattr(c, "Connect"):
+        wrapt.wrap_function_wrapper(c, "Connect", patched_connect)
     wrapt.wrap_function_wrapper(c, "connect", patched_connect)
 
 
@@ -79,7 +85,8 @@ def unpatch():
     if getattr(c, "_datadog_patch", False):
         c._datadog_patch = False
 
-        unwrap(c, "Connect")
+        if hasattr(c, "Connect"):
+            unwrap(c, "Connect")
         unwrap(c, "connect")
 
 

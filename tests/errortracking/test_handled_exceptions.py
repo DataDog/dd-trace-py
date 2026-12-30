@@ -185,6 +185,22 @@ class ErrorTestCases(TracerTestCase):
             ],
         )
 
+    @run_in_subprocess(env_overrides=dict(DD_ERROR_TRACKING_HANDLED_ERRORS="all"))
+    def test_nested_exception_class(self):
+        self._run_error_test(
+            "test_nested_exception_f",
+            initial_value=0,
+            expected_value=10,
+            expected_events=[
+                [
+                    {
+                        "exception.type": "tests.errortracking._test_functions._UserClient.Error",
+                        "exception.message": "request failed",
+                    }
+                ]
+            ],
+        )
+
 
 @skipif_errortracking_not_supported
 class UserCodeErrorTestCases(TracerTestCase):
@@ -194,8 +210,9 @@ class UserCodeErrorTestCases(TracerTestCase):
     a real environment
     """
 
-    @pytest.fixture(scope="class", autouse=True)
-    def load_user_code(self):
+    def setUp(self):
+        super().setUp()
+
         from tests.errortracking._test_functions import main_user_code_string
         from tests.errortracking._test_functions import module_user_code_string
         from tests.errortracking._test_functions import submodule_1_string
@@ -241,7 +258,7 @@ class UserCodeErrorTestCases(TracerTestCase):
 
         # import our fake third party package
         package_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "third_party"))
-        subprocess.run([sys.executable, "-m", "pip", "install", package_dir], check=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", package_dir], check=True, capture_output=True)
 
         from ddtrace.errortracking._handled_exceptions.collector import HandledExceptionCollector
 

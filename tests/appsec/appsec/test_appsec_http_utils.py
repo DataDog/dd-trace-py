@@ -1,3 +1,6 @@
+from http.client import parse_headers
+from io import BytesIO
+
 import pytest
 
 from ddtrace.appsec import _http_utils
@@ -125,7 +128,22 @@ def test_parse_http_body(headers, body, is_body_base64, expected_output, mocker)
         ({"set-cookie": None}, {}),
     ],
 )
-# Tests for extract_cookies_from_headers
-def test_extract_cookies_from_headers(input_headers, expected):
-    result = _http_utils.extract_cookies_from_headers(input_headers)
-    assert result == expected
+# Tests for parse_cookies_from_headers
+def test_parse_cookies_from_headers(input_headers, expected):
+    original = dict(input_headers)
+    assert _http_utils.parse_cookies_from_headers(input_headers) == expected
+    assert input_headers == original
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"CONTENT-TYPE": "application/json; charset=utf-8"}, "application/json; charset=utf-8"),
+        ({b"Content-Type": b"application/json"}, "application/json"),
+        (parse_headers(BytesIO(b"Content-Type: application/json\r\n\r\n")), "application/json"),
+        ({"Accept": "application/json"}, None),
+        (None, None),
+    ],
+)
+def test_get_content_type(headers, expected):
+    assert _http_utils.get_content_type(headers) == expected

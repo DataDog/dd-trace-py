@@ -24,6 +24,7 @@ import threading
 import pytest
 
 from ddtrace.aiguard._context import aiguard_context
+from ddtrace.aiguard._context import current_claim
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard._context import reset_aiguard_context_active
 from ddtrace.aiguard._context import set_aiguard_context_active
@@ -248,3 +249,19 @@ class TestCrossContextRelease:
             assert _context._CLAIMS.get() == (last,)
         finally:
             reset_aiguard_context_active(last)
+
+
+def test_current_claim_is_the_innermost_live_claim():
+    assert current_claim() is None
+    outer = set_aiguard_context_active("langchain")
+    inner = set_aiguard_context_active()
+    try:
+        assert current_claim() is inner
+        assert inner.integration is None and outer.integration == "langchain"
+        reset_aiguard_context_active(inner)
+        assert current_claim() is outer
+        assert outer.evaluated_reply is None
+    finally:
+        reset_aiguard_context_active(inner)
+        reset_aiguard_context_active(outer)
+    assert current_claim() is None

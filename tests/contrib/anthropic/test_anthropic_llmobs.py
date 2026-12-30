@@ -4,7 +4,6 @@ from unittest import mock
 from unittest.mock import patch
 
 import anthropic as anthropic_module
-import httpx
 import pytest
 
 from ddtrace.contrib.internal.anthropic.patch import patch as patch_anthropic
@@ -31,6 +30,8 @@ from ddtrace.trace import Span
 from tests.contrib.anthropic.test_anthropic import ANTHROPIC_VERSION
 from tests.contrib.anthropic.test_anthropic import BETA_SKIP_REASON
 from tests.contrib.anthropic.utils import MOCK_MESSAGES_CREATE_REQUEST
+from tests.contrib.anthropic.utils import httpx
+from tests.contrib.anthropic.utils import sampling_kwargs
 from tests.contrib.anthropic.utils import tools
 from tests.llmobs._utils import DEEP_TOOL_SCHEMA
 from tests.llmobs._utils import aiterate_stream
@@ -319,7 +320,7 @@ class TestLLMObsAnthropic:
             stream = llm.messages.create(
                 model="claude-sonnet-4-20250514",
                 max_tokens=16000,
-                temperature=1,
+                **sampling_kwargs(1),
                 thinking={"type": "enabled", "budget_tokens": 1024},
                 messages=[{"role": "user", "content": "What is the best selling book of all time?"}],
                 stream=True,
@@ -346,10 +347,38 @@ class TestLLMObsAnthropic:
                         "role": "assistant",
                     },
                 ],
-                metadata={"temperature": 1, "max_tokens": 16000.0},
+                metadata={**sampling_kwargs(1), "max_tokens": 16000.0},
                 metrics={"input_tokens": 50, "output_tokens": 200, "total_tokens": 250},
                 tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
             )
+
+    @patch("anthropic._base_client.SyncAPIClient.post")
+    def test_completion_extra_body_temperature(
+        self, mock_anthropic_messages_post, anthropic, anthropic_llmobs, test_spans
+    ):
+        """anthropic>=1.0 sends temperature via extra_body; explicit kwargs win when both are given."""
+        mock_anthropic_messages_post.return_value = MOCK_MESSAGES_CREATE_REQUEST
+        llm = anthropic.Anthropic(base_url="http://localhost:8000")
+        messages = [{"role": "user", "content": "Hello"}]
+        llm.messages.create(
+            model="claude-3-opus-20240229", max_tokens=15, messages=messages, extra_body={"temperature": 0.8}
+        )
+        llm.messages.create(
+            model="claude-3-opus-20240229",
+            max_tokens=15,
+            messages=messages,
+            extra_body={"temperature": 0.8},
+            **sampling_kwargs(0.5),
+        )
+        llm.messages.create(
+            model="claude-3-opus-20240229", max_tokens=15, messages=messages, extra_body={"temperature": 0}
+        )
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 3
+        assert _get_llmobs_data_metastruct(spans[2])["meta"]["metadata"]["temperature"] == 0
+        assert _get_llmobs_data_metastruct(spans[0])["meta"]["metadata"]["temperature"] == 0.8
+        expected = sampling_kwargs(0.5).get("temperature", 0.8)
+        assert _get_llmobs_data_metastruct(spans[1])["meta"]["metadata"]["temperature"] == expected
 
     @patch("anthropic._base_client.SyncAPIClient.post")
     def test_completion_proxy(
@@ -375,7 +404,7 @@ class TestLLMObsAnthropic:
             model="claude-3-opus-20240229",
             max_tokens=15,
             system="Respond only in all caps.",
-            temperature=0.8,
+            **sampling_kwargs(0.8),
             messages=messages,
         )
         spans = [s for trace in test_spans.pop_traces() for s in trace]
@@ -394,7 +423,7 @@ class TestLLMObsAnthropic:
             output_value=safe_json(
                 [{"content": 'THE BEST-SELLING BOOK OF ALL TIME IS "DON', "role": "assistant"}], ensure_ascii=False
             ),
-            metadata={"temperature": 0.8, "max_tokens": 15.0},
+            metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
         )
 
@@ -404,7 +433,7 @@ class TestLLMObsAnthropic:
             model="claude-3-opus-20240229",
             max_tokens=15,
             system="Respond only in all caps.",
-            temperature=0.8,
+            **sampling_kwargs(0.8),
             messages=messages,
         )
         spans = [s for trace in test_spans.pop_traces() for s in trace]
@@ -457,6 +486,7 @@ class TestLLMObsAnthropic:
         assert metrics["web_search_count"] == 1
         # Web fetch has no per-call price, so it is not recorded.
         assert not any("fetch" in key for key in metrics)
+        _assert_web_search_messages(spans[0])
 
     @pytest.mark.parametrize("consume_stream", [iterate_stream, next_stream])
     def test_completion_web_search_stream(self, anthropic, anthropic_llmobs, test_spans, request_vcr, consume_stream):
@@ -474,6 +504,7 @@ class TestLLMObsAnthropic:
         spans = [s for trace in test_spans.pop_traces() for s in trace]
         assert len(spans) == 1
         assert _get_llmobs_data_metastruct(spans[0])["metrics"]["web_search_count"] == 1
+        _assert_web_search_messages(spans[0])
 
     def test_completion(self, anthropic, anthropic_llmobs, test_spans, request_vcr):
         """Ensure llmobs records are emitted for completion endpoints when configured.
@@ -486,7 +517,7 @@ class TestLLMObsAnthropic:
                 model="claude-3-opus-20240229",
                 max_tokens=15,
                 system="Respond only in all caps.",
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -510,7 +541,7 @@ class TestLLMObsAnthropic:
                 {"content": "What is the best selling book?", "role": "user"},
             ],
             output_messages=[{"content": 'THE BEST-SELLING BOOK OF ALL TIME IS "DON', "role": "assistant"}],
-            metadata={"temperature": 0.8, "max_tokens": 15.0},
+            metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
             metrics={"input_tokens": 32, "output_tokens": 15, "total_tokens": 47},
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
         )
@@ -525,7 +556,7 @@ class TestLLMObsAnthropic:
             llm.messages.create(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 system=[
                     {
                         "type": "text",
@@ -560,7 +591,7 @@ class TestLLMObsAnthropic:
                 {"content": "What is the best selling book?", "role": "user"},
             ],
             output_messages=[{"content": "HELLO THERE! ACCORDING TO VARIOUS SOURCES, THE", "role": "assistant"}],
-            metadata={"temperature": 0.8, "max_tokens": 15.0},
+            metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
             metrics={
                 "input_tokens": 43,
                 "output_tokens": 15,
@@ -585,7 +616,7 @@ class TestLLMObsAnthropic:
                     model="claude-3-opus-20240229",
                     max_tokens=15,
                     system="Respond only in all caps.",
-                    temperature=0.8,
+                    **sampling_kwargs(0.8),
                     messages=[
                         {
                             "role": "user",
@@ -615,7 +646,7 @@ class TestLLMObsAnthropic:
                         "message": spans[0].get_tag("error.message"),
                         "stack": spans[0].get_tag("error.stack"),
                     },
-                    metadata={"temperature": 0.8, "max_tokens": 15.0},
+                    metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
                     tags={
                         "ml_app": "<ml-app-name>",
                         "service": "tests.contrib.anthropic",
@@ -634,7 +665,7 @@ class TestLLMObsAnthropic:
             stream = llm.messages.create(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -669,7 +700,7 @@ class TestLLMObsAnthropic:
                         "role": "assistant",
                     }
                 ],
-                metadata={"temperature": 0.8, "max_tokens": 15.0},
+                metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
                 metrics={"input_tokens": 27, "output_tokens": 15, "total_tokens": 42},
                 tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
             )
@@ -685,7 +716,7 @@ class TestLLMObsAnthropic:
             with llm.messages.stream(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -725,7 +756,7 @@ class TestLLMObsAnthropic:
                         "role": "assistant",
                     }
                 ],
-                metadata={"temperature": 0.8, "max_tokens": 15.0},
+                metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
                 metrics={"input_tokens": 27, "output_tokens": 15, "total_tokens": 42},
                 tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
             )
@@ -739,7 +770,7 @@ class TestLLMObsAnthropic:
             with llm.messages.stream(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -767,7 +798,7 @@ class TestLLMObsAnthropic:
             async with llm.messages.stream(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -794,7 +825,7 @@ class TestLLMObsAnthropic:
             async with llm.messages.stream(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -824,7 +855,7 @@ class TestLLMObsAnthropic:
             llm.messages.create(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -863,7 +894,7 @@ class TestLLMObsAnthropic:
                         "role": "assistant",
                     }
                 ],
-                metadata={"temperature": 0.8, "max_tokens": 15.0},
+                metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
                 metrics={"input_tokens": 246, "output_tokens": 15, "total_tokens": 261},
                 tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
             )
@@ -875,7 +906,7 @@ class TestLLMObsAnthropic:
             llm.messages.create(
                 model="claude-3-opus-20240229",
                 max_tokens=15,
-                temperature=0.8,
+                **sampling_kwargs(0.8),
                 messages=[
                     {
                         "role": "user",
@@ -910,7 +941,7 @@ class TestLLMObsAnthropic:
                         "role": "assistant",
                     }
                 ],
-                metadata={"temperature": 0.8, "max_tokens": 15.0},
+                metadata={**sampling_kwargs(0.8), "max_tokens": 15.0},
                 metrics={"input_tokens": 246, "output_tokens": 15, "total_tokens": 261},
                 tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
             )
@@ -1470,7 +1501,7 @@ class TestLLMObsAnthropic:
             "model": "claude-sonnet-4-20250514",
             "max_tokens": 100,
             "system": large_system_prompt,
-            "temperature": 0.1,
+            **sampling_kwargs(0.1),
             "extra_headers": {"anthropic-beta": "prompt-caching-2024-07-31"},
         }
         with request_vcr.use_cassette("anthropic_completion_cache_write.yaml"):
@@ -1500,7 +1531,7 @@ class TestLLMObsAnthropic:
             ],
             output_messages=[{"content": mock.ANY, "role": "assistant"}],
             metadata={
-                "temperature": 0.1,
+                **sampling_kwargs(0.1),
                 "max_tokens": 100.0,
             },
             metrics={
@@ -1535,7 +1566,7 @@ class TestLLMObsAnthropic:
             ],
             output_messages=[{"content": mock.ANY, "role": "assistant"}],
             metadata={
-                "temperature": 0.1,
+                **sampling_kwargs(0.1),
                 "max_tokens": 100.0,
             },
             metrics={
@@ -1570,7 +1601,7 @@ class TestLLMObsAnthropic:
                 model="claude-sonnet-4-20250514",
                 max_tokens=100,
                 system=large_system_prompt,
-                temperature=0.1,
+                **sampling_kwargs(0.1),
                 messages=[{"role": "user", "content": "What are the key principles for designing scalable systems?"}],
             )
         spans = [s for trace in test_spans.pop_traces() for s in trace]
@@ -1593,7 +1624,7 @@ class TestLLMObsAnthropic:
             ],
             output_messages=[{"content": mock.ANY, "role": "assistant"}],
             metadata={
-                "temperature": 0.1,
+                **sampling_kwargs(0.1),
                 "max_tokens": 100.0,
             },
             metrics={
@@ -1621,7 +1652,7 @@ class TestLLMObsAnthropic:
             "model": "claude-sonnet-4-20250514",
             "max_tokens": 100,
             "system": large_system_prompt,
-            "temperature": 0.1,
+            **sampling_kwargs(0.1),
             "extra_headers": {"anthropic-beta": "prompt-caching-2024-07-31"},
             "stream": True,
         }
@@ -1658,7 +1689,7 @@ class TestLLMObsAnthropic:
             ],
             output_messages=[{"content": mock.ANY, "role": "assistant"}],
             metadata={
-                "temperature": 0.1,
+                **sampling_kwargs(0.1),
                 "max_tokens": 100.0,
             },
             metrics={
@@ -1693,7 +1724,7 @@ class TestLLMObsAnthropic:
             ],
             output_messages=[{"content": mock.ANY, "role": "assistant"}],
             metadata={
-                "temperature": 0.1,
+                **sampling_kwargs(0.1),
                 "max_tokens": 100.0,
             },
             metrics={
@@ -1703,6 +1734,68 @@ class TestLLMObsAnthropic:
                 "cache_write_input_tokens": 0,
                 "cache_read_input_tokens": 1031,
                 "ephemeral_1h_input_tokens": 0,
+                "ephemeral_5m_input_tokens": 0,
+            },
+            tags={
+                "ml_app": "<ml-app-name>",
+                "service": "tests.contrib.anthropic",
+                "integration": "anthropic",
+            },
+        )
+
+    @pytest.mark.skipif(ANTHROPIC_VERSION < (0, 66), reason="1h cache TTL not available until 0.66.0, skipping.")
+    def test_completion_stream_prompt_caching_1h_ttl(self, anthropic, anthropic_llmobs, test_spans, request_vcr):
+        """Test that the 1h TTL cache write breakdown, sent only in message_start, is kept for streamed completions."""
+        llm = anthropic.Anthropic()
+        large_system_prompt = [
+            {
+                "type": "text",
+                "text": "Network engineering best practices guide: "
+                + "Design every service so that it can fail safely. " * 300,
+                "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            },
+        ]
+        with request_vcr.use_cassette("anthropic_completion_stream_cache_write_1h_ttl.yaml"):
+            stream = llm.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=100,
+                system=large_system_prompt,
+                **sampling_kwargs(0.1),
+                messages=[{"role": "user", "content": "What are the key principles for designing scalable systems?"}],
+                stream=True,
+            )
+            for _ in stream:
+                pass
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            span_kind="llm",
+            model_name="claude-sonnet-4-6",
+            model_provider="anthropic",
+            input_messages=[
+                {
+                    "content": large_system_prompt[0]["text"],
+                    "role": "system",
+                },
+                {
+                    "content": "What are the key principles for designing scalable systems?",
+                    "role": "user",
+                },
+            ],
+            output_messages=[{"content": mock.ANY, "role": "assistant"}],
+            metadata={
+                **sampling_kwargs(0.1),
+                "max_tokens": 100.0,
+            },
+            metrics={
+                "input_tokens": 3026,
+                "output_tokens": 100,
+                "total_tokens": 3126,
+                "cache_write_input_tokens": 3009,
+                "cache_read_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 3009,
                 "ephemeral_5m_input_tokens": 0,
             },
             tags={
@@ -1753,7 +1846,7 @@ class TestLLMObsAnthropic:
             llm.messages.create(
                 model="claude-sonnet-4-20250514",
                 max_tokens=16000,
-                temperature=1,
+                **sampling_kwargs(1),
                 thinking={"type": "enabled", "budget_tokens": 1024},
                 messages=[{"role": "user", "content": "What is the best selling book of all time?"}],
             )
@@ -1772,7 +1865,7 @@ class TestLLMObsAnthropic:
                 },
                 {"content": 'THE BEST-SELLING BOOK OF ALL TIME IS "DON QUIXOTE"', "role": "assistant"},
             ],
-            metadata={"temperature": 1, "max_tokens": 16000.0},
+            metadata={**sampling_kwargs(1), "max_tokens": 16000.0},
             metrics={"input_tokens": 50, "output_tokens": 200, "total_tokens": 250},
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
         )
@@ -1791,7 +1884,7 @@ class TestLLMObsAnthropic:
             llm.messages.create(
                 model="claude-sonnet-4-20250514",
                 max_tokens=16000,
-                temperature=1,
+                **sampling_kwargs(1),
                 thinking={"type": "enabled", "budget_tokens": 1024},
                 messages=[{"role": "user", "content": WEATHER_PROMPT}],
                 tools=tools,
@@ -1822,7 +1915,7 @@ class TestLLMObsAnthropic:
                     ],
                 },
             ],
-            metadata={"max_tokens": 16000.0, "temperature": 1},
+            metadata={"max_tokens": 16000.0, **sampling_kwargs(1)},
             metrics={"input_tokens": 100, "output_tokens": 150, "total_tokens": 250},
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
             tool_definitions=EXPECTED_TOOL_DEFINITIONS,
@@ -1842,7 +1935,7 @@ class TestLLMObsAnthropic:
             llm.messages.create(
                 model="claude-sonnet-4-20250514",
                 max_tokens=16000,
-                temperature=1,
+                **sampling_kwargs(1),
                 thinking={"type": "enabled", "budget_tokens": 1024},
                 messages=[
                     {"role": "user", "content": WEATHER_PROMPT},
@@ -1911,7 +2004,7 @@ class TestLLMObsAnthropic:
                     "role": "assistant",
                 },
             ],
-            metadata={"max_tokens": 16000.0, "temperature": 1},
+            metadata={"max_tokens": 16000.0, **sampling_kwargs(1)},
             metrics={"input_tokens": 200, "output_tokens": 30, "total_tokens": 230},
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.anthropic", "integration": "anthropic"},
             tool_definitions=EXPECTED_TOOL_DEFINITIONS,
@@ -2083,6 +2176,7 @@ def test_shadow_tags_chat_with_cache_tokens(tracer):
     response.usage.output_tokens = 8
     response.usage.cache_creation_input_tokens = 5
     response.usage.cache_read_input_tokens = 3
+    response.usage.cache_creation = None
     response.usage.server_tool_use = None
 
     with tracer.trace("anthropic.request") as span:
@@ -2092,6 +2186,68 @@ def test_shadow_tags_chat_with_cache_tokens(tracer):
 
     assert span.get_metric("_dd.llmobs.cache_read_input_tokens") == 3
     assert span.get_metric("_dd.llmobs.cache_write_input_tokens") == 5
+
+
+def test_stream_server_tool_cache_writes_count_as_5m_ttl(tracer):
+    """Cache writes added after message_start (server tool results) count as 5m TTL writes.
+
+    The TTL breakdown is sent only in message_start, while the cumulative total in message_delta also counts
+    the server tool result writes, which the API always makes with the 5m TTL.
+    """
+    from unittest.mock import MagicMock
+
+    from ddtrace.contrib.internal.anthropic._streaming import _construct_message
+    from ddtrace.llmobs._integrations.anthropic import AnthropicIntegration
+
+    chunks = [
+        {
+            "type": "message_start",
+            "message": {
+                "role": "assistant",
+                "content": [],
+                "usage": {
+                    "input_tokens": 17,
+                    "output_tokens": 1,
+                    "cache_creation_input_tokens": 3000,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 3000},
+                },
+            },
+        },
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {
+                "input_tokens": 40,
+                "output_tokens": 200,
+                "cache_creation_input_tokens": 4200,
+                "cache_read_input_tokens": 3000,
+                "server_tool_use": {"web_search_requests": 1},
+            },
+        },
+    ]
+    message = _construct_message(chunks)
+    integration = AnthropicIntegration(MagicMock())
+    with tracer.trace("anthropic.request") as span:
+        metrics = integration._extract_usage(span, message["usage"])
+
+    assert metrics["cache_write_input_tokens"] == 4200
+    assert metrics["ephemeral_1h_input_tokens"] == 3000
+    assert metrics["ephemeral_5m_input_tokens"] == 1200
+
+
+def _assert_web_search_messages(span):
+    """The server-side search is recorded as a tool call and a result carrying its sources."""
+    messages = _get_llmobs_data_metastruct(span)["meta"]["output"]["messages"]
+    tool_call = messages[0]["tool_calls"][0]
+    assert tool_call["name"] == "web_search"
+    assert tool_call["type"] == "server_tool_use"
+    assert tool_call["arguments"]["query"]
+    tool_result = messages[1]["tool_results"][0]
+    assert tool_result["tool_id"] == tool_call["tool_id"]
+    sources = json.loads(tool_result["result"])["sources"]
+    assert sources
+    assert all(set(source) <= {"url", "title"} and source["url"] for source in sources)
 
 
 @pytest.mark.parametrize(
@@ -2281,7 +2437,11 @@ def test_product_start_restores_bundle_with_real_enable(subscriber_lifecycle):
         f"{name}:false"
         for name in list(SUPPORTED_LLMOBS_INTEGRATIONS.values()) + list(_INTEGRATIONS_W_PROPAGATION_SUPPORT.values())
     )
-    with patch.dict("os.environ", {"DD_PATCH_MODULES": modules + ",anthropic:true"}):
+    # The product manager only calls start() when LLMObs is enabled, and disable() above turned it off.
+    with (
+        patch.dict("os.environ", {"DD_PATCH_MODULES": modules + ",anthropic:true"}),
+        override_global_config({"_llmobs_enabled": True}),
+    ):
         _product.start()
     assert LLMObs.enabled
     assert core.has_listeners("span.finishing.llm.request")

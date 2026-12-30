@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 import json
 import logging
@@ -15,8 +16,7 @@ from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
-from ddtrace.appsec._processor import _transform_headers
-from ddtrace.appsec._utils import get_triggers
+from ddtrace.appsec._processor import _serialize_address_values
 from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.ext import SpanTypes
@@ -24,6 +24,7 @@ from ddtrace.internal import core
 from ddtrace.trace import Span
 import tests.appsec.rules as rules
 from tests.appsec.utils import asm_context
+from tests.appsec.utils import get_triggers
 from tests.appsec.utils import get_waf_addresses
 from tests.appsec.utils import is_blocked
 from tests.utils import override_env
@@ -38,21 +39,19 @@ config_bad_rules = {"_asm_static_rule_file": rules.RULES_BAD_PATH, "_asm_enabled
 EMPTY_HEADER_FINGERPRINT = "hdr-0000000000--0-"
 
 
-def test_transform_headers():
-    transformed = _transform_headers(
-        {
-            "hello": "world",
-            "Foo": "bar1",
-            "foo": "bar2",
-            "fOO": "bar3",
-            "BAR": "baz",
-            "COOKIE": "secret",
-        },
-    )
-    assert set(transformed.keys()) == {"hello", "bar", "foo"}
-    assert transformed["hello"] == "world"
-    assert transformed["bar"] == "baz"
-    assert set(transformed["foo"]) == {"bar1", "bar2", "bar3"}
+@pytest.mark.parametrize(
+    ("waf_name", "expect_cookies"),
+    [
+        (WAF_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.DOWN_REQ_HEADERS, True),
+        (WAF_DATA_NAMES.DOWN_RES_HEADERS, True),
+    ],
+)
+def test_serialize_address_values_strips_cookies_only_on_no_cookies_addresses(waf_name, expect_cookies):
+    serialized = _serialize_address_values(waf_name, {"Cookie": "a=1", "Set-Cookie": "b=2"})
+
+    assert serialized == ({"cookie": "a=1", "set-cookie": "b=2"} if expect_cookies else {})
 
 
 def test_enable(tracer):
@@ -192,10 +191,101 @@ def test_nested_different_service_web_span_uses_separate_asm_context(tracer):
         assert _asm_request_context.get_active_asm_context() is parent_env
 
 
+@pytest.mark.parametrize(
+    ("mounted_service", "nested_context", "nested_service", "shared"),
+    [
+        ("svc-child", lambda: core.context_with_data("nested.framework"), "svc-child", True),
+        ("svc-child", lambda: core.context_with_data("nested.framework"), "svc-nested", False),
+        ("svc-child", contextlib.nullcontext, "svc-nested", False),
+        ("svc-parent", contextlib.nullcontext, "svc-nested", False),
+        (
+            "svc-child",
+            lambda: core.context_with_data("mounted.application", environ={}, is_subapp=True),
+            "svc-nested",
+            True,
+        ),
+        ("svc-child", lambda: core.context_with_data("separate.asgi", environ={}, is_subapp=False), "svc-child", False),
+        ("svc-child", lambda: core.context_with_data("separate.wsgi", environ={}), "svc-child", False),
+    ],
+    ids=[
+        "same_service",
+        "other_service",
+        "other_service_same_context",
+        "other_service_same_context_in_shared_service",
+        "mounted_application",
+        "separate_asgi_request",
+        "separate_wsgi_request",
+    ],
+)
+def test_mounted_application_shares_asm_context(tracer, mounted_service, nested_context, nested_service, shared):
+    with asm_context(tracer=tracer, service="svc-parent", config=config_asm):
+        parent_env = _asm_request_context.get_active_asm_context()
+        assert parent_env is not None
+
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service=mounted_service, span_type=SpanTypes.WEB) as child_span:
+                assert _asm_request_context.get_active_asm_context() is parent_env
+                with nested_context():
+                    with tracer.trace("nested", service=nested_service, span_type=SpanTypes.WEB):
+                        nested_env = _asm_request_context.get_active_asm_context()
+                        assert nested_env is not None
+                        assert (nested_env is parent_env) is shared
+                assert _asm_request_context.get_active_asm_context() is parent_env
+
+        assert child_span._service_entry_span.get_metric(APPSEC.ENABLED) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("path", "sent"), [("/changed", True), ("/original", False)], ids=["changed_uri", "unchanged_uri"]
+)
+@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
+def test_mounted_application_changed_address_is_sent_again(mock_run, tracer, path, sent):
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
+
+    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+
+    def sent_uris():
+        return [data[address] for _, data in (c.args for c in mock_run.call_args_list) if address in data]
+
+    address = "server.request.uri.raw"
+    with asm_context(tracer=tracer, service="svc-parent", config=config_asm) as span:
+        set_http_meta(span, rules.Config(), raw_uri="http://example.com/original")
+        _asm_request_context.call_waf_callback()
+        assert sent_uris() == ["/original"]
+
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service="svc-child", span_type=SpanTypes.WEB) as child_span:
+                set_http_meta(child_span, rules.Config(), raw_uri="http://example.com" + path)
+                _asm_request_context.call_waf_callback()
+                assert sent_uris() == (["/original", path] if sent else ["/original"])
+
+
+@pytest.mark.parametrize(("value", "sent"), [("original", False), ("changed", True)])
+@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
+def test_mounted_application_response_headers_are_sent_again_if_changed(mock_run, tracer, value, sent):
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
+
+    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+    config = {"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
+
+    with asm_context(tracer=tracer, service="svc-parent", config=config):
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service="svc-child", span_type=SpanTypes.WEB):
+                _asm_request_context.set_headers_response({"X-Test": "original"})
+                _asm_request_context.call_waf_callback()
+        _asm_request_context.set_headers_response([("x-test", value)])
+        _asm_request_context.call_waf_callback()
+
+        headers = [c.args[1].get("server.response.headers.no_cookies") for c in mock_run.call_args_list]
+        assert [h for h in headers if h] == [{"x-test": "original"}] + ([{"x-test": "changed"}] if sent else [])
+
+
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
 def test_only_owner_finish_flushes_shared_asm_context(mock_run, tracer):
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
     config = {"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
@@ -1021,8 +1111,8 @@ def test_persistent_dedup_and_non_persistent_resend(mock_run, persistent, non_pe
     # dd-trace-py only sends each persistent address to the WAF once per request (it persists in
     # the context), while non-persistent addresses are re-sent on every call. This dedup policy is
     # independent of the libddwaf version. call_args[0][1] is the single `data` argument of DDWaf.run.
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
@@ -1048,8 +1138,8 @@ def test_persistent_dedup_and_non_persistent_resend(mock_run, persistent, non_pe
 
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
 def test_waf_action_none_value_non_persistent_address(mock_run):
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import _observator
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
     from ddtrace.trace import tracer
 
     mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
@@ -1114,13 +1204,9 @@ def test_lambda_inferred_span(tracer, inferred_span_name):
     assert get_triggers(gateway_span)
 
 
-def test_rasp_subcontext_scope_shared_for_ssrf():
-    """A nested SSRF operation (e.g. requests driving urllib3) must share ONE subcontext.
-
-    The reentrant open must not let an inner scope clobber the outer holder, and SSRF_REQ +
-    SSRF_RES of the same outgoing request must resolve the same subcontext.
-    """
+def test_rasp_subcontext_scope_inherits_only_from_the_layer_driving_it():
     from ddtrace.appsec import _asm_request_context as arc
+    from ddtrace.appsec._asm_request_context import SsrfLayer
     from ddtrace.internal import core
 
     class _FakeSubctx:
@@ -1136,18 +1222,26 @@ def test_rasp_subcontext_scope_shared_for_ssrf():
 
     waf = _FakeWaf()
     main_ctx = object()
-    with core.context_with_data("outer_request"):
-        arc.open_rasp_subcontext_scope()
-        s_req = arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
-        # Inner client opens a nested scope: it must detect the parent holder and not create one.
-        with core.context_with_data("inner_send"):
-            arc.open_rasp_subcontext_scope()  # reentrant: reuses the outer holder
-            s_inner = arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
-            assert s_inner is s_req
-        # Final response on the outer scope still shares the same subcontext.
-        s_res = arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_res")
-        assert s_res is s_req
-    assert waf.created == 1
+
+    def subctx():
+        return arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
+
+    transports = (SsrfLayer.URLLIB, SsrfLayer.URLLIB3)
+    with core.context_with_data("requests"):
+        arc.open_rasp_subcontext_scope(SsrfLayer.REQUESTS, inherit_from=())
+        outer = subctx()
+        with core.context_with_data("urllib3"):
+            arc.open_rasp_subcontext_scope(SsrfLayer.URLLIB3, inherit_from=(SsrfLayer.REQUESTS,))
+            assert subctx() is outer
+            with core.context_with_data("http.client"):
+                arc.open_rasp_subcontext_scope(SsrfLayer.HTTP_CLIENT, inherit_from=transports)
+                assert subctx() is outer
+        # http.client called from a requests hook is a separate request.
+        with core.context_with_data("hook"):
+            arc.open_rasp_subcontext_scope(SsrfLayer.HTTP_CLIENT, inherit_from=transports)
+            assert subctx() is not outer
+        assert arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_res") is outer
+    assert waf.created == 2
 
 
 def test_rasp_subcontext_distinct_per_concurrent_outgoing_request():
@@ -1172,10 +1266,10 @@ def test_rasp_subcontext_distinct_per_concurrent_outgoing_request():
     main_ctx = object()
     with core.context_with_data("inbound_request"):  # shared parent (the inbound request)
         with core.context_with_data("outgoing_a"):
-            arc.open_rasp_subcontext_scope()
+            arc.open_rasp_subcontext_scope(arc.SsrfLayer.REQUESTS, inherit_from=())
             a = arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
         with core.context_with_data("outgoing_b"):  # sibling, not nested under A
-            arc.open_rasp_subcontext_scope()
+            arc.open_rasp_subcontext_scope(arc.SsrfLayer.REQUESTS, inherit_from=())
             b = arc.get_or_create_rasp_subcontext(waf, main_ctx, "ssrf_req")
         assert a is not b
     assert waf.created == 2
@@ -1200,7 +1294,7 @@ def test_rasp_subcontext_fresh_per_non_ssrf_call():
     waf = _FakeWaf()
     main_ctx = object()
     with core.context_with_data("request"):
-        arc.open_rasp_subcontext_scope()
+        arc.open_rasp_subcontext_scope(arc.SsrfLayer.REQUESTS, inherit_from=())
         a = arc.get_or_create_rasp_subcontext(waf, main_ctx, "lfi")
         b = arc.get_or_create_rasp_subcontext(waf, main_ctx, "lfi")
         assert a is not b
@@ -1227,3 +1321,30 @@ def test_rasp_bypassed_when_subcontext_unavailable(mock_run):
             )
         assert res is None
         mock_run.assert_not_called()
+
+
+def test_ddwaf_lock_factories():
+    from ddtrace.internal import forksafe
+    from ddtrace.internal import threads
+
+    builder_locks, ctx_locks = [], []
+    with open(rules.RULES_GOOD_PATH, "br") as rule_set:
+        waf = DDWaf(
+            rule_set.read(),
+            b"",
+            b"",
+            lock_factory=lambda: ctx_locks.append(threads.Lock()) or ctx_locks[-1],
+            builder_lock_factory=lambda: builder_locks.append(forksafe.Lock()) or builder_locks[-1],
+        )
+    ctx = waf._at_request_start()
+    assert ctx is not None
+    subctx = waf.new_subcontext(ctx)
+    assert subctx is not None
+    assert waf._builder_lock is builder_locks[0]
+    assert (ctx._lock, subctx._lock) == (ctx_locks[0], ctx_locks[1])
+
+    processor = AppSecSpanProcessor()
+    processor.delayed_init()
+    assert isinstance(processor._ddwaf, DDWaf)
+    assert processor._ddwaf._lock_factory is threads.Lock
+    assert isinstance(processor._ddwaf._builder_lock, forksafe.ResetObject)

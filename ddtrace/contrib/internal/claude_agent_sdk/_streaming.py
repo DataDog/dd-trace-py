@@ -498,9 +498,10 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
         message object the caller received from the stream.
 
         When the SDK reported its own usage (``AssistantMessage.usage``, >= 0.1.49) we trust
-        its input/cache counts and only correct ``output_tokens`` from the deltas (the SDK's
-        value is a pre-generation snapshot). When it did not (< 0.1.49), the stream events
-        are the only source, so we synthesize the whole usage block from them.
+        its input/cache counts and only correct the output side (``output_tokens`` and
+        ``output_tokens_details``) from the deltas (the SDK's value is a pre-generation
+        snapshot). When it did not (< 0.1.49), the stream events are the only source, so we
+        synthesize the whole usage block from them.
         """
         if message_id is None:
             return response
@@ -512,9 +513,9 @@ class ClaudeAgentSdkAsyncStreamHandler(AsyncStreamHandler):
             return response
         usage = getattr(response, "usage", None)
         if isinstance(usage, dict) and usage:
-            true_output = partial.get("output_tokens")
-            if true_output is not None:
-                usage["output_tokens"] = true_output
+            for key in ("output_tokens", "output_tokens_details"):
+                if partial.get(key) is not None:
+                    usage[key] = partial[key]
         else:
             response.usage = dict(partial)
         return response

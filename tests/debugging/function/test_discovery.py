@@ -242,6 +242,22 @@ def test_discovery_after_external_wrapping_context():
     def hook(module):
         assert FunctionDiscovery.from_module(module).at_line(f.__code__.co_firstlineno + 1)
 
-    WrappingContext(f).wrap()  # type: ignore
+    WrappingContext(f).wrap()
 
-    DebuggerModuleWatchdog.register_origin_hook(origin(stuff), hook)  # type: ignore
+    DebuggerModuleWatchdog.register_origin_hook(origin(stuff), hook)
+
+
+def test_discovery_cache_does_not_call_module_getattr():
+    module = ModuleType("lazy_module")
+    module.__file__ = "lazy_module.py"
+    exec(compile("def f():\n    return 42\n", module.__file__, "exec"), vars(module))
+    module.__getattr__ = mock.Mock(side_effect=AssertionError("module __getattr__ called"))
+
+    assert FunctionDiscovery.cached(module) is None
+    discovery = FunctionDiscovery.from_module(module)
+    assert FunctionDiscovery.from_module(module) is discovery
+    assert FunctionDiscovery.cached(module) is discovery
+    FunctionDiscovery.invalidate(module)
+    assert FunctionDiscovery.cached(module) is None
+
+    module.__getattr__.assert_not_called()

@@ -10,6 +10,8 @@ class HTTPPropagationInject(bm.Scenario):
     sampling_priority: str
     dd_origin: str
     meta: str
+    baggage_items: int
+    baggage_unsafe_values: int
 
     def run(self):
         sampling_priority = None
@@ -21,12 +23,20 @@ class HTTPPropagationInject(bm.Scenario):
         if self.meta:
             meta = json.loads(self.meta)
 
+        # Safe keys with a mix of safe and unsafe values. The unsafe ones (space, comma, non-ASCII)
+        # exercise the percent-encoding fallback in baggage encoding.
+        baggage = {
+            f"user.key{i}": f"Acme Corp, Inc; \u00e9{i}" if i < self.baggage_unsafe_values else f"value-{i}-3_abc"
+            for i in range(self.baggage_items)
+        }
+
         ctx = Context(
             trace_id=8336172473188639332,
             span_id=6804240797025004118,
             sampling_priority=sampling_priority,
             dd_origin=dd_origin,
             meta=meta,
+            baggage=baggage,
         )
 
         def _(loops):

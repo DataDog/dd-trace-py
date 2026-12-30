@@ -32,6 +32,10 @@ CACHED_LLMOBS_TRACE_ID_CTX_KEY = "_llmobs.trace_id"
 
 
 SESSION_ID = "_ml_obs.session_id"
+# Span tag the backend turns into the Subject (@usr.id) of evaluations, so they join to experiment exposures.
+SUBJECT_IDENTIFIER_TAG = "subject_identifier"
+CAPTURED_USER = "_ml_obs.captured_user"
+LLMOBS_PROPAGATION_TAG_PREFIXES = ("_dd.p.llmobs_", "_ml_obs.")
 ML_APP = "_ml_obs.meta.ml_app"
 ML_APP_DEFAULT = "unnamed-ml-app"
 PROPAGATED_PARENT_ID_KEY = "_dd.p.llmobs_parent_id"
@@ -57,6 +61,38 @@ PROPAGATED_SESSION_ID_KEY = "_dd.p.llmobs_sid"
 # the x-datadog-tags budget (see _utils.py).
 PROPAGATED_PARENT_AGENT_ID_KEY = "_dd.p.llmobs_pagent_span_id"
 PROPAGATED_PARENT_AGENT_NAME_KEY = "_dd.p.llmobs_pagent_name"
+
+# W3C baggage carrier for distributed LLMObs context (independent of APM trace headers).
+BAGGAGE_PARENT_ID_KEY = "llmobs.parent_id"
+BAGGAGE_LLMOBS_TRACE_ID_KEY = "llmobs.trace_id"
+BAGGAGE_ML_APP_KEY = "llmobs.ml_app"
+BAGGAGE_SESSION_ID_KEY = "llmobs.session_id"
+BAGGAGE_SAMPLE_RATE_KEY = "llmobs.sample_rate"
+BAGGAGE_SAMPLING_DECISION_KEY = "llmobs.sampling_decision"
+BAGGAGE_PARENT_AGENT_ID_KEY = "llmobs.parent_agent_span_id"
+BAGGAGE_PARENT_AGENT_NAME_KEY = "llmobs.parent_agent_name"
+
+# Limits on encoded (percent-escaped) bytes, because that is what the 8192-byte baggage budget counts.
+# The agent name is truncated to its limit. Any other value over its limit is not sent: one oversized
+# value would otherwise stop the encoder and drop every item after it.
+BAGGAGE_AGENT_NAME_MAX_ENCODED_BYTES = 128
+BAGGAGE_VALUE_MAX_ENCODED_BYTES = 512
+
+# Process-local slot for the canonical hex LLMObs trace ID on an LLMObs parent Context. Not
+# `_dd.p.`-prefixed, so it is never injected. Local reads use this, never `llmobs.*` baggage:
+# baggage is shared by the whole trace, so a value read back from it can belong to another trace.
+LLMOBS_TRACE_ID_HEX_CTX_KEY = "_ml_obs.llmobs_trace_id_hex"
+
+PROPAGATED_KEY_TO_BAGGAGE_KEY = {
+    PROPAGATED_PARENT_ID_KEY: BAGGAGE_PARENT_ID_KEY,
+    PROPAGATED_ML_APP_KEY: BAGGAGE_ML_APP_KEY,
+    PROPAGATED_SESSION_ID_KEY: BAGGAGE_SESSION_ID_KEY,
+    PROPAGATED_SAMPLE_RATE: BAGGAGE_SAMPLE_RATE_KEY,
+    PROPAGATED_SAMPLING_DECISION: BAGGAGE_SAMPLING_DECISION_KEY,
+    PROPAGATED_PARENT_AGENT_ID_KEY: BAGGAGE_PARENT_AGENT_ID_KEY,
+    PROPAGATED_PARENT_AGENT_NAME_KEY: BAGGAGE_PARENT_AGENT_NAME_KEY,
+}
+
 LLMOBS_TRACE_ID = "_ml_obs.llmobs_trace_id"  # Deprecated: use get_llmobs_trace_id() from ddtrace.llmobs._utils
 
 UNKNOWN_MODEL_PROVIDER = "unknown"
@@ -180,7 +216,11 @@ DISPATCH_ON_LLM_TOOL_CHOICE = "on_llm_tool_choice"
 DISPATCH_ON_TOOL_CALL = "on_tool_call"
 
 DISPATCH_ON_GUARDRAIL_SPAN_START = "on_guardrail_span_start"
+# Marks a guardrail span, so model calls made while validating are never linked as the checked call.
+GUARDRAIL_SPAN_CTX_KEY = "_ml_obs.is_guardrail"
 DISPATCH_ON_LLM_SPAN_FINISH = "on_llm_span_finish"
+# Dispatched once an LLM span's event is built, so not for a span the user span processor dropped.
+DISPATCH_ON_LLM_SPAN_EVENT = "on_llm_span_event"
 DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH = "on_openai_agent_span_finish"
 
 # Tool call arguments are used to lookup the associated tool call info.
@@ -190,6 +230,10 @@ OAI_HANDOFF_TOOL_ARG = "{}"
 PROXY_REQUEST = "llmobs.proxy_request"
 
 REQUEST_BASE_URL = "llmobs.request_base_url"
+
+# Kind of the LLM gateway that serves a request, such as "litellm". LLMObs sets it on the core
+# context of the request. Each LLMObs span that starts in that context keeps a copy.
+GATEWAY = "llmobs.gateway"
 
 # experiment span baggage keys to be propagated across boundaries
 EXPERIMENT_ID_KEY = "_ml_obs.experiment_id"
@@ -243,6 +287,7 @@ class LLMOBS_STRUCT:
     TRACE_ID: Final = "trace_id"
     ML_APP: Final = "ml_app"
     SESSION_ID: Final = "session_id"
+    USR: Final = "usr"
     TAGS: Final = "tags"
     COST_TAGS: Final = "cost_tags"
     INTEGRATION: Final = "integration"
@@ -254,6 +299,9 @@ class LLMOBS_STRUCT:
     SCOPE: Final = "scope"
     SAMPLE_RATE: Final = "sample_rate"
     SAMPLING_DECISION: Final = "sampling_decision"
+    AB_BASE_MODEL: Final = "ab_base_model"
+    AB_EXPERIMENT_ID: Final = "ab_experiment_id"
+    AB_ERROR: Final = "ab_error"
     SPAN_LINKS: Final = "span_links"
     META: Final = "meta"
     ERROR: Final = "error"
@@ -267,6 +315,7 @@ class LLMOBS_STRUCT:
     MESSAGES: Final = "messages"
     DOCUMENTS: Final = "documents"
     AGENT_MANIFEST: Final = "agent_manifest"
+    GATEWAY: Final = "gateway"
     SPAN: Final = "span"
     KIND: Final = "kind"
     MODEL_NAME: Final = "model_name"

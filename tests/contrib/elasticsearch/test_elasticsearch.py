@@ -14,6 +14,7 @@ from ddtrace.contrib.internal.elasticsearch.patch import get_version
 from ddtrace.contrib.internal.elasticsearch.patch import get_versions
 from ddtrace.contrib.internal.elasticsearch.patch import patch
 from ddtrace.contrib.internal.elasticsearch.patch import unpatch
+from ddtrace.contrib.internal.elasticsearch.quantize import quantize
 from ddtrace.ext import http
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from tests.contrib.patch import emit_integration_and_version_to_test_agent
@@ -495,6 +496,18 @@ class ElasticsearchPatchTest(TracerTestCase):
         span = es_spans[0]
         assert span.error == 1
         assert span.get_tag("http.status_code") is not None
+
+
+class QuantizeTestCase(TracerTestCase):
+    """Unit tests for the resource quantizer; no Elasticsearch server needed."""
+
+    def test_quantize_without_tags_does_not_raise(self):
+        # The patch sets the url/method tags on every traced request; this
+        # covers the defensive path where they are missing, which previously
+        # raised a TypeError from re.sub(pattern, None).
+        span = self.tracer.trace("elasticsearch.query")
+        quantize(span)
+        self.assertEqual(span.resource, " ")
 
 
 class _Spy:

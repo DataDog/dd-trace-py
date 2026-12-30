@@ -50,6 +50,7 @@ class TestApiSecurityManager:
         env.waf_callable = MagicMock()
         env.blocked = None
         env.framework = "test"
+        env.api_security_turned_away = False
         return env
 
     def test_schema_callback_no_span(self, api_manager, mock_environment, tracer):
@@ -60,6 +61,11 @@ class TestApiSecurityManager:
         env.span = None
 
         api_manager._schema_callback(env)
+        api_manager._should_collect_schema.assert_not_called()
+
+    def test_schema_callback_turned_away_does_not_claim_the_sample(self, api_manager, mock_environment):
+        mock_environment.api_security_turned_away = True
+        api_manager._schema_callback(mock_environment)
         api_manager._should_collect_schema.assert_not_called()
 
     def test_schema_callback_feature_not_active(self, api_manager, mock_environment):
@@ -337,3 +343,47 @@ class TestApiSecurityManager:
             }
 
             assert not manager._should_collect_schema(mock_environment, USER_KEEP)
+
+
+def test_may_collect_schema_does_not_consume_the_sample():
+    with override_global_config(
+        values=dict(_asm_enabled=True, _api_security_enabled=True, _api_security_sample_delay=30.0)
+    ):
+        manager = APIManager()
+        env = MagicMock()
+        env.entry_span = Span("test")
+        env.span = env.entry_span
+        env.blocked = None
+        env.waf_addresses = {
+            SPAN_DATA_NAMES.REQUEST_ROUTE: "/route",
+            SPAN_DATA_NAMES.REQUEST_METHOD: "GET",
+            SPAN_DATA_NAMES.RESPONSE_STATUS: 200,
+        }
+
+        assert manager._may_collect_schema(env)
+        assert manager._may_collect_schema(env)
+        assert manager._should_collect_schema(env, USER_KEEP)
+        assert manager._may_collect_schema(env) is False
+
+        env.waf_addresses = {SPAN_DATA_NAMES.REQUEST_METHOD: "GET"}
+        assert manager._may_collect_schema(env) is None
+
+
+@pytest.mark.parametrize(
+    "priority,expected", [(None, True), (AUTO_REJECT, None), (USER_REJECT, None), (USER_KEEP, True)]
+)
+def test_may_collect_schema_skips_known_rejected_traces(priority, expected):
+    with override_global_config(values=dict(_asm_enabled=True, _api_security_enabled=True, apm_tracing_enabled=True)):
+        manager = APIManager()
+        env = MagicMock()
+        env.entry_span = Span("test")
+        env.span = env.entry_span
+        if priority is not None:
+            env.entry_span.context.sampling_priority = priority
+        env.blocked = None
+        env.waf_addresses = {
+            SPAN_DATA_NAMES.REQUEST_ROUTE: "/route",
+            SPAN_DATA_NAMES.REQUEST_METHOD: "GET",
+            SPAN_DATA_NAMES.RESPONSE_STATUS: 200,
+        }
+        assert manager._may_collect_schema(env) is expected

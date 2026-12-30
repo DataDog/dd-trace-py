@@ -136,7 +136,7 @@ class TestExportModeKeepsMetaStruct:
     def test_apm_agentless_matches_a_dotted_tag_rule(self, tracer):
         """A rule on a dotted tag key must still match in APM_AGENTLESS mode.
 
-        _prepare_llmobs_span_data rewrites dotted tag keys to underscores for that export mode,
+        _format_apm_agentless_carrier rewrites dotted tag keys to underscores for that export mode,
         so sampling has to resolve before it runs or such a rule is silently unmatchable.
         """
         llmobs_service.disable()
@@ -253,14 +253,43 @@ class TestDiscardStillReachesRealLLMObsProcessor:
         )
         with mock.patch.object(
             tracer._span_aggregator.llmobs_processor,
-            "process_trace",
-            wraps=tracer._span_aggregator.llmobs_processor.process_trace,
+            "_process_apm_discarded_trace",
+            wraps=tracer._span_aggregator.llmobs_processor._process_apm_discarded_trace,
         ) as mock_process_trace:
             with tracer.trace("llm-span", span_type=SpanTypes.LLM) as span:
                 _annotate_llm_span(span)
         mock_process_trace.assert_called_once()
         mock_writer.enqueue.assert_called_once()
         assert span.get_tag(LLMOBS_SUBMITTED_TAG_KEY) == "1"
+
+    @pytest.mark.parametrize("discard", [False, True])
+    def test_apm_agentless_formats_carrier_and_fallback_separately(self, llmobs_agent_proxy, tracer, discard):
+        llmobs, writer = llmobs_agent_proxy
+        llmobs._instance._export_mode = LLMObsExportMode.APM_AGENTLESS
+        tracer._span_aggregator.sampling_processor.sampler = DatadogSampler(
+            rules=[SamplingRule(sample_rate=0.0, discard=discard)]
+        )
+        with tracer.trace("llm-span", span_type=SpanTypes.LLM) as span:
+            _annotate_llm_span(span)
+            llmobs.annotate(span=span, tags={"customer.tier": "gold"})
+            try:
+                raise ValueError("provider error")
+            except ValueError:
+                span.set_traceback()
+
+        if discard:
+            writer.enqueue.assert_called_once()
+            event = writer.enqueue.call_args.args[0]
+            assert "customer.tier:gold" in event["tags"]
+            assert event["meta"]["error"]["type"] == "builtins.ValueError"
+            assert event["meta"]["error"]["message"] == "provider error"
+            assert "ValueError: provider error" in event["meta"]["error"]["stack"]
+            assert not _get_llmobs_data_metastruct(span)
+        else:
+            writer.enqueue.assert_not_called()
+            carrier = _get_llmobs_data_metastruct(span)
+            assert carrier["tags"]["customer_tier"] == "gold"
+            assert "error" not in carrier["meta"]
 
     def test_non_discarded_reject_still_reaches_llmobs_processor(self, llmobs_agent_proxy, tracer):
         """Sanity check: discard behaves the same as an ordinary reject for LLMObs purposes."""

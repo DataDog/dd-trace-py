@@ -58,8 +58,8 @@ from ddtrace.propagation._database_monitoring import unlisten as dbm_config_unli
 from ddtrace.propagation.http import _DatadogMultiHeader
 from ddtrace.trace import Span
 from ddtrace.trace import Tracer
-from tests._ddtest_env_helpers import strip_ddtest_leaked_env
 from tests.subprocesstest import SubprocessTestCase
+from tests.subprocesstest import run_process
 
 
 NO_CHILDREN = object()
@@ -238,6 +238,7 @@ def override_global_config(values: dict[str, Any]):
         "_data_streams_enabled",
         "_inferred_proxy_services_enabled",
         "_lib_was_injected",
+        "_llmobs_model_ab_enabled",
         "_model_lab_enabled",
         "_trace_wrap_span_name_include_class",
     ]
@@ -733,7 +734,12 @@ class DummyWriter(DummyWriterMixin, AgentWriterInterface):
         self._inner_writer.set_test_session_token(token, compute_stats_enabled=compute_stats_enabled)
 
     def stop(self, timeout: Optional[float] = None) -> None:
-        self._inner_writer.stop(timeout=timeout)
+        try:
+            self._inner_writer.stop(timeout=timeout)
+        except ServiceStatusError:
+            # Nothing starts the inner writer, as no span aggregator installs it: send what it
+            # holds, as stopping it would, and release its exporter.
+            self._inner_writer.on_shutdown()
 
     @property
     def interval(self) -> float:
@@ -1311,13 +1317,41 @@ class SnapshotTest:
                 return
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
+    def wait_for_spans(self, count: int, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        traces: list[list[dict[str, Any]]] = []
+        while True:
+            remaining = deadline - time.monotonic()
+            span_count = sum(len(trace) for trace in traces)
+            if remaining <= 0:
+                pytest.fail(f"Snapshot {self.name} ({self.token}): expected {count} spans, got {span_count}: {traces}")
+            status, body = self._client._request("GET", self._client._url("/test/session/traces"), timeout=remaining)
+            if status != 200:
+                pytest.fail(body.decode("utf-8", errors="replace"), pytrace=False)
+            traces = json.loads(body)
+            if sum(len(trace) for trace in traces) >= count:
+                return
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+
     def verify(self, ignores: list[str], timeout: float) -> None:
         agent_dir = os.getenv("DD_TEST_AGENT_SNAPSHOT_DIR")
         if agent_dir is None:
             project_dir = os.getenv("CI_PROJECT_DIR")
             agent_dir = f"{project_dir}/tests/snapshots" if project_dir else "/snapshots"
         url = self._client._url("/test/session/snapshot", ignores=",".join(ignores), file=f"{agent_dir}/{self.name}")
+        deadline = time.monotonic() + timeout
         status, body = self._client._request("GET", url, timeout=timeout, retry=False)
+        # The trace intake can acknowledge a flush before the test agent has processed
+        # its payload. Wait only when the structured session data is still empty.
+        if status != 200:
+            remaining = max(0.001, deadline - time.monotonic())
+            traces_url = self._client._url("/test/session/traces")
+            traces_status, traces_body = self._client._request("GET", traces_url, timeout=remaining)
+            if traces_status == 200 and not json.loads(traces_body):
+                self.wait_for_traces(1, max(0.001, deadline - time.monotonic()))
+                status, body = self._client._request(
+                    "GET", url, timeout=max(0.001, deadline - time.monotonic()), retry=False
+                )
         if status != 200:
             pytest.fail(
                 f"Snapshot {self.name} ({self.token}):\n{body.decode('utf-8', errors='replace')}", pytrace=False
@@ -1332,13 +1366,18 @@ def snapshot_context(
     async_mode: bool = True,
     variants: Optional[dict[str, bool]] = None,
     wait_for_num_traces: Optional[int] = None,
+    wait_for_num_spans: Optional[int] = None,
     timeout: float = 5.0,
     subprocess_mode: bool = False,
     compute_stats_enabled: bool = False,
 ) -> Iterator[SnapshotTest]:
     """Capture one tagged attempt; async_mode is retained for compatibility."""
-    if timeout <= 0 or (wait_for_num_traces is not None and wait_for_num_traces < 0):
-        raise ValueError("Snapshot timeout must be positive and trace count must be nonnegative")
+    if (
+        timeout <= 0
+        or (wait_for_num_traces is not None and wait_for_num_traces < 0)
+        or (wait_for_num_spans is not None and wait_for_num_spans < 0)
+    ):
+        raise ValueError("Snapshot timeout must be positive and trace and span counts must be nonnegative")
     if variants:
         applicable_variant_ids = [k for (k, v) in variants.items() if v]
         assert len(applicable_variant_ids) == 1
@@ -1412,6 +1451,8 @@ def snapshot_context(
         if completed:
             if wait_for_num_traces is not None:
                 session.wait_for_traces(wait_for_num_traces, timeout)
+            if wait_for_num_spans is not None:
+                session.wait_for_spans(wait_for_num_spans, timeout)
             session.verify(ignores, timeout)
     finally:
         if original_stats_env is None:
@@ -1461,6 +1502,7 @@ def snapshot(
     async_mode=True,
     token_override=None,
     wait_for_num_traces=None,
+    wait_for_num_spans=None,
     compute_stats_enabled=False,
 ):
     """Performs a snapshot integration test with the testing agent.
@@ -1493,6 +1535,7 @@ def snapshot(
             async_mode=async_mode,
             variants=variants,
             wait_for_num_traces=wait_for_num_traces,
+            wait_for_num_spans=wait_for_num_spans,
             compute_stats_enabled=compute_stats_enabled,
         ):
             # Run the test.
@@ -1508,6 +1551,7 @@ def snapshot(
             "variants": variants,
             "async_mode": async_mode,
             "wait_for_num_traces": wait_for_num_traces,
+            "wait_for_num_spans": wait_for_num_spans,
             "compute_stats_enabled": compute_stats_enabled,
         }
         return decorated
@@ -1554,34 +1598,9 @@ def terminate_process_group(proc: subprocess.Popen[bytes], timeout: float = 3.0)
         proc.communicate(timeout=timeout)
 
 
-# ddtest sets PYTEST_ADDOPTS="--ddtrace" globally for pytest workers. It leaks
-# into test-spawned subprocesses, enabling CI Visibility which logs to stderr
-# (breaking tests that assert err == b"") and computes stats (breaking
-# snapshot tests). All ddtest-specific env stripping is encapsulated in
-# _ddtest_env_helpers so it can be removed cleanly if ddtest support is
-# dropped.
-
-
 def call_program(*args, **kwargs):
-    timeout = kwargs.pop("timeout", None)
-    if "env" in kwargs:
-        # Remove all keys with the value None from env, None is used to unset an environment variable
-        env = kwargs.pop("env")
-        cleaned_env = {env: val for env, val in env.items() if val is not None}
-    else:
-        # No explicit env: subprocess would inherit os.environ directly.
-        cleaned_env = dict(os.environ)
-    # Strip the ddtest-leaked PYTEST_ADDOPTS so the subprocess matches ordinary
-    # test runs, where it is absent. See _DDTEST_LEAKED_PYTEST_ADDOPTS above.
-    kwargs["env"] = strip_ddtest_leaked_env(cleaned_env)
-    close_fds = sys.platform != "win32"
-    subp = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=close_fds, **kwargs)
-    try:
-        stdout, stderr = subp.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        subp.terminate()
-        stdout, stderr = subp.communicate(timeout=timeout)
-    return stdout, stderr, subp.returncode, subp.pid
+    # TODO(mabdinur): remove and replace with python_process for Python code or run_process for other commands.
+    return run_process(*args, **kwargs)
 
 
 def request_token(request: pytest.FixtureRequest) -> str:

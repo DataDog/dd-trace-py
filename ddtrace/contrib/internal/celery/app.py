@@ -4,8 +4,6 @@ import celery
 from celery import signals
 
 from ddtrace import config
-from ddtrace._trace.pin import _DD_PIN_NAME
-from ddtrace._trace.pin import Pin
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import trace_utils
@@ -15,6 +13,7 @@ from ddtrace.contrib.internal.celery.signals import trace_failure
 from ddtrace.contrib.internal.celery.signals import trace_postrun
 from ddtrace.contrib.internal.celery.signals import trace_prerun
 from ddtrace.contrib.internal.celery.signals import trace_retry
+from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import set_service_and_source
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
@@ -22,6 +21,7 @@ from ddtrace.internal import core
 from ddtrace.internal.forksafe import ddtrace_after_in_parent
 from ddtrace.internal.forksafe import ddtrace_before_fork
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native_runtime import get_native_runtime
 from ddtrace.trace import tracer
 
 
@@ -29,19 +29,15 @@ log = get_logger(__name__)
 
 
 def patch_app(app, pin=None):
-    """Attach the Pin class to the application and connect
-    our handlers to Celery signals.
+    """Connect tracing handlers to Celery signals.
+
+    :param pin: Retained for call compatibility; ignored.
     """
     if getattr(app, "__datadog_patch", False):
         return
     app.__datadog_patch = True
 
-    # attach the PIN object
-    pin = pin or Pin(
-        service=config.celery["worker_service_name"],
-        _config=config.celery,
-    )
-    pin.onto(app)
+    config.celery["service_name"] = config.celery["worker_service_name"]
 
     trace_utils.wrap(
         "celery.beat",
@@ -49,15 +45,13 @@ def patch_app(app, pin=None):
         _traced_beat_function(config.celery, "apply_entry", lambda args: args[0].name),
     )
     trace_utils.wrap("celery.beat", "Scheduler.tick", _traced_beat_function(config.celery, "tick"))
-    pin.onto(celery.beat.Scheduler)
+    celery.beat.Scheduler._datadog_service_config = config.celery
 
     # Patch apply_async
     trace_utils.wrap("celery.app.task", "Task.apply_async", _traced_apply_async_function(config.celery, "apply_async"))
 
-    # When celery starts the beat process it closes all open file descriptors with `close_open_fds`.
-    # This causes panics as it closes the native runtime file descriptors.
-    # To prevent this we call the treat the `close_open_fds` method as a fork
-    # calling fork hook before and after to make sure all native runtime are shut down.
+    # When celery starts the embedded beat process it closes every inherited file descriptor with
+    # `close_open_fds`. We pause the native runtime around it to prevent it from using a stale fd.
     trace_utils.wrap("celery.platforms", "close_open_fds", _patched_close_open_fds)
 
     # connect to the Signal framework
@@ -71,16 +65,10 @@ def patch_app(app, pin=None):
 
 
 def unpatch_app(app):
-    """Remove the Pin instance from the application and disconnect
-    our handlers from Celery signal framework.
-    """
+    """Disconnect tracing handlers from Celery signals."""
     if not getattr(app, "__datadog_patch", False):
         return
     app.__datadog_patch = False
-
-    pin = Pin.get_from(app)
-    if pin is not None:
-        delattr(app, _DD_PIN_NAME)
 
     trace_utils.unwrap(celery.beat.Scheduler, "apply_entry")
     trace_utils.unwrap(celery.beat.Scheduler, "tick")
@@ -97,15 +85,22 @@ def unpatch_app(app):
 
 def _traced_beat_function(integration_config, fn_name, resource_fn=None):
     def _traced_beat_inner(func, instance, args, kwargs):
-        pin = Pin.get_from(instance)
-        if not pin or not pin.enabled():
+        # Used schedulers retain their service when repatching changes the class default.
+        if "_datadog_service" not in instance.__dict__:
+            instance._datadog_service = instance._datadog_service_config["service_name"]
+        service = instance._datadog_service
+        if not is_tracing_enabled():
             return func(*args, **kwargs)
 
         with tracer.trace(
             f"celery.beat.{fn_name}",
             span_type=SpanTypes.WORKER,
         ) as span:
-            set_service_and_source(span, trace_utils.ext_service(pin, integration_config), integration_config)
+            set_service_and_source(
+                span,
+                service or trace_utils.ext_service(None, integration_config),
+                integration_config,
+            )
             if resource_fn:
                 span.resource = resource_fn(args)
             span._set_attribute(SPAN_KIND, SpanKind.PRODUCER)
@@ -154,18 +149,35 @@ def _traced_apply_async_function(integration_config, fn_name, resource_fn=None):
 
 
 def _patched_close_open_fds(func, instance, args, kwargs):
-    """
-    Celery closes all open file descriptors to isolate some fork child.
-    This causes the native runtime to panic because it expects to have a valid fd.
-    We call fork hook to avoid panics when the native runtime interacts with closed fds.
-    """
-    log.debug("Shutting down native runtime before closing fds")
-    ddtrace_before_fork()
+    """Pause ddtrace while Celery closes inherited file descriptors.
 
+    The before-fork hooks stop periodic threads for the whole cleanup, so no callback can start or
+    rebuild the native runtime while descriptors are being closed. The native runtime itself is paused
+    right before the sweep and resumed right after, so its descriptors are recreated once the sweep is
+    done. A runtime inherited through a fork and not rebuilt yet is left alone; it rebuilds lazily on
+    its next use, after the sweep. Python-level sockets (for example database connections) are still
+    closed by the sweep and must reconnect.
+    """
+    log.debug("Stopping ddtrace threads before closing fds")
+    ddtrace_before_fork()
     try:
-        result = func(*args, **kwargs)
+        runtime = _started_native_runtime()
+        if runtime is None or runtime.restart_pending():
+            return func(*args, **kwargs)
+
+        runtime.before_fork()
+        try:
+            return func(*args, **kwargs)
+        finally:
+            # No native call may run between the sweep and this resume.
+            runtime.after_fork_parent()
     finally:
         ddtrace_after_in_parent()
-        log.debug("Restarting native runtime after closing fds")
+        log.debug("Restarted ddtrace threads after closing fds")
 
-    return result
+
+def _started_native_runtime():
+    # Do not create the runtime just to pause it.
+    if get_native_runtime.cache_info().currsize == 0:
+        return None
+    return get_native_runtime()

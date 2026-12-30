@@ -15,6 +15,7 @@ from ddtrace.contrib.internal.asyncio.patch import patch
 from ddtrace.contrib.internal.asyncio.patch import unpatch
 from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
+from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED
 from ddtrace.internal.wrapping import is_wrapped
 from ddtrace.internal.wrapping import is_wrapped_with
 
@@ -508,3 +509,46 @@ def test_task_switches_publish_the_resumed_context(tracer, context_switches, loo
             assert context_switches[-1] is ambient
     finally:
         loop.close()
+
+
+def test_install_retries_when_context_switch_listeners_appear(asyncio_patch_state):
+    """The OTel thread context product can register its listeners after this integration
+    was patched (uWSGI masters patch before the products start in the workers); the
+    registration must retry the fallback install that patch time skipped.
+    """
+    patch()
+    assert asyncio._datadog_patch is True
+    assert _context_switch._installed is False
+
+    def _listener():
+        pass
+
+    core.on(PYTHON_CONTEXT_SWITCH_EVENT, _listener)
+    try:
+        core.dispatch(PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED)
+        if _context_switch.context_switches_require_fallback():
+            assert _context_switch._installed is True
+        else:
+            assert _context_switch._installed is False
+    finally:
+        core.reset_listeners(PYTHON_CONTEXT_SWITCH_EVENT, _listener)
+    unpatch()
+    assert asyncio._datadog_patch is False
+
+
+def test_listener_registration_does_not_install_after_unpatch(asyncio_patch_state):
+    """The retry serves the patch the integration was asked for, not a request of its own."""
+    patch()
+    unpatch()
+    assert asyncio._datadog_patch is False
+
+    def _listener():
+        pass
+
+    core.on(PYTHON_CONTEXT_SWITCH_EVENT, _listener)
+    try:
+        core.dispatch(PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED)
+        assert _context_switch._installed is False
+        assert asyncio._datadog_patch is False
+    finally:
+        core.reset_listeners(PYTHON_CONTEXT_SWITCH_EVENT, _listener)

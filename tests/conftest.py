@@ -48,6 +48,7 @@ _inferred_service_env = pop_and_seed_inferred_service()
 
 
 from ddtrace._trace.provider import _DD_CONTEXTVAR
+from ddtrace.internal import _service_state
 from ddtrace.internal.core import crashtracking
 from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
@@ -67,7 +68,6 @@ from tests.subprocesstest import PythonProcess
 from tests.subprocesstest import check_scenario_outcome
 from tests.subprocesstest import run_process
 from tests.utils import TracerSpanContainer
-from tests.utils import call_program
 from tests.utils import request_token
 from tests.utils import scoped_tracer
 from tests.utils import snapshot_context as _snapshot_context
@@ -77,6 +77,12 @@ try:
     from pytest import StashKey
 except ImportError:
     StashKey = None
+
+try:
+    from _pytest.nodeid import NodeId
+except ImportError:
+    # pytest < 9.2 has no structured node ids
+    NodeId = None
 
 
 code_to_pyc = getattr(importlib._bootstrap_external, "_code_to_timestamp_pyc")
@@ -274,6 +280,20 @@ def test_spans(tracer):
     container.reset()
 
 
+@pytest.fixture
+def otel_thread_context():
+    """Publish the global tracer's context to the OpenTelemetry thread context, as ddtrace-run does.
+
+    Request it before patching integrations: some install their context-switch fallbacks only when
+    a listener exists at patch time.
+    """
+    from ddtrace.internal.opentelemetry import thread_context_product
+
+    thread_context_product.start()
+    yield
+    thread_context_product.stop()
+
+
 @pytest.fixture(autouse=True)
 def clear_context_after_every_test():
     try:
@@ -285,55 +305,38 @@ def clear_context_after_every_test():
         _DD_CONTEXTVAR.set(None)
 
 
+@pytest.fixture(autouse=True)
+def restore_user_provided_service_state():
+    """
+    Restore the user-provided service flag after each test.
+
+    Each Config() call sets this process-wide flag from the current environment. The svc.user and
+    svc.auto process tags and the _dd.svc_src span tag use the flag. Without this fixture, a test
+    that calls Config() with DD_SERVICE set changes these tags for the tests that run after it in
+    the same worker.
+    """
+    original = _service_state._is_user_provided_service
+    yield
+    _service_state._is_user_provided_service = original
+
+
 def create_ddtrace_subprocess_dir_and_return_test_pyfile(tmpdir):
-    # Create a test dir named `ddtrace_subprocess_dir` that will be used by the tracers
-    # inferred path service name as a fallback to DD_SERVICE
-    ddtrace_dir = tmpdir.join(DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME)
-    if not ddtrace_dir.exists():
-        ddtrace_dir.mkdir()
-
-    # Check for __init__.py and create it if it doesn't exist
-    # The first dir without an init file aka 'ddtrace_subprocess_dir' will be our service name
-    init_file = ddtrace_dir.join("__init__.py")
-    if not init_file.exists():
-        init_file.write("")  # Create an empty __init__.py file
-
-    pyfile = ddtrace_dir.join("test.py")
-    return pyfile
+    # TODO(mabdinur): remove and replace with python_process(code) or python_process.start(code).
+    runner = PythonProcess(Path(str(tmpdir)) / DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME)
+    path = runner._source("")
+    return tmpdir.join(DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME, path.name)
 
 
 @pytest.fixture
-def ddtrace_tmp_path(tmp_path):
-    # Create a test dir named `ddtrace_subprocess_dir` that will be used by the tracers
-    ddtrace_dir = tmp_path / DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
-    ddtrace_dir.mkdir(exist_ok=True)  # Create the directory if it doesn't exist
-
-    # Check for __init__.py and create it if it doesn't exist
-    init_file = ddtrace_dir / "__init__.py"
-    if not init_file.exists():
-        init_file.write_text("")  # Create an empty __init__.py file
-
-    return ddtrace_dir
+def run_python_code_in_subprocess(python_process):
+    # TODO(mabdinur): remove and replace with python_process(code).
+    return python_process
 
 
 @pytest.fixture
-def run_python_code_in_subprocess(tmpdir):
-    def _run(code, **kwargs):
-        pyfile = create_ddtrace_subprocess_dir_and_return_test_pyfile(tmpdir)
-        pyfile.write(code)
-        return call_program(sys.executable, str(pyfile), **kwargs)
-
-    yield _run
-
-
-@pytest.fixture
-def ddtrace_run_python_code_in_subprocess(tmpdir):
-    def _run(code, **kwargs):
-        pyfile = create_ddtrace_subprocess_dir_and_return_test_pyfile(tmpdir)
-        pyfile.write(code)
-        return call_program(DDTRACE_RUN, sys.executable, str(pyfile), **kwargs)
-
-    yield _run
+def ddtrace_run_python_code_in_subprocess(python_process):
+    # TODO(mabdinur): remove and replace with python_process(code, ddtrace_run=True).
+    return functools.partial(python_process, ddtrace_run=True)
 
 
 @pytest.fixture
@@ -462,7 +465,7 @@ def run_function_from_file(item, params=None):
 
     args = [sys.executable]
 
-    timeout = marker.kwargs.get("timeout", DEFAULT_TIMEOUT if isinstance(item, ClassSubprocessItem) else None)
+    timeout = marker.kwargs.get("timeout", DEFAULT_TIMEOUT)
     check_logs = marker.kwargs.get("check_logs", True)
 
     # Add ddtrace-run prefix in ddtrace-run mode
@@ -471,9 +474,6 @@ def run_function_from_file(item, params=None):
 
     # Override environment variables for the subprocess
     env = os.environ.copy()
-    if isinstance(item, ClassSubprocessItem):
-        # Match the normal test environment without running the parent git-metadata fixture.
-        env.pop("DD_GIT_REPOSITORY_URL", None)
     pythonpath = os.getenv("PYTHONPATH", None)
     base_path = os.path.dirname(os.path.dirname(__file__))
     env["PYTHONPATH"] = os.pathsep.join((base_path, pythonpath)) if pythonpath is not None else base_path
@@ -514,8 +514,7 @@ def run_function_from_file(item, params=None):
         args.extend(marker.kwargs.get("args", []))
         out: Union[bytes, str]
         err: Union[bytes, str]
-        runner = run_process if isinstance(item, ClassSubprocessItem) else call_program
-        result = runner(*args, env=env, cwd=cwd, timeout=timeout)
+        result = run_process(*args, env=env, cwd=cwd, timeout=timeout)
         out, err, status, _ = result
         check_scenario_outcome(ProcessResult(*result))
 
@@ -567,6 +566,10 @@ class ClassSubprocessItem(pytest.Function):
         self.extra_keyword_matches.update(original.extra_keyword_matches)
 
     def setup(self):
+        # Match the normal test environment without running the parent git-metadata fixture.
+        # Remove the variable before explicit fixtures run, because some of them build packages
+        # whose metadata records the repository URL.
+        os.environ.pop("DD_GIT_REPOSITORY_URL", None)
         # Request only explicit dependencies, without Function.setup's autouse fixture setup.
         fixtures = dict.fromkeys(name for mark in self.iter_markers("usefixtures") for name in mark.args)
         for name in fixtures:
@@ -672,7 +675,13 @@ def pytest_collection_modifyitems(session, config, items):
         name_base = item.name
         nodeid_base = item.nodeid
 
-        item._nodeid = f"{nodeid_base}[{py_tag}]"
+        suffixed_nodeid = f"{nodeid_base}[{py_tag}]"
+        if NodeId is not None:
+            # pytest >= 9.2 derives Node.nodeid from the structured Node._id, so assigning
+            # Node._nodeid no longer has any effect.
+            item._id = NodeId.parse(suffixed_nodeid)
+        else:
+            item._nodeid = suffixed_nodeid
 
         cls = getattr(item, "cls", None)
         is_unittest = isinstance(cls, type) and issubclass(cls, TestCase)

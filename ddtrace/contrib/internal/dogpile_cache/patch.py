@@ -31,7 +31,7 @@ def _supported_versions() -> dict[str, str]:
     return {"dogpile.cache": "*"}
 
 
-def patch():
+def patch() -> None:
     if getattr(dogpile_cache, "_datadog_patch", False):
         return
     dogpile_cache._datadog_patch = True
@@ -41,7 +41,7 @@ def patch():
     _w("dogpile.lock", "Lock.__init__", _wrap_lock_ctor)
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(dogpile_cache, "_datadog_patch", False):
         return
     dogpile_cache._datadog_patch = False

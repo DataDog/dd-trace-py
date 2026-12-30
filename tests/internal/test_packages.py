@@ -76,7 +76,7 @@ def test_get_distributions():
 
 def test_filename_to_package(packages) -> None:
     package = packages.filename_to_package(packages.__file__)
-    assert package is None or package.name == "ddtrace"
+    assert package is not None and package.name == "ddtrace-internal"
     package = packages.filename_to_package(pytest.__file__)
     assert package.name == "pytest"
 
@@ -96,6 +96,21 @@ def test_third_party_packages():
 
     assert "requests" in _third_party_packages()
     assert "nota3rdparty" not in _third_party_packages()
+
+
+def test_split_packages_are_not_user_code():
+    """Code that moved out of ddtrace into its split packages is still ddtrace code, not user code."""
+    from pathlib import Path
+
+    import _ddtrace_internal.codeowners
+
+    from ddtrace.internal.packages import is_third_party
+    from ddtrace.internal.packages import is_user_code
+
+    path = Path(_ddtrace_internal.codeowners.__file__)
+    assert is_third_party(path)
+    assert not is_user_code(path)
+    assert not is_user_code(str(path))
 
 
 @pytest.mark.subprocess(

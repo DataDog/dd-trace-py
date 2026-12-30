@@ -1,3 +1,5 @@
+from typing import Any
+from typing import Callable
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -5,9 +7,9 @@ import molten
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
+from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.internal import core
 from ddtrace.internal.schema import schematize_service_name
@@ -39,26 +41,18 @@ def _supported_versions() -> dict[str, str]:
     return {"molten": ">=1.0"}
 
 
-def patch():
+def patch() -> None:
     if getattr(molten, "_datadog_patch", False):
         return
     molten._datadog_patch = True
-
-    pin = Pin()
-
-    pin.onto(molten)
 
     _w(molten.BaseApp, "__init__", patch_app_init)
     _w(molten.App, "__call__", patch_app_call)
 
 
-def unpatch():
+def unpatch() -> None:
     if getattr(molten, "_datadog_patch", False):
         molten._datadog_patch = False
-
-        pin = Pin.get_from(molten)
-        if pin:
-            pin.remove_from(molten)
 
         _u(molten.BaseApp, "__init__")
         _u(molten.App, "__call__")
@@ -72,10 +66,8 @@ def _parse_status_code(status: str) -> Optional[int]:
         return None
 
 
-def patch_app_call(wrapped, instance, args, kwargs):
-    pin = Pin.get_from(molten)
-
-    if not pin or not pin.enabled():
+def patch_app_call(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    if not getattr(molten, "_datadog_patch", False) or not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
     # DEV: This is safe because this is the args for a WSGI handler
@@ -98,7 +90,7 @@ def patch_app_call(wrapped, instance, args, kwargs):
         http_operation="molten.request",
         component=config.molten.integration_name,
         integration_config=config.molten,
-        service=trace_utils.int_service(pin, config.molten),
+        service=trace_utils.int_service(None, config.molten),
         resource=func_name(wrapped),
         tags={"molten.version": get_version()},
         request_method=request.method,
@@ -114,7 +106,7 @@ def patch_app_call(wrapped, instance, args, kwargs):
     with core.context_with_event(event) as ctx:
         ctx.set_item(MOLTEN_REQUEST_CONTEXT_KEY, ctx)
 
-        def traced_start_response(status, response_headers, exc_info=None):
+        def traced_start_response(status: str, response_headers: list[tuple[str, str]], exc_info: Any = None) -> Any:
             event.response_status_code = _parse_status_code(status)
 
             if event.set_resource:
@@ -125,14 +117,11 @@ def patch_app_call(wrapped, instance, args, kwargs):
         return wrapped(environ, traced_start_response, **kwargs)
 
 
-def patch_app_init(wrapped, instance, args, kwargs):
+def patch_app_init(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
     # allow instance to be initialized before wrapping them
     wrapped(*args, **kwargs)
 
-    # add Pin to instance
-    pin = Pin.get_from(molten)
-
-    if not pin or not pin.enabled():
+    if not getattr(molten, "_datadog_patch", False) or not is_tracing_enabled():
         return
 
     # Wrappers here allow us to trace objects without altering class or instance

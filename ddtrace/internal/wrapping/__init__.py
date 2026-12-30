@@ -24,11 +24,156 @@ from ddtrace.internal.wrapping.generators import wrap_generator
 
 log = get_logger(__name__)
 
-# Maps each wrapped function to its inner copy (the singly-linked list of
-# wrapping layers). WeakKeyDictionary so functions are not kept alive by the
-# registry alone.
-_wrapped: weakref.WeakKeyDictionary[FunctionType, FunctionType] = weakref.WeakKeyDictionary()
+# Each wrapping layer is described by a _WrappingLink stored in the __dict__ of
+# the function that runs the trampoline. The links form the singly-linked list
+# of wrapping layers: the link of f points at its inner copy, whose own link (if
+# any) points at the next layer, and so on.
+#
+# Code objects are not tracked by the cyclic GC, so anything a trampoline holds
+# in its co_consts is a GC root. The inner copy shares the closure, globals and
+# defaults of f, so a strong constant reference to it (or to a wrapper that can
+# reach f) turns any reference cycle through f into a leak (issue #22164).
+# The trampoline therefore holds only a weak reference to the link, and the link
+# is kept alive by f.__dict__, which the GC does traverse.
+_LINK_ATTR = "__dd_wrapping_link__"
+# Links of removed layers whose trampoline may still be running (see _retire).
+_RETIRED_ATTR = "__dd_wrapping_retired__"
 _wrapped_lock = Lock()
+
+
+class _WrappingLink:
+    """Strong home of the wrapper and inner copy of a single wrapping layer.
+
+    Trampolines reference their link only weakly, because code objects are not
+    tracked by the cyclic GC (see _LINK_ATTR).
+    """
+
+    __slots__ = ("wrapper", "wrapped", "owner", "__weakref__")
+
+    def __init__(self, wrapper: "Wrapper", wrapped: FunctionType) -> None:
+        self.wrapper = wrapper
+        self.wrapped = wrapped
+        # The function whose __dict__ owns this link, set by _set_link. Copies
+        # of that __dict__ (e.g. functools.wraps) must not make other functions
+        # look wrapped.
+        self.owner: weakref.ref[FunctionType]
+
+    # Copying a __dict__ that contains a link (e.g. deepcopy of an object
+    # updated from a function's __dict__) must neither duplicate the layer nor
+    # fail on the unpicklable inner copy. Copies resolve to "not wrapped".
+    def __copy__(self) -> "_WrappingLink":
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_WrappingLink":
+        return self
+
+    def __reduce__(self) -> tuple[Any, tuple[()]]:
+        return (type(None), ())
+
+
+class _LinkRef(weakref.ref[_WrappingLink]):
+    """The weak reference to a wrapping link that a trampoline holds as a constant.
+
+    Weak references cannot be pickled, but cloudpickle serializes functions it
+    cannot import by value, constants included (e.g. Ray Serve shipping an app
+    with nested endpoints). The copy is rebuilt with a strong reference instead.
+    """
+
+    __slots__ = ()
+
+    # Code objects hash and compare their constants. A weak reference hashes its
+    # referent, so it cannot be hashed once released unless it was hashed before,
+    # which would make the trampoline code unhashable. There is one reference per
+    # link, so identity is equivalent.
+    __hash__ = object.__hash__
+    __eq__ = object.__eq__
+
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
+        link = self()
+        if link is None:
+            # The unpickled trampoline takes the same fallback as this one.
+            return (_get_released_link_ref, ())
+        return (_StrongLinkRef, (link.wrapper, link.wrapped))
+
+
+def _released_link_ref() -> None:
+    """Stand-in for a released _LinkRef in an unpickled trampoline."""
+    return None
+
+
+def _get_released_link_ref() -> Any:
+    return _released_link_ref
+
+
+class _StrongLinkRef:
+    """Stand-in for _LinkRef in an unpickled trampoline.
+
+    Holding the wrapper and the inner copy strongly gives the unpickled copy the
+    behavior of a trampoline with plain constants. The copy is not registered as
+    wrapped, since unpickling does not restore the link in its __dict__.
+    """
+
+    __slots__ = ("wrapper", "wrapped")
+
+    def __init__(self, wrapper: "Wrapper", wrapped: FunctionType) -> None:
+        self.wrapper = wrapper
+        self.wrapped = wrapped
+
+    def __call__(self) -> "_StrongLinkRef":
+        return self
+
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
+        return (_StrongLinkRef, (self.wrapper, self.wrapped))
+
+
+def _get_link(f: Any) -> Optional[_WrappingLink]:
+    # Callers hold _wrapped_lock: wrap() moves a link to the inner copy (changing
+    # its owner) before it installs the new link of f, so an unlocked read could
+    # find f transiently unwrapped.
+    try:
+        link = f.__dict__.get(_LINK_ATTR)
+    except AttributeError:
+        return None
+    if type(link) is _WrappingLink and link.owner() is f:
+        return link
+    return None
+
+
+def _release(holder_ref: "weakref.ref[FunctionType]", key: int) -> None:
+    holder = holder_ref()
+    if holder is None:
+        return
+    # Only the entry is removed, never the dict: this runs from the GC, possibly
+    # while _retire is between fetching the dict and storing into it, and a link
+    # stored into a dict detached from holder would be freed straight away.
+    retired = holder.__dict__.get(_RETIRED_ATTR)
+    if type(retired) is dict:
+        retired.pop(key, None)
+
+
+def _retire(holder: FunctionType, trampoline: CodeType, link: _WrappingLink) -> None:
+    """Keep the link of a layer removed from holder alive for as long as its trampoline.
+
+    A thread may have entered the trampoline just before the layer was removed,
+    without having dereferenced the link yet. Holding the link until the code
+    object dies guarantees that such a call still finds it. The code object is
+    normally referenced only by holder, so this usually releases the link as
+    soon as the layer is removed. The link is held by holder.__dict__ rather
+    than by the finalizer, whose registry is a GC root: a retired link reaches
+    holder through its inner copy, so holding it from a root would leak holder
+    if the trampoline outlived the removal.
+    """
+    key = id(link)
+    holder.__dict__.setdefault(_RETIRED_ATTR, {})[key] = link
+    weakref.finalize(trampoline, _release, weakref.ref(holder), key).atexit = False
+
+
+def _set_link(f: FunctionType, link: Optional[_WrappingLink]) -> None:
+    if link is None:
+        f.__dict__.pop(_LINK_ATTR, None)
+    else:
+        link.owner = weakref.ref(f)
+        f.__dict__[_LINK_ATTR] = link
 
 
 class _IdentityWeakValueDictionary:
@@ -101,34 +246,161 @@ def _add(lineno: int) -> Instr:
     return Instr("INPLACE_ADD", lineno=lineno)
 
 
+def _call_unwrapped(f: FunctionType, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    return f(*args, **kwargs)
+
+
+def _revive(code: CodeType, globals_: dict[str, Any], closure: Optional[tuple[Any, ...]]) -> _StrongLinkRef:
+    """Stand in for a released wrapping link by calling the innermost code without any wrapper.
+
+    A trampoline can run after the function that owns its link has been freed:
+    a copy of the function made from its code object (e.g. FunctionType(f.__code__, ...)),
+    or, before Python 3.11, a generator or coroutine resumed for the first time after
+    its function was freed, since frames do not reference their function there. The
+    wrappers are no longer reachable, so the call proceeds uninstrumented. The inner
+    function is rebuilt with the closure cells of the running frame, so it shares
+    the state of the function the trampoline belongs to. Defaults are not needed,
+    because the trampoline passes every argument explicitly.
+    """
+    return _StrongLinkRef(_call_unwrapped, FunctionType(code, globals_, "<wrapped>", None, closure))
+
+
+# Push the wrapper and the inner copy. The link is dereferenced from its weak
+# reference (see _LINK_ATTR for why the constant is weak); if it has been
+# released, _revive provides a replacement. {closure} is the closure of the
+# frame, which _load_closure fills in for functions that have free variables.
 HEAD = Assembly()
 if is_at_least_py(3, 13):
     HEAD.parse(
         r"""
-            resume              0
-            load_const          {wrapper}
+            resume                          0
+            load_const                      {link}
             push_null
-            load_const          {wrapped}
+            call                            0
+            copy                            1
+            pop_jump_if_not_none            @alive
+            pop_top
+            load_const                      {revive}
+            push_null
+            load_const                      {code}
+            load_const                      globals
+            push_null
+            call                            0
+            load_const                      {closure}
+            call                            3
+
+        alive:
+            copy                            1
+            load_attr                       $wrapper
+            swap                            2
+            push_null
+            swap                            2
+            load_attr                       $wrapped
+        """
+    )
+
+elif is_at_least_py(3, 12):
+    HEAD.parse(
+        r"""
+            resume                          0
+            push_null
+            push_null
+            load_const                      {link}
+            call                            0
+            copy                            1
+            pop_jump_if_not_none            @alive
+            pop_top
+            push_null
+            load_const                      {revive}
+            load_const                      {code}
+            push_null
+            load_const                      globals
+            call                            0
+            load_const                      {closure}
+            call                            3
+
+        alive:
+            copy                            1
+            load_attr                       $wrapper
+            swap                            2
+            load_attr                       $wrapped
         """
     )
 
 elif is_at_least_py(3, 11):
     HEAD.parse(
         r"""
-            resume              0
+            resume                          0
             push_null
-            load_const          {wrapper}
-            load_const          {wrapped}
+            push_null
+            load_const                      {link}
+            precall                         0
+            call                            0
+            copy                            1
+            pop_jump_forward_if_not_none    @alive
+            pop_top
+            push_null
+            load_const                      {revive}
+            load_const                      {code}
+            push_null
+            load_const                      globals
+            precall                         0
+            call                            0
+            load_const                      {closure}
+            precall                         3
+            call                            3
+
+        alive:
+            copy                            1
+            load_attr                       $wrapper
+            swap                            2
+            load_attr                       $wrapped
         """
     )
 
 else:
     HEAD.parse(
         r"""
-            load_const          {wrapper}
-            load_const          {wrapped}
+            load_const                      {link}
+            call_function                   0
+            dup_top
+            load_const                      None
+            is_op                           1
+            pop_jump_if_true                @alive
+            pop_top
+            load_const                      {revive}
+            load_const                      {code}
+            load_const                      globals
+            call_function                   0
+            load_const                      {closure}
+            call_function                   3
+
+        alive:
+            dup_top
+            load_attr                       $wrapper
+            rot_two
+            load_attr                       $wrapped
         """
     )
+
+
+# Stands for the closure of the frame in HEAD until _load_closure replaces it.
+_CLOSURE = object()
+
+
+def _load_closure(instrs: bc.Bytecode, code: CodeType, lineno: int) -> None:
+    """Replace the closure placeholder of HEAD with the opcodes that build the frame's closure.
+
+    The cells themselves are loaded, not their contents, so a function rebuilt by
+    _revive shares the state of the function the trampoline belongs to.
+    """
+    index = next(n for n, instr in enumerate(instrs) if isinstance(instr, Instr) and instr.arg is _CLOSURE)
+    # LOAD_CLOSURE is a pseudo-instruction for LOAD_FAST from 3.13.
+    load = "LOAD_FAST" if is_at_least_py(3, 13) else "LOAD_CLOSURE"
+    instrs[index : index + 1] = [
+        *(Instr(load, bc.FreeVar(name), lineno=lineno) for name in code.co_freevars),  # type: ignore[attr-defined]
+        Instr("BUILD_TUPLE", len(code.co_freevars), lineno=lineno),
+    ]
 
 
 _UPDATE_MAP_FAST = Assembly()
@@ -292,7 +564,7 @@ def generate_kwargs(code: CodeType) -> Iterator[Any]:
         yield Instr("BUILD_MAP", 0, lineno=lineno)
 
 
-def wrap_bytecode(wrapper: Wrapper, wrapped: FunctionType) -> bc.Bytecode:
+def wrap_bytecode(link: _LinkRef, wrapped: FunctionType, revive_code: CodeType) -> bc.Bytecode:
     """Wrap a function with a wrapper function.
 
     The wrapper function expects the wrapped function as the first argument,
@@ -301,6 +573,9 @@ def wrap_bytecode(wrapper: Wrapper, wrapped: FunctionType) -> bc.Bytecode:
     function will return a generator function, and a coroutine function will
     return a coroutine function, and so on. The signature is also preserved to
     avoid breaking, e.g., usages of the ``inspect`` module.
+
+    The trampoline calls revive_code without any wrapper if the link has been
+    released (see _revive).
     """
     # wrap() trampoline is live through the rolling runtime ceiling.
     if not is_supported_python_version():
@@ -311,7 +586,12 @@ def wrap_bytecode(wrapper: Wrapper, wrapped: FunctionType) -> bc.Bytecode:
 
     # Push the wrapper function that is to be called and the wrapped function to
     # be passed as first argument.
-    instrs = HEAD.bind({"wrapper": wrapper, "wrapped": wrapped}, lineno=lineno)
+    instrs = HEAD.bind(
+        {"link": link, "revive": _revive, "code": revive_code, "closure": _CLOSURE if code.co_freevars else None},
+        lineno=lineno,
+    )
+    if code.co_freevars:
+        _load_closure(instrs, code, lineno)
 
     # Add positional arguments
     instrs.extend(generate_posargs(code))
@@ -366,14 +646,21 @@ def wrap(f: FunctionType, wrapper: Wrapper) -> WrappedFunction:
         f.__defaults__,
         f.__closure__,
     )
-
-    # Carry forward the existing wrapped-function link to the new inner copy.
-    with _wrapped_lock:
-        existing_inner = _wrapped.get(f)
-        if existing_inner is not None:
-            _wrapped[wrapped] = existing_inner
-
     wrapped.__kwdefaults__ = f.__kwdefaults__
+
+    link = _WrappingLink(wrapper, wrapped)
+
+    # If the link is ever released, the trampoline runs the code of the
+    # innermost copy instead, since the links of all the inner layers belong to
+    # the same released chain. Referencing the trampoline of the previous layer
+    # instead would keep it alive, and with it the link of that layer once it
+    # is unwrapped (see _retire).
+    innermost = f
+    with _wrapped_lock:
+        inner_link = _get_link(innermost)
+        while inner_link is not None:
+            innermost = inner_link.wrapped
+            inner_link = _get_link(innermost)
 
     flags = code.co_flags
     nargs = (
@@ -384,7 +671,7 @@ def wrap(f: FunctionType, wrapper: Wrapper) -> WrappedFunction:
     )
 
     # Wrap the wrapped function with the wrapper
-    wrapped_code = wrap_bytecode(wrapper, wrapped)
+    wrapped_code = wrap_bytecode(_LinkRef(link), wrapped, innermost.__code__)
 
     # Copy over the code attributes
     wrapped_code.argcount = argcount
@@ -399,15 +686,24 @@ def wrap(f: FunctionType, wrapper: Wrapper) -> WrappedFunction:
         wrapped_code.cellvars = list(code.co_cellvars)
         wrapped_code.qualname = code.co_qualname  # type: ignore[attr-defined]
 
-    # Replace the function code with the trampoline bytecode
-    f.__code__ = wrapped_code.to_code()
+    trampoline = wrapped_code.to_code()
 
-    # DEV: Multiple wrapping is implemented as a singly-linked list via _wrapped.
+    # DEV: Multiple wrapping is implemented as a singly-linked list of links.
+    # The inner copy runs the current code of f, so it takes over the link (if
+    # any) that the current code dereferences. The link must be installed
+    # before the code swap so that the new trampoline never finds it dead.
     with _wrapped_lock:
-        _wrapped[f] = wrapped
+        outer = _get_link(f)
+        _set_link(wrapped, outer)
+        _set_link(f, link)
+        f.__code__ = trampoline
 
-    # Link the original code object to the original function
-    link_function_to_code(code, f)
+    # Link the original code object to the original function. When f was
+    # already wrapped, code is the trampoline of the previous layer: registering
+    # it would hold it strongly for the lifetime of f, which keeps the link of
+    # that layer retired forever once it is unwrapped (see _retire).
+    if outer is None:
+        link_function_to_code(code, f)
 
     return cast(WrappedFunction, f)
 
@@ -420,91 +716,94 @@ def _unwrap_method(f: Any) -> Any:
 
 def is_wrapped(f: FunctionType) -> bool:
     """Check if a function is wrapped with any wrapper."""
-    try:
-        with _wrapped_lock:
-            inner = _wrapped.get(_unwrap_method(f))
-    except TypeError:
-        # f is not weakly referenceable (e.g. C method_descriptor)
-        return False
-    if inner is None:
-        return False
-    assert inner.__name__ == "<wrapped>", "Wrapper has wrapped function"  # nosec
-    return True
+    with _wrapped_lock:
+        return _get_link(_unwrap_method(f)) is not None
+
+
+def _layers(f: Any) -> list[tuple[FunctionType, _WrappingLink]]:
+    """Return the wrapping layers of f, outermost first, as (holder, link) pairs.
+
+    The caller holds _wrapped_lock.
+    """
+    layers = []
+    link = _get_link(f)
+    while link is not None:
+        layers.append((f, link))
+        f = link.wrapped
+        link = _get_link(f)
+    return layers
+
+
+def _is_wrapper(candidate: Wrapper, wrapper: Wrapper) -> bool:
+    # Wrappers are compared outside _wrapped_lock: a callable object may define
+    # __eq__ in terms of wrapping functions, which would deadlock on the lock.
+    return candidate is wrapper or candidate == wrapper
 
 
 def is_wrapped_with(f: FunctionType, wrapper: Wrapper) -> bool:
     """Check if a function is wrapped with a specific wrapper."""
-    f = cast(FunctionType, _unwrap_method(f))
-    try:
-        with _wrapped_lock:
-            inner = _wrapped.get(f)
-    except TypeError:
-        return False
-    if inner is None:
-        return False
-
-    assert inner.__name__ == "<wrapped>", "Wrapper has wrapped function"  # nosec
-
-    if wrapper in f.__code__.co_consts:
-        return True
-
-    # This is not the correct wrapping layer. Try with the next one.
-    return is_wrapped_with(inner, wrapper)
+    with _wrapped_lock:
+        layers = _layers(_unwrap_method(f))
+    return any(_is_wrapper(link.wrapper, wrapper) for _, link in layers)
 
 
 def unwrap(wf: WrappedFunction, wrapper: Wrapper) -> FunctionType:
     """Unwrap a wrapped function.
 
     This is the reverse of :func:`wrap`. In case of multiple wrapping layers,
-    this will unwrap the one that uses ``wrapper``. If the function was not
-    wrapped with ``wrapper``, it will return the first argument.
+    this will unwrap the one that uses ``wrapper`` and return the function it
+    was removed from, which is the inner copy of the layer above it if it is
+    not the outermost one. If the function was not wrapped with ``wrapper``,
+    it will return the first argument.
     """
-    # DEV: Multiple wrapping layers are singly-linked via _wrapped. When we
-    # find the layer that needs to be removed we also have to ensure that we
-    # update the link at the deletion site if there is a non-empty tail.
+    # DEV: Multiple wrapping layers are singly-linked via their links. When we
+    # find the layer that needs to be removed we move the next one over it, so
+    # that the function at the deletion site takes over the tail.
     f = cast(FunctionType, wf)
-    with _wrapped_lock:
-        inner = _wrapped.get(f)
-    if inner is None:
-        # The function is not wrapped so we return it as is.
-        return f
+    while True:
+        with _wrapped_lock:
+            layers = _layers(f)
 
-    assert inner.__name__ == "<wrapped>", "Wrapper has wrapped function"  # nosec
-
-    if wrapper not in f.__code__.co_consts:
-        # This is not the correct wrapping layer. Try with the next one.
-        return unwrap(cast(WrappedFunction, inner), wrapper)
-
-    # Remove the current wrapping layer by moving the next one over the current
-    # one. The code swap and registry update must be atomic: two concurrent
-    # unwrap calls on the same function and wrapper must not both succeed.
-    with _wrapped_lock:
-        f.__code__ = inner.__code__
-        next_inner = _wrapped.get(inner)
-        if next_inner is not None:
-            _wrapped[f] = next_inner
+        for holder, link in layers:
+            if _is_wrapper(link.wrapper, wrapper):
+                break
         else:
-            del _wrapped[f]
+            # The function is not wrapped with wrapper so we return it as is.
+            return f
 
-    return f
+        # The code swap and link update must be atomic: two concurrent unwrap
+        # calls on the same function and wrapper must not both succeed. The
+        # layer was matched outside the lock, so check that it is still in
+        # place, and look again if the layers changed in the meantime.
+        with _wrapped_lock:
+            if _get_link(holder) is not link:
+                continue
+            inner = link.wrapped
+            _retire(holder, holder.__code__, link)
+            holder.__code__ = inner.__code__
+            _set_link(holder, _get_link(inner))
+
+        # The function the layer was removed from: f for the outermost layer,
+        # the inner copy of the layer above it otherwise. Calling it runs only
+        # the layers that were below the removed one (e.g. the lazy context
+        # trampoline calls it to proceed with the call it is serving).
+        return holder
 
 
 def get_function_code(f: FunctionType) -> CodeType:
     with _wrapped_lock:
-        inner = _wrapped.get(f)
-    return (inner if inner is not None else f).__code__
+        link = _get_link(f)
+        return (link.wrapped if link is not None else f).__code__
 
 
 def set_function_code(f: FunctionType, code: CodeType) -> None:
     with _wrapped_lock:
-        inner = _wrapped.get(f)
-    (inner if inner is not None else f).__code__ = code
+        link = _get_link(f)
+        (link.wrapped if link is not None else f).__code__ = code
 
 
 def get_wrapped(f: FunctionType) -> Optional[FunctionType]:
     """Return the inner bytecode copy of *f* if it is wrapped, else None."""
-    try:
-        with _wrapped_lock:
-            return _wrapped.get(cast(FunctionType, _unwrap_method(f)))
-    except TypeError:
-        return None
+    with _wrapped_lock:
+        link = _get_link(_unwrap_method(f))
+        return link.wrapped if link is not None else None

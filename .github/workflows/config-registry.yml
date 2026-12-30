@@ -11,7 +11,9 @@ on:
 
 jobs:
   # Verify the generated module is in sync with supported-configurations.json
-  # and every DD_*/OTEL_* var in ddtrace/ is registered.
+  # and every DD_*/OTEL_* var in ddtrace/ and the installed split packages is
+  # registered. Runs through scripts/lint, whose environment installs the
+  # split packages pinned in the lint dependency group.
   check:
     name: Check supported-configurations.json
     runs-on: ubuntu-latest
@@ -20,9 +22,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-ci-deps
-        with:
-          python-version: '3.13'
+      - uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
 
       - name: Verify registry is complete and generated module is in sync
-        run: python scripts/supported_configurations.py --check
+        run: scripts/lint supported-config-check

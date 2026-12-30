@@ -28,6 +28,7 @@ _PUBLIC = frozenset(
         "Function",
         "ImageURL",
         "MCP",
+        "MCPPolicyTarget",
         "MCPServer",
         "Message",
         "Options",

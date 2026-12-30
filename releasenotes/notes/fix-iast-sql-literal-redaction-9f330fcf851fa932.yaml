@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Code Security: Fixes incomplete redaction of quoted MySQL, MariaDB, and SQLite literals, MySQL hash comments, and unterminated string literals in IAST SQL injection evidence.
+  - |
+    Code Security: Fixes incomplete redaction of PostgreSQL dollar-quoted literals and escape strings in IAST SQL injection evidence.
+  - |
+    Code Security: Uses ANSI SQL quoting rules as the default for unspecified or unknown SQL dialects in IAST evidence redaction, preserving double-quoted identifiers.

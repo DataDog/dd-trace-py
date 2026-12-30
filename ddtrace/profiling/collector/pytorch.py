@@ -28,7 +28,7 @@ _FILE_PLACEHOLDER = "<native>"
 _DEVICE_FRAME_FILE_NAME = "<torch>"
 
 
-class _WrappedTorchProfiler(wrapt.ObjectProxy):
+class _WrappedTorchProfiler(wrapt.ObjectProxy):  # type: ignore[misc]
     def __init__(
         self,
         wrapped: Any,

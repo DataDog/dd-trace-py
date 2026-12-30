@@ -3,9 +3,11 @@ from collections import defaultdict
 from itertools import chain
 import logging
 from typing import Optional
-from typing import cast
+from typing import Union
 
+from ddtrace._trace.context import _mark_trace_discarded
 from ddtrace._trace.context import _set_runtime_identity_generation
+from ddtrace._trace.context import _trace_was_discarded
 from ddtrace._trace.sampler import DatadogSampler
 from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
 from ddtrace._trace.span import Span
@@ -16,7 +18,6 @@ from ddtrace.internal import forksafe
 from ddtrace.internal import gitmetadata
 from ddtrace.internal import process_tags
 from ddtrace.internal._runtime_id import get_runtime_id
-from ddtrace.internal._threads import periodic_threads
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.constants import HIGHER_ORDER_TRACE_ID_BITS
 from ddtrace.internal.constants import LAST_DD_PARENT_ID_KEY
@@ -25,10 +26,12 @@ from ddtrace.internal.constants import PROCESS_TAGS
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import SamplingMechanism
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._threads import periodic_threads
 from ddtrace.internal.rate_limiter import RateLimiter
 from ddtrace.internal.sampling import SpanSamplingRule
 from ddtrace.internal.sampling import get_span_sampling_rules
 from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless import supports_runtime_identity_refresh
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.standalone import standalone_config
@@ -41,7 +44,9 @@ from ddtrace.internal.threads import local
 from ddtrace.internal.utils.time import Time
 from ddtrace.internal.writer import AgentResponse
 from ddtrace.internal.writer import LogWriter
+from ddtrace.internal.writer import NativeTraceBuffer
 from ddtrace.internal.writer import NativeWriter
+from ddtrace.internal.writer import TraceWriter
 from ddtrace.internal.writer import create_trace_writer
 
 
@@ -63,6 +68,10 @@ class TraceProcessor(metaclass=abc.ABCMeta):
         processed.
         """
         pass
+
+    def _process_apm_discarded_trace(self, trace: list[Span]) -> None:
+        """Allow the LLMObs processor to handle a chunk without an APM carrier."""
+        self.process_trace(trace)
 
 
 class _NoopTraceProcessor(TraceProcessor):
@@ -129,11 +138,15 @@ class TraceSamplingProcessor(TraceProcessor):
                 for span in trace:
                     span._set_attribute(_APM_ENABLED_METRIC_KEY, 0)
 
-            if chunk_root.context.sampling_priority is None:
+            context = chunk_root.context
+            priority = context.sampling_priority
+            if priority is None:
                 _, discard = self.sampler.sample_or_discard(chunk_root._local_root)
                 if discard:
+                    _mark_trace_discarded(context)
                     return None
-                if chunk_root.context.sampling_priority is None:
+                priority = context.sampling_priority
+                if priority is None:
                     # NOTE: This should never happen, `self.sampler.sample(..)` should always set the sampling priority.
                     log.error(
                         "DatadogSampler failed to sample trace. Local Root: %s",
@@ -141,9 +154,14 @@ class TraceSamplingProcessor(TraceProcessor):
                     )
                     return trace
 
+            elif priority <= 0 and _trace_was_discarded(context):
+                # The reopened chunk carries the original reject decision. A later manual
+                # keep can override it once the previous trace buffer has fully closed.
+                return None
+
             # single span sampling rules are applied if the trace is about to be dropped
             # DEV: the dropping is handled by the native trace exporter
-            if self.single_span_rules and chunk_root.context.sampling_priority <= 0:
+            if self.single_span_rules and priority <= 0:
                 for span in trace:
                     for rule in self.single_span_rules:
                         if rule.match(span):
@@ -284,7 +302,7 @@ _SPANS_DROPPED_TRACE_PROCESSOR = get_metric_recorder(
 
 
 class _RetiredWriter:
-    def __init__(self, writer: NativeWriter) -> None:
+    def __init__(self, writer: Union[NativeWriter, NativeTraceBuffer]) -> None:
         self.writer = writer
         self._lock = forksafe.RLock()
         self._finished = False
@@ -314,6 +332,7 @@ class SpanAggregator(SpanProcessor):
         partial_flush_min_spans: int,
         dd_processors: Optional[list[TraceProcessor]] = None,
         user_processors: Optional[list[TraceProcessor]] = None,
+        tracer_tags: Optional[dict[str, str]] = None,
     ):
         # Set partial flushing
         self.partial_flush_enabled = partial_flush_enabled
@@ -330,17 +349,23 @@ class SpanAggregator(SpanProcessor):
         self.writer = create_trace_writer(
             response_callback=self._agent_response_callback,
             agentless=_resolve_apm_trace_agentless(),
+            resource_attributes=tracer_tags,
         )
-        # MicroVM only: (generation, runtime ID the writer was built for). A refresh publishes both as
-        # one value, so span start and finish read them without taking a lock.
+        # MicroVM and SnapStart: an identity refresh discards buffered traces and swaps the writer.
+        self._identity_refresh = supports_runtime_identity_refresh()
+        # MicroVM only: (generation, runtime ID the writer was built for), which span start and finish
+        # check per span. A refresh publishes both as one value, so they are read without taking a lock.
+        # A MicroVM's /run request can arrive while spans are open, so spans from before it must be
+        # dropped. A SnapStart restore runs once before the first invocation, so it skips this per-span
+        # cost and only drops what is buffered.
         self._runtime_identity: Optional[tuple[int, str]] = (0, get_runtime_id()) if in_aws_lambda_microvm() else None
         self._traces: defaultdict[int, _Trace] = defaultdict(lambda: _Trace())
-        # Only MicroVM identity refreshes need a lock that resets after fork; keep the plain lock elsewhere.
-        self._lock = forksafe.RLock() if in_aws_lambda_microvm() else RLock()
+        # Only identity refreshes need a lock that resets after fork; keep the plain lock elsewhere.
+        self._lock = forksafe.RLock() if self._identity_refresh else RLock()
         # A sync-mode writer whose send was deferred until the finishing thread releases its locks.
         self._pending_sync_flush = local()
         # Keep detached writers visible until their services have been stopped.
-        self._retired_writers: dict[NativeWriter, _RetiredWriter] = {}
+        self._retired_writers: dict[Union[NativeWriter, NativeTraceBuffer], _RetiredWriter] = {}
         super().__init__()
 
     def __repr__(self) -> str:
@@ -358,8 +383,8 @@ class SpanAggregator(SpanProcessor):
 
     @property
     def _identity_refresh_enabled(self) -> bool:
-        """Whether this aggregator was initialized for MicroVM identity refresh."""
-        return self._runtime_identity is not None
+        """Whether this aggregator was initialized for MicroVM or SnapStart identity refresh."""
+        return self._identity_refresh
 
     @property
     def _runtime_identity_generation(self) -> Optional[int]:
@@ -389,7 +414,12 @@ class SpanAggregator(SpanProcessor):
                 # leave the send to _flush_pending_sync_write(). Async writers, and writers without
                 # _write_without_flush (LogWriter, HTTPWriter), keep using write().
                 write_without_flush = getattr(writer, "_write_without_flush", None)
-                if write_without_flush is None or not getattr(writer, "_sync_mode", False):
+                if isinstance(writer, NativeTraceBuffer) and writer._sync_mode:
+                    # Its write() blocks until the export ends. Leave that to
+                    # _flush_pending_sync_write(), which runs without this lock. The writer's own gate
+                    # keeps a refresh that lands in between from sending the trace.
+                    self._pending_sync_flush.spans = [*getattr(self._pending_sync_flush, "spans", ()), (writer, spans)]
+                elif write_without_flush is None or not getattr(writer, "_sync_mode", False):
                     writer.write(spans)
                 elif write_without_flush(spans):
                     self._pending_sync_flush.writer = writer
@@ -398,6 +428,11 @@ class SpanAggregator(SpanProcessor):
         # Called at the end of Tracer._on_span_finish, after this aggregator's lock is released. The slot is
         # thread-local so each finishing thread sends only its own write, and it is cleared first so a
         # failed send is not retried by the next span finish.
+        pending_writes = getattr(self._pending_sync_flush, "spans", None)
+        if pending_writes:
+            self._pending_sync_flush.spans = []
+            for buffer_writer, spans in pending_writes:
+                buffer_writer.write(spans)
         writer = getattr(self._pending_sync_flush, "writer", None)
         if writer is not None:
             self._pending_sync_flush.writer = None
@@ -484,43 +519,46 @@ class SpanAggregator(SpanProcessor):
             return
 
         # perf: Process spans outside of the span aggregator lock
-        if trace.discarded:
-            spans: list[Span] = []
-        else:
-            spans = finished
-            sampling_discarded = False
-            for tp in chain(
-                self.dd_processors,
-                self.user_processors,
-                [
-                    self.sampling_processor,
-                    self.llmobs_processor,
-                    self.tags_processor,
-                    self.service_name_processor,
-                ],
-            ):
-                if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
-                    return
-                try:
-                    result = tp.process_trace(spans) or []
-                except Exception:
-                    log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
-                    continue
-                if not result and tp is self.sampling_processor:
-                    # TraceSamplingProcessor only ever returns an empty result for a discard=True
-                    # rule rejecting the chunk. However, we must not actually discard them until the
-                    # llmobs_processor has run to allow them to rescue spans.
-                    sampling_discarded = True
-                    if not is_trace_complete:
-                        # Remember this so later partial-flush chunks of the same trace are dropped
-                        # too, instead of being kept with the (already-set) reject priority.
-                        trace.discarded = True
-                    continue
-                spans = result
-                if not spans or (tp is self.llmobs_processor and sampling_discarded):
-                    # If llmobs does not rescue the span, we still discard it.
+        spans = finished
+        sampling_discarded = trace.discarded
+        for tp in chain(
+            self.dd_processors,
+            self.user_processors,
+            [
+                self.sampling_processor,
+                self.llmobs_processor,
+                self.tags_processor,
+                self.service_name_processor,
+            ],
+        ):
+            if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
+                return
+            try:
+                if sampling_discarded:
+                    if tp is self.sampling_processor:
+                        continue
+                    if tp is self.llmobs_processor:
+                        # APM sampling cannot drop LLMObs events or let them ride an unsent chunk.
+                        tp._process_apm_discarded_trace(spans)
+                        spans = []
+                        break
+                result = tp.process_trace(spans) or []
+            except Exception:
+                log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
+                if sampling_discarded and tp is self.llmobs_processor:
                     spans = []
                     break
+                continue
+            if not result and tp is self.sampling_processor:
+                # TraceSamplingProcessor returns an empty result for a rejecting discard=True rule.
+                # Later chunks still reach LLMObs, after the same product and user filters.
+                sampling_discarded = True
+                if not is_trace_complete:
+                    trace.discarded = True
+                continue
+            spans = result
+            if not spans:
+                break
 
         num_dropped = len(finished) - len(spans)
         if num_dropped > 0:
@@ -615,6 +653,19 @@ class SpanAggregator(SpanProcessor):
                     exc_info=(type(retirement_error), retirement_error, retirement_error.__traceback__),
                 )
 
+    def _set_resource_attributes(self, attributes: dict[str, str]) -> None:
+        with self._lock:
+            if isinstance(self.writer, (NativeWriter, NativeTraceBuffer)):
+                self.writer._set_resource_attributes(attributes)
+
+    def _replace_writer(self, writer: TraceWriter) -> None:
+        with self._lock:
+            if isinstance(self.writer, (NativeWriter, NativeTraceBuffer)) and isinstance(
+                writer, (NativeWriter, NativeTraceBuffer)
+            ):
+                writer._set_resource_attributes(self.writer._resource_attributes)
+            self.writer = writer
+
     def configure_agentless_writer(self, enable: bool) -> bool:
         """
         Swap the writer between intake and agent submission. Returns True if a swap occurred.
@@ -633,7 +684,16 @@ class SpanAggregator(SpanProcessor):
 
         old_writer = self.writer
         try:
-            self.writer = create_trace_writer(response_callback=self._agent_response_callback, agentless=enable)
+            replacement = create_trace_writer(
+                response_callback=self._agent_response_callback,
+                agentless=enable,
+                resource_attributes=(
+                    old_writer._resource_attributes
+                    if isinstance(old_writer, (NativeWriter, NativeTraceBuffer))
+                    else None
+                ),
+            )
+            self._replace_writer(replacement)
         except Exception:
             log.error(
                 "Failed to create %s APM trace writer; writer swap aborted.",
@@ -665,7 +725,7 @@ class SpanAggregator(SpanProcessor):
             return
         # A signal can interrupt a manual flush while another thread owns the retirement and
         # waits for this exporter lock. Leave cleanup pending so the flush can resume.
-        if retired_writer.writer._exporter_lock._is_owned():  # type: ignore[attr-defined]
+        if isinstance(retired_writer.writer, NativeWriter) and retired_writer.writer._exporter_lock._is_owned():  # type: ignore[attr-defined]
             return
         # Coordinate shutdown with the configuring thread without holding the identity lock across I/O.
         deadline = None if timeout is None else Time.monotonic() + max(timeout, 0)
@@ -675,6 +735,16 @@ class SpanAggregator(SpanProcessor):
             if retired_writer._finished:
                 return
             writer = retired_writer.writer
+            if isinstance(writer, NativeTraceBuffer):
+                # stop() also swallows its own failures, so a finished retirement is never retried.
+                try:
+                    if flush:
+                        writer.flush_queue()
+                finally:
+                    writer.stop(None if deadline is None else max(deadline - Time.monotonic(), 0))
+                    retired_writer._finished = True
+                    self._retired_writers.pop(writer, None)
+                return
             try:
                 if flush:
                     writer.flush_queue()
@@ -776,12 +846,12 @@ class SpanAggregator(SpanProcessor):
         flush_writer: bool,
         drop_buffered_traces: bool,
     ) -> Optional[_RetiredWriter]:
-        # Only explicit MicroVM refreshes use discard-and-recreate semantics.
+        # Only explicit MicroVM and SnapStart refreshes use discard-and-recreate semantics.
         if drop_buffered_traces and not flush_writer and self._identity_refresh_enabled:
-            # The MicroVM-only branch guarantees that the identity is initialized. The refresh callback
-            # runs after the runtime ID rotated, so get_runtime_id() is the ID the new writer is built for.
-            generation = cast(tuple[int, str], self._runtime_identity)[0] + 1
-            self._runtime_identity = (generation, get_runtime_id())
+            # The refresh callback runs after the runtime ID rotated, so get_runtime_id() is the ID the new
+            # writer is built for. Only MicroVMs track the generation per span.
+            if self._runtime_identity is not None:
+                self._runtime_identity = (self._runtime_identity[0] + 1, get_runtime_id())
             if reset_buffer:
                 self.reset_trace_buffer_after_fork()
             # Dropping an exporter does not stop its Python worker. Keep failed retirements
@@ -789,22 +859,28 @@ class SpanAggregator(SpanProcessor):
             for writer in self._retired_writers.copy():
                 writer.drop_buffered_traces()
             self.writer.drop_buffered_traces()
-            self.writer = self.writer.recreate(
+            replacement = self.writer.recreate(
                 appsec_enabled=appsec_enabled,
                 llmobs_enabled=llmobs_enabled,
                 compute_stats_enabled=compute_stats,
                 stats_opt_out=apm_opt_out,
             )
+            self._replace_writer(replacement)
             return None
 
-        if self._identity_refresh_enabled and flush_writer and isinstance(self.writer, NativeWriter):
+        if (
+            self._identity_refresh_enabled
+            and flush_writer
+            and isinstance(self.writer, (NativeWriter, NativeTraceBuffer))
+        ):
             old_writer = self.writer
             # Construction can fail: leave the installed writer and its gates intact in that case.
             replacement = old_writer._recreate(appsec_enabled, llmobs_enabled, compute_stats, apm_opt_out)
             retired_writer = _RetiredWriter(old_writer)
             self._retired_writers[old_writer] = retired_writer
-            self.writer = replacement
-            self._runtime_identity = (cast(tuple[int, str], self._runtime_identity)[0], get_runtime_id())
+            self._replace_writer(replacement)
+            if self._runtime_identity is not None:
+                self._runtime_identity = (self._runtime_identity[0], get_runtime_id())
             if reset_buffer:
                 self.reset_trace_buffer_after_fork()
             return retired_writer
@@ -816,12 +892,13 @@ class SpanAggregator(SpanProcessor):
         elif drop_buffered_traces:
             self.writer.drop_buffered_traces()
         # Re-create the writer to ensure it is consistent with updated configurations (ex: api_version)
-        self.writer = self.writer.recreate(
+        replacement = self.writer.recreate(
             appsec_enabled=appsec_enabled,
             llmobs_enabled=llmobs_enabled,
             compute_stats_enabled=compute_stats,
             stats_opt_out=apm_opt_out,
         )
+        self._replace_writer(replacement)
         if self._runtime_identity is not None:
             # A writer rebuilt after a fork is built for the child's runtime ID.
             self._runtime_identity = (self._runtime_identity[0], get_runtime_id())
@@ -831,6 +908,16 @@ class SpanAggregator(SpanProcessor):
         if reset_buffer:
             self.reset_trace_buffer_after_fork()
         return None
+
+    def reset_lock_after_fork(self) -> None:
+        """Replace the lock in a fork child, where another thread of the parent might have held it.
+
+        The MicroVM lock is fork-safe, and replaces itself. The plain lock is kept elsewhere, as it is
+        cheaper on the span path. Only the child fork hooks may call this, as nothing else holds the
+        lock there.
+        """
+        if not self._identity_refresh_enabled:
+            self._lock = RLock()
 
     def reset_trace_buffer_after_fork(self) -> None:
         """Discard inherited traces without touching the fork-unsafe writer."""

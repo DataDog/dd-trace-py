@@ -1,8 +1,10 @@
+from collections.abc import Collection
 from collections.abc import Iterable
 import io
 import json
 from types import TracebackType
 from typing import Any
+from typing import Callable
 from typing import Optional
 from typing import Union
 from urllib.parse import urlsplit
@@ -10,6 +12,8 @@ from urllib.parse import urlunparse
 import weakref
 
 from ddtrace.appsec._asm_request_context import _RASP_SUBCONTEXT
+from ddtrace.appsec._asm_request_context import _RASP_SUBCONTEXT_LAYER
+from ddtrace.appsec._asm_request_context import SsrfLayer
 from ddtrace.appsec._asm_request_context import _get_asm_context
 from ddtrace.appsec._asm_request_context import _RaspSubcontextHolder
 from ddtrace.appsec._asm_request_context import call_waf_callback
@@ -27,6 +31,7 @@ from ddtrace.appsec._contrib.subprocess.patch import patch as patch_subprocess_f
 from ddtrace.appsec._contrib.subprocess.patch import unpatch as unpatch_subprocess_for_appsec
 from ddtrace.appsec._contrib.webbrowser.patch import patch as patch_webbrowser_for_appsec
 from ddtrace.appsec._contrib.webbrowser.patch import unpatch as unpatch_webbrowser_for_appsec
+from ddtrace.appsec._http_utils import get_content_type
 from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._rasp import _must_block
 from ddtrace.appsec._rasp import get_rasp_capability
@@ -115,7 +120,7 @@ def _build_headers(lst: Iterable[tuple[str, str]]) -> dict[str, Union[str, list[
 
 def _parse_http_response_body(response):
     try:
-        if response.length and response.headers.get("content-type", None) == "application/json":
+        if response.length and classify_media_type(response.headers.get("content-type", None)) is MediaType.JSON:
             length = response.length
             body = response.read()
             response.fp = io.BytesIO(body)
@@ -245,9 +250,9 @@ class _SsrfOpenerDirectorOpen(_ScopedRaspContext):
 
         use_body = should_analyze_body_response(ctx)
         self.set("use_body", use_body)
-        # This outgoing request's SSRF_REQ + SSRF_RES WAF calls share one subcontext.
         self._open_core_context("url_open_analysis", full_url=url, use_body=use_body)
-        open_rasp_subcontext_scope()
+        # An open nested directly in a urllib open is a redirect or rewrite of that request.
+        open_rasp_subcontext_scope(SsrfLayer.URLLIB, inherit_from=(SsrfLayer.URLLIB,))
 
     def __return__(self, response: Any) -> Any:
         if self._rasp_active():
@@ -371,8 +376,7 @@ class _SsrfHttpConnectionRequest(_RaspContext):
                 "DOWN_REQ_METHOD": method,
                 "DOWN_REQ_HEADERS": headers,
             }
-            content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-            if use_body and content_type == "application/json":
+            if use_body and classify_media_type(get_content_type(headers)) is MediaType.JSON:
                 try:
                     addresses["DOWN_REQ_BODY"] = json.loads(body)
                 except Exception:
@@ -490,7 +494,10 @@ class _SsrfUrllib3MakeRequest(_ScopedRaspContext):
         # Own core context so concurrent urllib3 requests get distinct subcontexts. It has to span
         # the call: the SSRF_RES side comes from http.client's getresponse underneath this one.
         self._open_core_context("rasp.ssrf.urllib3")
-        open_rasp_subcontext_scope()
+        # requests sends its redirect hops through here without republishing the URL, so they
+        # stay in the request's subcontext. That also covers a bare urllib3 call from a requests
+        # hook, which cannot be told apart from a hop; one from any other client's hooks gets its own.
+        open_rasp_subcontext_scope(SsrfLayer.URLLIB3, inherit_from=(SsrfLayer.REQUESTS, SsrfLayer.URLLIB3))
 
         headers = _parse_headers_urllib3(self._arg("headers", {}))
         addresses = {
@@ -498,8 +505,7 @@ class _SsrfUrllib3MakeRequest(_ScopedRaspContext):
             "DOWN_REQ_METHOD": self._arg("method"),
             "DOWN_REQ_HEADERS": headers,
         }
-        content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-        if core.find_item("use_body", False) and content_type == "application/json":
+        if core.find_item("use_body", False) and classify_media_type(get_content_type(headers)) is MediaType.JSON:
             try:
                 addresses["DOWN_REQ_BODY"] = json.loads(self._arg("body"))
             except Exception:
@@ -551,7 +557,7 @@ class _SsrfUrllib3Request(_ScopedRaspContext):
 
         # This outgoing request's SSRF_REQ + SSRF_RES WAF calls share one subcontext.
         self._open_core_context("url_open_analysis", full_url=url, use_body=should_analyze_body_response(ctx))
-        open_rasp_subcontext_scope()
+        open_rasp_subcontext_scope(SsrfLayer.URLLIB3, inherit_from=())
 
 
 _AIOHTTP_RASP = "appsec.rasp.aiohttp"
@@ -599,7 +605,11 @@ class _SsrfAiohttpRequest(_ScopedRaspContext):
                     # subcontext.
                     self._open_core_context(
                         "rasp.ssrf.aiohttp",
-                        **{_AIOHTTP_RASP: _AiohttpRaspRequest(), _RASP_SUBCONTEXT: _RaspSubcontextHolder()},
+                        **{
+                            _AIOHTTP_RASP: _AiohttpRaspRequest(),
+                            _RASP_SUBCONTEXT: _RaspSubcontextHolder(),
+                            _RASP_SUBCONTEXT_LAYER: SsrfLayer.AIOHTTP,
+                        },
                     )
         except Exception:
             self._close_core_context()
@@ -700,10 +710,20 @@ class _SsrfAiohttpResponseRead(_RaspContext):
         return super().__return__(body)
 
 
-def wrapped_request_D8CB81E472AF98A2(original_request_callable, instance, args, kwargs):
+def wrapped_request_D8CB81E472AF98A2(
+    original_request_callable,
+    instance,
+    args,
+    kwargs,
+    *,
+    layer: str = SsrfLayer.REQUESTS,
+    inherit_from: Collection[str] = (),
+):
     """
     wrapper for third party requests.request function
     https://requests.readthedocs.io
+
+    wrapped_http_client_request reuses it with the http.client layer.
     """
     if get_rasp_capability("ssrf"):
         url = args[1] if len(args) > 1 else kwargs.get("url", None)
@@ -712,7 +732,7 @@ def wrapped_request_D8CB81E472AF98A2(original_request_callable, instance, args, 
             use_body = should_analyze_body_response(ctx)
             with core.context_with_data("url_open_analysis", full_url=url, use_body=use_body):
                 # This outgoing request's SSRF_REQ + SSRF_RES WAF calls share one subcontext.
-                open_rasp_subcontext_scope()
+                open_rasp_subcontext_scope(layer, inherit_from=inherit_from)
                 # API10, doing all request calls in HTTPConnection.request
                 try:
                     response = original_request_callable(*args, **kwargs)
@@ -721,7 +741,8 @@ def wrapped_request_D8CB81E472AF98A2(original_request_callable, instance, args, 
                             "DOWN_RES_STATUS": str(response.status_code),
                             "DOWN_RES_HEADERS": dict(response.headers),
                         }
-                        if use_body:
+                        # Avoid reading an unread streamed body, which drains the socket and alters caller behavior.
+                        if use_body and getattr(response, "_content_consumed", True):
                             try:
                                 addresses["DOWN_RES_BODY"] = response.json()
                             except Exception:
@@ -733,3 +754,21 @@ def wrapped_request_D8CB81E472AF98A2(original_request_callable, instance, args, 
         elif valid_url:
             report_rasp_skipped(EXPLOIT_PREVENTION.TYPE.SSRF, False)
     return original_request_callable(*args, **kwargs)
+
+
+def wrapped_http_client_request(
+    original_request_callable: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """The same analysis for http.client.HTTPConnection.request, used by the httplib integration.
+
+    Only urllib and urllib3 drive http.client; a call made from another client's hooks is a
+    separate request.
+    """
+    return wrapped_request_D8CB81E472AF98A2(
+        original_request_callable,
+        instance,
+        args,
+        kwargs,
+        layer=SsrfLayer.HTTP_CLIENT,
+        inherit_from=(SsrfLayer.URLLIB, SsrfLayer.URLLIB3),
+    )

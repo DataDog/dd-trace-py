@@ -21,6 +21,7 @@ log = get_logger(__name__)
 VULNERABILITY_TYPE_MAPPING = {
     "CODE_INJECTION": VulnerabilityType.CODE_INJECTION,
     "COMMAND_INJECTION": VulnerabilityType.COMMAND_INJECTION,
+    "CMDI": VulnerabilityType.COMMAND_INJECTION,  # Alias
     "HEADER_INJECTION": VulnerabilityType.HEADER_INJECTION,
     "UNVALIDATED_REDIRECT": VulnerabilityType.UNVALIDATED_REDIRECT,
     "INSECURE_COOKIE": VulnerabilityType.INSECURE_COOKIE,
@@ -31,6 +32,7 @@ VULNERABILITY_TYPE_MAPPING = {
     "SQLI": VulnerabilityType.SQL_INJECTION,  # Alias
     "SSRF": VulnerabilityType.SSRF,
     "STACKTRACE_LEAK": VulnerabilityType.STACKTRACE_LEAK,
+    "UNTRUSTED_DESERIALIZATION": VulnerabilityType.UNTRUSTED_SERIALIZATION,
     "WEAK_CIPHER": VulnerabilityType.WEAK_CIPHER,
     "WEAK_HASH": VulnerabilityType.WEAK_HASH,
     "WEAK_RANDOMNESS": VulnerabilityType.WEAK_RANDOMNESS,
