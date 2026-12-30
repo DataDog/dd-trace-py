@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    CI visibility: Fixes an issue where ``unittest`` test runs crashed when ``DD_CIVISIBILITY_ENABLED=false`` was set,
+    or when ``unittest.skipIf`` was called with keyword arguments only.
