@@ -141,6 +141,7 @@ components:
   integration_registry:
     - scripts/integration_registry/*
   jinja2:
+    - ddtrace/_trace/template.py
     - ddtrace/contrib/internal/jinja2/*
   kafka:
     - ddtrace/contrib/internal/kafka/*
@@ -156,6 +157,7 @@ components:
   loguru:
     - ddtrace/contrib/internal/loguru/*
   mako:
+    - ddtrace/_trace/template.py
     - ddtrace/contrib/internal/mako/*
   mlflow:
     - ddtrace/contrib/internal/mlflow/*

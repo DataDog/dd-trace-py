@@ -2,7 +2,7 @@ from types import TracebackType
 from typing import Optional
 
 from ddtrace._trace.subscribers._base import TracingSubscriber
-from ddtrace.contrib._events.template import TemplateRenderEvent
+from ddtrace._trace.template import TemplateRenderEvent
 from ddtrace.internal import core
 from ddtrace.internal.span_bus import span_from_context
 
