@@ -1,0 +1,5 @@
+# Prerequisite wheels for PR 22323; remove after both package releases.
+find-links = [
+    "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-native.html",
+    "https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-internal.html",
+]

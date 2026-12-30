@@ -52,9 +52,7 @@ variables:
   PIP_FIND_LINKS: >-
     https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-native.html
     https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-internal.html
-  UV_FIND_LINKS: >-
-    https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-native.html
-    https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-internal.html
+  UV_CONFIG_FILE: "${CI_PROJECT_DIR}/.gitlab/prerequisite-wheels.toml"
   # By default, uv uses only the first index that has a package, and uv examines the extra
   # index first. Thus, uv would not find the PyPI wheels of a package that the extra index
   # has for one Python version only. This strategy compares the versions of all indexes.
