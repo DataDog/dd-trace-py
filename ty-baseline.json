@@ -2806,24 +2806,6 @@
       },
       {
         "rule": "missing-attribute",
-        "startColumn": 23,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 25,
-        "endColumn": 43,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 24,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 27,
         "lineCount": 1

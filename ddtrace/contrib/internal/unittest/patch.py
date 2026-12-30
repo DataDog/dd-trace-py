@@ -51,6 +51,12 @@ def _supported_versions() -> dict[str, str]:
     return {"unittest": "*"}
 
 
+def _start_context(event: core.EventType) -> core.ExecutionContext[core.EventType]:
+    """Start a context that stays open after this call. Its owner ends it with dispatch_ended_event()."""
+    with core.context_with_event(event, dispatch_end_event=False) as ctx:
+        return ctx
+
+
 @dataclass
 class _TestGroup:
     """A module or suite. unittest does not report their boundaries, so they end with their last discovered child."""
@@ -72,7 +78,7 @@ class _TestSession:
     suites: dict[tuple[str, str], _TestGroup] = field(default_factory=dict)
 
     def start(self, command: str) -> None:
-        self.context = core.start_context(
+        self.context = _start_context(
             TestSessionEvent(name=command, operation_name=SESSION_OPERATION_NAME, **_FRAMEWORK)
         )
 
@@ -192,7 +198,7 @@ def _traced_test_run(wrapped: Callable[..., Any], instance: Any, args: tuple[Any
         return wrapped(*args, **kwargs)
 
     if module.context is None:
-        module.context = core.start_context(
+        module.context = _start_context(
             TestModuleEvent(
                 name=type(instance).__module__,
                 operation_name=MODULE_OPERATION_NAME,
@@ -202,7 +208,7 @@ def _traced_test_run(wrapped: Callable[..., Any], instance: Any, args: tuple[Any
             )
         )
     if suite.context is None:
-        suite.context = core.start_context(
+        suite.context = _start_context(
             TestSuiteEvent(name=suite_name, operation_name=SUITE_OPERATION_NAME, parent=module.context, **_FRAMEWORK)
         )
 
