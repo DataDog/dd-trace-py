@@ -90,11 +90,12 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             # Framework HTTP exceptions carry responses; their status determines OTel errors.
             span._ignore_exception(exc_info[0])
 
-        # event.resource can be updated at span finish time
-        if event.resource and not event.tagged_by_updates:
-            set_instrumentation_resource(span, event.resource)
-        elif event.set_resource and status_code is not None:
-            set_instrumentation_resource(span, f"{method} {status_code}")
+        if not event.tagged_by_updates:
+            # event.resource can be updated at span finish time
+            if event.resource:
+                set_instrumentation_resource(span, event.resource)
+            elif event.set_resource and status_code is not None:
+                set_instrumentation_resource(span, f"{method} {status_code}")
 
         if event.tag_http_meta_on_end:
             # Response metadata tagged when the response started is not tagged again either. Paths that

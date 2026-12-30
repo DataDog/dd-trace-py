@@ -16,8 +16,8 @@ from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
-from ddtrace.contrib._events.web_framework import blocked_response
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
+from ddtrace.contrib.internal.web_blocking import blocked_response
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.core.events.web import ResponseOverride
@@ -354,7 +354,7 @@ class _DDWSGIMiddlewareBase:
                         parent=ctx,
                         service=span_from_context(ctx).service,
                         measured=False,
-                        service_mode=ServiceMode.RESOLVE_ONCE,
+                        resolve_service_on_end=False,
                         # A server closing the response early raises GeneratorExit; that is not an error.
                         ignored_exceptions=(GeneratorExit,),
                     )
@@ -651,7 +651,7 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
                 service=trace_utils.int_service(None, self._config),
                 parent=app_span,
                 measured=False,
-                service_mode=ServiceMode.RESOLVE_ONCE,
+                resolve_service_on_end=False,
             )
         ):
             return start_response(status, headers, exc_info)

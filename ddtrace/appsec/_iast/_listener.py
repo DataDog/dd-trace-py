@@ -2,7 +2,6 @@ from types import TracebackType
 from typing import Optional
 
 from ddtrace.appsec._iast._handlers import _iast_instrument_starlette_scope
-from ddtrace.appsec._iast._handlers import _iast_on_view_call
 from ddtrace.appsec._iast._handlers import _on_aiohttp_request_start
 from ddtrace.appsec._iast._handlers import _on_aiohttp_response
 from ddtrace.appsec._iast._handlers import _on_asgi_finalize_response
@@ -12,8 +11,6 @@ from ddtrace.appsec._iast._handlers import _on_django_middleware
 from ddtrace.appsec._iast._handlers import _on_django_patch
 from ddtrace.appsec._iast._handlers import _on_django_technical_500_response
 from ddtrace.appsec._iast._handlers import _on_flask_patch
-from ddtrace.appsec._iast._handlers import _on_flask_request_handle
-from ddtrace.appsec._iast._handlers import _on_flask_response_body
 from ddtrace.appsec._iast._handlers import _on_grpc_response
 from ddtrace.appsec._iast._handlers import _on_iast_fastapi_patch
 from ddtrace.appsec._iast._handlers import _on_request_init
@@ -27,10 +24,7 @@ from ddtrace.appsec._iast._langchain import langchain_listen
 from ddtrace.appsec._iast.taint_sinks.sql_injection import _on_report_sqli
 from ddtrace.appsec._iast.taint_sinks.sql_injection import _on_sql_patch
 from ddtrace.internal import core
-from ddtrace.internal.core.events.web import WebRequestHandleEvent
-from ddtrace.internal.core.events.web import WebRequestReturnedEvent
-from ddtrace.internal.core.events.web import WebResponseBodyEvent
-from ddtrace.internal.core.events.web import WebViewCallEvent
+from ddtrace.internal.iast.product_subscribers import REQUEST_SUBSCRIBERS
 
 
 def iast_instrumentation_listen() -> None:
@@ -44,15 +38,13 @@ def iast_instrumentation_listen() -> None:
 
 def iast_listen() -> None:
     iast_instrumentation_listen()
+    REQUEST_SUBSCRIBERS.register()
 
     def _iast_context_end(
         ctx: core.ExecutionContext[core.Event],
         _exc_info: tuple[Optional[type[BaseException]], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         _iast_end_request(ctx)
-
-    def _on_web_request_returned(event: WebRequestReturnedEvent) -> None:
-        _iast_end_request(event.context)
 
     core.on("grpc.client.response.message", _on_grpc_response)
     core.on("grpc.server.response.message", _on_grpc_server_response)
@@ -74,17 +66,13 @@ def iast_listen() -> None:
 
     core.on("flask.request_init", _on_request_init)
     core.on("flask.set_request_tags", _on_set_request_tags_iast)
-    core.on(WebViewCallEvent.event_name, _iast_on_view_call)
-    core.on(WebRequestHandleEvent.event_name, _on_flask_request_handle)
     core.on("asgi.finalize_response", _on_asgi_finalize_response)
-    core.on(WebResponseBodyEvent.event_name, _on_flask_response_body)
     core.on("werkzeug.render_debugger_html", _on_werkzeug_render_debugger_html)
     core.on("aiohttp.request.response", _on_aiohttp_response)
 
     core.on("starlette.route.handle", _iast_instrument_starlette_scope)
     core.on("aiohttp.request.start", _on_aiohttp_request_start)
 
-    core.on(WebRequestReturnedEvent.event_name, _on_web_request_returned)
     core.on("context.ended.asgi.__call__", _iast_context_end)
 
     # Sink points

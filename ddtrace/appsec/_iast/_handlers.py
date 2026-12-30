@@ -20,9 +20,6 @@ from ddtrace.appsec._iast._taint_utils import taint_dictionary
 from ddtrace.appsec._iast._taint_utils import taint_structure
 from ddtrace.appsec._iast.secure_marks.sanitizers import cmdi_sanitizer
 from ddtrace.internal import core
-from ddtrace.internal.core.events.web import WebRequestHandleEvent
-from ddtrace.internal.core.events.web import WebResponseBodyEvent
-from ddtrace.internal.core.events.web import WebViewCallEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings.asm import config as asm_config
@@ -132,7 +129,7 @@ def _on_flask_patch(flask_version):
 
             iast_funcs.patch()
 
-            # Instrumented on _iast_on_view_call
+            # Instrumented on IastFlaskViewCallSubscriber
             _set_metric_iast_instrumented_source(OriginType.PATH_PARAMETER)
 
             # Instrumented on _on_set_request_tags_iast
@@ -143,16 +140,6 @@ def _on_flask_patch(flask_version):
             iast_instrumentation_wrapt_debug_log("Patching flask correctly")
         except Exception:
             iast_instrumentation_wrapt_debug_log("Unexpected exception while patching Flask", exc_info=True)
-
-
-def _iast_on_view_call(event: WebViewCallEvent) -> None:
-    # If IAST is enabled, taint the Flask function kwargs (path parameters)
-    if event.framework != "flask" or not event.kwargs or not is_iast_request_enabled():
-        return
-    event.kwargs = {
-        k: taint_pyobject(pyobject=v, source_name=k, source_value=v, source_origin=OriginType.PATH_PARAMETER)
-        for k, v in event.kwargs.items()
-    }
 
 
 def _on_wsgi_environ(wrapped, _instance, args, kwargs):
@@ -508,12 +495,7 @@ def _on_aiohttp_response(request, response):
         )
 
 
-def _on_flask_request_handle(event: WebRequestHandleEvent) -> None:
-    if event.framework == "flask":
-        _on_set_request_tags_iast(event.request, None, None)
-
-
-def _on_set_request_tags_iast(request, span, flask_config):
+def _on_set_request_tags_iast(request: Any, span: Any, flask_config: Any) -> None:
     if is_iast_request_enabled():
         try:
             if request.url_rule is not None:
@@ -569,21 +551,6 @@ def _on_django_technical_500_response(request, response, exc_type, exc_value, tb
         iast_propagation_listener_log_log(
             "Unexpected exception checking for stacktrace leak on 500 response view", exc_info=True
         )
-
-
-def _on_flask_response_body(event: WebResponseBodyEvent) -> None:
-    response = event.body
-    if event.framework != "flask" or not response or not is_iast_request_enabled() or get_iast_stacktrace_reported():
-        return
-
-    try:
-        from .taint_sinks.stacktrace_leak import iast_check_stacktrace_leak
-
-        content = response[0].decode("utf-8", errors="ignore")
-
-        iast_check_stacktrace_leak(content)
-    except Exception:
-        log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
 def _on_asgi_finalize_response(body, *_):

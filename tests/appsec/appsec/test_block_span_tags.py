@@ -6,7 +6,7 @@ import pytest
 from ddtrace import config
 from ddtrace.appsec._contrib.fastapi import _asgi_make_block_content
 from ddtrace.appsec._contrib.flask import _on_flask_blocked_request
-from ddtrace.appsec._contrib.web import _on_request_blocked
+from ddtrace.appsec._contrib.web.subscribers import AppSecRequestBlockedSubscriber
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
@@ -171,7 +171,7 @@ def test_wsgi_block_content_tags(otel_enabled):
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("flask", {"trace_query_string": True}),
     ):
-        _on_request_blocked(blocked)
+        AppSecRequestBlockedSubscriber.on_event(blocked)
 
     assert blocked.response_override is not None
     assert blocked.response_override[0] == 403

@@ -107,9 +107,9 @@ web request bundle.
 
 Product-neutral subscriber machinery (`Subscriber`, `ContextSubscriber`, and
 `SubscriberBundle`) lives in `ddtrace.internal.core.subscriber`. Keep shared
-dispatch and registration behavior there. The span-creating base (`TracingSubscriber`)
-and span exception handling remain in `ddtrace._trace.subscribers._base`, alongside the
-tracing subscribers that use them.
+dispatch and registration behavior there. Span-creating bases (`TracingSubscriber`
+and `SpanLifecycleSubscriber`) and span exception handling remain in
+`ddtrace._trace.subscribers._base`, alongside the tracing subscribers that use them.
 
 Products can group related subscribers with `SubscriberBundle` from
 `ddtrace.internal.core.subscriber`:
@@ -214,13 +214,18 @@ product `stop()` also removes the operation listeners. These bundles do not own
 request cleanup, whose listeners remain registered separately. Repeated activation
 restores listeners after a reset without caching registration state.
 
+The subscribers of the web request events are in the `REQUEST_SUBSCRIBERS` bundles of
+AppSec (same module) and IAST (`ddtrace.internal.iast.product_subscribers`). Each product
+registers them once, when it loads its listeners, and keeps them after it is disabled:
+requests that are running at that moment still need them to finish.
+
 ### WSGI request lifecycle
 
 Flask and WSGI open a `WSGIRequestEvent` context (defined in `ddtrace._trace.wsgi`) that
 stays open until the response iterable completes. The application and response spans are
 sibling `TracingEvent.create` contexts below it; the application context closes when the
 application returns.
-- Products act on the point events of `ddtrace.internal.core.events.web`. Integrations send
+- Products act on the events of `ddtrace.internal.core.events.web`. Integrations send
   the response of a blocked request that `blocked_response()` returns, without knowing which
   product blocked it.
 - AppSec and IAST finalize on `WebRequestReturnedEvent`, at application return, before
