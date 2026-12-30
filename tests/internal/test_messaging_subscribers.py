@@ -32,6 +32,8 @@ def reset_event_hub():
     yield
     event_hub.reset()
     core._reset_context()
+    # Tests that run later in this process need it too.
+    core.root.set_item("tracer", tracer)
 
 
 def _message_event(event_class, **kwargs):
@@ -82,6 +84,22 @@ def test_parent_comes_from_the_message_headers_that_a_product_set(test_spans):
     core.on(f"span.starting.{KafkaConsumeEvent.event_name}", change)
     with core.context_with_event(_message_event(KafkaConsumeEvent, topic="topic")) as ctx:
         assert span_from_context(ctx).parent_id == 5678
+
+
+def test_inject_headers_keeps_the_baggage_of_the_message(test_spans):
+    """Baggage that a product adds is merged with the baggage of the message, which is not copied to the others."""
+
+    def add_baggage(span_context, headers, extra_baggage):
+        extra_baggage["product"] = "1"
+
+    first = {"baggage": "tenant=blue"}
+    second = {}
+    MessagingProduceSubscriber.register()
+    core.on("http.span_inject", add_baggage)
+    event = _message_event(MessagingProducerEvent, distributed_headers=first, inject_headers=second.update)
+    with core.context_with_event(event):
+        pass
+    assert (first["baggage"], second["baggage"]) == ("product=1,tenant=blue", "product=1")
 
 
 def test_inject_headers_gets_only_propagation_headers(test_spans):

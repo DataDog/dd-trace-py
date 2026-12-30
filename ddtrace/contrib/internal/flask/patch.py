@@ -6,8 +6,8 @@ import werkzeug
 from werkzeug.exceptions import NotFound
 
 from ddtrace._trace.events import ServiceMode
+from ddtrace._trace.template import TemplateRenderEvent
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib._events.template import TemplateRenderEvent
 from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal.compat import maybe_stringify
