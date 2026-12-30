@@ -1,8 +1,10 @@
 import contextvars
 from enum import Enum
 from typing import Any
+from typing import Optional
 
 from ddtrace.internal.native._native import DD_CONTEXTVAR
+from ddtrace.internal.native._native import DefaultContextProvider
 
 
 class Product(Enum):
@@ -22,8 +24,18 @@ _PRODUCT_CONTEXTVARS = {
 }
 
 
-def get_context_var(product: Product) -> contextvars.ContextVar[Any]:
-    return _PRODUCT_CONTEXTVARS[product]
+def _create_context_provider(
+    product: Product,
+    *,
+    ancestor_span_type: Optional[str] = None,
+    reactivate_parent_context: bool = True,
+) -> DefaultContextProvider:
+    set_current_value(product, None)
+    return DefaultContextProvider(
+        context_var=_PRODUCT_CONTEXTVARS[product],
+        ancestor_span_type=ancestor_span_type,
+        reactivate_parent_context=reactivate_parent_context,
+    )
 
 
 def get_current_value(product: Product) -> Any:

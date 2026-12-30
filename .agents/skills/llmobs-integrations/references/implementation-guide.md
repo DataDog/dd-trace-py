@@ -366,7 +366,7 @@ the segment workflows. Preserve completed segments when the transport later clos
 
 ### Native context provider
 
-LLMObs uses the native `DefaultContextProvider` with Core's LLMObs ContextVar,
+LLMObs uses the native `DefaultContextProvider` with private context storage,
 `ancestor_span_type="llm"`, and `reactivate_parent_context=False`. Use the existing
 service provider for activation so listeners receive that provider instance.
 Raw Core get/set/reset calls remain silent. Annotation registrations use the

@@ -1,4 +1,5 @@
 import contextlib
+import contextvars
 import json
 import os
 import re
@@ -4283,3 +4284,37 @@ class TestSubjectIdentifierFromApmUser:
             llmobs.annotate(span=span, tags={"subject_identifier": ""})
 
         assert self.subject_identifiers(llmobs_events) == [[""]]
+
+
+def test_finished_llmobs_span_restores_llm_ancestor_and_notifies_once(llmobs, tracer, mocker):
+    with llmobs.workflow(name="parent") as parent:
+        with tracer.trace("non_llm_middle") as middle:
+            child = llmobs.tool(name="child")
+            child.finish()
+            assert tracer.current_span() is middle
+            listener = mocker.Mock()
+            core.on("ddtrace.context_provider.activate", listener)
+            try:
+                assert llmobs.export_span()["span_id"] == str(parent.span_id)
+                assert llmobs.export_span()["span_id"] == str(parent.span_id)
+                listener.assert_called_once_with(llmobs._instance._llmobs_context_provider, parent)
+                assert tracer.current_span() is middle
+            finally:
+                core.reset_listeners("ddtrace.context_provider.activate", listener)
+    with pytest.raises(Exception, match="No span provided and no active LLMObs-generated span"):
+        llmobs.export_span()
+
+
+def test_annotation_scope_is_preserved_across_copied_contexts(llmobs):
+    def child_task():
+        with llmobs.annotation_context(tags={"scope": "child"}):
+            with llmobs.tool(name="child") as span:
+                assert get_llmobs_tags(span)["scope"] == "child"
+
+    with llmobs.annotation_context(tags={"scope": "parent"}):
+        with llmobs.workflow(name="parent"):
+            contextvars.copy_context().run(child_task)
+            with llmobs.tool(name="sibling") as span:
+                assert get_llmobs_tags(span)["scope"] == "parent"
+    with llmobs.workflow(name="outside") as span:
+        assert "scope" not in get_llmobs_tags(span)

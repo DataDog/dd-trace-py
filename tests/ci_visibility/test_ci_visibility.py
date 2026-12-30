@@ -42,6 +42,7 @@ from ddtrace.internal.test_visibility._library_capabilities import LibraryCapabi
 from ddtrace.internal.utils.http import Response
 from ddtrace.testing.internal.git import Git
 from ddtrace.testing.internal.session_manager import SessionManager
+from ddtrace.trace import Context
 from ddtrace.trace import Span
 from tests.ci_visibility.api_client._util import _make_fqdn_suite_ids
 from tests.ci_visibility.api_client._util import _make_fqdn_test_ids
@@ -2174,3 +2175,53 @@ def test_configure_writer_stops_the_writer_it_replaces():
     replaced.flush_queue.assert_called_once_with()
     replaced.stop.assert_called_once_with()
     tracer._recreate.assert_called_once_with()
+
+
+@pytest.fixture(params=["_DD_CIVISIBILITY_USE_CI_CONTEXT_PROVIDER", "DD_CIVISIBILITY_USE_BETA_WRITER"])
+def isolated_ci_tracer(request):
+    flags = {
+        "_DD_CIVISIBILITY_USE_CI_CONTEXT_PROVIDER": "0",
+        "DD_CIVISIBILITY_USE_BETA_WRITER": "0",
+        request.param: "1",
+    }
+    # Apply mode flags after shared setup, which replaces CI environment settings.
+    with _ci_override_env(), set_up_mock_civisibility(), mock.patch.dict(os.environ, flags), _patch_dummy_writer():
+        CIVisibility.enable()
+        try:
+            yield CIVisibility._instance.tracer
+        finally:
+            CIVisibility.disable()
+
+
+def test_ci_tracer_restores_distributed_parent_without_changing_apm(tracer, isolated_ci_tracer):
+    parent = Context(trace_id=1, span_id=2)
+    with tracer.trace("apm") as apm_span:
+        with isolated_ci_tracer._activate_context(parent):
+            with isolated_ci_tracer.trace("ci") as ci_span:
+                assert ci_span.trace_id == parent.trace_id
+                assert ci_span.parent_id == parent.span_id
+                assert isolated_ci_tracer.current_span() is ci_span
+                assert tracer.current_span() is apm_span
+            assert isolated_ci_tracer.current_span() is None
+            assert isolated_ci_tracer.current_trace_context() is parent
+            assert tracer.current_span() is apm_span
+        assert isolated_ci_tracer.current_trace_context() is None
+        assert tracer.current_span() is apm_span
+
+
+@pytest.mark.parametrize("setter", ["set_tag", "_set_attributes", "_set_default_attributes"])
+def test_ci_tracer_attribute_coercion_preserves_active_span(isolated_ci_tracer, setter):
+    class ReentrantTag:
+        def __str__(self):
+            assert isolated_ci_tracer.current_span() is span
+            with isolated_ci_tracer.trace("nested") as nested:
+                assert nested._parent is span
+                assert nested.trace_id == span.trace_id
+            return str(span.trace_id)
+
+    with isolated_ci_tracer.trace("ci") as span:
+        if setter == "set_tag":
+            span.set_tag("reentrant", ReentrantTag())
+        else:
+            getattr(span, setter)({"reentrant": ReentrantTag()})
+        assert span.get_tag("reentrant") == str(span.trace_id)
