@@ -4,6 +4,11 @@ import pytest
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
+@pytest.mark.xfail(
+    sys.version_info >= (3, 14),
+    strict=True,
+    reason="3.14+ native eager tasks are not in asyncio's eager task set",
+)
 @pytest.mark.subprocess(
     env={
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_asyncio_eager_task_first_step",
@@ -103,7 +108,9 @@ def test_asyncio_eager_task_first_step_is_sampled_once() -> None:
         functions.remove("eager_grandchild")
     if not awaited:
         functions.remove("main")
-    for sample in samples:
+    # The possible end-of-step sample above belongs to the creator and no longer has the eager task's complete
+    # coroutine stack. Check stack stitching only while the eager task still owns the sample.
+    for sample in owner_samples:
         pprof_utils.assert_sample_has_locations(
             profile,
             sample,
