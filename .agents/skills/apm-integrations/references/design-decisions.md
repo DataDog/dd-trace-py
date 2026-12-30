@@ -109,6 +109,23 @@ headers are known, so completion does not overwrite later changes. Event subclas
 `tag_http_meta_on_end = False` to skip completion tagging entirely, and
 `resolve_service_on_end = False` to keep a service changed during the request.
 
+Direct-span integrations moved onto events keep the spans they emit today. `ServiceMode` in
+`ddtrace/_trace/events.py` covers their service and version tags: `KEEP` for spans that never called
+`set_service_and_source`, `RESOLVE_AFTER_START` for spans that called it after `tracer.trace()`. A `component` or
+`span_type` of `None`, or an empty `span_kind`, leaves that value off the span, and `measured=False` leaves it
+unmeasured. `start_ns` and `finish_time` backdate a span, and `is_error` decides which exceptions mark it as failed.
+New integrations use the defaults.
+
+Products can take part in the spans of a registered `TracingSubscriber`. Spans opened with `tracer.trace()` do not have
+these phases. The subscriber dispatches each phase with `(ctx,)`, in this order:
+
+- `span.starting.<event_name>` runs before the span exists. Listeners can still change the event, and the subscriber
+  derives the parent, resource and tags of the span from the changed fields.
+- `span.started.<event_name>` runs after the span exists and the `on_started` handlers ran. A handler that
+  injects propagation headers has sampled the trace, so changed tags no longer affect sampling.
+- `span.finishing.<event_name>` runs when the context ends, before the `on_ended` handlers run, the exception is recorded
+  and the span finishes.
+
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
 listeners consume to create spans. Used by botocore,

@@ -94,7 +94,7 @@ Preserve direct calls to `integration.trace()` and `integration.llmobs_set_tags(
 ## LLMObs subscribers and registration
 
 Follow `ddtrace/llmobs/_contrib/anthropic/` for integration registration.
-`LlmTracingSubscriber` is a `SpanLifecycleSubscriber`, so it dispatches each
+`LlmTracingSubscriber` is a `TracingSubscriber`, so it dispatches each
 `SpanLifecycleEvents` phase as `"<phase>.llm.request"`. The shared subscribers in
 `ddtrace/llmobs/_subscribers.py` receive an `ExecutionContext` and select the
 registered integration using `ctx.event.component`. The compatibility module

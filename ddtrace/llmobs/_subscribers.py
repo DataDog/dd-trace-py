@@ -37,7 +37,9 @@ def unregister(component: str) -> None:
     # Shared listeners remain registered for other components and in-flight requests.
 
 
-def integration_for(component: str) -> Optional[BaseLLMIntegration]:
+def integration_for(component: Optional[str]) -> Optional[BaseLLMIntegration]:
+    if component is None:
+        return None
     integration_cls = _integration_classes.get(component)
     if integration_cls is None:
         return None

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
@@ -5,6 +6,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 from typing import ClassVar
 from typing import Optional
+from typing import cast
 
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
@@ -23,6 +25,22 @@ class TracingEvents(Enum):
     SPAN_LIFECYCLE = "span.lifecycle"
 
 
+class ServiceMode(Enum):
+    """How the span of a TracingEvent gets its service and its service source tag (_dd.svc_src).
+
+    The modes keep the service source and version tags of integrations that predate the event API. New integrations
+    use RESOLVE.
+    """
+
+    # Start with event.service, then apply service mapping and set the source, again when the span finishes.
+    RESOLVE = "resolve"
+    # Start with the inherited service, then apply event.service as RESOLVE does, once. The span gets the version
+    # tag of the service it inherited.
+    RESOLVE_AFTER_START = "resolve_after_start"
+    # Keep the service and source chosen at creation: event.service, or the inherited ones when it is None.
+    KEEP = "keep"
+
+
 @dataclass
 class TracingEvent(Event):
     """TracingEvent is a specialization of Event. It enforces minimal tracing attributes
@@ -31,15 +49,18 @@ class TracingEvent(Event):
 
     event_name = TracingEvents.SPAN_LIFECYCLE.value
 
-    span_type: ClassVar[str]
+    # None leaves the span without a type.
+    span_type: ClassVar[Optional[str]]
+    # An empty kind leaves the span without a span.kind tag.
     span_kind: ClassVar[str]
     # If False, finishing the span does not resolve its service again. Events whose spans
     # outlive the code that set the service (for example, streamed responses) disable it.
     resolve_service_on_end: ClassVar[bool] = True
 
     # These attributes are required but can be known only at instance-creation time.
-    component: str = field()
-    integration_config: IntegrationConfig = field()
+    # None leaves the span without a component tag.
+    component: Optional[str] = event_field()
+    integration_config: IntegrationConfig = event_field()
 
     # operation_name must be provided at __post_init__.
     # This allows to deal with constant and non constant operation name
@@ -58,14 +79,23 @@ class TracingEvent(Event):
     resource: Optional[str] = None
     measured: bool = True
     activate_distributed_headers: bool = False
+    service_mode: ServiceMode = ServiceMode.RESOLVE
+    # The integration config key of the default service, for integrations with one default per operation.
+    default_service_key: str = "_default_service"
+    # When the operation started, for spans created after it. None starts the span now.
+    start_ns: Optional[int] = None
+    # When the operation finished, in seconds, for contexts ended after it. None finishes the span now.
+    finish_time: Optional[float] = None
+    # Decides whether an exception that ends the context marks the span as an error. None: every exception does.
+    is_error: Optional[Callable[[BaseException], bool]] = None
 
     @classmethod
     def create(
         cls,
-        component: str,
-        integration_config: "IntegrationConfig",
+        component: Optional[str],
+        integration_config: Optional["IntegrationConfig"],
         operation_name: str,
-        span_type: str,
+        span_type: Optional[str],
         span_kind: str,
         tags: Optional[Mapping[str, str]] = None,
         activate: bool = True,
@@ -76,17 +106,23 @@ class TracingEvent(Event):
         measured: bool = True,
         activate_distributed_headers: bool = False,
         resolve_service_on_end: bool = True,
+        service_mode: ServiceMode = ServiceMode.RESOLVE,
+        start_ns: Optional[int] = None,
+        is_error: Optional[Callable[[BaseException], bool]] = None,
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
         without having to define a subclass when the span has no additional properties.
 
         This should be used as a replacement to the for context_name in (): _start_span/_finish_span
         in trace_handlers.py
+
+        Without an integration_config, the span does not report an integration as the source of its service.
         """
 
         event = cls(
             component=component,
-            integration_config=integration_config,
+            # The fields of categories that need the config stay non-optional, only plain spans can go without.
+            integration_config=cast(IntegrationConfig, integration_config),
             tags=dict(tags or {}),
             activate=activate,
             use_active_context=use_active_context,
@@ -95,6 +131,9 @@ class TracingEvent(Event):
             resource=resource,
             measured=measured,
             activate_distributed_headers=activate_distributed_headers,
+            service_mode=service_mode,
+            start_ns=start_ns,
+            is_error=is_error,
         )
         event.operation_name = operation_name
         setattr(event, "span_type", span_type)
@@ -114,3 +153,14 @@ class DatabaseOperationEvent(DatabaseOperationBaseEvent, TracingEvent):
 
     # TracingEvent derives operation_name in __post_init__; database callers pass the schematized name.
     operation_name: str = event_field()
+
+
+@dataclass
+class DatastoreOperationEvent(DatabaseOperationEvent):
+    """A traced operation of a non-SQL datastore, handled as a DatabaseOperationEvent.
+
+    Each datastore has its own span type. Its operation name can be schematized or literal.
+    """
+
+    # Override ClassVar from TracingEvent with an instance field, since datastores differ only by this value.
+    span_type: str = event_field()  # type: ignore[misc]  # ty: ignore[incompatible-attribute-override]

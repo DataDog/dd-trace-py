@@ -4,6 +4,7 @@ import sys
 
 import pytest
 
+from ddtrace import config
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.constants import SPAN_KIND
@@ -408,6 +409,30 @@ def test_span_context_event_with_exception(test_spans):
     assert span.error == 1
     assert span._get_str_attribute("error.type") == "builtins.ValueError"
     assert span._get_str_attribute("error.message") == "test error"
+
+
+def test_failing_is_error_finishes_the_span_as_an_error(test_spans, monkeypatch):
+    def fail(error):
+        raise AttributeError("status")
+
+    TracingSubscriber.register()
+    # Outside of tests, dispatch does not raise what a listener raises.
+    monkeypatch.setattr(config, "_raise", False)
+    event = TracingEvent.create(
+        component="test",
+        integration_config=None,
+        operation_name="worker.run",
+        span_type="worker",
+        span_kind="internal",
+        is_error=fail,
+    )
+    with pytest.raises(ValueError):
+        with core.context_with_event(event) as ctx:
+            span = span_from_context(ctx)
+            raise ValueError("error")
+    assert test_spans.pop() == [span]
+    assert (span.error, span.get_tag("error.type")) == (1, "builtins.ValueError")
+    assert tracer.current_span() is None
 
 
 def test_span_parent_child_default(test_spans):
