@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
@@ -80,14 +79,9 @@ class TracingEvent(Event):
     measured: bool = True
     activate_distributed_headers: bool = False
     service_mode: ServiceMode = ServiceMode.RESOLVE
-    # The integration config key of the default service, for integrations with one default per operation.
-    default_service_key: str = "_default_service"
-    # When the operation started, for spans created after it. None starts the span now.
-    start_ns: Optional[int] = None
-    # When the operation finished, in seconds, for contexts ended after it. None finishes the span now.
-    finish_time: Optional[float] = None
-    # Decides whether an exception that ends the context marks the span as an error. None: every exception does.
-    is_error: Optional[Callable[[BaseException], bool]] = None
+    # When the operation started, for spans created after it. None starts the span now. Few spans need it, so it is not
+    # a constructor argument that all others would pay for: set it after creating the event.
+    start_ns: Optional[int] = field(default=None, init=False)
 
     @classmethod
     def create(
@@ -108,7 +102,6 @@ class TracingEvent(Event):
         resolve_service_on_end: bool = True,
         service_mode: ServiceMode = ServiceMode.RESOLVE,
         start_ns: Optional[int] = None,
-        is_error: Optional[Callable[[BaseException], bool]] = None,
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
         without having to define a subclass when the span has no additional properties.
@@ -132,10 +125,10 @@ class TracingEvent(Event):
             measured=measured,
             activate_distributed_headers=activate_distributed_headers,
             service_mode=service_mode,
-            start_ns=start_ns,
-            is_error=is_error,
         )
         event.operation_name = operation_name
+        if start_ns is not None:
+            event.start_ns = start_ns
         setattr(event, "span_type", span_type)
         setattr(event, "span_kind", span_kind)
         if not resolve_service_on_end:
@@ -153,14 +146,3 @@ class DatabaseOperationEvent(DatabaseOperationBaseEvent, TracingEvent):
 
     # TracingEvent derives operation_name in __post_init__; database callers pass the schematized name.
     operation_name: str = event_field()
-
-
-@dataclass
-class DatastoreOperationEvent(DatabaseOperationEvent):
-    """A traced operation of a non-SQL datastore, handled as a DatabaseOperationEvent.
-
-    Each datastore has its own span type. Its operation name can be schematized or literal.
-    """
-
-    # Override ClassVar from TracingEvent with an instance field, since datastores differ only by this value.
-    span_type: str = event_field()  # type: ignore[misc]  # ty: ignore[incompatible-attribute-override]

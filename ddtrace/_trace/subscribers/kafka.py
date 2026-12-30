@@ -109,7 +109,7 @@ class KafkaConsumeSubscriber(MessagingConsumeSubscriber):
         )
 
     @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         event: KafkaConsumeEvent = ctx.event
         # Choose the producer parent before span creation.
         if (
@@ -123,7 +123,7 @@ class KafkaConsumeSubscriber(MessagingConsumeSubscriber):
                 event.use_active_context = False
         if event.activate and event.distributed_context is not None:
             event.previous_active_context = tracer.context_provider.active()
-        super()._prepare_span(ctx)
+        super()._on_context_started(ctx)
 
     @classmethod
     def _on_context_ended(

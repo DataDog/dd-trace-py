@@ -1,4 +1,3 @@
-import asyncio
 from dataclasses import InitVar
 from dataclasses import dataclass
 import sys
@@ -6,6 +5,7 @@ import sys
 import pytest
 
 from ddtrace import config
+from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.constants import SPAN_KIND
@@ -17,6 +17,7 @@ from ddtrace.internal.core.events import event_field
 from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.span_bus import store_span_on_context
 from ddtrace.trace import tracer
 
 
@@ -412,29 +413,45 @@ def test_span_context_event_with_exception(test_spans):
     assert span._get_str_attribute("error.message") == "test error"
 
 
-@pytest.mark.parametrize("failure", (AttributeError, asyncio.CancelledError))
-def test_failing_is_error_finishes_the_span_as_an_error(test_spans, monkeypatch, failure):
-    def fail(error):
-        raise failure("status")
+def test_span_replaced_while_the_context_is_open(test_spans):
+    """The span that the context has when it ends is finished, not the one it started with."""
 
+    class ReplacingSubscriber(TracingSubscriber):
+        event_names = ("span.lifecycle",)
+
+        @classmethod
+        def on_ended(cls, ctx, exc_info):
+            store_span_on_context(ctx, replacement)
+
+    ReplacingSubscriber.register()
+    replacement = tracer.start_span("replacement")
+    event = TracingEvent.create(
+        component="test", integration_config={}, operation_name="worker.run", span_type="worker", span_kind="internal"
+    )
+    with core.context_with_event(event) as ctx:
+        original = span_from_context(ctx)
+    assert (replacement.finished, original.finished) == (True, False)
+    original.finish()
+
+
+def test_start_ns_is_set_after_the_event_is_created(test_spans):
+    @dataclass
+    class WorkerEvent(TracingEvent):
+        event_name = "worker"
+
+    with pytest.raises(TypeError, match="start_ns"):
+        WorkerEvent(component="test", integration_config={}, start_ns=1)
     TracingSubscriber.register()
-    # Outside of tests, dispatch does not raise what a listener raises.
-    monkeypatch.setattr(config, "_raise", False)
     event = TracingEvent.create(
         component="test",
-        integration_config=None,
+        integration_config={},
         operation_name="worker.run",
         span_type="worker",
         span_kind="internal",
-        is_error=fail,
+        start_ns=1,
     )
-    with pytest.raises(ValueError):
-        with core.context_with_event(event) as ctx:
-            span = span_from_context(ctx)
-            raise ValueError("error")
-    assert test_spans.pop() == [span]
-    assert (span.error, span.get_tag("error.type")) == (1, "builtins.ValueError")
-    assert tracer.current_span() is None
+    with core.context_with_event(event) as ctx:
+        assert span_from_context(ctx).start_ns == 1
 
 
 def test_span_parent_child_default(test_spans):
@@ -582,3 +599,33 @@ def test_context_exception_does_not_create_or_borrow_span(test_spans):
             assert tracer.current_span() is parent
             assert parent.error == 0
     assert test_spans.pop() == [parent]
+
+
+@pytest.mark.parametrize(
+    "service_mode,service,at_start,at_end",
+    (
+        (ServiceMode.RESOLVE, "worker-default", ("worker-default", "worker", None), "worker-default"),
+        (ServiceMode.RESOLVE_AFTER_START, "worker-default", ("worker-default", "worker", "1.2"), "application"),
+        (ServiceMode.KEEP, None, ("web", None, "1.2"), "application"),
+    ),
+)
+def test_service_mode(test_spans, monkeypatch, service_mode, service, at_start, at_end):
+    """What differs is the version, that of the service at creation, and who wins if the application replaces it."""
+    TracingSubscriber.register()
+    monkeypatch.setattr(config, "service", "web")
+    monkeypatch.setattr(config, "version", "1.2")
+    with tracer.trace("web.request", service="web"):
+        event = TracingEvent.create(
+            component="worker",
+            integration_config={"_default_service": "worker-default", "integration_name": "worker"},
+            operation_name="worker.run",
+            span_type="worker",
+            span_kind="internal",
+            service=service,
+            service_mode=service_mode,
+        )
+        with core.context_with_event(event) as ctx:
+            span = span_from_context(ctx)
+            assert (span.service, span.get_tag("_dd.svc_src"), span.get_tag("version")) == at_start
+            span.service = "application"
+    assert span.service == at_end

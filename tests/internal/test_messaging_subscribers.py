@@ -3,15 +3,9 @@ import pytest
 from ddtrace import config
 from ddtrace._trace.sampler import DatadogSampler
 from ddtrace._trace.sampling_rule import SamplingRule
-from ddtrace._trace.subscribers.kafka import KafkaConsumeSubscriber
-from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingProduceSubscriber
-from ddtrace._trace.subscribers.rabbitmq import RabbitMQConsumeSubscriber
 from ddtrace._trace.subscribers.rabbitmq import RabbitMQProduceSubscriber
-from ddtrace.contrib._events.kafka import KafkaConsumeEvent
-from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
-from ddtrace.contrib._events.rabbitmq import RabbitMQConsumeEvent
 from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.internal import core
 from ddtrace.internal.core import event_hub
@@ -45,67 +39,12 @@ def _message_event(event_class, **kwargs):
 
 @pytest.mark.parametrize(
     "subscriber,event_class",
-    (
-        (MessagingProduceSubscriber, MessagingProducerEvent),
-        (MessagingConsumeSubscriber, MessagingConsumeEvent),
-        (RabbitMQProduceSubscriber, RabbitMQProducerEvent),
-        (RabbitMQConsumeSubscriber, RabbitMQConsumeEvent),
-    ),
+    ((MessagingProduceSubscriber, MessagingProducerEvent), (RabbitMQProduceSubscriber, RabbitMQProducerEvent)),
 )
-def test_sampling_sees_message_changes_of_products(test_spans, monkeypatch, subscriber, event_class):
-    """A product changes the message when the span starts, before anything is sampled."""
-
-    def change(ctx):
-        ctx.event.destination = "changed"
-
+def test_sampling_sees_the_message_tags(test_spans, monkeypatch, subscriber, event_class):
+    """Injecting the headers samples the trace, so the tags must be on the span before."""
     rules = [SamplingRule(0.0, tags={"messaging.destination.name": "original"}), SamplingRule(1.0)]
     monkeypatch.setattr(tracer, "_sampler", DatadogSampler(rules=rules))
     subscriber.register()
-    core.on(f"span.starting.{event_class.event_name}", change)
-    is_producer = issubclass(event_class, MessagingProducerEvent)
-    event = _message_event(event_class, **({"distributed_headers": {}} if is_producer else {}))
-    with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
-        assert span.get_tag("messaging.destination.name") == "changed"
-        if is_producer:
-            assert span.context.sampling_priority == 2
-        if subscriber.__name__.startswith("RabbitMQ"):
-            assert span.resource == "changed"
-
-
-def test_parent_comes_from_the_message_headers_that_a_product_set(test_spans):
-    def change(ctx):
-        ctx.event.message_headers = [{"x-datadog-trace-id": "1234", "x-datadog-parent-id": "5678"}]
-
-    KafkaConsumeSubscriber.register()
-    core.on(f"span.starting.{KafkaConsumeEvent.event_name}", change)
-    with core.context_with_event(_message_event(KafkaConsumeEvent, topic="topic")) as ctx:
-        assert span_from_context(ctx).parent_id == 5678
-
-
-def test_inject_headers_keeps_the_baggage_of_the_message(test_spans):
-    """Baggage that a product adds is merged with the baggage of the message, which is not copied to the others."""
-
-    def add_baggage(span_context, headers, extra_baggage):
-        extra_baggage["product"] = "1"
-
-    first = {"baggage": "tenant=blue"}
-    second = {}
-    MessagingProduceSubscriber.register()
-    core.on("http.span_inject", add_baggage)
-    event = _message_event(MessagingProducerEvent, distributed_headers=first, inject_headers=second.update)
-    with core.context_with_event(event):
-        pass
-    assert (first["baggage"], second["baggage"]) == ("product=1,tenant=blue", "product=1")
-
-
-def test_inject_headers_gets_only_propagation_headers(test_spans):
-    """The headers of one message are not copied to the others of its batch."""
-    first = {"message-id": "1"}
-    second = {"message-id": "2"}
-    MessagingProduceSubscriber.register()
-    event = _message_event(MessagingProducerEvent, distributed_headers=first, inject_headers=second.update)
-    with core.context_with_event(event) as ctx:
-        parent_id = str(span_from_context(ctx).span_id)
-    assert (first["message-id"], second["message-id"]) == ("1", "2")
-    assert first["x-datadog-parent-id"] == second["x-datadog-parent-id"] == parent_id
+    with core.context_with_event(_message_event(event_class, distributed_headers={})) as ctx:
+        assert span_from_context(ctx).context.sampling_priority == -1
