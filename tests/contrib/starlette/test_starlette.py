@@ -842,6 +842,26 @@ def test_resource_with_same_mount_in_each_router(tracer, test_spans, mount_path)
     assert request_span.get_tag("http.route") == mount_path + "/items/{item_id:int}"
 
 
+def test_resource_with_same_route_in_each_router(tracer, test_spans):
+    """Routing again without any Mount doesn't repeat the route path either."""
+    from starlette.middleware import Middleware
+
+    async def item(request):
+        return PlainTextResponse("ok")
+
+    app = Starlette(
+        routes=[Route("/items/{item_id:int}", endpoint=item)],
+        middleware=[Middleware(_RoutingMiddleware, mount_paths=[])],
+    )
+    with TestClient(app) as client:
+        r = client.get("/items/1")
+
+    assert r.status_code == 200
+    request_span = next(test_spans.filter_spans(name="starlette.request"))
+    assert request_span.resource == "GET /items/{item_id:int}"
+    assert request_span.get_tag("http.route") == "/items/{item_id:int}"
+
+
 @pytest.mark.parametrize("outer_paths", [[""], ["/v1", ""], ["", ""]])
 def test_resource_with_router_per_middleware_in_sub_app(tracer, test_spans, outer_paths):
     """Routing again inside a sub-application reached through other mounts gives the same
@@ -914,11 +934,12 @@ def test_resource_with_nested_empty_mounts(tracer, test_spans):
         assert span.resource == "GET /users/{user_id}"
 
 
+@pytest.mark.parametrize("copy_scope", [False, True])
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_resource_with_route_endpoint_router_over_empty_mount(tracer, test_spans, wrapped):
+def test_resource_with_route_endpoint_router_over_empty_mount(tracer, test_spans, wrapped, copy_scope):
     """A Mount("") reached through a route whose endpoint is a Router is nested in that route,
     so the route keeps its path although it is in a Mount("") too, also when both mounts are
-    wrapped in another Mount("").
+    wrapped in another Mount("") or the Router gets a copy of the scope.
     """
     from starlette.routing import Mount
     from starlette.routing import Router
@@ -929,7 +950,16 @@ def test_resource_with_route_endpoint_router_over_empty_mount(tracer, test_spans
     def wrap(route):
         return Mount("", routes=[route]) if wrapped else route
 
+    class CopyScope:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            await self.app(dict(scope), receive, send)
+
     endpoint = Router(routes=[wrap(Mount("", app=hello))])
+    if copy_scope:
+        endpoint = CopyScope(endpoint)
     app = Starlette(routes=[wrap(Mount("", routes=[Route("/hello/{name}", endpoint=endpoint)]))])
 
     with TestClient(app) as client:

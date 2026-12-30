@@ -39,6 +39,9 @@ from ddtrace.vendor.packaging.version import parse as parse_version
 
 log = get_logger(__name__)
 
+# Scope key for the Mounts and routes that handled the request on the way to that scope
+_HANDLED_ROUTES = "_dd_handled_routes"
+
 config._add(
     "starlette",
     dict(
@@ -255,48 +258,17 @@ def unpatch():
         _u(starlette.background.BackgroundTasks, "add_task")
 
 
-def _is_duplicate_route_call(scope: dict, instance: Any) -> bool:
-    seen_routes = scope["datadog"].setdefault("_dd_seen_routes", set())
-    # Route objects are app-lifetime singletons so id() is stable for the duration of the request.
-    if id(instance) in seen_routes:
-        return True
-    seen_routes.add(id(instance))
-    return False
-
-
-def _add_resource_path(scope: dict[str, Any], instance: Any) -> None:
-    resource_paths: list[str] = scope["datadog"].setdefault("resource_paths", [])
-    # (path, root_path, request span count) of each Mount in resource_paths, None for routes
-    mounts: list[Optional[tuple[str, Optional[str], int]]] = scope["datadog"].setdefault("_dd_resource_path_mounts", [])
-    # id() of the Mount or route that added each entry of resource_paths, and of its scope
-    instance_ids: list[int] = scope["datadog"].setdefault("_dd_resource_path_instance_ids", [])
-    scope_ids: list[int] = scope["datadog"].setdefault("_dd_resource_path_scope_ids", [])
-    mount = None
-    if isinstance(instance, starlette.routing.Mount):
-        # Mount.matches() sets root_path to everything matched so far. A Mount handled in the
-        # same application (same number of request spans) with the same path and root_path as
-        # an earlier one routes the request again if it was given another scope: routers update
-        # the scope they pass on to nested routes, while a router in a middleware, as in
-        # connexion, passes a copy of the original scope on to the next one. Routing again
-        # starts at the first such Mount and replaces everything from there instead of adding
-        # the paths a second time. Nested Mount("") levels don't change root_path either, so an
-        # empty Mount only counts as routing again once a route was handled after the earlier one.
-        mount = (instance.path, scope.get("root_path"), len(scope["datadog"].get("request_spans", ())))
-        index = next(
-            (i for i, (m, s) in enumerate(zip(mounts, scope_ids)) if m == mount and s != id(scope)),
-            None,
-        )
-        if index is not None and (instance.path or None in mounts[index:]):
-            # Routes shared with the earlier routing pass must record their paths again.
-            scope["datadog"].get("_dd_seen_routes", set()).difference_update(instance_ids[index:])
-            del resource_paths[index:]
-            del mounts[index:]
-            del instance_ids[index:]
-            del scope_ids[index:]
-    resource_paths.append(instance.path)
-    mounts.append(mount)
-    instance_ids.append(id(instance))
-    scope_ids.append(id(scope))
+def _record_handled_route(scope: dict[str, Any], instance: Any) -> bool:
+    """Add a Mount or route to those that led to this scope, return False if it is already there."""
+    # This is stored in the scope itself and not in scope["datadog"], which all copies of the scope
+    # share. Routers update the scope they pass on to nested routes, so those inherit it, also from
+    # a copy. A router in a middleware, as in connexion, passes on a copy made before it routed the
+    # request, so when the next router routes the request again it doesn't see the earlier routes.
+    handled_routes: tuple[Any, ...] = scope.get(_HANDLED_ROUTES, ())
+    if any(route is instance for route in handled_routes):
+        return False
+    scope[_HANDLED_ROUTES] = handled_routes + (instance,)
+    return True
 
 
 def _get_fastapi_effective_path(scope: Mapping[str, Any]) -> Optional[str]:
@@ -330,7 +302,7 @@ def traced_handler(wrapped, instance, args, kwargs):
 
     # FastAPI >= 0.137 calls super().handle() from APIRoute.handle, causing traced_handler to fire
     # twice for the same route instance on a single request, which doubles resource_paths.
-    if _is_duplicate_route_call(scope, instance):
+    if not _record_handled_route(scope, instance):
         return wrapped(*args, **kwargs)
 
     request_spans: list[Span] = scope["datadog"].get("request_spans", [])
@@ -341,7 +313,7 @@ def traced_handler(wrapped, instance, args, kwargs):
     # the composed path is read directly from effective_route_context and resource_paths
     # is never consumed.
     if full_path is None:
-        _add_resource_path(scope, instance)
+        scope["datadog"]["resource_paths"] = [route.path for route in scope[_HANDLED_ROUTES]]
 
     resource_paths: list[str] = scope["datadog"].get("resource_paths", [])
 
