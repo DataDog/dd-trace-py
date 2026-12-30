@@ -5,9 +5,8 @@ from tornado.routing import PathMatches
 from tornado.web import HTTPError
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
-from ddtrace.contrib._events.web_framework import blocked_response
+from ddtrace.contrib.internal.web_blocking import blocked_response
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal._exceptions import find_exception
@@ -54,9 +53,9 @@ async def execute(func, handler, args, kwargs):
         activate_distributed_headers=True,
         distributed_headers_config_override=distributed_tracing,
         tagged_by_updates=True,
-        # Applications may replace the service.
-        service_mode=ServiceMode.RESOLVE_ONCE,
     )
+    # Applications may replace the service.
+    request_event.resolve_service_on_end = False
     with TracerStackContext():
         # on_finish ends the context, possibly after this coroutine returned
         with core.context_with_event(request_event, dispatch_end_event=False) as ctx:

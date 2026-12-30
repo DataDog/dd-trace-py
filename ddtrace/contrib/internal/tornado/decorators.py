@@ -11,7 +11,7 @@ from ddtrace.internal import core
 def _end_with_future(ctx, future):
     """End the context with the exception of the future, if it was raised.
 
-    Unlike ctx.end_when_done, this takes any object that has `add_done_callback`, even if it cannot tell its exception.
+    It takes any object that has `add_done_callback`, even if it cannot tell its exception.
     """
     exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]] = (None, None, None)
     try:
