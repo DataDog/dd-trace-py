@@ -128,8 +128,14 @@ in a subprocess using the tooling environment's Python interpreter. A breakpoint
 in the parent test process will not step into the updater.
 
 To inspect the invocation, set a breakpoint where the orchestrator builds
-`cmd_updater` and run the integration tests. Check the interpreter path and the
-data file passed to `updater.run()` before stepping into the subprocess launch.
+`cmd_updater`. Run a test that patches an installed dependency in the pytest
+process, such as the
+[aiohttp client tests](../../tests/contrib/aiohttp/test_aiohttp_client.py).
+The breakpoint is reached at session finish only when the test session exports
+registry patch data (the registry schema tests above do not patch an installed
+dependency, so `pytest_sessionfinish` returns before calling the orchestrator).
+Check the interpreter path and the data file passed to `updater.run()` before
+continuing to the subprocess launch.
 
 ## Related Files
 
