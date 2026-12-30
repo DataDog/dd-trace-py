@@ -16,7 +16,6 @@ from ddtrace._trace._inferred_proxy import create_inferred_proxy_span_if_headers
 from ddtrace._trace._span_pointer import _SpanPointerDescription
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.http_tags import set_url_tags_server
-from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
@@ -64,7 +63,6 @@ from ddtrace.internal.constants import FLASK_ENDPOINT
 from ddtrace.internal.constants import FLASK_RESOURCE_FULL
 from ddtrace.internal.constants import FLASK_URL_RULE
 from ddtrace.internal.constants import FLASK_VIEW_ARGS
-from ddtrace.internal.constants import HTTP_REQUEST_UPGRADED
 from ddtrace.internal.constants import MESSAGING_BATCH_COUNT
 from ddtrace.internal.constants import MESSAGING_DESTINATION_NAME
 from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
@@ -948,30 +946,6 @@ def _on_azure_message_modifier(
     _set_azure_messaging_tags(ctx, entity_name, operation, system, fully_qualified_namespace, message_id, batch_count)
 
 
-def _on_asgi_request(ctx: core.ExecutionContext) -> None:
-    """Handler for ASGI request context started event."""
-    scope = ctx.get_item("scope")
-    integration_config = ctx.get_item("integration_config")
-
-    ctx.set_item("tags", {COMPONENT: integration_config.integration_name, SPAN_KIND: SpanKind.SERVER})
-
-    span = _start_span(ctx)
-    ctx.set_item("req_span", span)
-    if config._otel_trace_semantics_enabled:
-        record_initial_instrumentation_resource(span, ctx.get_item("resource"))
-        # Replace the raw-path resource before span modifiers or sampling can observe it.
-        if scope.get("type") == "http" and scope.get("method"):
-            set_otel_resource_for_method(span, scope["method"])
-
-    if "datadog" not in scope:
-        scope["datadog"] = {"request_spans": [span]}
-    else:
-        scope["datadog"]["request_spans"].append(span)
-
-    if scope["type"] == "websocket":
-        span._set_attribute(HTTP_REQUEST_UPGRADED, SpanTypes.WEBSOCKET)
-
-
 def _inject_context_into_ray_serve_grpc_context(span: Span, grpc_context: Any) -> None:
     trace_headers: dict[str, str] = {}
     HTTPPropagator.inject(span.context, trace_headers)
@@ -1452,7 +1426,6 @@ def listen():
     core.on("azure.functions.trigger_call_modifier", _on_azure_functions_trigger_span_modifier)
     core.on("azure.functions.service_bus_trigger_modifier", _on_azure_functions_message_trigger_span_modifier)
     core.on("azure.servicebus.message_modifier", _on_azure_message_modifier)
-    core.on("context.started.asgi.request", _on_asgi_request)
     core.on("context.started.google_cloud_pubsub.request", _on_pubsub_request_start)
     core.on("context.started.google_cloud_pubsub.send", _on_pubsub_send_start)
     core.on("google_cloud_pubsub.send.completed", _on_pubsub_send_complete)
@@ -1542,7 +1515,6 @@ def listen():
         core.on(f"context.started.{context_name}", _start_span)
 
     for name in (
-        "asgi.request",
         "django.middleware.__call__",
         "django.middleware.func",
         "django.middleware.process_exception",

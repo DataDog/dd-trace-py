@@ -1,13 +1,16 @@
 from collections.abc import Mapping
+from collections.abc import MutableMapping
 from functools import wraps
-import sys
 from typing import Any
 from typing import Callable
 from typing import Optional
 from urllib import parse
 
 from ddtrace import config
+from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.http_tags import set_status_code_tag
+from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
+from ddtrace.contrib._events.web_framework import blocked_response
 from ddtrace.contrib._events.websocket import WebSocketMessageEvent
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.contrib.internal.asgi.utils import bytes_to_str
@@ -19,20 +22,21 @@ from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal._exceptions import find_exception
 from ddtrace.internal.compat import is_valid_ip
+from ddtrace.internal.constants import HTTP_REQUEST_UPGRADED
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.web import WebRequestBodyEvent
+from ddtrace.internal.core.events.web import WebRequestInspectEvent
+from ddtrace.internal.core.events.web import WebRequestUpdateEvent
+from ddtrace.internal.core.events.web import WebResponseBodyEvent
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.schema import schematize_url_operation
-from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.span_bus import span_from_context
-from ddtrace.internal.utils import get_blocked
-from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.time import Time
 from ddtrace.trace import Span
-from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -104,6 +108,14 @@ def span_from_scope(scope: Mapping[str, Any]) -> Optional[Span]:
     return scope.get("datadog", {}).get("request_spans", [None])[0]
 
 
+def context_from_scope(scope: Mapping[str, Any]) -> Optional[core.ExecutionContext[WebFrameworkRequestEvent]]:
+    """Return the request context of the span that span_from_scope returns, or None once that request ended."""
+    contexts = scope.get("datadog", {}).get("request_contexts")
+    if not contexts or contexts[0].ended:
+        return None
+    return contexts[0]
+
+
 def _is_block_of_another_request(exc: BlockingException, scope: Mapping[str, Any]) -> bool:
     """Tell if the application was interrupted by the block of another request, whose body it was reading.
 
@@ -114,12 +126,7 @@ def _is_block_of_another_request(exc: BlockingException, scope: Mapping[str, Any
     return exc.request_context.get_item("scope").get("datadog") is not scope.get("datadog")
 
 
-async def _blocked_asgi_app(scope: Mapping[str, Any], receive: Callable, send: Callable):
-    await send({"type": "http.response.start", "status": 403, "headers": []})
-    await send({"type": "http.response.body", "body": b""})
-
-
-def _parse_response_cookies(response_headers: Mapping[str, str]) -> Mapping[str, Any]:
+def _parse_response_cookies(response_headers: Mapping[str, str]) -> dict[str, str]:
     cookies = {}
     try:
         result = response_headers.get("set-cookie", "").split("=", maxsplit=1)
@@ -131,32 +138,37 @@ def _parse_response_cookies(response_headers: Mapping[str, str]) -> Mapping[str,
     return cookies
 
 
-def _call_route_resource_resolver(scope: Mapping[str, Any], span: Span) -> None:
+def _call_route_resource_resolver(
+    scope: Mapping[str, Any], ctx: core.ExecutionContext[WebFrameworkRequestEvent]
+) -> None:
     route_resource_resolver = scope.get("datadog", {}).get(_DD_ROUTE_RESOURCE_RESOLVER)
     if route_resource_resolver is None:
         return
     try:
-        route_resource_resolver(scope, span)
+        route_resource_resolver(scope, ctx)
     except Exception:
         log.debug("failed to resolve route pattern for span resource", exc_info=True)
 
 
-def _finish_request_span(scope: Mapping[str, Any], span: Span) -> None:
-    request_spans = scope.get("datadog", {}).get("request_spans")
-    if not request_spans or len(request_spans) == 1:
-        span.finish()
+def _end_request(scope: Mapping[str, Any], ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
+    if ctx.ended:
+        return
+    contexts = scope.get("datadog", {}).get("request_contexts")
+    if not contexts or len(contexts) == 1:
+        ctx.dispatch_ended_event()
         return
 
     # Outer send wrappers return first. Preserve their response completion time
-    # while waiting to finish them after the inner wrapper.
+    # while waiting to end them after the inner wrapper.
     # If a child waits for scope exit, its queued parents wait there too.
-    pending = scope["datadog"].setdefault("request_spans_to_finish", {})
-    pending.setdefault(span, Time.time())
-    for request_span in reversed(request_spans):
-        if request_span in pending:
-            request_span.finish(finish_time=pending.pop(request_span))
-        elif not request_span.finished:
+    if ctx.event.finish_time is None:
+        ctx.event.finish_time = Time.time()
+    for request_ctx in reversed(contexts):
+        if request_ctx.ended:
+            continue
+        if request_ctx.event.finish_time is None:
             break
+        request_ctx.dispatch_ended_event()
 
 
 class TraceMiddleware:
@@ -194,7 +206,7 @@ class TraceMiddleware:
         self.handle_exception_span = handle_exception_span
         self.span_modifier = span_modifier
 
-    async def __call__(self, scope: Mapping[str, Any], receive: Callable, send: Callable):
+    async def __call__(self, scope: MutableMapping[str, Any], receive: Callable, send: Callable):
         """
         Handle ASGI application calls with tracing.
 
@@ -245,51 +257,50 @@ class TraceMiddleware:
         except Exception:
             log.warning("failed to decode headers for distributed tracing", exc_info=True)
             headers = {}
-        else:
-            if not is_subapp:
-                trace_utils.activate_distributed_headers(
-                    tracer, int_config=self.integration_config, request_headers=headers
-                )
-        resource = " ".join([method, scope["path"]])
-
-        # in the case of websockets we don't currently schematize the operation names
+        is_http = scope["type"] == "http"
         operation_name = self.integration_config.get("request_span_name", "asgi.request")
-        if scope["type"] == "http":
-            operation_name = schematize_url_operation(operation_name, direction=SpanDirection.INBOUND, protocol="http")
-
-        with (
-            core.context_with_data(
-                "asgi.request",
-                remote_addr=scope.get("REMOTE_ADDR"),
-                headers=headers,
-                headers_case_sensitive=True,
-                environ=scope,
-                middleware=self,
-                span_name=operation_name,
-                resource=resource,
-                span_type=SpanTypes.WEB,
-                service=trace_utils.int_service(None, self.integration_config),
-                distributed_headers=headers,
-                activate_distributed_headers=True,
-                scope=scope,
-                integration_config=self.integration_config,
-                is_subapp=is_subapp,
-            ) as ctx,
-            span_from_context(ctx) as span,
-        ):
+        event = WebFrameworkRequestEvent(
+            component=self.integration_config.integration_name,
+            integration_config=self.integration_config,
+            http_operation=operation_name,
+            resource=" ".join([method, scope["path"]]),
+            service=trace_utils.int_service(None, self.integration_config),
+            request_method=method if is_http else "",
+            request_url="",
+            request_headers=headers,
+            headers_case_sensitive=True,
+            activate_distributed_headers=True,
+            measured=False,
+            tagged_by_updates=True,
+            # Span modifiers and applications may replace the service.
+            service_mode=ServiceMode.RESOLVE_ONCE,
+        )
+        if not is_http:
+            # in the case of websockets we don't currently schematize the operation names
+            event.operation_name = operation_name
+            event.tags[HTTP_REQUEST_UPGRADED] = SpanTypes.WEBSOCKET
+        ctx = core.context_with_event(event)
+        # Span processors consume these values synchronously during span creation.
+        ctx.set_items(
+            {
+                "remote_addr": scope.get("REMOTE_ADDR"),
+                "headers": headers,
+                "headers_case_sensitive": True,
+                "environ": scope,
+                "scope": scope,
+                "is_subapp": is_subapp,
+            }
+        )
+        with ctx:
+            span = span_from_context(ctx)
+            # Nested layers and frameworks find the span and context of every layer here.
+            layers = scope.setdefault("datadog", {})
+            layers.setdefault("request_spans", []).append(span)
+            layers.setdefault("request_contexts", []).append(ctx)
             if self.span_modifier:
                 self.span_modifier(span, scope)
 
-            host_header = None
-            for key, value in extract_headers(scope).items():
-                if key.encode() == b"host":
-                    try:
-                        host_header = value
-                    except UnicodeDecodeError:
-                        log.warning(
-                            "failed to decode host header, host from http headers will not be considered", exc_info=True
-                        )
-                    break
+            host_header = headers.get("host")
             method = scope.get("method")
             server = scope.get("server")
             scheme = scope.get("scheme", "http")
@@ -323,17 +334,7 @@ class TraceMiddleware:
             # The OTel writer decides whether to tag url.query from http_tag_query_string.
             if not config._otel_trace_semantics_enabled and not self.integration_config.trace_query_string:
                 query_string = None
-            # Body parsing is HTTP-only: sub-apps skip it (parent already handled it),
-            # and websocket scopes must not have their receive() consumed here.
-            body = None
             peer_ip = None
-            if not is_subapp and scope["type"] == "http":
-                result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "asgi.request.parse.body", (receive, headers)
-                ).await_receive_and_body
-                if result:
-                    receive, body = await result.value
-
             if not is_subapp:
                 client = scope.get("client")
                 # Both list and tuple must be supported for scope["client"].
@@ -342,24 +343,29 @@ class TraceMiddleware:
                 if isinstance(client, (list, tuple)) and len(client) and is_valid_ip(client[0]):
                     peer_ip = client[0]
 
-            trace_utils.set_http_meta(
-                span,
-                self.integration_config,
-                method=method,
-                url=url,
-                query=query_string,
-                request_headers=headers,
-                raw_uri=raw_url if not is_subapp else None,
-                parsed_query=parsed_query if not is_subapp else None,
-                request_body=body,
-                peer_ip=peer_ip,
-                headers_are_case_sensitive=True,
+            core.dispatch_event(
+                WebRequestUpdateEvent(
+                    context=ctx,
+                    method=method,
+                    url=url,
+                    query=query_string,
+                    request_headers=headers,
+                    raw_uri=raw_url if not is_subapp else None,
+                    parsed_query=parsed_query if not is_subapp else None,
+                    peer_ip=peer_ip,
+                    headers_case_sensitive=True,
+                    tags=dict(_extract_versions_from_scope(scope, self.integration_config)),
+                )
             )
-            tags = _extract_versions_from_scope(scope, self.integration_config)
-            for name, value in tags.items():
-                span._set_attribute(name, value)
+            # Body parsing is HTTP-only: sub-apps skip it (parent already handled it),
+            # and websocket scopes must not have their receive() consumed here.
+            if not is_subapp and is_http and core.has_listeners(WebRequestBodyEvent.event_name):
+                body_event = WebRequestBodyEvent(context=ctx, request=scope, receive=receive)
+                core.dispatch_event(body_event)
+                if body_event.pending is not None:
+                    await body_event.pending
+                receive = body_event.receive or receive
 
-            @wraps(receive)
             async def wrapped_receive():
                 """
                 Wrapped receive function that instruments websocket message reception.
@@ -445,8 +451,8 @@ class TraceMiddleware:
                         and message.get("type") == "websocket.accept"
                     ):
                         # Close handshake span once connection is upgraded
-                        if span and span.error == 0:
-                            span.finish()
+                        if span.error == 0:
+                            ctx.dispatch_ended_event()
                         send_directly = True
 
                     elif (
@@ -474,11 +480,19 @@ class TraceMiddleware:
                     return await send(message)
                 if message.get("type") == "http.response.start":
                     ctx.set_item("response_started", True)
-                self._handle_http_response(scope, message, span, method, response_headers)
-                core.dispatch("asgi.finalize_response", (message.get("body"), response_headers, is_subapp))
-                blocked = get_blocked()
-                if blocked:
-                    raise BlockingException(blocked)
+                self._handle_http_response(message, ctx, method, response_headers)
+                if core.has_listeners(WebResponseBodyEvent.event_name):
+                    response_event = WebResponseBodyEvent(
+                        context=ctx,
+                        integration_config=self.integration_config,
+                        body=message.get("body"),
+                        headers=response_headers,
+                        is_chunk=True,
+                        is_subapp=is_subapp,
+                    )
+                    core.dispatch_event(response_event)
+                    if response_event.blocking_exception is not None:
+                        raise response_event.blocking_exception
                 try:
                     return await send(message)
                 except BaseException as exception:
@@ -498,88 +512,115 @@ class TraceMiddleware:
                         # see the correct value (e.g. CORSMiddleware short-circuits before
                         # traced_handler populates resource_paths).
                         if not scope.get("datadog", {}).get("resource_paths"):
-                            _call_route_resource_resolver(scope, span)
+                            _call_route_resource_resolver(scope, ctx)
                         # If the span has an error status code delay finishing the span until the
                         # traceback and exception message is available
-                        _finish_request_span(scope, span)
+                        _end_request(scope, ctx)
 
-            async def wrapped_blocked_send(message: Mapping[str, Any]):
-                result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "asgi.block.started", (ctx, url)
-                ).status_headers_content
-                if result:
-                    status, headers, content = result.value
-                else:
-                    status, headers, content = 403, [], b""
-                if span and message.get("type") == "http.response.start":
-                    ctx.set_item("response_started", True)
-                    message["headers"] = headers
-                    message["status"] = int(status)
-                    core.dispatch("asgi.finalize_response", (None, headers, is_subapp))
-                elif message.get("type") == "http.response.body":
-                    message["body"] = (
-                        content if isinstance(content, bytes) else content.encode("utf-8", errors="ignore")
+            async def send_blocked_response(status: int, headers: Mapping[str, str], body: bytes) -> None:
+                ctx.set_item("response_started", True)
+                core.dispatch_event(
+                    WebRequestUpdateEvent(
+                        context=ctx,
+                        integration_config=self.integration_config,
+                        status_code=status,
                     )
-                    message["more_body"] = False
-                    core.dispatch("asgi.finalize_response", (content, None, is_subapp))
+                )
+                # Not part of the update: DD_TRACE_HEADER_TAGS describes the response of the application only.
+                core.dispatch_event(
+                    WebResponseBodyEvent(
+                        context=ctx,
+                        integration_config=self.integration_config,
+                        body=None,
+                        headers=headers,
+                        status_code=status,
+                        is_blocked=True,
+                    )
+                )
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": status,
+                        "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+                    }
+                )
+                core.dispatch_event(
+                    WebResponseBodyEvent(
+                        context=ctx,
+                        integration_config=self.integration_config,
+                        body=body,
+                        headers=None,
+                        is_chunk=True,
+                        is_subapp=is_subapp,
+                    )
+                )
                 try:
-                    return await send(message)
+                    await send({"type": "http.response.body", "body": body, "more_body": False})
                 finally:
-                    trace_utils.set_http_meta(
-                        span, self.integration_config, status_code=status, response_headers=dict(headers)
-                    )
-                    if message.get("type") == "http.response.body" and span.error == 0:
-                        _finish_request_span(scope, span)
+                    if span.error == 0:
+                        _end_request(scope, ctx)
 
-            wrapped_recv = wrapped_receive if scope["type"] == "websocket" else receive
+            wrapped_recv = wraps(receive)(wrapped_receive) if scope["type"] == "websocket" else receive
             try:
-                if not is_subapp:
-                    core.dispatch("asgi.start_request", ("asgi",))
-                # Do not block right here. Wait for route to be resolved in starlette/patch.py
+                if not is_subapp and core.has_listeners(WebRequestInspectEvent.event_name):
+                    # Do not block right here. Wait for route to be resolved in starlette/patch.py
+                    core.dispatch_event(WebRequestInspectEvent(context=ctx))
                 return await self.app(scope, wrapped_recv, wrapped_send)
-            except BlockingException as e:
-                if blocked_by_parent or _is_block_of_another_request(e, scope):
+            except BaseException as exc:
+                blocked = None
+                blocking = find_exception(exc, BlockingException)
+                # An outer layer that blocked the response of this one also replaces it.
+                if blocking is not None and not blocked_by_parent and not _is_block_of_another_request(blocking, scope):
+                    blocked = blocked_response(
+                        ctx,
+                        blocking,
+                        method=None,
+                        get_url=lambda: url,
+                        query=None,
+                        # Request-start tagging keeps escaped characters in url.path; a sub-app span never had the
+                        # raw path.
+                        raw_uri=bytes_to_str(raw_path) if raw_path and not is_subapp else None,
+                        integration_config=self.integration_config,
+                    )
+                if blocked is None:
+                    core.dispatch_event(
+                        ContextExceptionEvent(context=ctx, exc_info=(type(exc), exc, exc.__traceback__))
+                    )
+                    if isinstance(exc, Exception):
+                        self.handle_exception_span(exc, span)
                     raise
-                set_blocked(e.args[0])
-                return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
-            except Exception as exc:
-                (exc_type, exc_val, exc_tb) = sys.exc_info()
-                span.set_exc_info(exc_type, exc_val, exc_tb)
-                self.handle_exception_span(exc, span)
-                raise
-            except BaseException as exception:
-                # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
-                if exc := find_exception(exception, BlockingException):
-                    if blocked_by_parent or _is_block_of_another_request(exc, scope):
-                        raise
-                    set_blocked(exc.args[0])
-                    return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
-                span.set_exc_info(*sys.exc_info())
-                raise
+                try:
+                    await send_blocked_response(*blocked)
+                except BaseException as send_exc:
+                    # The context can have ended, for example if an outer layer replaces the response and cancels this
+                    # one.
+                    core.dispatch_event(
+                        ContextExceptionEvent(context=ctx, exc_info=(type(send_exc), send_exc, send_exc.__traceback__))
+                    )
+                    raise
             finally:
-                core.dispatch("web.request.final_tags", (span,))
                 # If resource_paths was never populated (e.g. CORSMiddleware short-circuited
                 # before traced_handler ran), let framework integrations resolve a route
                 # template so the span does not keep a raw path resource.
                 if not scope.get("datadog", {}).get("resource_paths") and scope["type"] == "http":
-                    _call_route_resource_resolver(scope, span)
+                    _call_route_resource_resolver(scope, ctx)
                 # missing datadog scope should not crash request teardown.
-                request_spans = scope.get("datadog", {}).get("request_spans")
-                if request_spans and span in request_spans:
-                    request_spans.remove(span)
-                pending = scope.get("datadog", {}).get("request_spans_to_finish")
-                if pending and span in pending:
+                layers = scope.get("datadog", {})
+                for layer, value in (("request_spans", span), ("request_contexts", ctx)):
+                    if value in layers.get(layer, ()):
+                        layers[layer].remove(value)
+                if not ctx.ended and event.finish_time is not None:
                     try:
-                        span.finish(finish_time=pending.pop(span))
+                        ctx.dispatch_ended_event()
                     except Exception:
                         log.exception("error closing ASGI request span")
-                scope.get("datadog", {}).pop("current_receive_context", None)
+                layers.pop("current_receive_context", None)
 
     def _report_sent_message(
         self,
         scope: Mapping[str, Any],
         message: Mapping[str, Any],
-        ctx: core.ExecutionContext,
+        ctx: core.ExecutionContext[WebFrameworkRequestEvent],
         is_close: bool,
     ) -> None:
         # Use the last received message as parent if it exists, otherwise use the handshake
@@ -600,27 +641,32 @@ class TraceMiddleware:
 
     def _handle_http_response(
         self,
-        scope: Mapping[str, Any],
         message: Mapping[str, Any],
-        span: Span,
-        method: str,
+        ctx: core.ExecutionContext[WebFrameworkRequestEvent],
+        method: Optional[str],
         response_headers: Optional[Mapping[str, str]],
-    ):
-        if span and message.get("type") == "http.response.start" and "status" in message:
-            cookies = _parse_response_cookies(response_headers)
-            status_code = message["status"]
-            if (
-                self.integration_config.obfuscate_404_resource
-                and status_code == 404
-                and not config._otel_trace_semantics_enabled
-            ):
-                span.resource = " ".join((method, "404"))
-
-            trace_utils.set_http_meta(
-                span,
-                self.integration_config,
+    ) -> None:
+        if message.get("type") != "http.response.start" or "status" not in message:
+            return
+        status_code = message["status"]
+        resource = None
+        if (
+            self.integration_config.obfuscate_404_resource
+            and status_code == 404
+            and method
+            and not config._otel_trace_semantics_enabled
+        ):
+            resource = f"{method} 404"
+        core.dispatch_event(
+            WebRequestUpdateEvent(
+                context=ctx,
+                integration_config=self.integration_config,
+                resource=resource,
                 status_code=status_code,
                 response_headers=response_headers,
-                response_cookies=cookies,
+                response_cookies=_parse_response_cookies(response_headers or {}),
             )
-            core.dispatch("asgi.start_response", ("asgi",))
+        )
+        if core.has_listeners(WebRequestInspectEvent.event_name):
+            # The block is raised when the message itself is inspected.
+            core.dispatch_event(WebRequestInspectEvent(context=ctx, integration_config=self.integration_config))

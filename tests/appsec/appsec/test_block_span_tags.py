@@ -1,18 +1,20 @@
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 
 from ddtrace import config
-from ddtrace.appsec._contrib.fastapi import _asgi_make_block_content
 from ddtrace.appsec._contrib.flask import _on_flask_blocked_request
 from ddtrace.appsec._contrib.flask import _wsgi_make_block_content
+from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
+from ddtrace.contrib._events.web_framework import blocked_response
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.otel_semantics import http as otel_http
+from ddtrace.internal.span_bus import store_span_on_context
 from ddtrace.trace import Span
 from ddtrace.trace import tracer
 from tests.utils import override_global_config
@@ -174,14 +176,22 @@ def test_wsgi_block_content_tags(otel_enabled):
 @pytest.mark.parametrize("otel_enabled", [False, True])
 def test_asgi_block_content_tags(otel_enabled):
     span = _new_span()
-    middleware = SimpleNamespace(_config=config.fastapi, integration_config=config.fastapi)
-    items = {"middleware": middleware, "req_span": span, "headers": _HEADERS, "environ": _ENVIRON}
-    ctx = mock.Mock(get_item=items.get)
+    event = WebFrameworkRequestEvent(
+        component="fastapi",
+        integration_config=config.fastapi,
+        http_operation="fastapi.request",
+        request_method="GET",
+        request_url="",
+        request_headers=_HEADERS,
+        headers_case_sensitive=True,
+    )
+    ctx = core.ExecutionContext(event.event_name, event=event)
+    store_span_on_context(ctx, span)
     with (
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("fastapi", {"trace_query_string": True}),
     ):
-        status, _, _ = _asgi_make_block_content(ctx, _URL)
+        status, _, _ = blocked_response(ctx, BlockingException({}), method="GET", get_url=lambda: _URL, query=_QUERY)
 
     assert status == 403
     _assert_block_tags(span, otel_enabled)

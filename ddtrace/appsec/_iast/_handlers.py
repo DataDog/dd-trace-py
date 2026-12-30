@@ -19,7 +19,10 @@ from ddtrace.appsec._iast._taint_tracking._taint_objects_base import is_pyobject
 from ddtrace.appsec._iast._taint_utils import taint_dictionary
 from ddtrace.appsec._iast._taint_utils import taint_structure
 from ddtrace.appsec._iast.secure_marks.sanitizers import cmdi_sanitizer
+from ddtrace.ext import http
 from ddtrace.internal import core
+from ddtrace.internal.core.events.web import WebRequestHandleEvent
+from ddtrace.internal.core.events.web import WebResponseBodyEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings.asm import config as asm_config
@@ -588,14 +591,14 @@ def _on_flask_finalize_request_post(response, _):
         log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
-def _on_asgi_finalize_response(body, *_):
-    if not body or not is_iast_request_enabled():
+def _on_asgi_response_body(event: WebResponseBodyEvent) -> None:
+    if not event.is_chunk or not event.body or not is_iast_request_enabled():
         return
 
     try:
         from .taint_sinks.stacktrace_leak import iast_check_stacktrace_leak
 
-        content = body.decode("utf-8", errors="ignore")
+        content = event.body.decode("utf-8", errors="ignore")
         iast_check_stacktrace_leak(content)
     except Exception:
         log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
@@ -638,9 +641,13 @@ async def _iast_instrument_starlette_request_body(wrapped, instance, args, kwarg
     )
 
 
-def _iast_instrument_starlette_scope(scope, route):
+def _iast_instrument_starlette_scope(event: WebRequestHandleEvent) -> None:
+    if event.framework != "starlette":
+        return
+    scope = event.request
     try:
         if is_iast_request_enabled():
+            route = span_from_context(event.context).get_tag(http.ROUTE)
             set_iast_request_endpoint(scope.get("method"), route)
             if scope.get("path_params"):
                 for k, v in scope["path_params"].items():

@@ -5,7 +5,7 @@ from ddtrace.appsec._iast._handlers import _iast_instrument_starlette_scope
 from ddtrace.appsec._iast._handlers import _iast_on_wrapped_view
 from ddtrace.appsec._iast._handlers import _on_aiohttp_request_start
 from ddtrace.appsec._iast._handlers import _on_aiohttp_response
-from ddtrace.appsec._iast._handlers import _on_asgi_finalize_response
+from ddtrace.appsec._iast._handlers import _on_asgi_response_body
 from ddtrace.appsec._iast._handlers import _on_django_finalize_response_pre
 from ddtrace.appsec._iast._handlers import _on_django_func_wrapped
 from ddtrace.appsec._iast._handlers import _on_django_middleware
@@ -27,7 +27,9 @@ from ddtrace.appsec._iast._langchain import langchain_listen
 from ddtrace.appsec._iast.taint_sinks.sql_injection import _on_report_sqli
 from ddtrace.appsec._iast.taint_sinks.sql_injection import _on_sql_patch
 from ddtrace.internal import core
+from ddtrace.internal.core.events.web import WebRequestHandleEvent
 from ddtrace.internal.core.events.web import WebRequestReturnedEvent
+from ddtrace.internal.core.events.web import WebResponseBodyEvent
 
 
 def iast_instrumentation_listen() -> None:
@@ -73,12 +75,12 @@ def iast_listen() -> None:
     core.on("flask.set_request_tags", _on_set_request_tags_iast)
     core.on("flask.wrapped_view", _iast_on_wrapped_view, "check_kwargs")
     core.on("flask._patched_request", _on_pre_tracedrequest_iast)
-    core.on("asgi.finalize_response", _on_asgi_finalize_response)
+    core.on(WebResponseBodyEvent.event_name, _on_asgi_response_body)
     core.on("flask.finalize_request.post", _on_flask_finalize_request_post)
     core.on("werkzeug.render_debugger_html", _on_werkzeug_render_debugger_html)
     core.on("aiohttp.request.response", _on_aiohttp_response)
 
-    core.on("starlette.route.handle", _iast_instrument_starlette_scope)
+    core.on(WebRequestHandleEvent.event_name, _iast_instrument_starlette_scope)
     core.on("aiohttp.request.start", _on_aiohttp_request_start)
 
     core.on("wsgi.application.returned", _iast_context_end)

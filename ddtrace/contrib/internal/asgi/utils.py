@@ -90,7 +90,7 @@ def bytes_to_str(str_or_bytes: Union[str, bytes]) -> str:
     return str_or_bytes.decode(errors="ignore") if isinstance(str_or_bytes, bytes) else str_or_bytes
 
 
-def extract_headers(scope: Mapping[str, Any]) -> Mapping[str, Any]:
+def extract_headers(scope: Mapping[str, Any]) -> dict[str, str]:
     headers = scope.get("headers")
     if headers:
         # headers: (Iterable[[byte string, byte string]])

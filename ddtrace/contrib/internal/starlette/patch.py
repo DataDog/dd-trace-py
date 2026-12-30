@@ -2,6 +2,7 @@ import inspect
 from typing import Any
 from typing import Mapping
 from typing import Optional
+from typing import Union
 
 import starlette
 from starlette import requests as starlette_requests
@@ -13,17 +14,16 @@ from ddtrace import config
 from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import copy_server_url_tags
-from ddtrace._trace.http_tags import set_instrumentation_resource
-from ddtrace._trace.otel.http.resource import INSTRUMENTATION_HTTP_ROUTE
-from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
-from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.asgi.middleware import _DD_ROUTE_RESOURCE_RESOLVER
 from ddtrace.contrib.internal.asgi.middleware import TraceMiddleware
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import http
 from ddtrace.internal import core
-from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_wrapted
+from ddtrace.internal.core.events.update import ContextUpdateEvent
+from ddtrace.internal.core.events.web import WebRequestHandleEvent
+from ddtrace.internal.core.events.web import WebRequestInspectEvent
+from ddtrace.internal.core.events.web import WebRequestUpdateEvent
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
@@ -31,7 +31,6 @@ from ddtrace.internal.settings import env
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils import get_argument_value
-from ddtrace.internal.utils import get_blocked
 from ddtrace.internal.utils import set_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap as _u
@@ -145,16 +144,15 @@ def _set_route_resource_resolver(_span: Span, scope: Mapping[str, Any]) -> None:
         datadog_context[_DD_ROUTE_RESOURCE_RESOLVER] = _resolve_route_resource
 
 
-def _resolve_route_resource(scope: Mapping[str, Any], span: Span) -> None:
+def _resolve_route_resource(scope: Mapping[str, Any], ctx: core.ExecutionContext) -> None:
     """Resolve a Starlette route template before ASGI finishes the request span."""
     # FastAPI can resolve the route without populating resource_paths.
     # Preserve named spans and apply the resolved template to unnamed mounted
     # spans; fallback matching cannot traverse FastAPI's included routers.
     effective_path = _get_fastapi_effective_path(scope)
     if effective_path:
-        if not span._get_attribute(http.ROUTE):
-            _set_route_resource(span, scope.get("method"), effective_path)
-            span._set_attribute(http.ROUTE, effective_path)
+        if not span_from_context(ctx)._get_attribute(http.ROUTE):
+            _report_route(ctx, scope, effective_path)
         return
 
     app = scope.get("app")
@@ -163,10 +161,7 @@ def _resolve_route_resource(scope: Mapping[str, Any], span: Span) -> None:
         return
 
     path, is_route = route_match
-    method = scope.get("method")
-    _set_route_resource(span, method, path)
-    if is_route:
-        span._set_attribute(http.ROUTE, path)
+    _report_route(ctx, scope, path, is_http_route=is_route)
 
 
 def _find_matching_route_path(routes: Any, scope: Mapping[str, Any], prefix: str = "") -> Optional[tuple[str, bool]]:
@@ -274,12 +269,43 @@ def _get_fastapi_effective_path(scope: Mapping[str, Any]) -> Optional[str]:
     return getattr(effective_route_context, "path_format", None)
 
 
-def _set_route_resource(span: Span, method: Optional[str], route: str) -> None:
+def _parse_request_cookies(scope: Mapping[str, Any]) -> dict[str, str]:
+    for name, value in scope.get("headers", []):
+        if name == b"cookie":
+            return starlette_requests.cookie_parser(value.decode("utf-8", errors="ignore"))
+    return {}
+
+
+def _report_route(
+    ctx: core.ExecutionContext,
+    scope: Mapping[str, Any],
+    route: str,
+    is_http_route: bool = True,
+    is_endpoint: bool = False,
+) -> None:
+    method = scope.get("method")
     resource = f"{method} {route}" if method else route
-    set_instrumentation_resource(span, resource)
-    if config._otel_trace_semantics_enabled and method:
-        set_otel_resource_for_method(span, method, route)
-        span._set_ctx_item(INSTRUMENTATION_HTTP_ROUTE, route)
+    tags: dict[str, Union[str, int, float]] = {http.ROUTE: route} if is_http_route else {}
+    update: ContextUpdateEvent
+    if is_endpoint:
+        # The routing is complete, so report the rest of the request metadata with it.
+        update = WebRequestUpdateEvent(
+            context=ctx,
+            integration_config=config.starlette,
+            resource=resource,
+            resource_route=route,
+            route=route,
+            path_params=scope.get("path_params"),
+            request_cookies=_parse_request_cookies(scope),
+        )
+    elif config._otel_trace_semantics_enabled:
+        update = WebRequestUpdateEvent(
+            context=ctx, integration_config=config.starlette, resource=resource, resource_route=route, tags=tags
+        )
+    else:
+        # PERF: there is no HTTP metadata to tag.
+        update = ContextUpdateEvent(context=ctx, resource=resource, tags=tags)
+    core.dispatch_event(update)
 
 
 def traced_handler(wrapped, instance, args, kwargs):
@@ -301,77 +327,57 @@ def traced_handler(wrapped, instance, args, kwargs):
     if _is_duplicate_route_call(scope, instance):
         return wrapped(*args, **kwargs)
 
-    request_spans: list[Span] = scope["datadog"].get("request_spans", [])
+    contexts = scope["datadog"].get("request_contexts")
+    if not contexts:
+        log.debug("unable to update the request span resource name, no request context in scope")
+        return wrapped(*args, **kwargs)
 
     full_path = _get_fastapi_effective_path(scope)
 
     # Only accumulate resource_paths for the pre-0.137 path; when full_path is available,
     # the composed path is read directly from effective_route_context and resource_paths
     # is never consumed.
-    if full_path is None:
-        if "resource_paths" not in scope["datadog"]:
-            scope["datadog"]["resource_paths"] = [instance.path]
-        else:
-            scope["datadog"]["resource_paths"].append(instance.path)
-
-    resource_paths: list[str] = scope["datadog"].get("resource_paths", [])
-
+    # Mount handlers only know a part of the route.
+    is_endpoint = isinstance(instance, starlette.routing.Route)
     if full_path is not None:
-        if request_spans:
-            _set_route_resource(request_spans[0], scope.get("method"), full_path)
-            request_spans[0]._set_attribute(http.ROUTE, full_path)
-    elif len(request_spans) == len(resource_paths):
-        # Iterate through the request_spans and assign the correct resource name to each
-        for index, span in enumerate(request_spans):
-            # We want to set the full resource name on the first request span
-            # And one part less of the full resource name for each proceeding request span
-            # e.g. full path is /subapp/hello/{name}, first request span gets that as resource name
-            # Second request span gets /hello/{name}
-            path = "".join(resource_paths[index:])
-
-            _set_route_resource(span, scope.get("method"), path)
-            # route should only be in the root span
-            if index == 0:
-                span._set_attribute(http.ROUTE, path)
-    # at least always update the root asgi span resource name request_spans[0].resource = "".join(resource_paths)
-    elif request_spans and resource_paths:
-        route = "".join(resource_paths)
-        _set_route_resource(request_spans[0], scope.get("method"), route)
-        request_spans[0]._set_attribute(http.ROUTE, route)
+        _report_route(contexts[0], scope, full_path, is_endpoint=is_endpoint)
     else:
-        log.debug(
-            "unable to update the request span resource name, request_spans:%r, resource_paths:%r",
-            request_spans,
-            resource_paths,
-        )
+        resource_paths: list[str] = scope["datadog"].setdefault("resource_paths", [])
+        resource_paths.append(instance.path)
+        # We want to set the full resource name on the first request span
+        # And one part less of the full resource name for each proceeding request span
+        # e.g. full path is /subapp/hello/{name}, first request span gets that as resource name
+        # Second request span gets /hello/{name}
+        # at least always update the root asgi span, when the layers do not match the paths
+        layers = contexts if len(contexts) == len(resource_paths) else contexts[:1]
+        for index, ctx in enumerate(layers):
+            # route should only be in the root span
+            is_root = index == 0
+            _report_route(
+                ctx,
+                scope,
+                "".join(resource_paths[index:]),
+                is_http_route=is_root,
+                is_endpoint=is_endpoint and is_root,
+            )
+
     # Only run ASM/WAF processing on the final Route handler, not on intermediate Mount handlers.
     # With sub-applications, traced_handler is called for each routing layer (Mount then Route).
     # Running ASM on Mount would cause duplicate WAF triggers and incomplete path_params.
-    if isinstance(instance, starlette.routing.Route):
-        request_cookies = ""
-        for name, value in scope.get("headers", []):
-            if name == b"cookie":
-                request_cookies = value.decode("utf-8", errors="ignore")
-                break
-
-        if request_spans:
-            core.dispatch("starlette.route.handle", (scope, request_spans[0].get_tag(http.ROUTE)))
-
-            trace_utils.set_http_meta(
-                request_spans[0],
-                "starlette",
-                request_path_params=scope.get("path_params"),
-                request_cookies=starlette_requests.cookie_parser(request_cookies),
-                route=request_spans[0].get_tag(http.ROUTE),
+    if is_endpoint:
+        if core.has_listeners(WebRequestHandleEvent.event_name):
+            core.dispatch_event(
+                WebRequestHandleEvent(context=contexts[0], integration_config=config.starlette, request=scope)
             )
-        core.dispatch("asgi.start_request", ("starlette",))
-        blocked = get_blocked()
-        if blocked:
-            raise BlockingException(blocked)
+        if core.has_listeners(WebRequestInspectEvent.event_name):
+            inspect_event = WebRequestInspectEvent(context=contexts[0], integration_config=config.starlette)
+            core.dispatch_event(inspect_event)
+            if inspect_event.blocking_exception is not None:
+                raise inspect_event.blocking_exception
 
     # https://github.com/encode/starlette/issues/1336
-    if _STARLETTE_VERSION_LTE_0_33_0 and len(request_spans) > 1:
-        copy_server_url_tags(request_spans[0], request_spans[-1])
+    if _STARLETTE_VERSION_LTE_0_33_0 and len(contexts) > 1:
+        copy_server_url_tags(span_from_context(contexts[0]), span_from_context(contexts[-1]))
 
     return wrapped(*args, **kwargs)
 
