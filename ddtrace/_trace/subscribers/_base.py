@@ -191,6 +191,8 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
 
     # Register here events that just create / finish spans
     event_names: ClassVar[Sequence[str]] = (TracingEvents.SPAN_LIFECYCLE.value,)
+    # Sent after the on_started handlers, where an interrupt still ends the span.
+    _started_phase: ClassVar[Optional[str]] = None
 
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
@@ -198,6 +200,8 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
             _start_span(ctx)
             for handler in cls._started_handlers:
                 handler(ctx)
+            if cls._started_phase is not None:
+                core.dispatch(f"{cls._started_phase}.{ctx.identifier}", (ctx,))
         except Exception:
             # The operation goes on, and its span ends with it.
             raise
@@ -245,11 +249,12 @@ class SpanLifecycleSubscriber(TracingSubscriber[TracingEventType], Generic[Traci
     - span.finishing.<identifier>: before on_ended handlers run and the span is finished
     """
 
+    _started_phase = SpanLifecycleEvents.SPAN_STARTED.value
+
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
         core.dispatch(f"{SpanLifecycleEvents.SPAN_STARTING.value}.{ctx.identifier}", (ctx,))
         super()._on_context_started(ctx)
-        core.dispatch(f"{SpanLifecycleEvents.SPAN_STARTED.value}.{ctx.identifier}", (ctx,))
 
     @classmethod
     def _on_context_ended(
