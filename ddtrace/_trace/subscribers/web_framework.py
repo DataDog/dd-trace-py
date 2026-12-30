@@ -18,7 +18,6 @@ from ddtrace._trace.subscribers._base import update_span
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace._trace.wsgi import WSGIRequestEvent
-from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal.core.events.web import WebRequestUpdateEvent
@@ -90,11 +89,12 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             # Framework HTTP exceptions carry responses; their status determines OTel errors.
             span._ignore_exception(exc_info[0])
 
-        # event.resource can be updated at span finish time
-        if event.resource and not event.tagged_by_updates:
-            set_instrumentation_resource(span, event.resource)
-        elif event.set_resource and status_code is not None:
-            set_instrumentation_resource(span, f"{method} {status_code}")
+        if not event.tagged_by_updates:
+            # event.resource can be updated at span finish time
+            if event.resource:
+                set_instrumentation_resource(span, event.resource)
+            elif event.set_resource and status_code is not None:
+                set_instrumentation_resource(span, f"{method} {status_code}")
 
         if event.tag_http_meta_on_end:
             # Response metadata tagged when the response started is not tagged again either. Paths that
@@ -192,8 +192,6 @@ class WebRequestUpdateSubscriber(Subscriber):
             return
         if event.resource_route is not None:
             span._set_ctx_item(INSTRUMENTATION_HTTP_ROUTE, event.resource_route)
-        if event.measured:
-            span._set_attribute(_SPAN_MEASURED_KEY, 1)
         set_http_meta(
             span=span,
             integration_config=event.config,
