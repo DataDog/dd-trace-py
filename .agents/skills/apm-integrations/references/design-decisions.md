@@ -115,6 +115,11 @@ Direct-span integrations moved onto events keep the spans they emit today. `Serv
 unmeasured. `start_ns` and `finish_time` backdate a span, and `is_error` decides which exceptions mark it as failed.
 New integrations use the defaults.
 
+boto, botocore and aiobotocore share `AwsApiCallEvent`; SQS and Kinesis use `AwsMessagingEvent`. The subscriber
+injects trace headers into `distributed_headers` before the patch file writes them into messages. For each message the
+patch file dispatches `AwsMessageSendEvent` with the carrier, so Data Streams measures the injected payload and adds its
+own header without a check in the patch file. All messages of an SQS or SNS batch share one carrier.
+
 Products can take part in the spans of a registered `TracingSubscriber`. Spans opened with `tracer.trace()` do not have
 these phases. The subscriber dispatches each phase with `(ctx,)`, in this order:
 
@@ -146,7 +151,7 @@ library reports without raising it.
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
-listeners consume to create spans. Used by botocore,
+listeners consume to create spans. Used by
 Flask child operations and django. This pattern decouples patch code from span creation.
 
 **Direct spans** (existing integrations): Read integration configuration directly and use

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime
 import json
 from typing import Any
 from typing import Optional
@@ -9,9 +10,15 @@ from urllib import parse
 
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
+from ddtrace.internal.core.events.aws import AwsApiCallBaseEvent
+from ddtrace.internal.core.events.aws import AwsMessageSendEvent
+from ddtrace.internal.core.events.aws import AwsMessagesReceivedEvent
+from ddtrace.internal.core.events.aws import request_message_header_attribute
+from ddtrace.internal.core.span_lifecycle import SpanLifecycleListener
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.settings._config import config
 
 
 log = get_logger(__name__)
@@ -156,9 +163,7 @@ def calculate_eventbridge_payload_size(message: dict[str, Any], trace_data: Opti
     return payload_size
 
 
-def handle_kinesis_produce(
-    ctx: Any, stream: str, dd_ctx_json: dict[str, Any], record: dict[str, Any], *args: Any
-) -> None:
+def handle_kinesis_produce(stream: str, dd_ctx_json: dict[str, Any], record: dict[str, Any]) -> None:
     if _datastreams.data_streams_processor() is None:
         return
     if "_datadog" not in dd_ctx_json:
@@ -167,39 +172,18 @@ def handle_kinesis_produce(
         inject_context(dd_ctx_json["_datadog"], "kinesis", stream, record)
 
 
-def handle_eventbridge_produce(
-    ctx: Any,
-    span: Any,
-    endpoint_service: str,
-    trace_data: dict[str, Any],
-    request_params: dict[str, Any],
-    event_entry: Optional[dict[str, Any]] = None,
-) -> None:
-    # EventBridge DSM injection is normally dispatched once per PutEvents entry, so
-    # `event_entry` is the specific event being mutated while `request_params` is the
-    # full PutEvents payload. Fall back to `request_params` for any caller that only
-    # passes a single message-like object.
+def handle_eventbridge_produce(trace_data: dict[str, Any], event_entry: dict[str, Any]) -> None:
     if _datastreams.data_streams_processor() is None:
         return
-    if not event_entry:
-        event_entry = request_params
     payload_size = calculate_eventbridge_payload_size(event_entry, trace_data)
     set_produce_checkpoint(trace_data, eventbridge_edge_tags(event_entry), payload_size)
 
 
 def handle_sqs_sns_produce(
-    ctx: Any,
-    span: Any,
-    endpoint_service: str,
-    trace_data: dict[str, Any],
-    params: dict[str, Any],
-    message: Optional[dict[str, Any]] = None,
+    endpoint_service: str, trace_data: dict[str, Any], params: dict[str, Any], message: dict[str, Any]
 ) -> None:
-    # if a message wasn't included, that means that the message is in the params object
     if _datastreams.data_streams_processor() is None:
         return
-    if not message:
-        message = params
     dsm_identifier = None
     if endpoint_service == "sqs":
         dsm_identifier = get_queue_name(params)
@@ -211,10 +195,7 @@ def handle_sqs_sns_produce(
 def handle_sqs_prepare(params: dict[str, Any]) -> None:
     if _datastreams.data_streams_processor() is None:
         return
-    if "MessageAttributeNames" not in params:
-        params.update({"MessageAttributeNames": ["_datadog"]})
-    elif "_datadog" not in params["MessageAttributeNames"]:
-        params.update({"MessageAttributeNames": list(params["MessageAttributeNames"]) + ["_datadog"]})
+    request_message_header_attribute(params)
 
 
 def get_datastreams_context(message: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -267,7 +248,7 @@ def get_datastreams_context(message: dict[str, Any]) -> Optional[dict[str, Any]]
     return context_json
 
 
-def handle_sqs_receive(_, params: dict[str, Any], result: dict[str, Any], *args: Any) -> None:
+def handle_sqs_receive(params: dict[str, Any], result: dict[str, Any]) -> None:
     p = _datastreams.data_streams_processor()
     if p is None:
         return
@@ -315,12 +296,7 @@ def record_data_streams_path_for_kinesis_stream(
 
 
 def handle_kinesis_receive(
-    _,
-    params: dict[str, Any],
-    time_estimate: float,
-    context_json: Any,
-    record: dict[str, Any],
-    *args: Any,
+    params: dict[str, Any], time_estimate: float, context_json: Any, record: dict[str, Any]
 ) -> None:
     try:
         record_data_streams_path_for_kinesis_stream(params, time_estimate, context_json, record)
@@ -328,11 +304,43 @@ def handle_kinesis_receive(
         log.warning("Failed to report data streams monitoring info for kinesis", exc_info=True)
 
 
+def on_aws_message_send(event: AwsMessageSendEvent) -> None:
+    call = event.call
+    if call.endpoint_name == "kinesis":
+        handle_kinesis_produce(get_stream(call.params), event.carrier, event.message)
+    elif call.endpoint_name == "events":
+        handle_eventbridge_produce(event.carrier, event.message)
+    else:
+        handle_sqs_sns_produce(call.endpoint_name, event.carrier, call.params, event.message)
+
+
+def on_aws_messages_received(event: AwsMessagesReceivedEvent) -> None:
+    call = event.call
+    if event.headers is None:
+        handle_sqs_receive(call.params, call.response)
+        return
+    for record, headers in zip(call.response["Records"], event.headers):
+        time_estimate = record.get("ApproximateArrivalTimestamp", datetime.now()).timestamp()
+        handle_kinesis_receive(call.params, time_estimate, headers, record)
+
+
+class AwsApiCallListener(SpanLifecycleListener):
+    """Asks for headers in the messages of integrations that do not write them for tracing alone."""
+
+    event_names = ("aws.api_call", "aws.messaging")
+
+    @classmethod
+    def on_starting(cls, ctx: core.ExecutionContext[Any]) -> None:
+        if not config._data_streams_enabled:
+            return
+        call: AwsApiCallBaseEvent = ctx.event
+        call.write_message_headers = True
+        if call.params and call.endpoint_name == "sqs" and call.operation == "ReceiveMessage":
+            handle_sqs_prepare(call.params)
+
+
 # Subscribed unconditionally so remote config can enable DSM at runtime; each
-# handler is a no-op while data_streams_processor() is None.
-core.on("botocore.kinesis.update_record", handle_kinesis_produce)
-core.on("botocore.eventbridge.update_messages", handle_eventbridge_produce)
-core.on("botocore.sqs_sns.update_messages", handle_sqs_sns_produce)
-core.on("botocore.sqs.ReceiveMessage.pre", handle_sqs_prepare)
-core.on("botocore.sqs.ReceiveMessage.post", handle_sqs_receive)
-core.on("botocore.kinesis.GetRecords.post", handle_kinesis_receive)
+# handler is a no-op while DSM is disabled.
+core.on(AwsMessageSendEvent.event_name, on_aws_message_send)
+core.on(AwsMessagesReceivedEvent.event_name, on_aws_messages_received)
+AwsApiCallListener.register()

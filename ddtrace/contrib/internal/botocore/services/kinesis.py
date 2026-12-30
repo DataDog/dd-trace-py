@@ -1,24 +1,21 @@
-from datetime import datetime
 import json
 from time import time_ns
 from typing import Any
 
-import botocore.client  # noqa: F401
-import botocore.exceptions
-
 from ddtrace import config
-from ddtrace.contrib.internal.trace_utils import ext_service
-from ddtrace.ext import SpanTypes
+from ddtrace._trace.aws import AwsApiCallEvent
+from ddtrace._trace.aws import AwsMessagingEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.aws import AwsMessageSendEvent
+from ddtrace.internal.core.events.aws import AwsMessagesReceivedEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_cloud_messaging_operation
-from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
-from ddtrace.internal.span_bus import span_from_context
-from ddtrace.trace import tracer
 
-from ..utils import extract_DD_json
+from ..utils import create_api_call_event
 from ..utils import get_kinesis_data_object
+from ..utils import make_api_call
+from ..utils import receive_messages
 
 
 log = get_logger(__name__)
@@ -32,10 +29,14 @@ class TraceInjectionSizeExceed(Exception):
     pass
 
 
-def update_record(ctx, record: dict[str, Any], stream: str, inject_trace_context: bool = True) -> None:
+def _update_record(event: AwsApiCallEvent, record: dict[str, Any]) -> None:
     line_break, data_obj = get_kinesis_data_object(record["Data"])
     if data_obj is not None:
-        core.dispatch("botocore.kinesis.update_record", (ctx, stream, data_obj, record, inject_trace_context))
+        if event.distributed_headers is not None and isinstance(data_obj, dict):
+            carrier = data_obj.setdefault("_datadog", {})
+            if isinstance(carrier, dict):
+                carrier.update(event.distributed_headers)
+        core.dispatch_event(AwsMessageSendEvent(call=event, message=record, carrier=data_obj))
 
         try:
             data_json = json.dumps(data_obj)
@@ -54,140 +55,62 @@ def update_record(ctx, record: dict[str, Any], stream: str, inject_trace_context
         record["Data"] = data_json
 
 
-def select_records_for_injection(params: list[Any], inject_trace_context: bool) -> list[tuple[Any, bool]]:
-    records_to_inject_into = []
+def _select_records_for_injection(params: dict[str, Any]) -> list[dict[str, Any]]:
     if "Records" in params and params["Records"]:
         # Kinesis PutRecords originally injected trace context into only the
         # first record in the batch (see PR #3178 for the original discussion). We now
         # inject every record because downstream consumers can receive records
         # individually rather than as the original producer batch.
-        for record in params["Records"]:
-            if "Data" in record:
-                records_to_inject_into.append((record, inject_trace_context))
-    elif "Data" in params:
-        records_to_inject_into.append((params, inject_trace_context))
-    return records_to_inject_into
+        return [record for record in params["Records"] if "Data" in record]
+    if "Data" in params:
+        return [params]
+    return []
 
 
-def dispatch_received_records(ctx, params: dict[str, Any], result: dict[str, Any], propagate: bool) -> None:
-    for record in result["Records"]:
+def update_records(event: AwsApiCallEvent) -> None:
+    for record in _select_records_for_injection(event.params):
+        _update_record(event, record)
+
+
+def read_received_records(event: AwsMessagingEvent) -> bool:
+    records = event.response["Records"]
+    headers = []
+    for record in records:
         _, data_obj = get_kinesis_data_object(record["Data"])
-        time_estimate = record.get("ApproximateArrivalTimestamp", datetime.now()).timestamp()
-        core.dispatch(
-            "botocore.kinesis.GetRecords.post",
-            (
-                ctx,
-                params,
-                time_estimate,
-                data_obj.get("_datadog") if data_obj else None,
-                record,
-                result,
-                propagate,
-                extract_DD_json,
-            ),
-        )
+        headers.append(data_obj.get("_datadog") if isinstance(data_obj, dict) else None)
+    if headers and config.botocore.propagation_enabled:
+        event.message_headers = headers[0]
+    core.dispatch_event(AwsMessagesReceivedEvent(call=event, headers=headers))
+    return bool(records)
 
 
 def patched_kinesis_api_call(original_func, instance, args, kwargs, function_vars):
-    with core.context_with_data("botocore.patched_kinesis_api_call.propagated") as parent_ctx:
-        return _patched_kinesis_api_call(parent_ctx, original_func, instance, args, kwargs, function_vars)
+    operation = function_vars["operation"]
+    is_put = operation in {"PutRecord", "PutRecords"}
 
-
-def _patched_kinesis_api_call(parent_ctx, original_func, instance, args, kwargs, function_vars):
-    params = function_vars.get("params")
-    trace_operation = function_vars.get("trace_operation")
-    endpoint_name = function_vars.get("endpoint_name")
-    operation = function_vars.get("operation")
-
-    is_getrecords_call = False
-    getrecords_error = None
-    start_ns = None
-    result = None
-
-    if operation == "GetRecords":
-        try:
-            start_ns = time_ns()
-            is_getrecords_call = True
-            core.dispatch(f"botocore.{endpoint_name}.{operation}.pre", (params,))
-            result = original_func(*args, **kwargs)
-            dispatch_received_records(parent_ctx, params, result, config.botocore.propagation_enabled)
-
-        except Exception as e:
-            getrecords_error = e
-
-    if endpoint_name == "kinesis" and operation in {"PutRecord", "PutRecords"}:
-        span_name = schematize_cloud_messaging_operation(
-            trace_operation,
+    call_name = function_vars["trace_operation"]
+    if is_put:
+        call_name = schematize_cloud_messaging_operation(
+            call_name,
             cloud_provider="aws",
             cloud_service="kinesis",
             direction=SpanDirection.OUTBOUND,
         )
-    else:
-        span_name = trace_operation
-    stream_arn = params.get("StreamARN", params.get("StreamName", ""))
-    function_is_not_getrecords = not is_getrecords_call
-    received_message_when_polling = is_getrecords_call and parent_ctx.get_item("message_received")
-    instrument_empty_poll_calls = config.botocore.empty_poll_enabled
-    should_instrument = (
-        received_message_when_polling or instrument_empty_poll_calls or function_is_not_getrecords or getrecords_error
+    event = create_api_call_event(
+        AwsMessagingEvent,
+        instance,
+        args,
+        function_vars,
+        operation_name=call_name,
     )
-    is_kinesis_put_operation = endpoint_name == "kinesis" and operation in {"PutRecord", "PutRecords"}
+    if operation == "GetRecords":
+        # The span of a receive starts after the call, but covers it.
+        event.start_ns = time_ns()
+        return receive_messages(event, original_func, args, kwargs, read_received_records)
 
-    child_of = parent_ctx.get_item("distributed_context")
-
-    if should_instrument:
-        with (
-            core.context_with_data(
-                "botocore.patched_kinesis_api_call",
-                parent=parent_ctx,
-                instance=instance,
-                args=args,
-                params=params,
-                endpoint_name=endpoint_name,
-                child_of=child_of if child_of is not None else tracer.context_provider.active(),
-                operation=operation,
-                service=schematize_service_name(f"{ext_service(None, int_config=config.botocore)}.{endpoint_name}"),
-                call_trace=False,
-                span_name=span_name,
-                span_type=SpanTypes.HTTP,
-                activate=True,
-                func_run=is_getrecords_call,
-                start_ns=start_ns,
-                integration_config=config.botocore,
-            ) as ctx,
-            span_from_context(ctx),
-        ):
-            core.dispatch("botocore.patched_kinesis_api_call.started", (ctx,))
-
-            if is_kinesis_put_operation:
-                records_to_process = select_records_for_injection(params, bool(config.botocore["distributed_tracing"]))
-                for record, should_inject_trace_context in records_to_process:
-                    update_record(ctx, record, stream_arn, inject_trace_context=should_inject_trace_context)
-
-            try:
-                if not is_getrecords_call:
-                    core.dispatch(f"botocore.{endpoint_name}.{operation}.pre", (params,))
-                    result = original_func(*args, **kwargs)
-                    core.dispatch(f"botocore.{endpoint_name}.{operation}.post", (params, result))
-
-                if getrecords_error:
-                    raise getrecords_error
-
-                core.dispatch("botocore.patched_kinesis_api_call.success", (ctx, result))
-                return result
-
-            except botocore.exceptions.ClientError as e:
-                core.dispatch(
-                    "botocore.patched_kinesis_api_call.exception",
-                    (
-                        ctx,
-                        e.response,
-                        botocore.exceptions.ClientError,
-                        config.botocore.operations[span_from_context(ctx).resource].is_error_code,
-                    ),
-                )
-                raise
-    elif is_getrecords_call:
-        if getrecords_error:
-            raise getrecords_error
-        return result
+    if is_put and config.botocore["distributed_tracing"]:
+        event.distributed_headers = {}
+    with core.context_with_event(event):
+        if is_put:
+            update_records(event)
+        return make_api_call(event, original_func, args, kwargs)

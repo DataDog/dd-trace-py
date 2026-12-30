@@ -1379,6 +1379,17 @@ class BotocoreTest(TracerTestCase):
             assert span.get_tag("params.MessageBody") is None
 
     @mock_kinesis
+    def test_kinesis_get_records_json_that_is_not_an_object(self) -> None:
+        client = self.session.create_client("kinesis", region_name="us-east-1")
+        shard_id, stream_arn = self._kinesis_create_stream(client, "kinesis_json_array")
+        client.put_record(StreamName="kinesis_json_array", Data="[1, 2]", PartitionKey="1234")
+
+        shard_iterator = self._kinesis_get_shard_iterator(client, "kinesis_json_array", shard_id)
+        records = self._kinesis_get_records(client, shard_iterator, stream_arn)
+
+        assert [record["Data"] for record in records] == [b"[1, 2]"]
+
+    @mock_kinesis
     def test_kinesis_distributed_tracing_on(self):
         with self.override_config("botocore", dict(distributed_tracing=True, propagation_enabled=True)):
             # dict -> json string
@@ -2819,16 +2830,9 @@ class BotocoreTest(TracerTestCase):
         ]
         original_oversized_record = records[1]["Data"]
 
-        def inject_headers(_, payload):
-            payload[2]["_datadog"] = dict(injected_headers)
-
-        with mock.patch.object(kinesis_service.core, "dispatch", side_effect=inject_headers):
-            for record, should_inject_trace_context in kinesis_service.select_records_for_injection(
-                {"Records": records}, True
-            ):
-                kinesis_service.update_record(
-                    mock.Mock(), record, "stream", inject_trace_context=should_inject_trace_context
-                )
+        kinesis_service.update_records(
+            mock.Mock(params={"Records": records}, endpoint_name="kinesis", distributed_headers=injected_headers)
+        )
 
         assert json.loads(records[0]["Data"])["_datadog"] == injected_headers
         assert records[1]["Data"] == original_oversized_record
@@ -2838,11 +2842,9 @@ class BotocoreTest(TracerTestCase):
 
         injected_headers = {"x-datadog-trace-id": "1" * 32, "x-datadog-parent-id": "2" * 16}
 
-        def inject_headers(_, payload):
-            payload[2]["_datadog"] = dict(injected_headers)
-
-        with mock.patch.object(kinesis_service.core, "dispatch", side_effect=inject_headers):
-            kinesis_service.update_record(mock.Mock(), record, "stream", inject_trace_context=True)
+        kinesis_service.update_records(
+            mock.Mock(params=record, endpoint_name="kinesis", distributed_headers=injected_headers)
+        )
 
         return injected_headers
 

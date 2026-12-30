@@ -1,5 +1,3 @@
-BOTOCORE_STEPFUNCTIONS_INPUT_KEY = "botocore_stepfunctions_input"
-
 # Component of the Bedrock LlmRequestEvents, which products use to select their Bedrock handling.
 BEDROCK_COMPONENT = "botocore"
 # Span context item holding the trace events an InvokeAgent stream returned, set before the agent span finishes.

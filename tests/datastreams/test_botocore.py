@@ -160,7 +160,6 @@ def test_sqs_receive_sets_consume_checkpoint_for_non_object_json_body_without_co
     }
     for queue_name, body in bodies.items():
         handle_sqs_receive(
-            None,
             {"QueueUrl": "https://sqs.us-east-1.amazonaws.com/123456789012/" + queue_name},
             {"Messages": [{"MessageId": "1", "Body": body}]},
         )

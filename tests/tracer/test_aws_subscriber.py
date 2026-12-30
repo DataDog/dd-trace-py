@@ -5,9 +5,11 @@ import pytest
 from ddtrace._trace.aws import AwsApiCallEvent
 from ddtrace._trace.aws import AwsMessagingEvent
 from ddtrace.internal import core
+from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
 from tests.utils import TracerSpanContainer
+from tests.utils import override_global_config
 
 
 class ClientError(Exception):
@@ -83,3 +85,16 @@ def test_message_headers_set_while_the_span_starts_name_the_parent(test_spans: T
 
     (span,) = test_spans.pop()
     assert (span.trace_id, span.parent_id) == (12, 34)
+
+
+def test_restarted_trace_drops_the_link(test_spans: TracerSpanContainer) -> None:
+    """AWS spans only take a parent from messages. Other messaging integrations keep the link of a restarted trace."""
+    headers = {"x-datadog-trace-id": "12", "x-datadog-parent-id": "34"}
+    with override_global_config({"_propagation_behavior_extract": _PROPAGATION_BEHAVIOR_RESTART}):
+        with core.context_with_event(_event(AwsMessagingEvent, message_headers=headers)):
+            pass
+
+    (span,) = test_spans.pop()
+    assert span.trace_id != 12
+    assert span.parent_id is None
+    assert span._get_links() == []
