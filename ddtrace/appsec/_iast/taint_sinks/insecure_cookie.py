@@ -13,6 +13,7 @@ from ddtrace.appsec._iast._taint_tracking import VulnerabilityType
 from ddtrace.appsec._iast.constants import VULN_INSECURE_COOKIE
 from ddtrace.appsec._iast.constants import VULN_NO_HTTPONLY_COOKIE
 from ddtrace.appsec._iast.constants import VULN_NO_SAMESITE_COOKIE
+from ddtrace.appsec._iast.sampling.vulnerability_detection import rollback_quota
 from ddtrace.appsec._iast.sampling.vulnerability_detection import should_process_vulnerability
 from ddtrace.appsec._iast.taint_sinks._base import VulnerabilityBase
 from ddtrace.internal.security._patch_utils import get_caller_frame_info
@@ -59,13 +60,15 @@ class CookiesVulnerability(VulnerabilityBase):
             if should_process_vulnerability(InsecureCookie.vulnerability_type):
                 file_name, line_number, function_name, class_name = get_caller_frame_info()
                 if file_name is None:
+                    rollback_quota(InsecureCookie.vulnerability_type)
                     return
+                reported = False
                 if insecure_cookie:
                     increment_iast_span_metric(
                         IAST_SPAN_TAGS.TELEMETRY_EXECUTED_SINK, InsecureCookie.vulnerability_type
                     )
                     _set_metric_iast_executed_sink(InsecureCookie.vulnerability_type)
-                    InsecureCookie._create_evidence_and_report(
+                    if InsecureCookie._create_evidence_and_report(
                         InsecureCookie.vulnerability_type,
                         evidence_value,
                         None,
@@ -74,14 +77,15 @@ class CookiesVulnerability(VulnerabilityBase):
                         function_name,
                         class_name,
                         InsecureCookie.vulnerability_type,  # Extra field in args to skip deduplication
-                    )
+                    ):
+                        reported = True
 
                 if no_http_only:
                     increment_iast_span_metric(
                         IAST_SPAN_TAGS.TELEMETRY_EXECUTED_SINK, NoHttpOnlyCookie.vulnerability_type
                     )
                     _set_metric_iast_executed_sink(NoHttpOnlyCookie.vulnerability_type)
-                    NoHttpOnlyCookie._create_evidence_and_report(
+                    if NoHttpOnlyCookie._create_evidence_and_report(
                         NoHttpOnlyCookie.vulnerability_type,
                         evidence_value,
                         None,
@@ -90,12 +94,13 @@ class CookiesVulnerability(VulnerabilityBase):
                         function_name,
                         class_name,
                         NoHttpOnlyCookie.vulnerability_type,  # Extra field in args to skip deduplication
-                    )
+                    ):
+                        reported = True
 
                 if no_samesite:
                     increment_iast_span_metric(IAST_SPAN_TAGS.TELEMETRY_EXECUTED_SINK, NoSameSite.vulnerability_type)
                     _set_metric_iast_executed_sink(NoSameSite.vulnerability_type)
-                    NoSameSite._create_evidence_and_report(
+                    if NoSameSite._create_evidence_and_report(
                         NoSameSite.vulnerability_type,
                         evidence_value,
                         None,
@@ -104,7 +109,12 @@ class CookiesVulnerability(VulnerabilityBase):
                         function_name,
                         class_name,
                         NoSameSite.vulnerability_type,  # Extra field in args to skip deduplication
-                    )
+                    ):
+                        reported = True
+
+                # Like VulnerabilityBase.report, restore the quota when deduplication prevented every report.
+                if not reported:
+                    rollback_quota(InsecureCookie.vulnerability_type)
 
 
 def get_version() -> str:
