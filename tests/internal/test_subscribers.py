@@ -30,8 +30,10 @@ called: list[str] = []
 
 @pytest.fixture(autouse=True)
 def reset_event_hub():
-    """Reset event hub after each test to prevent listener leakage between tests."""
+    """Reset event hub before and after each test to prevent listener leakage between tests."""
     core._reset_context()
+    # ddtrace registers its own subscribers at startup, which the first test of a process would otherwise have.
+    event_hub.reset()
     yield
     event_hub.reset()
     called.clear()
