@@ -298,23 +298,28 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
                 _finish_span(ctx, exc_info)
 
 
+def update_span(event: ContextUpdateEvent) -> Optional[Span]:
+    """Report the data of the event on its span, and return the span."""
+    span = tracer.current_span() if event.context is None else find_span_on_context(event.context)
+    if span is None:
+        return None
+    if event.resource is not None:
+        set_instrumentation_resource(span, event.resource)
+    for key, value in event.tags.items():
+        span._set_attribute(key, value)
+    if event.error is not None:
+        _set_error(span, event.error)
+    if event.keep:
+        span._override_sampling_decision(USER_KEEP)
+    return span
+
+
 class ContextUpdateSubscriber(Subscriber):
     event_names: Sequence[str] = (ContextUpdateEvent.event_name,)
 
     @classmethod
     def on_event(cls, event_instance: ContextUpdateEvent) -> None:
-        event = event_instance
-        span = tracer.current_span() if event.context is None else find_span_on_context(event.context)
-        if span is None:
-            return
-        if event.resource is not None:
-            set_instrumentation_resource(span, event.resource)
-        for key, value in event.tags.items():
-            span._set_attribute(key, value)
-        if event.error is not None:
-            _set_error(span, event.error)
-        if event.keep:
-            span._override_sampling_decision(USER_KEEP)
+        update_span(event_instance)
 
 
 class SpanExceptionSubscriber(Subscriber):

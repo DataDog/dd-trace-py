@@ -633,8 +633,10 @@ def test_keep_open(ended):
         ctx.keep_open()
     assert ended == []
     assert core.current is not ctx
+    assert not ctx.ended
     ctx.dispatch_ended_event()
     ctx.dispatch_ended_event()
+    assert ctx.ended
     assert ended == [(None, False)]
 
 

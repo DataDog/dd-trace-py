@@ -72,6 +72,11 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
     # Whether completion tags HTTP request and response metadata. Integrations that tag it
     # as it happens disable this so changes made before completion are not overwritten.
     tag_http_meta_on_end: ClassVar[bool] = True
+
+    # The integration reports the resource and HTTP metadata with WebRequestUpdateEvent. Completion then leaves them
+    # alone, since span modifiers and applications may have replaced them.
+    tagged_by_updates: bool = event_field(default=False)
+
     # Set by a web.request.inspect listener to replace callback execution with a status, headers, and byte body.
     response_override: Optional[tuple[int, Mapping[str, str], bytes]] = event_field(default=None)
 
@@ -79,6 +84,8 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
         self.operation_name = schematize_url_operation(
             self.http_operation, protocol="http", direction=SpanDirection.INBOUND
         )
+        if self.tagged_by_updates:
+            setattr(self, "tag_http_meta_on_end", False)
 
 
 @dataclass

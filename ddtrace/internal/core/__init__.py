@@ -424,6 +424,11 @@ class ExecutionContext(Generic[ContextEventType_co]):
             raise AttributeError("ExecutionContext has no event. Use context_with_event(...)")
         return self._event
 
+    @property
+    def ended(self) -> bool:
+        """Whether the context has ended. It has no event then."""
+        return self._end_event_dispatched
+
 
 def _get_context_attribute(name: str) -> ExecutionContext[Event]:
     if name == "root":
