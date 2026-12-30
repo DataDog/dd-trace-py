@@ -48,7 +48,7 @@ def _is_pytest_cov_enabled(config) -> bool:
     return cov_option
 
 
-def _is_coverage_patched():
+def _is_coverage_patched() -> bool:
     if not is_coverage_loaded():
         return False
 
