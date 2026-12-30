@@ -17,13 +17,14 @@ import pytest
 import requests
 
 from ddtrace import config
+from ddtrace._trace.subscribers import function as function_subscriber
+from ddtrace._trace.subscribers.function import _context_from_carrier
 from ddtrace.constants import SPAN_KIND
 import ddtrace.contrib  # noqa: F401
 from ddtrace.contrib.internal.azure_durable_functions.patch import patched_get_current_activity_context
 from ddtrace.contrib.internal.azure_durable_functions.patch import patched_legacy_post_async_request
 from ddtrace.contrib.internal.azure_functions import shared as azure_functions_shared
 from ddtrace.contrib.internal.azure_functions._worker import _run_sync_with_context
-from ddtrace.contrib.internal.azure_functions.shared import _context_from_carrier
 from ddtrace.contrib.internal.azure_functions.shared import patched_get_functions
 from ddtrace.contrib.internal.azure_functions.shared import wrap_durable_trigger
 from ddtrace.contrib.internal.azure_functions.shared import wrap_orchestration_trigger
@@ -209,13 +210,13 @@ def test_legacy_durable_client_forces_w3c_headers(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "func_name, trigger_name, context_name",
+    "func_name, trigger_name",
     [
-        ("sample_activity", "Activity", "azure.durable_functions.patched_activity"),
-        ("sample_entity", "Entity", "azure.durable_functions.patched_entity"),
+        ("sample_activity", "Activity"),
+        ("sample_entity", "Entity"),
     ],
 )
-def test_trigger_wrapper(func_name, trigger_name, context_name):
+def test_trigger_wrapper(func_name, trigger_name):
     with scoped_tracer() as tracer:
 
         def trigger_func():
@@ -225,7 +226,6 @@ def test_trigger_wrapper(func_name, trigger_name, context_name):
             trigger_func,
             func_name,
             trigger_name,
-            context_name,
         )
         assert wrapped() == "ok"
 
@@ -264,7 +264,6 @@ def test_durable_trigger_continues_http_trace_across_invocations():
                 lambda: "ok",
                 "sample_activity",
                 "Activity",
-                "azure.durable_functions.patched_activity",
             )
             return wrapped()
 
@@ -291,7 +290,6 @@ def test_durable_trigger_preserves_propagated_keep_when_host_clears_sampled_flag
                 lambda: "ok",
                 "sample_activity",
                 "Activity",
-                "azure.durable_functions.patched_activity",
             )
             return wrapped()
 
@@ -330,14 +328,14 @@ def test_durable_context_preserves_sampling_decision_maker_when_restoring_keep()
 
 def test_durable_context_does_not_reparse_sampled_traceparent(monkeypatch):
     calls = 0
-    get_traceparent_values = azure_functions_shared._TraceContext._get_traceparent_values
+    get_traceparent_values = function_subscriber._TraceContext._get_traceparent_values
 
     def count_traceparent_values(*args, **kwargs):
         nonlocal calls
         calls += 1
         return get_traceparent_values(*args, **kwargs)
 
-    monkeypatch.setattr(azure_functions_shared._TraceContext, "_get_traceparent_values", count_traceparent_values)
+    monkeypatch.setattr(function_subscriber._TraceContext, "_get_traceparent_values", count_traceparent_values)
 
     context = _context_from_carrier(
         {
@@ -606,7 +604,6 @@ def test_activity_trigger_wrapper_traces_error():
         activity,
         "sample_activity",
         "Activity",
-        "azure.durable_functions.patched_activity",
     )
 
     with scoped_tracer() as tracer:

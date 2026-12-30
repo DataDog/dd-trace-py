@@ -1,8 +1,10 @@
 import pytest
 
 from ddtrace import config
+from ddtrace._trace.function import FunctionInvocationEvent
 from ddtrace._trace.sampler import DatadogSampler
 from ddtrace._trace.sampling_rule import SamplingRule
+from ddtrace._trace.subscribers.function import FunctionInvocationSubscriber
 from ddtrace._trace.subscribers.kafka import KafkaConsumeSubscriber
 from ddtrace._trace.subscribers.kafka import KafkaProduceSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
@@ -129,3 +131,21 @@ def test_kafka_overwrites_tags_changed_by_the_application(test_spans, subscriber
         span.set_tag("other", "user")
     assert [span.get_tag(tag) for tag in changed] == ["event", "topic", "topic", "kafka"]
     assert span.get_tag("other") == "user"
+
+
+def test_function_span_describes_the_trigger_that_a_product_set(test_spans):
+    def change(ctx):
+        ctx.event.function_name = "changed"
+
+    FunctionInvocationSubscriber.register()
+    core.on(f"span.starting.{FunctionInvocationEvent.event_name}", change)
+    event = FunctionInvocationEvent(
+        component="test",
+        integration_config=IntegrationConfig(config, "test"),
+        operation_name="function",
+        trigger="Timer",
+        function_name="original",
+    )
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        assert (span.resource, span.get_tag("aas.function.name")) == ("Timer changed", "changed")  # codespell:ignore

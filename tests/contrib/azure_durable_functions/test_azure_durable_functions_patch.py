@@ -8,8 +8,8 @@ from ddtrace.contrib.internal.azure_durable_functions.patch import get_version
 from ddtrace.contrib.internal.azure_durable_functions.patch import patch
 from ddtrace.contrib.internal.azure_durable_functions.patch import unpatch
 from ddtrace.contrib.internal.azure_functions._worker import _run_sync_with_context
-from ddtrace.contrib.internal.azure_functions.shared import _get_azure_invocation_context
-from ddtrace.contrib.internal.azure_functions.shared import _get_orchestration_parent_context
+from ddtrace.contrib.internal.azure_functions.shared import _get_invocation_carrier
+from ddtrace.contrib.internal.azure_functions.shared import _get_orchestration_carriers
 from tests.contrib.patch import PatchTestCase
 
 
@@ -76,8 +76,8 @@ def test_distributed_tracing_disabled_ignores_durable_parent_context():
         distributed_tracing = config.azure_functions.get("distributed_tracing", MISSING)
         config.azure_functions["distributed_tracing"] = False
         try:
-            assert _get_azure_invocation_context() is None
-            assert _get_orchestration_parent_context((orchestration_data,), {}, "context") is None
+            assert _get_invocation_carrier() is None
+            assert _get_orchestration_carriers((orchestration_data,), {}, "context") == []
         finally:
             if distributed_tracing is MISSING:
                 del config.azure_functions["distributed_tracing"]
