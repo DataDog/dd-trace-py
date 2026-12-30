@@ -6,8 +6,8 @@ from ddtrace import config
 from ddtrace.appsec._contrib.flask import _on_flask_blocked_request
 from ddtrace.appsec._contrib.flask import _wsgi_make_block_content
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
-from ddtrace.contrib._events.web_framework import blocked_response
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
+from ddtrace.contrib.internal.web_blocking import blocked_response
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
 from ddtrace.ext import net

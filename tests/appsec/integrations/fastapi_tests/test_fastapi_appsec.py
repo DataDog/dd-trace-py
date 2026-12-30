@@ -3,7 +3,7 @@ from fastapi import WebSocket
 from fastapi.responses import PlainTextResponse
 import pytest
 
-from ddtrace.appsec._contrib.fastapi import _on_request_body
+from ddtrace.appsec._contrib.fastapi.subscribers import AppSecAsgiRequestBodySubscriber
 from ddtrace.internal import core
 from ddtrace.internal.core.events.web import WebRequestBodyEvent
 import tests.appsec.rules as rules
@@ -21,7 +21,7 @@ def get_root_span(spans):
 @pytest.fixture
 def setup_core_ok_after_test():
     yield
-    core.on(WebRequestBodyEvent.event_name, _on_request_body)
+    AppSecAsgiRequestBodySubscriber.register()
 
 
 @pytest.mark.usefixtures("setup_core_ok_after_test")

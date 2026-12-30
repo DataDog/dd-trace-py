@@ -7,15 +7,14 @@ from typing import Optional
 from urllib import parse
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.http_tags import set_status_code_tag
 from ddtrace._trace.websocket import WebSocketMessageEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
-from ddtrace.contrib._events.web_framework import blocked_response
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.contrib.internal.asgi.utils import bytes_to_str
 from ddtrace.contrib.internal.asgi.utils import extract_headers
 from ddtrace.contrib.internal.asgi.utils import guarantee_single_callable
+from ddtrace.contrib.internal.web_blocking import blocked_response
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
 from ddtrace.internal import core
@@ -272,9 +271,9 @@ class TraceMiddleware:
             activate_distributed_headers=True,
             measured=False,
             tagged_by_updates=True,
-            # Span modifiers and applications may replace the service.
-            service_mode=ServiceMode.RESOLVE_ONCE,
         )
+        # Span modifiers and applications may replace the service.
+        event.resolve_service_on_end = False
         if not is_http:
             # in the case of websockets we don't currently schematize the operation names
             event.operation_name = operation_name

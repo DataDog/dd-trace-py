@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -8,11 +7,6 @@ from ddtrace._trace.events import TracingEvent
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal.core.events import event_field
-
-
-def _is_failure(exc: BaseException) -> bool:
-    # Servers cancel a pending receive when they shut down or the request ends.
-    return isinstance(exc, Exception)
 
 
 @dataclass
@@ -30,7 +24,6 @@ class WebSocketMessageEvent(TracingEvent):
 
     component: Optional[str] = event_field(default=None)
     measured: bool = event_field(default=False)
-    is_error: Optional[Callable[[BaseException], bool]] = event_field(default=_is_failure)
     # Only the explicit parent counts. None starts a new trace.
     use_active_context: bool = event_field(default=False)
 

@@ -20,7 +20,6 @@ from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.core import ExecutionContext
 from ddtrace.internal.core.events import Event
-from ddtrace.internal.core.events.web import WebRequestBodyEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils.http import MediaType
@@ -224,18 +223,5 @@ async def _on_asgi_request_parse_body(receive: _ASGIReceive, headers: Mapping[st
     return receive_wrapped, body
 
 
-async def _read_body(event: WebRequestBodyEvent, receive: _ASGIReceive) -> None:
-    event.receive, body = await _on_asgi_request_parse_body(receive, event.context.event.request_headers)
-    if body is not None:
-        set_waf_address(SPAN_DATA_NAMES.REQUEST_BODY, body)
-
-
-def _on_request_body(event: WebRequestBodyEvent) -> None:
-    if asm_config._asm_enabled and event.receive is not None:
-        event.pending = _read_body(event, event.receive)
-
-
 def listen() -> None:
-    core.on(WebRequestBodyEvent.event_name, _on_request_body)
-
     core.on("context.ended.asgi.__call__", _on_context_ended)
