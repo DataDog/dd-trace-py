@@ -55,6 +55,17 @@ class AiopgTestCase(AsyncioTestCase):
             )
             getattr(cursor, method).assert_not_awaited()
 
+    async def test_callproc_arguments(self) -> None:
+        conn = await self._get_conn()
+        cursor = await conn.cursor()
+
+        await cursor.callproc(proc="lower", args=("A",))
+        assert await cursor.fetchall() == [("a",)]
+        await cursor.callproc("pg_backend_pid")
+        assert len(await cursor.fetchall()) == 1
+
+        assert [span.resource for span in self.pop_spans()] == ["lower", "pg_backend_pid"]
+
     async def _get_conn(self):
         self._conn = await aiopg.connect(**POSTGRES_CONFIG)
         return self._conn

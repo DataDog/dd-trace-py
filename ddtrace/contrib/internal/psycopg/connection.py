@@ -1,20 +1,17 @@
+from contextlib import nullcontext
+
 from ddtrace import config
-from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import dbapi
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg2FetchTracedCursor
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg2TracedCursor
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg3FetchTracedCursor
 from ddtrace.contrib.internal.psycopg.cursor import Psycopg3TracedCursor
 from ddtrace.contrib.internal.psycopg.extensions import _patch_extensions
-from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
+from ddtrace.contrib.internal.trace_utils import trace_connect
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.ext import sql
-from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
 
 
 class Psycopg3TracedConnection(dbapi.TracedConnection):
@@ -95,31 +92,24 @@ def patch_conn(conn, traced_conn_cls):
     return c
 
 
+def connect_context(psycopg_module, connect_func):
+    """Return the context of the connect span, shared by the sync and async wrappers."""
+    # trace_connect checks the settings too, but the function that replaces connect may have no name.
+    if (
+        not getattr(psycopg_module, "_datadog_patch", False)
+        or not config.psycopg.trace_connect
+        or not is_tracing_enabled()
+    ):
+        return nullcontext()
+    return trace_connect(config.psycopg, f"{connect_func.__module__}.{connect_func.__name__}", config.psycopg.dbms_name)
+
+
 def patched_connect_factory(psycopg_module):
     def patched_connect(connect_func, _, args, kwargs):
         traced_conn_cls = Psycopg3TracedConnection if psycopg_module.__name__ == "psycopg" else Psycopg2TracedConnection
 
-        if (
-            not getattr(psycopg_module, "_datadog_patch", False)
-            or not is_tracing_enabled()
-            or not config.psycopg.trace_connect
-        ):
+        with connect_context(psycopg_module, connect_func):
             conn = connect_func(*args, **kwargs)
-        else:
-            with core.context_with_data(
-                "psycopg.patched_connect",
-                span_name=f"{connect_func.__module__}.{connect_func.__name__}",
-                service=ext_service(None, config.psycopg),
-                span_type=SpanTypes.SQL,
-                tags={
-                    SPAN_KIND: SpanKind.CLIENT,
-                    COMPONENT: config.psycopg.integration_name,
-                    db.SYSTEM: config.psycopg.dbms_name,
-                },
-                measured=True,
-                integration_config=config.psycopg,
-            ):
-                conn = connect_func(*args, **kwargs)
 
         return patch_conn(conn, traced_conn_cls=traced_conn_cls)
 

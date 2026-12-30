@@ -89,6 +89,28 @@ async def test_byte_query_uses_connection_encoding():
 
 
 @pytest.mark.asyncio
+async def test_context_managers(tracer, test_spans):
+    conn = await aiomysql.connect(**AIOMYSQL_CONFIG)
+    async with conn:
+        async with conn.cursor() as cursor:
+            await cursor.execute("select 1")
+            assert await cursor.fetchone() == (1,)
+    assert conn.closed
+    assert [span.resource for span in test_spans.pop()] == ["select 1"]
+
+
+@pytest.mark.asyncio
+async def test_cursor_cancelled_before_it_runs(patched_conn):
+    task = asyncio.ensure_future(patched_conn.cursor())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(patched_conn.cursor(), 0)
+
+
+@pytest.mark.asyncio
 async def test_patch_unpatch(tracer, test_spans):
     # Test patch idempotence
     patch()

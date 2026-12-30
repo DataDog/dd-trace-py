@@ -58,12 +58,8 @@ def patch_conn(conn):
     return PyODBCTracedConnection(conn, db_tags=tags)
 
 
-class PyODBCTracedCursor(TracedCursor):
-    pass
-
-
 class PyODBCTracedConnection(TracedConnection):
     def __init__(self, conn, cursor_cls=None, db_tags=None):
         if not cursor_cls:
-            cursor_cls = PyODBCTracedCursor
+            cursor_cls = TracedCursor
         super().__init__(conn, cfg=config.pyodbc, cursor_cls=cursor_cls, db_tags=db_tags)

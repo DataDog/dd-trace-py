@@ -3,25 +3,22 @@ import importlib
 import wrapt
 
 from ddtrace import config
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib import trace_utils
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
-from ddtrace.ext import SpanKind
+from ddtrace._trace.events import ServiceMode
+from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
+from ddtrace.contrib.internal.trace_utils import database_operation_event
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db as dbx
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
+from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.wrappers import unwrap
-from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -219,22 +216,17 @@ def _install_routine(patch_routine, patch_class, patch_mod, config):
                 result = wrapped(*args, **kwargs)
                 return result
 
-            operation_name = conf["operation_name"]
-            with tracer.trace(
-                operation_name,
-                span_type=conf.get("span_type"),
-            ) as span:
-                set_service_and_source(span, trace_utils.ext_service(None, config), config)
-                span._set_attribute(COMPONENT, config.integration_name)
-                span._set_attribute(dbx.SYSTEM, "vertica")
-
-                # set span.kind to the type of operation being performed
-                span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-                if conf.get("measured", False):
-                    span._set_attribute(_SPAN_MEASURED_KEY, 1)
-                span.set_tags(getattr(instance, "_datadog_db_tags", config.get("tags", {})))
-
+            event = database_operation_event(
+                config,
+                conf["operation_name"],
+                _normalize_db_tags(
+                    {dbx.SYSTEM: "vertica", **getattr(instance, "_datadog_db_tags", config.get("tags", {}))}
+                ),
+                measured=conf.get("measured", False),
+                service_mode=ServiceMode.RESOLVE_AFTER_START,
+            )
+            with core.context_with_event(event) as ctx:
+                span = find_span_on_context(ctx)
                 if "span_start" in conf:
                     conf["span_start"](instance, span, conf, *args, **kwargs)
 

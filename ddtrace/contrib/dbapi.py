@@ -14,6 +14,7 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import ServiceMode
 from ddtrace.internal import core
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -28,7 +29,7 @@ from ddtrace.internal.utils.deprecations import deprecate
 from ..ext import db
 from ..ext import sql
 from .internal.trace_utils import _normalize_db_tags
-from .internal.trace_utils import ext_service
+from .internal.trace_utils import database_operation_event
 from .internal.trace_utils import is_tracing_enabled
 from .internal.trace_utils import iswrapped
 
@@ -52,6 +53,9 @@ def get_version() -> str:
 
 class TracedCursor(wrapt.ObjectProxy):
     """TracedCursor wraps a psql cursor and traces its queries."""
+
+    # How the span resolves its service. Integrations that set it after starting the span use RESOLVE_AFTER_START.
+    _service_mode = ServiceMode.RESOLVE
 
     def __init__(
         self,
@@ -129,14 +133,13 @@ class TracedCursor(wrapt.ObjectProxy):
     ) -> Generator[tuple[tuple[Any, ...], dict[str, Any]], None, None]:
         """Share query preparation and result publication around sync and async driver calls."""
         with core.context_with_event(
-            DatabaseOperationEvent(
-                component=self._self_config.integration_name,
-                integration_config=self._self_config,
-                operation_name=name,
-                service=ext_service(None, self._self_config),
-                resource=resource,
+            database_operation_event(
+                self._self_config,
+                name,
+                {**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
+                resource=self._query_resource(resource),
                 measured=name == self._self_datadog_name,
-                tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
+                service_mode=self._service_mode,
             )
         ) as ctx:
             # Security and IAST validations run against the original query.
@@ -166,12 +169,16 @@ class TracedCursor(wrapt.ObjectProxy):
                 except Exception:
                     log.debug("Error publishing database result metadata", exc_info=True)
 
+    def _query_resource(self, resource: Any) -> Any:
+        """Return the span resource for a query; drivers with non-string query objects override this."""
+        return resource
+
     def _dbapi_query_encoding(self) -> Optional[str]:
         """Return the connection's Python codec, or None when it is unknown."""
         return None
 
-    def executemany(self, query, *args, **kwargs):
-        """Wraps the cursor.executemany method"""
+    def _start_query(self, method_name: str, query: Any) -> Callable[..., Any]:
+        """Record the query, publish it for security checks, and return the driver method to run."""
         self._self_last_execute_operation = query
         if isinstance(query, (str, bytes, bytearray, memoryview)):
             core.dispatch_event(
@@ -181,13 +188,35 @@ class TracedCursor(wrapt.ObjectProxy):
                     get_encoding=self._dbapi_query_encoding,
                 )
             )
+        method: Callable[..., Any] = getattr(self.__wrapped__, method_name)
+        return method
+
+    def _fetch_call(
+        self, method_name: str, args: tuple[Any, ...] = (), kwargs: Optional[dict[str, Any]] = None
+    ) -> tuple[Any, ...]:
+        """Return the leading `_trace_method` arguments for a fetch call, shared by the sync and async cursors."""
+        span_name = f"{self._self_datadog_name}.{method_name}"
+        extra_tags: dict[str, Any] = {}
+        if method_name == "fetchmany":
+            # We want to trace the information about how many rows were requested. Note that this number may be
+            # larger the number of rows actually returned if less then requested are available from the query.
+            size_tag_key = "db.fetch.size"
+            try:
+                extra_tags = {size_tag_key: get_argument_value(args, kwargs or {}, 0, "size")}
+            except ArgumentError:
+                default_array_size = getattr(self.__wrapped__, "arraysize", None)
+                extra_tags = {size_tag_key: default_array_size} if default_array_size else {}
+        return (getattr(self.__wrapped__, method_name), span_name, self._self_last_execute_operation, extra_tags, None)
+
+    def executemany(self, query, *args, **kwargs):
+        """Wraps the cursor.executemany method"""
         # Always return the result as-is
         # DEV: Some libraries return `None`, others `int`, and others the cursor objects
         #      These differences should be overridden at the integration specific layer (e.g. in `sqlite3/patch.py`)
         # FIXME[matt] properly handle kwargs here. arg names can be different
         # with different libs.
         return self._trace_method(
-            self.__wrapped__.executemany,
+            self._start_query("executemany", query),
             self._self_datadog_name,
             query,
             {"sql.executemany": "true"},
@@ -199,21 +228,11 @@ class TracedCursor(wrapt.ObjectProxy):
 
     def execute(self, query, *args, **kwargs):
         """Wraps the cursor.execute method"""
-        self._self_last_execute_operation = query
-        if isinstance(query, (str, bytes, bytearray, memoryview)):
-            core.dispatch_event(
-                DbQueryEvent(
-                    query=query,
-                    db_system=self._self_db_system,
-                    get_encoding=self._dbapi_query_encoding,
-                )
-            )
-
         # Always return the result as-is
         # DEV: Some libraries return `None`, others `int`, and others the cursor objects
         #      These differences should be overridden at the integration specific layer (e.g. in `sqlite3/patch.py`)
         return self._trace_method(
-            self.__wrapped__.execute,
+            self._start_query("execute", query),
             self._self_datadog_name,
             query,
             {},
@@ -241,6 +260,16 @@ class TracedCursor(wrapt.ObjectProxy):
         return self
 
 
+class ConnectionEncodingMixin:
+    """For cursors whose connection reports the Python codec as `connection.encoding` (MySQL drivers)."""
+
+    __wrapped__: Any
+
+    def _dbapi_query_encoding(self) -> str:
+        encoding: str = self.__wrapped__.connection.encoding
+        return encoding
+
+
 class FetchTracedCursor(TracedCursor):
     """
     Sub-class of :class:`TracedCursor` that also instruments `fetchone`, `fetchall`, and `fetchmany` methods.
@@ -250,34 +279,15 @@ class FetchTracedCursor(TracedCursor):
 
     def fetchone(self, *args, **kwargs):
         """Wraps the cursor.fetchone method"""
-        span_name = "{}.{}".format(self._self_datadog_name, "fetchone")
-        return self._trace_method(
-            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
-        )
+        return self._trace_method(*self._fetch_call("fetchone"), *args, **kwargs)
 
     def fetchall(self, *args, **kwargs):
         """Wraps the cursor.fetchall method"""
-        span_name = "{}.{}".format(self._self_datadog_name, "fetchall")
-        return self._trace_method(
-            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
-        )
+        return self._trace_method(*self._fetch_call("fetchall"), *args, **kwargs)
 
     def fetchmany(self, *args, **kwargs):
         """Wraps the cursor.fetchmany method"""
-        span_name = "{}.{}".format(self._self_datadog_name, "fetchmany")
-        # We want to trace the information about how many rows were requested. Note that this number may be larger
-        # the number of rows actually returned if less then requested are available from the query.
-        size_tag_key = "db.fetch.size"
-
-        try:
-            extra_tags = {size_tag_key: get_argument_value(args, kwargs, 0, "size")}
-        except ArgumentError:
-            default_array_size = getattr(self.__wrapped__, "arraysize", None)
-            extra_tags = {size_tag_key: default_array_size} if default_array_size else {}
-
-        return self._trace_method(
-            self.__wrapped__.fetchmany, span_name, self._self_last_execute_operation, extra_tags, None, *args, **kwargs
-        )
+        return self._trace_method(*self._fetch_call("fetchmany", args, kwargs), *args, **kwargs)
 
 
 class TracedConnection(wrapt.ObjectProxy):
@@ -322,28 +332,35 @@ class TracedConnection(wrapt.ObjectProxy):
         - pymysql doesn't implement it.
         - sqlite3 returns the connection.
         """
-        r = self.__wrapped__.__enter__()
+        return self._entered(self.__wrapped__.__enter__())
 
+    def _entered(self, r: Any) -> Any:
+        """Return what `with connection` yields, given what the driver's context manager returned."""
         if hasattr(r, "cursor"):
             # r is Connection-like.
             if r is self.__wrapped__:
                 # Return the reference to this proxy object. Returning r would
                 # return the untraced reference.
                 return self
-            else:
-                # r is a different connection object.
-                # This should not happen in practice but play it safe so that
-                # the original functionality is maintained.
-                return r
-        elif hasattr(r, "execute"):
+            # r is a different connection object.
+            # This should not happen in practice but play it safe so that
+            # the original functionality is maintained.
+            log.debug(
+                "Unexpected object type returned from __wrapped__.__enter__() or __aenter__(). "
+                "Expected a wrapped instance, but received a different object."
+            )
+            return r
+        if hasattr(r, "execute"):
             # r is Cursor-like.
             if iswrapped(r):
                 return r
             return self._self_cursor_cls(r, cfg=self._self_config, db_tags=self._self_db_tags)
-        else:
-            # Otherwise r is some other object, so maintain the functionality
-            # of the original.
-            return r
+        # Otherwise r is some other object, so maintain the functionality of the original.
+        log.debug(
+            "Unexpected object type returned from __wrapped__.__enter__() or __aenter__(). "
+            "Expected a wrapped instance, but received a different object."
+        )
+        return r
 
     def _trace_method(
         self, method: Callable[..., Any], name: str, extra_tags: dict[str, Any], *args: Any, **kwargs: Any
@@ -355,26 +372,26 @@ class TracedConnection(wrapt.ObjectProxy):
             return method(*args, **kwargs)
 
     def _trace_event(self, name: str, extra_tags: dict[str, Any]) -> DatabaseOperationEvent:
-        return DatabaseOperationEvent(
-            component=self._self_config.integration_name,
-            integration_config=self._self_config,
-            operation_name=name,
-            service=ext_service(None, self._self_config),
+        return database_operation_event(
+            self._self_config,
+            name,
+            {**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
             measured=False,
-            tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
         )
 
     def cursor(self, *args, **kwargs):
         cursor = self.__wrapped__.cursor(*args, **kwargs)
         return self._self_cursor_cls(cursor=cursor, cfg=self._self_config, db_tags=self._self_db_tags)
 
+    def _transaction_call(self, method_name: str) -> tuple[Any, ...]:
+        """Return the leading `_trace_method` arguments for commit or rollback, shared with the async connection."""
+        return (getattr(self.__wrapped__, method_name), f"{self._self_datadog_name}.{method_name}", {})
+
     def commit(self, *args, **kwargs):
-        span_name = "{}.{}".format(self._self_datadog_name, "commit")
-        return self._trace_method(self.__wrapped__.commit, span_name, {}, *args, **kwargs)
+        return self._trace_method(*self._transaction_call("commit"), *args, **kwargs)
 
     def rollback(self, *args, **kwargs):
-        span_name = "{}.{}".format(self._self_datadog_name, "rollback")
-        return self._trace_method(self.__wrapped__.rollback, span_name, {}, *args, **kwargs)
+        return self._trace_method(*self._transaction_call("rollback"), *args, **kwargs)
 
 
 def _get_vendor(conn):

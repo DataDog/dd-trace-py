@@ -1,16 +1,9 @@
 from ddtrace import config
-from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import dbapi_async
 from ddtrace.contrib.internal.psycopg.async_cursor import Psycopg3FetchTracedAsyncCursor
 from ddtrace.contrib.internal.psycopg.async_cursor import Psycopg3TracedAsyncCursor
+from ddtrace.contrib.internal.psycopg.connection import connect_context
 from ddtrace.contrib.internal.psycopg.connection import patch_conn
-from ddtrace.contrib.internal.trace_utils import ext_service
-from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
-from ddtrace.ext import db
-from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
 
 
 class Psycopg3TracedAsyncConnection(dbapi_async.TracedAsyncConnection):
@@ -41,30 +34,9 @@ class Psycopg3TracedAsyncConnection(dbapi_async.TracedAsyncConnection):
 
 def patched_connect_async_factory(psycopg_module):
     async def patched_connect_async(connect_func, _, args, kwargs):
-        traced_conn_cls = Psycopg3TracedAsyncConnection
-
-        if (
-            not getattr(psycopg_module, "_datadog_patch", False)
-            or not is_tracing_enabled()
-            or not config.psycopg.trace_connect
-        ):
+        with connect_context(psycopg_module, connect_func):
             conn = await connect_func(*args, **kwargs)
-        else:
-            with core.context_with_data(
-                "psycopg.patched_connect",
-                span_name=f"{connect_func.__module__}.{connect_func.__name__}",
-                service=ext_service(None, config.psycopg),
-                span_type=SpanTypes.SQL,
-                tags={
-                    SPAN_KIND: SpanKind.CLIENT,
-                    COMPONENT: config.psycopg.integration_name,
-                    db.SYSTEM: config.psycopg.dbms_name,
-                },
-                measured=True,
-                integration_config=config.psycopg,
-            ):
-                conn = await connect_func(*args, **kwargs)
 
-        return patch_conn(conn, traced_conn_cls=traced_conn_cls)
+        return patch_conn(conn, traced_conn_cls=Psycopg3TracedAsyncConnection)
 
     return patched_connect_async
