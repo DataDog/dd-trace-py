@@ -1,6 +1,17 @@
 import wrapt
 
+from ddtrace.contrib import dbapi
 from ddtrace.internal.compat import is_wrapted
+
+
+def _unwrapped_connection(conn):
+    # register_type and quote_ident perform a C-level check of the object
+    # type, so we must pass in the actual db connection. The connection may
+    # be wrapped by a wrapt proxy (other integrations) or by one of our
+    # traced connections.
+    if is_wrapted(conn) or isinstance(conn, dbapi.TracedConnection):
+        return conn.__wrapped__
+    return conn
 
 
 def get_psycopg2_extensions(psycopg_module):
@@ -38,8 +49,8 @@ def _extensions_register_type(func, _, args, kwargs):
 
     # register_type performs a c-level check of the object
     # type so we must be sure to pass in the actual db connection
-    if scope and is_wrapted(scope):
-        scope = scope.__wrapped__
+    if scope:
+        scope = _unwrapped_connection(scope)
 
     return func(obj, scope) if scope else func(obj)
 
@@ -52,8 +63,8 @@ def _extensions_quote_ident(func, _, args, kwargs):
 
     # register_type performs a c-level check of the object
     # type so we must be sure to pass in the actual db connection
-    if scope and is_wrapted(scope):
-        scope = scope.__wrapped__
+    if scope:
+        scope = _unwrapped_connection(scope)
 
     return func(obj, scope) if scope else func(obj)
 
@@ -74,8 +85,7 @@ class AdapterWrapper(wrapt.ObjectProxy):
 
         # prepare performs a c-level check of the object type so
         # we must be sure to pass in the actual db connection
-        if is_wrapted(conn):
-            conn = conn.__wrapped__
+        conn = _unwrapped_connection(conn)
 
         return func(conn, *args[1:], **kwargs)
 
