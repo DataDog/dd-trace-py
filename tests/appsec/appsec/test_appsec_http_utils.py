@@ -147,3 +147,18 @@ def test_parse_cookies_from_headers(input_headers, expected):
 )
 def test_get_content_type(headers, expected):
     assert _http_utils.get_content_type(headers) == expected
+
+
+@pytest.mark.parametrize("name", ["content-length", "Content-Length"])
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"accept": "*/*", "CONTENT-LENGTH": "12"}, "12"),
+        ({b"content-Length": b"12"}, "12"),
+        ({"content-length": 12}, None),
+        ({"accept": "*/*"}, None),
+        (None, None),
+    ],
+)
+def test_get_header(headers, name, expected):
+    assert _http_utils.get_header(headers, name) == expected

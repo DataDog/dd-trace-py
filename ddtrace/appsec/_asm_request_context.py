@@ -631,6 +631,15 @@ def set_waf_address(address: str, value: Any) -> None:
         core.set_item(address, value)
 
 
+def report_truncated_request_body(size: int, limit: int) -> None:
+    """Record that a request body was not analyzed: the bytes received or announced so far are over the limit."""
+    env = get_active_asm_context()
+    if env is None:
+        return
+    env.entry_span._set_attribute(APPSEC.TRUNCATED_REQUEST_BODY, size)
+    env.entry_span._set_attribute(APPSEC.TRUNCATED_LIMIT, limit)
+
+
 def get_waf_address(address: str, default: Any = None) -> Any:
     env = get_active_asm_context()
     if env is None:

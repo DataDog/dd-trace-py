@@ -759,6 +759,16 @@ Application & API Security
       version_added:
          v1.17.0: Added support to the Django integration. No other integrations support this configuration.
 
+   DD_APPSEC_BODY_PARSING_SIZE_LIMIT:
+     type: Integer
+     default: 10485760
+     description: |
+       Maximum size, in bytes, of the request bodies analyzed by App and API Protection in ASGI applications,
+       including FastAPI, Starlette, and Django 3.1+. The content of larger bodies is not analyzed. Rules on the size
+       of the body can still block these requests, but only for JSON, XML, URL-encoded form and multipart bodies, and
+       only if the complete size is known before the response starts.
+       ``0`` or a negative value disables request body analysis for these applications.
+
    DD_APPSEC_ENABLED:
      type: Boolean
      default: False

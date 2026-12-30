@@ -1,0 +1,16 @@
+json-small: &defaults
+  content_type: application/json
+  body_size: 1024
+  chunk_size: 65536
+json-chunked:
+  <<: *defaults
+  body_size: 65536
+  chunk_size: 4096
+json-over-limit:
+  <<: *defaults
+  body_size: 16777216
+binary:
+  <<: *defaults
+  content_type: application/octet-stream
+  body_size: 65536
+  chunk_size: 4096
