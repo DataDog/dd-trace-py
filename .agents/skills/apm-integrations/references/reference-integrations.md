@@ -1,6 +1,6 @@
 # Reference Integrations
 
-Canonical dd-trace-py integrations organized by the 13 integration categories.
+Canonical dd-trace-py integrations organized by integration category.
 **Read the canonical integration for your category before writing code.**
 
 All patch modules live in `ddtrace/contrib/internal/{name}/`.
@@ -20,6 +20,7 @@ All patch modules live in `ddtrace/contrib/internal/{name}/`.
 | logging | `logging/patch.py` | `loguru/patch.py` | Log correlation injection (trace ID, span ID) -- no spans created |
 | messaging | `kafka/patch.py`, `aiokafka/patch.py`, `kombu/patch.py` | `rq/patch.py` | Kafka, aiokafka, and Kombu use shared messaging events; RQ uses direct spans |
 | object-store | `botocore/patch.py` (S3) | -- | S3 via botocore service-specific handlers |
+| template | `jinja2/patch.py` | `mako/patch.py` | Shared `TemplateRenderEvent`; template name and path are applied when the operation ends |
 | orchestration | `celery/patch.py` | -- | Task orchestration, distributed tracing, `tracer.trace` via signals |
 | rpc | `grpc/patch.py` | -- | RPC frameworks, client + server spans, `tracer.trace` |
 
