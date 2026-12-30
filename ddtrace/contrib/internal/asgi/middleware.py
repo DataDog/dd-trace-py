@@ -9,9 +9,9 @@ from urllib import parse
 from ddtrace import config
 from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.http_tags import set_status_code_tag
+from ddtrace._trace.websocket import WebSocketMessageEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import blocked_response
-from ddtrace.contrib._events.websocket import WebSocketMessageEvent
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.contrib.internal.asgi.utils import bytes_to_str
 from ddtrace.contrib.internal.asgi.utils import extract_headers

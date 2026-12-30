@@ -8,9 +8,9 @@ from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
+from ddtrace._trace.websocket import WebSocketMessageEvent
+from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib._events.websocket import WebSocketMessageEvent
-from ddtrace.contrib.internal.trace_utils import _copy_trace_level_tags
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanLinkKind
 from ddtrace.ext import SpanTypes
@@ -19,11 +19,14 @@ from ddtrace.ext import websocket
 from ddtrace.internal import core
 from ddtrace.internal.compat import is_valid_ip
 from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import SPAN_LINK_KIND
+from ddtrace.internal.constants import W3C_TRACESTATE_KEY
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.sampling import _inherit_sampling_tags
 from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.utils.http import w3c_get_tracestate_list_member
 
 
 log = get_logger(__name__)
@@ -89,6 +92,35 @@ def _span_pointer_attributes(event: WebSocketMessageEvent, handshake_span: Span)
         "ptr.dir": direction,
         "ptr.hash": f"{prefix}{handshake_span.trace_id:032x}{handshake_span.span_id:016x}{counter:08x}",
     }
+
+
+def _copy_trace_level_tags(target_span: Span, parent: Span) -> None:
+    """
+    Copies baggage, tags, origin, sampling decision from parent span to target span.
+    """
+    for key, value in parent.context._baggage.items():
+        target_span.context.set_baggage_item(key, value)
+        target_span._set_attribute(f"baggage.{key}", value)
+
+    if parent.context.sampling_priority is not None:
+        target_span.context.sampling_priority = parent.context.sampling_priority
+
+    # Materialize a deferred local decision before detaching it from the parent trace.
+    _ = parent.context._tracestate
+    raw_tracestate = parent.context._meta.get(W3C_TRACESTATE_KEY, "")
+    ot_value = w3c_get_tracestate_list_member(raw_tracestate, "ot")
+    if ot_value is not None:
+        # WebSocket message spans start independent traces. Copy only canonical ot=
+        # sampling data; other vendor members describe the parent trace.
+        target_span.context._meta[W3C_TRACESTATE_KEY] = "ot=" + ot_value
+
+    if parent.context._meta.get(_ORIGIN_KEY):
+        target_span._set_attribute(_ORIGIN_KEY, parent.context._meta[_ORIGIN_KEY])
+
+    if parent.context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY):
+        target_span._set_attribute(
+            SAMPLING_DECISION_TRACE_TAG_KEY, parent.context._meta[SAMPLING_DECISION_TRACE_TAG_KEY]
+        )
 
 
 class WebSocketMessageSubscriber(TracingSubscriber[WebSocketMessageEvent]):
