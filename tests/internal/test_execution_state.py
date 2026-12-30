@@ -3,8 +3,10 @@ import contextvars
 import pytest
 
 from ddtrace.internal import core
+from ddtrace.internal.ci_visibility.context import CIContextProvider
 from ddtrace.internal.core import Product
-from ddtrace.llmobs._utils import get_llmobs_context
+from ddtrace.llmobs._context import LLMObsContextProvider
+from ddtrace.trace import Context
 
 
 @pytest.mark.parametrize("key", [Product.APM, Product.CI_VISIBILITY, Product.LLMOBS])
@@ -54,6 +56,7 @@ def test_reset_preserves_other_product_updates_from_finalizers(key):
 
 
 def test_llmobs_repairs_finished_span_and_notifies_once(tracer, mocker):
+    provider = LLMObsContextProvider()
     with tracer.trace("parent", span_type="llm") as parent:
         with tracer.start_span("middle", child_of=parent) as middle:
             with tracer.start_span("child", child_of=middle) as child:
@@ -63,9 +66,26 @@ def test_llmobs_repairs_finished_span_and_notifies_once(tracer, mocker):
             token = core.set_current_value(Product.LLMOBS, child)
             try:
                 listener.assert_not_called()
-                assert get_llmobs_context() is parent
-                assert get_llmobs_context() is parent
-                listener.assert_called_once_with(Product.LLMOBS, parent)
+                assert provider.active() is parent
+                assert provider.active() is parent
+                listener.assert_called_once_with(provider, parent)
             finally:
                 core.reset_current_value(Product.LLMOBS, token)
                 core.reset_listeners("ddtrace.context_provider.activate", listener)
+
+
+def test_ci_provider_restores_context_without_changing_apm(tracer):
+    with tracer.trace("apm") as apm_span:
+        provider = CIContextProvider()
+        ci_parent = Context(trace_id=1, span_id=2)
+        ci_parent._reactivate = True
+        try:
+            with tracer.start_span("ci", child_of=ci_parent) as ci_span:
+                provider.activate(ci_span)
+                assert provider.active() is ci_span
+                assert tracer.current_span() is apm_span
+                assert core.get_current_value(Product.APM) is apm_span
+            assert provider.active() is ci_parent
+            assert tracer.current_span() is apm_span
+        finally:
+            provider.activate(None)

@@ -9,6 +9,7 @@ from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.datadog.profiling import context_meta
 from ddtrace.internal.datadog.profiling import stack
 from ddtrace.internal.datadog.profiling._types import ProfilerTracer
+from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.profiling import config
@@ -114,7 +115,7 @@ class StackCollector(collector.Collector):
 
     def _link_span(
         self,
-        provider: object,
+        provider: BaseContextProvider,
         span: typing.Optional[typing.Union[Context, SpanData]],
     ) -> None:
         if self.tracer is None or provider is not self.tracer.context_provider:

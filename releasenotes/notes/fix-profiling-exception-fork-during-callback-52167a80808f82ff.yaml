@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where exception profiling stops permanently in a forked child process
+    when the fork occurs while another thread is recording an exception.

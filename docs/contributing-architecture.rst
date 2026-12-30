@@ -403,18 +403,14 @@ compatibility aliases of the contracts in ``ddtrace/internal/core/events/``.
 Tracing context storage
 -----------------------
 
-APM, CI Visibility, and LLMObs share context storage through
-``core.get_current_value``, ``core.set_current_value``, and ``core.reset_current_value``
-with ``Product`` members. Each product selects a separate ContextVar; set returns
-a CPython token and reset restores only that variable.
-Storage is silent; products own span selection and activation notifications.
-CI Visibility owns its ``CIContextProvider`` adapter, which derives from tracing's
-public ``BaseContextProvider`` and uses Core storage and ancestor resolution.
-Integration-local state such as routing, suppression, and request guards retains
-its typed ContextVars in the owning module. The tracing storage API does not
-capture or restore a complete OpenTelemetry Context.
+Core exposes ``get_current_value``, ``set_current_value``, and
+``reset_current_value`` for code that needs direct access to a tracing product's
+active value. APM, CI Visibility, and LLMObs each have a separate ContextVar.
+Set returns a ContextVar token, and reset restores only that variable.
 
-LLMObs callers use ``get_llmobs_context()`` and ``activate_llmobs_context(value)``
-from ``ddtrace.llmobs._utils``. Both select LLMObs storage internally. The getter
-resolves finished spans; the activator sends activation notifications. Silent initialization
-and temporary raw storage scopes continue to use the Core storage API.
+Use the product's context provider for normal activation and active span lookup.
+Providers handle finished spans and notify activation listeners. APM uses the
+native default provider and its ContextVar. CI Visibility reuses the native
+finished-span traversal with independent storage. LLMObs selects unfinished
+LLMObs ancestors. Direct Core storage operations are silent and support
+temporary scopes such as LLMObs stream or tool callbacks.

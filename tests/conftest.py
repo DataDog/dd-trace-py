@@ -47,9 +47,8 @@ from tests._ddtest_conftest_helpers import pop_and_seed_inferred_service
 _inferred_service_env = pop_and_seed_inferred_service()
 
 
+from ddtrace._trace.provider import _DD_CONTEXTVAR
 from ddtrace.internal import _service_state
-from ddtrace.internal import core
-from ddtrace.internal.core import Product
 from ddtrace.internal.core import crashtracking
 from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
@@ -300,10 +299,10 @@ def clear_context_after_every_test():
     try:
         yield
     finally:
-        ctx = core.get_current_value(Product.APM)
+        ctx = _DD_CONTEXTVAR.get()
         if ctx is not None:
             warnings.warn(f"Context was not cleared after test, expected None, got {ctx}")
-        core.set_current_value(Product.APM, None)
+        _DD_CONTEXTVAR.set(None)
 
 
 @pytest.fixture(autouse=True)
