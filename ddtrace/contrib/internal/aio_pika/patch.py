@@ -9,20 +9,24 @@ from contextvars import ContextVar
 import copy
 from functools import wraps
 import inspect
+import re
 from time import time_ns
 from typing import Any
 from typing import Optional
+from typing import Union
 from typing import cast
 
 import aio_pika
 
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib._events.rabbitmq import RabbitMQConsumeEvent
-from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
+from ddtrace.contrib._events.messaging import MessagingConsumeEvent
+from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
+from ddtrace.ext import net
 from ddtrace.ext import rabbitmq as rabbitmqx
 from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
@@ -64,8 +68,8 @@ config._add(
 _PROCESSING_MESSAGE: ContextVar[Optional[list[Any]]] = ContextVar("ddtrace.aio_pika.processing_message", default=None)
 
 
-def _connection_details(owner: Any) -> tuple[Optional[str], Optional[int], Optional[str]]:
-    """Return (host, port, vhost) from owner's connection URL without credentials.
+def _connection_tags(owner: Any) -> dict[str, Any]:
+    """Return the host, port and vhost tags from owner's connection URL without credentials.
 
     Messages, and every object on aio-pika 9.x, hold an aiormq channel (connection attribute). Exchanges and
     queues on aio-pika 10 hold an aio_pika.Channel (_connection attribute). aio-pika 10 raises from
@@ -77,17 +81,36 @@ def _connection_details(owner: Any) -> tuple[Optional[str], Optional[int], Optio
         url = getattr(connection, "url", None)
     except (AttributeError, aio_pika.exceptions.ChannelInvalidStateError):
         log.debug("aio_pika: could not read connection details from %s", type(owner).__name__, exc_info=True)
-        return None, None, None
+        return {}
     if url is None:
-        return None, None, None
+        return {}
 
     raw_host = getattr(url, "host", None)
     raw_port = getattr(url, "port", None)
     raw_path = getattr(url, "path", None)
-    host = str(raw_host) if raw_host else None
-    port = int(raw_port) if raw_port else None
-    vhost = (raw_path[1:] if raw_path.startswith("/") and len(raw_path) > 1 else raw_path) if raw_path else None
-    return host, port, vhost
+    tags: dict[str, Any] = {}
+    if raw_host:
+        tags[net.TARGET_HOST] = str(raw_host)
+    if raw_port:
+        tags[net.TARGET_PORT] = int(raw_port)
+    if raw_path:
+        tags[rabbitmqx.VHOST] = raw_path[1:] if raw_path.startswith("/") and len(raw_path) > 1 else raw_path
+    return tags
+
+
+# RabbitMQ server-named queues (amq.gen-*, direct reply-to) and aio-pika RobustQueue
+# client-generated anonymous queues: 9.0.0 uses amq_0x<hex>, 9.6.2+ / 10.x uses amq_<uuid4().hex>.
+_ROBUST_ANON_QUEUE_RE = re.compile(r"^amq_(?:0x[0-9a-f]{1,32}|[0-9a-f]{32})$")
+
+
+def _safe_resource(destination: str) -> Optional[str]:
+    if (
+        not destination
+        or destination.startswith(("amq.gen-", "amq.rabbitmq.reply-to"))
+        or _ROBUST_ANON_QUEUE_RE.match(destination)
+    ):
+        return None
+    return destination
 
 
 def _copy_for_injection(message: Any) -> Optional[Any]:
@@ -108,6 +131,18 @@ def _copy_for_injection(message: Any) -> Optional[Any]:
         )
         return None
     return outgoing
+
+
+@contextmanager
+def _message_context(
+    event: Union[MessagingConsumeEvent, MessagingProducerEvent],
+) -> Generator[core.ExecutionContext[Any], None, None]:
+    """Open the context of a message. Only the port is reported once, so a value that user code sets stays."""
+    port = event.tags.pop(net.TARGET_PORT, None)
+    with core.context_with_event(event) as ctx:
+        if port is not None:
+            core.dispatch_event(ContextUpdateEvent(context=ctx, tags={net.TARGET_PORT: port}))
+        yield ctx
 
 
 async def _traced_publish(
@@ -131,9 +166,8 @@ async def _traced_publish(
             if distributed_tracing:
                 headers = outgoing_headers
 
-    host, port, vhost = _connection_details(instance)
     raw_message_id = getattr(message, "message_id", None)
-    event = RabbitMQProducerEvent(
+    event = MessagingProducerEvent(
         messaging_operation=rabbitmqx.PUBLISH_OP,
         provider=rabbitmqx.PROVIDER,
         component=config.aio_pika.integration_name,
@@ -141,16 +175,18 @@ async def _traced_publish(
         overwrite_user_tags=True,
         service=trace_utils.int_service(None, config.aio_pika),
         distributed_headers=headers,
-        exchange=exchange,
-        routing_key=routing_key,
+        resource=_safe_resource(destination),
+        messaging_system=rabbitmqx.PROVIDER,
         destination=destination,
         messaging_op="send",
         message_id=str(raw_message_id) if raw_message_id is not None else None,
-        host=host,
-        port=port,
-        vhost=vhost,
+        tags={
+            rabbitmqx.EXCHANGE: exchange,
+            rabbitmqx.ROUTING_KEY: routing_key,
+            **_connection_tags(instance),
+        },
     )
-    with core.context_with_event(event) as ctx:
+    with _message_context(event) as ctx:
         if data_streams:
             core.dispatch(
                 "rabbitmq.publish.start",
@@ -185,14 +221,22 @@ def _consume_event(
     connection_owner: Any = None,
     activate: bool = True,
     start_ns: Optional[int] = None,
-) -> RabbitMQConsumeEvent:
+) -> MessagingConsumeEvent:
     exchange = getattr(message, "exchange", None) if message is not None else None
     routing_key = getattr(message, "routing_key", None) if message is not None else None
     message_id = getattr(message, "message_id", None) if message is not None else None
     redelivered = getattr(message, "redelivered", None) if message is not None else None
     message_headers = getattr(message, "headers", None) if message is not None else None
-    host, port, vhost = _connection_details(message if message is not None else connection_owner)
-    return RabbitMQConsumeEvent(
+    tags = _connection_tags(message if message is not None else connection_owner)
+    if exchange is not None:
+        tags[rabbitmqx.EXCHANGE] = str(exchange)
+    if routing_key is not None:
+        tags[rabbitmqx.ROUTING_KEY] = str(routing_key)
+    if queue:
+        tags[rabbitmqx.QUEUE] = queue
+    if redelivered is not None:
+        tags[rabbitmqx.REDELIVERED] = "true" if redelivered else "false"
+    return MessagingConsumeEvent(
         messaging_operation=operation_name,
         provider=rabbitmqx.PROVIDER,
         direction=direction,
@@ -201,23 +245,20 @@ def _consume_event(
         overwrite_user_tags=True,
         service=trace_utils.int_service(None, config.aio_pika),
         activate=activate,
-        exchange=str(exchange) if exchange is not None else None,
-        routing_key=str(routing_key) if routing_key is not None else None,
-        queue=queue or None,
+        resource=_safe_resource(destination),
+        messaging_system=rabbitmqx.PROVIDER,
         destination=destination,
         messaging_op=messaging_op,
         message_id=str(message_id) if message_id is not None else None,
-        redelivered=bool(redelivered) if redelivered is not None else None,
-        host=host,
-        port=port,
-        vhost=vhost,
-        message_headers=message_headers or None,
+        tags=tags,
+        message_headers=[dict(message_headers)] if message_headers else [],
         propagation_as_span_links=bool(config.aio_pika.propagation_as_span_links),
+        use_context_without_ids=True,
         start_ns=start_ns,
     )
 
 
-def _process_event(message: Any, queue: str = "") -> RabbitMQConsumeEvent:
+def _process_event(message: Any, queue: str = "") -> MessagingConsumeEvent:
     destination = str(getattr(message, "exchange", None) or getattr(message, "routing_key", None) or "")
     return _consume_event(
         rabbitmqx.CONSUME_OP,
@@ -231,7 +272,7 @@ def _process_event(message: Any, queue: str = "") -> RabbitMQConsumeEvent:
 
 def _receive_event(
     instance: Any, message: Any, destination: str, start_ns: Optional[int] = None
-) -> RabbitMQConsumeEvent:
+) -> MessagingConsumeEvent:
     return _consume_event(
         rabbitmqx.GET_OP,
         SpanDirection.INBOUND,
@@ -268,7 +309,7 @@ def _traced_callback(callback: Callable[[Any], Any], queue: str) -> Callable[[An
     async def traced(message: Any) -> Any:
         if not getattr(aio_pika, "_datadog_patch", False):
             return await _call_callback(callback, message)
-        with _mark_processing(message), core.context_with_event(_process_event(message, queue)) as ctx:
+        with _mark_processing(message), _message_context(_process_event(message, queue)) as ctx:
             _dispatch_receive(queue, message, ctx)
             return await _call_callback(callback, message)
 
@@ -307,13 +348,13 @@ async def _receive(
     except ignored_exceptions:
         raise
     except BaseException:
-        with core.context_with_event(_receive_event(instance, None, destination, start_ns=start_ns)):
+        with _message_context(_receive_event(instance, None, destination, start_ns=start_ns)):
             raise
 
     if message is None:
         return None
 
-    with core.context_with_event(_receive_event(instance, message, destination, start_ns=start_ns)) as ctx:
+    with _message_context(_receive_event(instance, message, destination, start_ns=start_ns)) as ctx:
         _dispatch_receive(destination, message, ctx)
     return message
 
@@ -357,7 +398,7 @@ async def _traced_process(
             yield incoming
         return
 
-    with _mark_processing(instance), core.context_with_event(_process_event(instance)):
+    with _mark_processing(instance), _message_context(_process_event(instance)):
         async with original as incoming:
             yield incoming
 

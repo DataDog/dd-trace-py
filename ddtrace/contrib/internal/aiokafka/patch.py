@@ -15,7 +15,6 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
-from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils import set_argument_value
 from ddtrace.internal.utils.formats import asbool
@@ -96,11 +95,6 @@ def parse_send(instance, args, kwargs):
     return topic, value, headers, partition, key, servers
 
 
-def _dispatch_send_result(ctx, exc_info=(None, None, None), record_metadata=None):
-    core.dispatch("aiokafka.send.completed", (ctx, exc_info, record_metadata))
-    ctx.dispatch_ended_event(*exc_info)
-
-
 async def traced_send(func, instance, args, kwargs):
     topic, value, headers, partition, key, bootstrap_servers = parse_send(instance, args, kwargs)
     cluster_id = await _get_cluster_id(instance.client, topic)
@@ -123,7 +117,16 @@ async def traced_send(func, instance, args, kwargs):
         partition=partition,
     )
 
-    with core.context_with_event(event, dispatch_end_event=False) as ctx:
+    def on_result(record_metadata):
+        partition = getattr(record_metadata, "partition", None)
+        offset = getattr(record_metadata, "offset", None)
+        if isinstance(partition, int):
+            event.partition = partition
+        if isinstance(offset, int):
+            event.message_offset = offset
+        core.dispatch("aiokafka.send.completed", (ctx, record_metadata))
+
+    with core.context_with_event(event) as ctx:
         core.set_item("kafka_cluster_id", cluster_id)
 
         for header_key, header_value in tracing_headers.items():
@@ -132,26 +135,8 @@ async def traced_send(func, instance, args, kwargs):
         core.dispatch("aiokafka.send.start", (topic, value, key, headers, ctx, partition))
         args, kwargs = set_argument_value(args, kwargs, 5, "headers", headers, override_unset=True)
 
-        try:
-            result = await func(*args, **kwargs)
-        except BaseException as error:
-            _dispatch_send_result(ctx, (type(error), error, error.__traceback__))
-            raise
-
-        def sent_callback(future):
-            try:
-                record_metadata = future.result()
-                result_partition = getattr(record_metadata, "partition", None)
-                result_offset = getattr(record_metadata, "offset", None)
-                if isinstance(result_partition, int):
-                    event.partition = result_partition
-                if isinstance(result_offset, int):
-                    event.message_offset = result_offset
-                _dispatch_send_result(ctx, record_metadata=record_metadata)
-            except Exception as error:
-                _dispatch_send_result(ctx, (type(error), error, error.__traceback__))
-
-        result.add_done_callback(sent_callback)
+        result = await func(*args, **kwargs)
+        ctx.end_when_done(result, on_result)
         return result
 
 
@@ -195,12 +180,11 @@ async def traced_getone(func, instance, args, kwargs):
         component=config.aiokafka.integration_name,
         integration_config=config.aiokafka,
         service=trace_utils.ext_service(None, config.aiokafka),
+        start_ns=start_ns,
         error=err,
     )
 
     with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
-        span.start_ns = start_ns
         core.set_item("kafka_cluster_id", cluster_id)
         event.cluster_id = cluster_id
         event.received_message = message is not None

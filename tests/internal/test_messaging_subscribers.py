@@ -9,14 +9,10 @@ from ddtrace._trace.subscribers.kafka import KafkaConsumeSubscriber
 from ddtrace._trace.subscribers.kafka import KafkaProduceSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingProduceSubscriber
-from ddtrace._trace.subscribers.rabbitmq import RabbitMQConsumeSubscriber
-from ddtrace._trace.subscribers.rabbitmq import RabbitMQProduceSubscriber
 from ddtrace.contrib._events.kafka import KafkaConsumeEvent
 from ddtrace.contrib._events.kafka import KafkaProducerEvent
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
-from ddtrace.contrib._events.rabbitmq import RabbitMQConsumeEvent
-from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.internal import core
 from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
 from ddtrace.internal.core import event_hub
@@ -51,8 +47,6 @@ def _message_event(event_class, **kwargs):
     (
         (MessagingProduceSubscriber, MessagingProducerEvent),
         (MessagingConsumeSubscriber, MessagingConsumeEvent),
-        (RabbitMQProduceSubscriber, RabbitMQProducerEvent),
-        (RabbitMQConsumeSubscriber, RabbitMQConsumeEvent),
     ),
 )
 def test_sampling_sees_message_changes_of_products(test_spans, monkeypatch, subscriber, event_class):
@@ -72,8 +66,6 @@ def test_sampling_sees_message_changes_of_products(test_spans, monkeypatch, subs
         assert span.get_tag("messaging.destination.name") == "changed"
         if is_producer:
             assert span.context.sampling_priority == 2
-        if subscriber.__name__.startswith("RabbitMQ"):
-            assert span.resource == "changed"
 
 
 def test_parent_comes_from_the_message_headers_that_a_product_set(test_spans):

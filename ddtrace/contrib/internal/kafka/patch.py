@@ -295,14 +295,12 @@ def _instrument_message(messages, start_ns, instance, err):
         component=config.kafka.integration_name,
         integration_config=config.kafka,
         service=trace_utils.ext_service(None, config.kafka),
+        start_ns=start_ns,
         error=err,
     )
 
     with core.context_with_event(event) as event_ctx:
         span = span_from_context(event_ctx)
-
-        # reset span start time to before function call
-        span.start_ns = start_ns
         cluster_id = None
         if first_message is not None:
             cluster_id = _get_cluster_id(instance, topic)

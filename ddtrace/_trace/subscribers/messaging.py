@@ -3,6 +3,7 @@ from typing import Any
 from typing import Optional
 from typing import cast
 
+from ddtrace._trace.context import Context
 from ddtrace._trace.messaging import MessagingEvent
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.contrib import trace_utils
@@ -108,16 +109,58 @@ class MessagingProduceSubscriber(MessagingSubscriber):
 class MessagingConsumeSubscriber(MessagingSubscriber):
     event_names = (MessagingConsumeEvent.event_name,)
 
+    @staticmethod
+    def _extract_context(headers: dict[str, Any]) -> Context:
+        # HTTPPropagator.extract has no return annotation in the legacy propagation API.
+        return HTTPPropagator.extract(  # type: ignore[no-untyped-call, no-any-return]
+            {
+                str(key): value.decode("utf-8", errors="ignore")
+                if isinstance(value, (bytes, bytearray))
+                else str(value)
+                for key, value in headers.items()
+                if value is not None
+            }
+        )
+
+    @staticmethod
+    def _propagates(event: MessagingConsumeEvent) -> bool:
+        return bool(event.message_headers) and event.integration_config.distributed_tracing_enabled
+
+    @classmethod
+    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
+        event: MessagingConsumeEvent = ctx.event
+        if cls._propagates(event) and not event.propagation_as_span_links:
+            parent = cls._extract_context(event.message_headers[0])
+            if (parent.trace_id and parent.span_id) or (
+                event.use_context_without_ids
+                and (
+                    parent._span_links
+                    # Baggage alone does not replace a local parent.
+                    or (parent.get_all_baggage_items() and tracer.context_provider.active() is None)
+                )
+            ):
+                event.parent = parent
+                if event.activate:
+                    ctx.set_item("displaced_context", (tracer.context_provider.active(),))
+        super()._prepare_span(ctx)
+
     @classmethod
     def _on_context_ended(
         cls,
         ctx: core.ExecutionContext[Any],
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
+        event: MessagingConsumeEvent = ctx.event
+        if event.propagation_as_span_links and cls._propagates(event):
+            event.span_links.extend(cls._extract_context(headers) for headers in event.message_headers)
         try:
             super()._on_context_ended(ctx, exc_info)
         finally:
-            if ctx.event.flush_on_end:
+            # A remote parent cannot restore the local span displaced by activation.
+            displaced = ctx.get_item("displaced_context")
+            if displaced is not None:
+                tracer.context_provider.activate(displaced[0])
+            if event.flush_on_end:
                 tracer.flush()  # type: ignore[no-untyped-call]
 
     @classmethod

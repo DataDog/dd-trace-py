@@ -49,13 +49,20 @@ class MessagingConsumeEvent(MessagingEvent):
     event_name = MessagingEvents.CONSUME.value
     span_kind = SpanKind.CONSUMER
 
+    # Raw headers of each message. With propagation enabled, the context of the first one is the parent, or the contexts
+    # of all are span links. Messages can be added until the span finishes if they are span links.
+    # Pass copies: span links are read when the span ends, after user code may have changed the headers.
+    message_headers: list[dict[str, Any]] = event_field(default_factory=list)
+    propagation_as_span_links: bool = event_field(default=False)
+    # Whether an upstream context without ids is used too, for its baggage or its links to a trace that it restarted.
+    use_context_without_ids: bool = event_field(default=False)
+    # Send the trace as soon as the span finishes, for processes that exit right after it.
+    flush_on_end: bool = event_field(default=False)
+
     messaging_operation: InitVar[str] = event_field()
     # None keeps messaging_operation as the literal span name.
     provider: InitVar[Optional[str]] = event_field(default=None)
     direction: InitVar[SpanDirection] = event_field(default=SpanDirection.PROCESSING)
-
-    # Send the trace as soon as the span finishes, for processes that exit right after it.
-    flush_on_end: bool = event_field(default=False)
 
     def __post_init__(self, messaging_operation: str, provider: Optional[str], direction: SpanDirection) -> None:
         self.operation_name = _span_name(messaging_operation, provider, direction)

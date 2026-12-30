@@ -14,6 +14,7 @@ from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
 from ddtrace.internal.settings._config import config
 from ddtrace.trace import tracer
 from tests.contrib.aio_pika.conftest import AMQP_URL
+from tests.contrib.config import RABBITMQ_CONFIG
 from tests.utils import override_config
 from tests.utils import override_global_config
 
@@ -520,6 +521,33 @@ async def test_baggage_only_message_preserves_active_local_parent(rabbitmq_conne
     process = next(span for span in test_spans.spans if span.name == "rabbitmq.consume")
     assert receive.parent_id == local.span_id
     assert process.parent_id == local.span_id
+
+
+@pytest.mark.asyncio
+async def test_port_set_by_callback_is_kept(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue("ddtrace-aio-pika-callback-port", exclusive=True)
+    processed = asyncio.Event()
+    ports = []
+
+    async def callback(message):
+        span = tracer.current_span()
+        ports.append(span.get_metric("network.destination.port"))
+        span._set_attribute("network.destination.port", 9000)
+        span.set_tag("out.host", "changed")
+        processed.set()
+
+    consumer_tag = await queue.consume(callback, no_ack=True)
+    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
+    await asyncio.wait_for(processed.wait(), timeout=2)
+    await queue.cancel(consumer_tag)
+    await asyncio.sleep(0)
+
+    (span,) = [span for span in test_spans.pop() if span.name == "rabbitmq.consume"]
+    assert ports == [RABBITMQ_CONFIG["port"]]
+    assert span.get_metric("network.destination.port") == 9000
+    # The other connection tags are written again when the span finishes.
+    assert span.get_tag("out.host") == RABBITMQ_CONFIG["host"]
 
 
 @pytest.mark.asyncio

@@ -922,7 +922,7 @@ def _aiokafka_send_start():
 
 
 def _aiokafka_send_completed():
-    aiokafka_dsm.dsm_aiokafka_send_completed(None, (None, None, None), FakeRecordMetadata())
+    aiokafka_dsm.dsm_aiokafka_send_completed(None, FakeRecordMetadata())
 
 
 def _aiokafka_consume():
