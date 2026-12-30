@@ -66,21 +66,29 @@ def test_no_active_test(browser_subscribers) -> None:
     assert driver.mock_calls == []
 
 
+# Installs the mocks at import time, so they are active before the nested process creates its session managers.
+_NO_NETWORK_PLUGIN = """
+from unittest.mock import patch
+
+from tests.testing.mocks import mock_api_client_settings
+from tests.testing.mocks import setup_standard_mocks
+
+_api_client_patch = patch(
+    "ddtrace.testing.internal.session_manager.APIClient", return_value=mock_api_client_settings()
+)
+_api_client_patch.start()
+_standard_mocks = setup_standard_mocks()
+_standard_mocks.__enter__()
+"""
+
+
 def test_nested_session_keeps_browser_subscribers(pytester: Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("_DD_CIVISIBILITY_USE_CI_CONTEXT_PROVIDER", raising=False)
-    monkeypatch.delenv("_CI_DD_API_KEY", raising=False)
-    monkeypatch.setenv("DD_CIVISIBILITY_AGENTLESS_ENABLED", "true")
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    monkeypatch.delenv("PYTEST_XDIST_TESTRUNUID", raising=False)
+    monkeypatch.setenv("DD_CIVISIBILITY_CODE_COVERAGE_REPORT_UPLOAD_ENABLED", "false")
     pytester.makepyfile(
-        dd_no_network="""
-        from unittest.mock import Mock
-
-        def pytest_configure(config):
-            from ddtrace.testing.internal.pytest.plugin import SESSION_MANAGER_STASH_KEY, _stash_get
-
-            session_manager = _stash_get(config, SESSION_MANAGER_STASH_KEY, None)
-            session_manager.writer = Mock()
-            session_manager.coverage_writer = Mock()
-        """,
+        dd_no_network=_NO_NETWORK_PLUGIN,
         inner="def test_inner(): pass",
         test_outer="""
         from unittest.mock import Mock
