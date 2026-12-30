@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where ``str.join`` could cause a ``SystemError`` in application
+    code when the hash of a tainted ``str`` subclass element removed items from the joined list.
