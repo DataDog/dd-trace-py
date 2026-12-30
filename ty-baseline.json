@@ -2157,14 +2157,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/logbook/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 8,
-        "endColumn": 20,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/mariadb/patch.py": [
       {
         "rule": "no-matching-overload",
