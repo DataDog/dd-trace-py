@@ -4,6 +4,7 @@ import logging
 import os
 import signal
 import time
+from typing import Union
 from unittest import mock
 
 import msgpack
@@ -455,6 +456,17 @@ def test_dsm_pathway_codec_decode_byte_encoding():
     ctx = DsmPathwayCodec.decode(carrier, processor)
 
     assert ctx.hash == decoded_hash
+    assert ctx.pathway_start_sec == mocked_time
+    assert ctx.current_edge_start_sec == mocked_time
+
+
+@pytest.mark.parametrize("encoded_string", ["abc", b"abc", "a"])
+@mock.patch("time.time", mock.MagicMock(return_value=mocked_time))
+def test_dsm_pathway_codec_decode_invalid_base64(encoded_string: Union[str, bytes]) -> None:
+    carrier = {PROPAGATION_KEY_BASE_64: encoded_string}
+    ctx = DsmPathwayCodec.decode(carrier, processor)
+
+    assert ctx.hash == processor.new_pathway().hash
     assert ctx.pathway_start_sec == mocked_time
     assert ctx.current_edge_start_sec == mocked_time
 

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Data Streams Monitoring: Fixes an issue where consuming a message with a malformed pathway
+    context header raised a ``binascii.Error``, for example from ``set_consume_checkpoint``. A new
+    pathway is now started instead.
