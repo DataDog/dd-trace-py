@@ -4,16 +4,19 @@ from ddtrace import config
 from ddtrace._trace.sampler import DatadogSampler
 from ddtrace._trace.sampling_rule import SamplingRule
 from ddtrace._trace.subscribers.kafka import KafkaConsumeSubscriber
+from ddtrace._trace.subscribers.kafka import KafkaProduceSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingProduceSubscriber
 from ddtrace._trace.subscribers.rabbitmq import RabbitMQConsumeSubscriber
 from ddtrace._trace.subscribers.rabbitmq import RabbitMQProduceSubscriber
 from ddtrace.contrib._events.kafka import KafkaConsumeEvent
+from ddtrace.contrib._events.kafka import KafkaProducerEvent
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.contrib._events.rabbitmq import RabbitMQConsumeEvent
 from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.internal import core
+from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
 from ddtrace.internal.core import event_hub
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.span_bus import span_from_context
@@ -91,3 +94,38 @@ def test_inject_headers_gets_only_propagation_headers(test_spans):
         parent_id = str(span_from_context(ctx).span_id)
     assert (first["message-id"], second["message-id"]) == ("1", "2")
     assert first["x-datadog-parent-id"] == second["x-datadog-parent-id"] == parent_id
+
+
+@pytest.mark.parametrize("overwrite", (False, True))
+@pytest.mark.parametrize(
+    "subscriber,event_class",
+    ((MessagingProduceSubscriber, MessagingProducerEvent), (MessagingConsumeSubscriber, MessagingConsumeEvent)),
+)
+def test_tags_changed_by_the_application(test_spans, subscriber, event_class, overwrite):
+    subscriber.register()
+    event = _message_event(event_class, tags={"actor.name": "original"}, overwrite_user_tags=overwrite)
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        span.set_tag("actor.name", "user")
+        span.set_tag("messaging.destination.name", "user")
+        event.message_id = "learned"
+    expected = ("original", "original") if overwrite else ("user", "user")
+    assert (span.get_tag("actor.name"), span.get_tag("messaging.destination.name")) == expected
+    assert span.get_tag(MESSAGING_MESSAGE_ID) == "learned"
+
+
+@pytest.mark.parametrize(
+    "subscriber,event_class",
+    ((KafkaProduceSubscriber, KafkaProducerEvent), (KafkaConsumeSubscriber, KafkaConsumeEvent)),
+)
+def test_kafka_overwrites_tags_changed_by_the_application(test_spans, subscriber, event_class):
+    subscriber.register()
+    event = _message_event(event_class, topic="topic", tags={"custom": "event"})
+    changed = ("custom", "kafka.topic", "messaging.destination.name", "messaging.system")
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        for tag in changed:
+            span.set_tag(tag, "user")
+        span.set_tag("other", "user")
+    assert [span.get_tag(tag) for tag in changed] == ["event", "topic", "topic", "kafka"]
+    assert span.get_tag("other") == "user"

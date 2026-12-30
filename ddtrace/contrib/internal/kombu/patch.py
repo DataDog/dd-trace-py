@@ -111,6 +111,7 @@ def traced_receive(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
         activate_distributed_headers=True,
         component=config.kombu.integration_name,
         integration_config=config.kombu,
+        overwrite_user_tags=True,
         service=service,
         resource=exchange,
         tags={
@@ -139,6 +140,7 @@ def traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
         distributed_headers=args[HEADER_POS],
         component=config.kombu.integration_name,
         integration_config=config.kombu,
+        overwrite_user_tags=True,
         service=service,
         resource=exchange_name,
         tags={

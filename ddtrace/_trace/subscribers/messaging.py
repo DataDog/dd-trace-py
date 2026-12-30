@@ -1,9 +1,9 @@
 from types import TracebackType
 from typing import Any
 from typing import Optional
-from typing import Union
 from typing import cast
 
+from ddtrace._trace.messaging import MessagingEvent
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
@@ -18,7 +18,7 @@ from ddtrace.internal.span_bus import span_from_context
 from ddtrace.propagation.http import HTTPPropagator
 
 
-def _populate_messaging_tags(event: Union[MessagingProducerEvent, MessagingConsumeEvent]) -> None:
+def _populate_messaging_tags(event: MessagingEvent) -> None:
     tags = event.tags
     if event.messaging_system is not None:
         tags[MESSAGING_SYSTEM] = event.messaging_system
@@ -32,14 +32,31 @@ def _populate_messaging_tags(event: Union[MessagingProducerEvent, MessagingConsu
         tags[MESSAGING_BATCH_COUNT] = event.batch_count
 
 
-class MessagingProduceSubscriber(TracingSubscriber[MessagingProducerEvent]):
-    event_names = (MessagingProducerEvent.event_name,)
+class MessagingSubscriber(TracingSubscriber[Any]):
+    """Tags the message data that producers and consumers share, at the start and again for what is learned later."""
 
     @classmethod
     def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
         # Tags must be on the span before on_started injects headers, which triggers sampling.
         _populate_messaging_tags(ctx.event)
         super()._prepare_span(ctx)
+
+    @classmethod
+    def _on_context_ended(
+        cls,
+        ctx: core.ExecutionContext[Any],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+    ) -> None:
+        event: MessagingEvent = ctx.event
+        _populate_messaging_tags(event)
+        if event.overwrite_user_tags:
+            # As if all tags were learned after the start.
+            event._start_tags = {}
+        super()._on_context_ended(ctx, exc_info)
+
+
+class MessagingProduceSubscriber(MessagingSubscriber):
+    event_names = (MessagingProducerEvent.event_name,)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:
@@ -66,23 +83,14 @@ class MessagingProduceSubscriber(TracingSubscriber[MessagingProducerEvent]):
         _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: MessagingProducerEvent = ctx.event
-        _populate_messaging_tags(event)
         span = span_from_context(ctx)
-        for key, value in event.tags.items():
-            span._set_attribute(key, value)
-
         for link_ctx in event.span_links:
             if link_ctx.trace_id and link_ctx.span_id:
                 span.link_span(link_ctx)
 
 
-class MessagingConsumeSubscriber(TracingSubscriber[MessagingConsumeEvent]):
+class MessagingConsumeSubscriber(MessagingSubscriber):
     event_names = (MessagingConsumeEvent.event_name,)
-
-    @classmethod
-    def _prepare_span(cls, ctx: core.ExecutionContext[Any]) -> None:
-        _populate_messaging_tags(ctx.event)
-        super()._prepare_span(ctx)
 
     @classmethod
     def on_ended(
@@ -91,11 +99,7 @@ class MessagingConsumeSubscriber(TracingSubscriber[MessagingConsumeEvent]):
         _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: MessagingConsumeEvent = ctx.event
-        _populate_messaging_tags(event)
         span = span_from_context(ctx)
-        for key, value in event.tags.items():
-            span._set_attribute(key, value)
-
         for link_ctx in event.span_links:
             if link_ctx.trace_id and link_ctx.span_id:
                 span.link_span(link_ctx)

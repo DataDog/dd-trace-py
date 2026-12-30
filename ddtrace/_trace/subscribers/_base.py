@@ -5,18 +5,26 @@ from typing import ClassVar
 from typing import Generic
 from typing import Optional
 from typing import TypeVar
+from typing import Union
 
 from ddtrace import config
+from ddtrace._trace.context import Context
 from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.events import TracingEvents
+from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.propagation import activate_distributed_headers
 from ddtrace._trace.span import Span
 from ddtrace.constants import _SPAN_MEASURED_KEY
+from ddtrace.constants import ERROR_MSG
+from ddtrace.constants import ERROR_TYPE
 from ddtrace.constants import SPAN_KIND
+from ddtrace.constants import USER_KEEP
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.events.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.update import ContextUpdateEvent
+from ddtrace.internal.core.events.update import OperationError
 from ddtrace.internal.core.span_lifecycle import SpanContextSnapshot
 from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleEvents
@@ -26,6 +34,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.span_bus import store_span_on_context
+from ddtrace.internal.utils.formats import format_exception_type
 from ddtrace.internal.utils.service import set_service_and_source
 from ddtrace.trace import tracer
 
@@ -34,11 +43,54 @@ log = get_logger(__name__)
 
 TracingEventType = TypeVar("TracingEventType", bound=TracingEvent)
 
+# PERF: shared by every event that starts without tags. Do not change it.
+_NO_TAGS: dict[str, str] = {}
 
-def _is_error(event: TracingEvent, exc: BaseException) -> bool:
+
+def _set_error(span: Span, error: Union[BaseException, OperationError]) -> None:
+    if isinstance(error, BaseException):
+        if error.__traceback__ is not None:
+            span.set_exc_info(type(error), error, error.__traceback__)
+            return
+        # An error that was never raised, which set_exc_info skips. It also skips these two.
+        if isinstance(error, tuple(span._ignored_exceptions or ())) or (
+            isinstance(error, SystemExit) and error.code == 0
+        ):
+            return
+        try:
+            message = str(error)
+        except Exception:
+            message = type(error).__name__
+        error = OperationError(format_exception_type(type(error)), message)
+    span.error = 1
+    if error.type is not None:
+        span._set_attribute(ERROR_TYPE, error.type)
+    if error.message is not None:
+        span._set_attribute(ERROR_MSG, error.message)
+
+
+def _set_changes_since_start(ctx: core.ExecutionContext[TracingEventType]) -> None:
+    """Report what the integration learned after the start, without touching tags that only user code changed."""
+    event = ctx.event
+    start_tags = event._start_tags
+    if event.tags == start_tags and event.resource == event._start_resource:
+        return
+    # Without start tags the span was not started by _start_span.
+    span = find_span_on_context(ctx)
+    if span is None or start_tags is None:
+        return
+    for key, value in event.tags.items():
+        if key not in start_tags or start_tags[key] != value:
+            span._set_attribute(key, value)
+    if event.resource and event.resource != event._start_resource:
+        set_instrumentation_resource(span, event.resource)
+
+
+def _is_error(event: Optional[TracingEvent], exc: BaseException) -> bool:
     """Ask event.is_error. If it fails, the exception is an error, and the span still finishes."""
+    is_error = getattr(event, "is_error", None)
     try:
-        return event.is_error is None or event.is_error(exc)
+        return is_error is None or is_error(exc)
     except Exception:
         log.debug("is_error failed for %r", type(exc), exc_info=True)
         return True
@@ -50,29 +102,36 @@ def _finish_span(
 ) -> None:
     """Finish the span in the context.
 
-    If no span is present, do nothing.
     Reimplementing finish span here prevents circular import with trace_handlers.
     Once every integration adopts the events API, trace_handlers._finish_span
     should be completely removed.
     """
     span = span_from_context(ctx)
-    if not span:
-        return
-
     event = ctx.event
-    if event.resolve_service_on_end and event.service_mode is ServiceMode.RESOLVE:
+    if event.service_mode is ServiceMode.RESOLVE and event.integration_config is not None:
         set_service_and_source(
             span,
             ctx.get_item("service", event.service),
-            event.integration_config or dict(),
+            event.integration_config,
             default_service_key=event.default_service_key,
         )
 
     exc_type, exc_value, exc_traceback = exc_info
-    if exc_type and exc_value and exc_traceback and _is_error(event, exc_value):
+    error = event.error
+    if (
+        exc_type
+        and exc_value
+        and exc_traceback
+        and not isinstance(exc_value, event.ignored_exceptions)
+        and _is_error(event, exc_value)
+    ):
         span.set_exc_info(exc_type, exc_value, exc_traceback)
+    elif isinstance(error, BaseException):
+        _set_error(span, error)
     elif ctx.get_item("should_set_traceback", False):
         span.set_traceback()
+    if isinstance(error, OperationError):
+        _set_error(span, error)
     span.finish(finish_time=event.finish_time)
 
 
@@ -98,10 +157,12 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
             override=getattr(event, "distributed_headers_config_override", None),
         )
 
+    # Without a config nothing sets the service after the start.
+    inherit_service = event.service_mode is ServiceMode.RESOLVE_AFTER_START and integration_config is not None
     span_kwargs: dict[str, Any] = {
         "span_type": event.span_type,
         "resource": event.resource,
-        "service": None if event.service_mode is ServiceMode.RESOLVE_AFTER_START else event.service,
+        "service": None if inherit_service else event.service,
         "activate": event.activate,
     }
 
@@ -112,7 +173,14 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         # re-get span_kwargs in case an inferred span was created and we have a new span_kwargs.child_of field
         span_kwargs = ctx.get_item("span_kwargs", span_kwargs)
 
-    default_child_of = tracer.context_provider.active() if event.use_active_context else event.distributed_context
+    default_child_of: Optional[Union[Span, Context]]
+    if event.parent is not None:
+        parent = event.parent
+        default_child_of = find_span_on_context(parent) if isinstance(parent, core.ExecutionContext) else parent
+    elif event.use_active_context:
+        default_child_of = tracer.context_provider.active()
+    else:
+        default_child_of = event.distributed_context
     if default_child_of is not None:
         span_kwargs.setdefault("child_of", default_child_of)
 
@@ -125,15 +193,19 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         span._set_attribute(SPAN_KIND, event.span_kind)
     for _k, _v in event.tags.items():
         span._set_attribute(_k, _v)
+    for ignored_exception in event.ignored_exceptions:
+        span._ignore_exception(ignored_exception)
+    event._start_tags = event.tags.copy() if event.tags else _NO_TAGS
+    event._start_resource = event.resource
 
     if event.measured:
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
 
-    if event.service_mode is not ServiceMode.KEEP:
+    if event.service_mode is not ServiceMode.KEEP and integration_config is not None:
         set_service_and_source(
             span,
             event.service or ctx.get_item("service") or "",
-            integration_config or dict(),
+            integration_config,
             default_service_key=event.default_service_key,
         )
     store_span_on_context(ctx, span)
@@ -169,6 +241,9 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
     - span.starting.<identifier>: before the span is created, the event can still be changed
     - span.started.<identifier>: after the span is created and on_started handlers ran
     - span.finishing.<identifier>: before on_ended handlers run and the span is finished
+
+    Integrations can change event.tags, event.resource and event.error until the context ends. The changes to tags and
+    resource are on the span when on_ended handlers run.
 
     Example:
         class MySpanSubscriber(TracingSubscriber):
@@ -208,15 +283,38 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
         ctx: core.ExecutionContext[TracingEventType],
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
+        if find_span_on_context(ctx) is None:
+            # The start failed before the span existed. Handlers would take the enclosing span for it and finish that.
+            return
         try:
             try:
                 _dispatch_lifecycle(_SPAN_FINISHING, ctx)
             finally:
+                _set_changes_since_start(ctx)
                 for handler in cls._ended_handlers:
                     handler(ctx, exc_info)
         finally:
             if getattr(ctx.event, "_end_span", True):
                 _finish_span(ctx, exc_info)
+
+
+class ContextUpdateSubscriber(Subscriber):
+    event_names: Sequence[str] = (ContextUpdateEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: ContextUpdateEvent) -> None:
+        event = event_instance
+        span = tracer.current_span() if event.context is None else find_span_on_context(event.context)
+        if span is None:
+            return
+        if event.resource is not None:
+            set_instrumentation_resource(span, event.resource)
+        for key, value in event.tags.items():
+            span._set_attribute(key, value)
+        if event.error is not None:
+            _set_error(span, event.error)
+        if event.keep:
+            span._override_sampling_decision(USER_KEEP)
 
 
 class SpanExceptionSubscriber(Subscriber):
@@ -226,7 +324,9 @@ class SpanExceptionSubscriber(Subscriber):
     def on_event(cls, event: ContextExceptionEvent) -> None:
         span = find_span_on_context(event.context)
         exc_type, exc_value, traceback = event.exc_info
-        if span is not None and exc_type is not None and exc_value is not None and traceback is not None:
+        if span is None or exc_type is None or exc_value is None or traceback is None:
+            return
+        if _is_error(getattr(event.context, "event", None), exc_value):
             span.set_exc_info(exc_type, exc_value, traceback)
 
 

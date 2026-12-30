@@ -25,15 +25,18 @@ class KafkaEvent(TracingEvent):
 class KafkaProducerEvent(MessagingProducerEvent, KafkaEvent):
     event_name = "kafka.produce"
 
+    overwrite_user_tags: bool = event_field(default=True)
+
 
 @dataclass
 class KafkaConsumeEvent(MessagingConsumeEvent, KafkaEvent):
     event_name = "kafka.consume"
 
+    overwrite_user_tags: bool = event_field(default=True)
+
     group_id: Optional[str] = event_field(default=None)
     received_message: Optional[bool] = event_field(default=None)
     topics_partitions: Optional[dict[str, list[int]]] = event_field(default=None)
-    error: Optional[BaseException] = event_field(default=None)
 
     message_headers: list[dict[str, Any]] = event_field(default_factory=list)
     propagation_as_span_links: bool = event_field(default=False)

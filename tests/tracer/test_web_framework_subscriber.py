@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 
 from ddtrace import config
+from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace.ext import http
@@ -21,7 +22,7 @@ class _NoCompletionTaggingEvent(WebFrameworkRequestEvent):
 
 @dataclass
 class _NoCompletionServiceEvent(WebFrameworkRequestEvent):
-    resolve_service_on_end = False
+    service_mode: ServiceMode = ServiceMode.RESOLVE_ONCE
 
 
 def _event(event_type: type[WebFrameworkRequestEvent] = WebFrameworkRequestEvent, **fields: Any) -> Any:
@@ -143,7 +144,7 @@ def test_response_started_without_span_is_ignored() -> None:
 
 
 def test_completion_tagging_can_be_disabled(test_spans: Any) -> None:
-    event = _event(_NoCompletionTaggingEvent, resource="GET /path", additional_tags={"extra": "tag"})
+    event = _event(_NoCompletionTaggingEvent, resource="GET /path", tags={"extra": "tag"})
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
         event.response_status_code = 200

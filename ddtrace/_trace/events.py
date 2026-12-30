@@ -4,15 +4,19 @@ from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import ClassVar
 from typing import Optional
+from typing import Union
 from typing import cast
 
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 from ddtrace.internal.core.events.database import DatabaseOperationBaseEvent
+from ddtrace.internal.core.events.update import OperationError
 from ddtrace.internal.settings.integration import IntegrationConfig
 
 
@@ -34,8 +38,10 @@ class ServiceMode(Enum):
 
     # Start with event.service, then apply service mapping and set the source, again when the span finishes.
     RESOLVE = "resolve"
+    # As RESOLVE, but only when the span starts. Completion keeps a service that was replaced in between.
+    RESOLVE_ONCE = "resolve_once"
     # Start with the inherited service, then apply event.service as RESOLVE does, once. The span gets the version
-    # tag of the service it inherited.
+    # tag of the service it inherited. Without an integration config, start with event.service.
     RESOLVE_AFTER_START = "resolve_after_start"
     # Keep the service and source chosen at creation: event.service, or the inherited ones when it is None.
     KEEP = "keep"
@@ -53,9 +59,6 @@ class TracingEvent(Event):
     span_type: ClassVar[Optional[str]]
     # An empty kind leaves the span without a span.kind tag.
     span_kind: ClassVar[str]
-    # If False, finishing the span does not resolve its service again. Events whose spans
-    # outlive the code that set the service (for example, streamed responses) disable it.
-    resolve_service_on_end: ClassVar[bool] = True
 
     # These attributes are required but can be known only at instance-creation time.
     # None leaves the span without a component tag.
@@ -76,6 +79,9 @@ class TracingEvent(Event):
     use_active_context: bool = True  # if True, use the active span ctx as parent
     service: Optional[str] = None
     distributed_context: Optional["ActiveTrace"] = None  # if set, use the context as parent
+    # If set, the parent, whatever is active: a span, a trace context, which makes the span a local root, or the span of
+    # another open or ended execution context. As with child_of, finishing an activated span activates its parent.
+    parent: Optional[Union["ActiveTrace", core.ExecutionContext[Any]]] = None
     resource: Optional[str] = None
     measured: bool = True
     activate_distributed_headers: bool = False
@@ -88,6 +94,16 @@ class TracingEvent(Event):
     finish_time: Optional[float] = None
     # Decides whether an exception that ends the context marks the span as an error. None: every exception does.
     is_error: Optional[Callable[[BaseException], bool]] = None
+    # Exceptions that are not an error of the span, also when other code records them on it. Prefer it to is_error,
+    # which is for decisions that depend on more than the type and only applies to the exception that ends the context.
+    ignored_exceptions: tuple[type[BaseException], ...] = ()
+    # An error that the library reported. An OperationError replaces the type and message of an exception that ends the
+    # context, whose stack stays. An exception here is only used if no other ends the context.
+    error: Optional[Union[BaseException, OperationError]] = None
+
+    # The tags and the resource that the span started with. The span gets later changes to them when it finishes.
+    _start_tags: Optional[dict[str, str]] = field(default=None, init=False)
+    _start_resource: Optional[str] = field(default=None, init=False)
 
     @classmethod
     def create(
@@ -102,13 +118,14 @@ class TracingEvent(Event):
         use_active_context: bool = True,
         service: Optional[str] = None,
         distributed_context: Optional["ActiveTrace"] = None,
+        parent: Optional[Union["ActiveTrace", core.ExecutionContext[Any]]] = None,
         resource: Optional[str] = None,
         measured: bool = True,
         activate_distributed_headers: bool = False,
-        resolve_service_on_end: bool = True,
         service_mode: ServiceMode = ServiceMode.RESOLVE,
         start_ns: Optional[int] = None,
         is_error: Optional[Callable[[BaseException], bool]] = None,
+        ignored_exceptions: tuple[type[BaseException], ...] = (),
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
         without having to define a subclass when the span has no additional properties.
@@ -128,18 +145,18 @@ class TracingEvent(Event):
             use_active_context=use_active_context,
             service=service,
             distributed_context=distributed_context,
+            parent=parent,
             resource=resource,
             measured=measured,
             activate_distributed_headers=activate_distributed_headers,
             service_mode=service_mode,
             start_ns=start_ns,
             is_error=is_error,
+            ignored_exceptions=ignored_exceptions,
         )
         event.operation_name = operation_name
         setattr(event, "span_type", span_type)
         setattr(event, "span_kind", span_kind)
-        if not resolve_service_on_end:
-            setattr(event, "resolve_service_on_end", False)
         return event
 
 

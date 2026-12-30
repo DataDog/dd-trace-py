@@ -3,8 +3,8 @@ from enum import Enum
 from typing import Any
 from typing import Optional
 
+from ddtrace._trace.messaging import MessagingEvent
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
-from ddtrace.contrib._events.messaging import MessagingEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.internal.core.events import event_field
 
