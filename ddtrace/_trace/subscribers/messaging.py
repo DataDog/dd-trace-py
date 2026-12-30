@@ -8,6 +8,7 @@ from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
+from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.constants import MESSAGING_BATCH_COUNT
 from ddtrace.internal.constants import MESSAGING_DESTINATION_NAME
@@ -30,6 +31,19 @@ def _populate_messaging_tags(event: MessagingEvent) -> None:
         tags[MESSAGING_MESSAGE_ID] = event.message_id
     if event.batch_count is not None:
         tags[MESSAGING_BATCH_COUNT] = event.batch_count
+    if event.target_name is not None:
+        tags[net.TARGET_NAME] = event.target_name
+
+
+def link_message_carriers(ctx: core.ExecutionContext[Any]) -> None:
+    """Link the span to every message carrier of the event that holds a trace and span id."""
+    event: MessagingEvent = ctx.event
+    if event.link_carriers and trace_utils.distributed_tracing_enabled(event.integration_config):
+        span = span_from_context(ctx)
+        for carrier in event.link_carriers:
+            parent_context = HTTPPropagator.extract(carrier)  # type: ignore[no-untyped-call]
+            if parent_context.trace_id is not None and parent_context.span_id is not None:
+                span.link_span(parent_context)
 
 
 class MessagingSubscriber(TracingSubscriber[Any]):
@@ -75,6 +89,7 @@ class MessagingProduceSubscriber(MessagingSubscriber):
                 if event.distributed_headers is not None:
                     event.distributed_headers.update(headers)
                 event.inject_headers(headers)
+        link_message_carriers(ctx)
 
     @classmethod
     def on_ended(

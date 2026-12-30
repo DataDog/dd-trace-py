@@ -949,16 +949,6 @@ def _on_azure_functions_message_trigger_span_modifier(
     )
 
 
-def _on_azure_message_modifier(
-    ctx, azure_config, operation, system, entity_name, fully_qualified_namespace, message_id, batch_count
-):
-    span = span_from_context(ctx)
-    span._set_attribute(COMPONENT, azure_config.integration_name)
-    span._set_attribute(SPAN_KIND, SpanKind.PRODUCER)
-
-    _set_azure_messaging_tags(ctx, entity_name, operation, system, fully_qualified_namespace, message_id, batch_count)
-
-
 def _set_websocket_message_tags_on_span(websocket_span: Span, message: Mapping[str, Any]):
     if "text" in message:
         websocket_span._set_attribute(websocket.MESSAGE_TYPE, "text")
@@ -1699,14 +1689,12 @@ def listen():
     core.on("valkey.async_command.post", _on_valkey_command_post)
     core.on("valkey.command.post", _on_valkey_command_post)
     core.on("context.started.azure_cosmos.request", _on_azure_cosmos_request_start)
-    core.on("azure.eventhubs.message_modifier", _on_azure_message_modifier)
     core.on("azure.durable_functions.trigger_call_modifier", _on_azure_functions_trigger_span_modifier)
     core.on("azure.functions.event_hubs_trigger_modifier", _on_azure_functions_message_trigger_span_modifier)
     core.on("azure.functions.request_call_modifier", _on_azure_functions_request_span_modifier)
     core.on("azure.functions.start_response", _on_azure_functions_start_response)
     core.on("azure.functions.trigger_call_modifier", _on_azure_functions_trigger_span_modifier)
     core.on("azure.functions.service_bus_trigger_modifier", _on_azure_functions_message_trigger_span_modifier)
-    core.on("azure.servicebus.message_modifier", _on_azure_message_modifier)
     core.on("asgi.websocket.receive.message", _on_asgi_websocket_receive_message)
     core.on("asgi.websocket.send.message", _on_asgi_websocket_send_message)
     core.on("asgi.websocket.disconnect.message", _on_asgi_websocket_disconnect_message)
@@ -1783,9 +1771,6 @@ def listen():
         "rq.traced_queue_fetch_job",
         "rq.worker.perform_job",
         "rq.job.perform",
-        "azure.eventhubs.patched_producer_batch",
-        "azure.eventhubs.patched_producer_send",
-        "azure.eventhubs.patched_producer_send_batch",
         "azure.durable_functions.patched_activity",
         "azure.durable_functions.patched_entity",
         "azure.durable_functions.patched_orchestration",
@@ -1794,9 +1779,6 @@ def listen():
         "azure.functions.patched_route_request",
         "azure.functions.patched_service_bus",
         "azure.functions.patched_timer",
-        "azure.servicebus.patched_producer_batch",
-        "azure.servicebus.patched_producer_schedule",
-        "azure.servicebus.patched_producer_send",
         "psycopg.patched_connect",
         "mlflow.run",
         "ray.proxy.request",
@@ -1830,13 +1812,7 @@ def listen():
         "azure.functions.patched_route_request",
         "azure.functions.patched_service_bus",
         "azure.functions.patched_timer",
-        "azure.servicebus.patched_producer_batch",
-        "azure.servicebus.patched_producer_schedule",
-        "azure.servicebus.patched_producer_send",
         "psycopg.patched_connect",
-        "azure.eventhubs.patched_producer_batch",
-        "azure.eventhubs.patched_producer_send",
-        "azure.eventhubs.patched_producer_send_batch",
         "google_cloud_pubsub.receive",
         "google_cloud_pubsub.request",
         "ray.assign.request",

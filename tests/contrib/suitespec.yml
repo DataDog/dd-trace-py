@@ -39,11 +39,13 @@ components:
     - ddtrace/contrib/internal/azure_functions/shared.py
   azure_eventhubs:
     - ddtrace/contrib/internal/azure_eventhubs/*
+    - ddtrace/contrib/internal/azure_messaging.py
     - ddtrace/ext/azure_eventhubs.py
   azure_functions:
     - ddtrace/contrib/internal/azure_functions/*
   azure_servicebus:
     - ddtrace/contrib/internal/azure_servicebus/*
+    - ddtrace/contrib/internal/azure_messaging.py
     - ddtrace/ext/azure_servicebus.py
   botocore:
     - ddtrace/_trace/utils_botocore/*

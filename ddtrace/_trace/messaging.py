@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Any
+from typing import Mapping
 from typing import MutableMapping
 from typing import Optional
 
@@ -26,6 +27,12 @@ class MessagingEvent(TracingEvent):
     # Can be set until the span finishes, for clients that learn the id from the broker.
     message_id: Optional[str] = event_field(default=None)
     batch_count: Optional[str] = event_field(default=None)
+    # The network.destination.name tag: the broker or namespace the messages go to.
+    target_name: Optional[str] = event_field(default=None)
+
+    # Propagation carriers of related messages, for example those of a batch. Each carrier that holds a trace and
+    # span id becomes a span link when the span starts, if distributed tracing is enabled.
+    link_carriers: list[Mapping[str, Any]] = event_field(default_factory=list)
 
     # Write the start tags again at the end, over values that user code set on the span. New integrations do not.
     overwrite_user_tags: bool = event_field(default=False)

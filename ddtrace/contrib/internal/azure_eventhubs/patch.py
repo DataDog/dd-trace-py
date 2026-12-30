@@ -1,13 +1,19 @@
 from types import ModuleType
 from typing import Any
-from typing import Awaitable
 from typing import Callable
+from typing import Optional
 
 import azure.eventhub as azure_eventhub
+from azure.eventhub import EventData
+from azure.eventhub import EventDataBatch
 import azure.eventhub.aio as azure_eventhub_aio
+from azure.eventhub.amqp import AmqpAnnotatedMessage
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
+from ddtrace.contrib.internal.azure_messaging import AzureMessaging
+from ddtrace.contrib.internal.azure_messaging import create_batch_wrapper
+from ddtrace.contrib.internal.azure_messaging import create_batch_wrapper_async
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.ext import azure_eventhubs as azure_eventhubsx
@@ -15,9 +21,6 @@ from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
-
-from .utils import create_context
-from .utils import dispatch_message_modifier
 
 
 config._add(
@@ -27,6 +30,17 @@ config._add(
         distributed_tracing=asbool(_get_config("DD_AZURE_EVENTHUBS_DISTRIBUTED_TRACING", default=True)),
         batch_links=asbool(_get_config("DD_TRACE_AZURE_EVENTHUBS_BATCH_LINKS_ENABLED", default=True)),
     ),
+)
+
+
+_EVENTHUBS = AzureMessaging(
+    config=config.azure_eventhubs,
+    ext=azure_eventhubsx,
+    message=EventData,
+    amqp_message=AmqpAnnotatedMessage,
+    batch=EventDataBatch,
+    batch_messages="_internal_events",
+    properties_attr=lambda message: "properties" if isinstance(message, EventData) else "application_properties",
 )
 
 
@@ -83,156 +97,31 @@ def _patched_producer_init(
     return wrapped(*args, **kwargs)
 
 
-def _patched_create_batch(
-    wrapped: Callable[..., Any],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    if not is_tracing_enabled() or not config.azure_eventhubs.batch_links:
-        return wrapped(*args, **kwargs)
-
-    batch = wrapped(*args, **kwargs)
-
-    batch._dd_eventhub_name = instance.eventhub_name
-    batch._dd_fully_qualified_namespace = instance._dd_fully_qualified_namespace
-
-    return batch
+def _client_target(client: Any) -> tuple[str, Optional[str]]:
+    # A client created while tracing was off has no namespace.
+    return client.eventhub_name, getattr(client, "_dd_fully_qualified_namespace", None)
 
 
-async def _patched_create_batch_async(
-    wrapped: Callable[..., Awaitable[Any]],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    if not is_tracing_enabled() or not config.azure_eventhubs.batch_links:
-        return await wrapped(*args, **kwargs)
-
-    batch = await wrapped(*args, **kwargs)
-
-    batch._dd_eventhub_name = instance.eventhub_name
-    batch._dd_fully_qualified_namespace = instance._dd_fully_qualified_namespace
-
-    return batch
+def _batch_target(batch: Any) -> Optional[tuple[str, str]]:
+    eventhub_name = getattr(batch, "_dd_eventhub_name", None)
+    namespace = getattr(batch, "_dd_fully_qualified_namespace", None)
+    # A producer client in buffered mode creates batches without create_batch, which leaves these attributes unset.
+    if not config.azure_eventhubs.batch_links or not eventhub_name or not namespace:
+        return None
+    return eventhub_name, namespace
 
 
-def _patched_add(
-    wrapped: Callable[..., Any],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    if (
-        not is_tracing_enabled()
-        or not config.azure_eventhubs.batch_links
-        # Skip patching when these attributes haven't been added.
-        # A known case is when a producer client in buffered mode
-        # instantiates a batch without using the create_batch method.
-        or not getattr(instance, "_dd_eventhub_name", None)
-        or not getattr(instance, "_dd_fully_qualified_namespace", None)
-    ):
-        return wrapped(*args, **kwargs)
-
-    resource_name = instance._dd_eventhub_name
-    fully_qualified_namespace = instance._dd_fully_qualified_namespace
-    operation_name = f"{azure_eventhubsx.CLOUD}.{azure_eventhubsx.SERVICE}.{azure_eventhubsx.CREATE}"
-
-    with create_context(
-        "azure.eventhubs.patched_producer_batch", operation_name, resource_name, config.azure_eventhubs
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_eventhubsx.CREATE, resource_name, fully_qualified_namespace, "event_data"
-        )
-        return wrapped(*args, **kwargs)
+def _annotate_batch(batch: Any, client: Any) -> None:
+    batch._dd_eventhub_name, batch._dd_fully_qualified_namespace = _client_target(client)
 
 
-def _patched_send_event(
-    wrapped: Callable[..., Any],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    if not is_tracing_enabled():
-        return wrapped(*args, **kwargs)
-
-    resource_name = instance.eventhub_name
-    fully_qualified_namespace = instance._dd_fully_qualified_namespace
-    operation_name = f"{azure_eventhubsx.CLOUD}.{azure_eventhubsx.SERVICE}.{azure_eventhubsx.SEND}"
-
-    with create_context(
-        "azure.eventhubs.patched_producer_send", operation_name, resource_name, config.azure_eventhubs
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_eventhubsx.SEND, resource_name, fully_qualified_namespace, "event_data"
-        )
-        return wrapped(*args, **kwargs)
-
-
-async def _patched_send_event_async(
-    wrapped: Callable[..., Awaitable[Any]],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    if not is_tracing_enabled():
-        return await wrapped(*args, **kwargs)
-
-    resource_name = instance.eventhub_name
-    fully_qualified_namespace = instance._dd_fully_qualified_namespace
-    operation_name = f"{azure_eventhubsx.CLOUD}.{azure_eventhubsx.SERVICE}.{azure_eventhubsx.SEND}"
-
-    with create_context(
-        "azure.eventhubs.patched_producer_send", operation_name, resource_name, config.azure_eventhubs
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_eventhubsx.SEND, resource_name, fully_qualified_namespace, "event_data"
-        )
-        return await wrapped(*args, **kwargs)
-
-
-def _patched_send_batch(
-    wrapped: Callable[..., Any],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    if not is_tracing_enabled():
-        return wrapped(*args, **kwargs)
-
-    resource_name = instance.eventhub_name
-    fully_qualified_namespace = instance._dd_fully_qualified_namespace
-    operation_name = f"{azure_eventhubsx.CLOUD}.{azure_eventhubsx.SERVICE}.{azure_eventhubsx.SEND}"
-
-    with create_context(
-        "azure.eventhubs.patched_producer_send_batch", operation_name, resource_name, config.azure_eventhubs
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_eventhubsx.SEND, resource_name, fully_qualified_namespace, "event_data_batch"
-        )
-        return wrapped(*args, **kwargs)
-
-
-async def _patched_send_batch_async(
-    wrapped: Callable[..., Awaitable[Any]],
-    instance: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    if not is_tracing_enabled():
-        return await wrapped(*args, **kwargs)
-
-    resource_name = instance.eventhub_name
-    fully_qualified_namespace = instance._dd_fully_qualified_namespace
-    operation_name = f"{azure_eventhubsx.CLOUD}.{azure_eventhubsx.SERVICE}.{azure_eventhubsx.SEND}"
-
-    with create_context(
-        "azure.eventhubs.patched_producer_send_batch", operation_name, resource_name, config.azure_eventhubs
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_eventhubsx.SEND, resource_name, fully_qualified_namespace, "event_data_batch"
-        )
-        return await wrapped(*args, **kwargs)
+_patched_create_batch = create_batch_wrapper(config.azure_eventhubs, _annotate_batch)
+_patched_create_batch_async = create_batch_wrapper_async(config.azure_eventhubs, _annotate_batch)
+_patched_add = _EVENTHUBS.producer_wrapper(azure_eventhubsx.CREATE, "event_data", _batch_target)
+_patched_send_event = _EVENTHUBS.producer_wrapper(azure_eventhubsx.SEND, "event_data", _client_target)
+_patched_send_event_async = _EVENTHUBS.producer_wrapper_async(azure_eventhubsx.SEND, "event_data", _client_target)
+_patched_send_batch = _EVENTHUBS.producer_wrapper(azure_eventhubsx.SEND, "event_data_batch", _client_target)
+_patched_send_batch_async = _EVENTHUBS.producer_wrapper_async(azure_eventhubsx.SEND, "event_data_batch", _client_target)
 
 
 def unpatch() -> None:
