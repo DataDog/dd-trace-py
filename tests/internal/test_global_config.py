@@ -120,6 +120,27 @@ class GlobalConfigTestCase(TestCase):
         self.config._add("requests", dict(split_by_domain=False), merge=False)
         assert self.config.requests["split_by_domain"] is False
 
+    def test_runtime_changes_reach_later_reads(self):
+        """Integrations read config.<name> for every span, so a cached config must follow every change."""
+        first = self.config.requests
+        first["split_by_domain"] = True
+        first.service = "changed"
+        assert self.config.requests is first
+        assert self.config.requests["split_by_domain"] is True
+        assert self.config.requests.service == "changed"
+
+        self.config._add("requests", dict(added=1))
+        merged = self.config.requests
+        assert merged is self.config._integration_configs["requests"]
+        assert (merged["added"], merged["split_by_domain"], merged.service) == (1, True, "changed")
+
+        self.config._add("requests", dict(added=2), merge=False)
+        overwritten = self.config.requests
+        assert overwritten is self.config._integration_configs["requests"]
+        assert overwritten["added"] == 2
+        assert "split_by_domain" not in overwritten
+        assert overwritten.service is None
+
     def test_settings_merge_deep(self):
         """
         When calling `config._add()`

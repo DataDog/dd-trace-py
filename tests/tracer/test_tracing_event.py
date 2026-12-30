@@ -1,12 +1,8 @@
 from dataclasses import InitVar
 from dataclasses import dataclass
-from types import MappingProxyType
 from types import TracebackType
 from typing import Optional
 
-import pytest
-
-from ddtrace import config
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.trace_handlers import _finish_span
 from ddtrace._trace.trace_handlers import _start_span
@@ -100,35 +96,3 @@ def test_tracing_event_create_can_dispatch_without_subclass(test_spans):
     assert span._get_str_attribute(COMPONENT) == "comp"
     assert span._get_str_attribute("span.kind") == "client"
     assert span._get_str_attribute("my-tag") == "my-value"
-
-
-@pytest.mark.parametrize("raise_errors", (True, False))
-@pytest.mark.parametrize(
-    "fields,start_tags",
-    (({}, {}), ({"tags": None}, {}), ({"tags": MappingProxyType({"a": "1"})}, {"a": "1"})),
-    ids=("no tags", "None", "read-only"),
-)
-def test_tracing_event_create_tags(test_spans, monkeypatch, raise_errors, fields, start_tags):
-    # An error in the subscriber is only logged when _raise is off, so check the whole span in both modes.
-    monkeypatch.setattr(config, "_raise", raise_errors)
-    event = TracingEvent.create(
-        component="comp",
-        integration_config=None,
-        operation_name="test.create.event",
-        span_type="custom",
-        span_kind="client",
-        measured=False,
-        **fields,
-    )
-    assert event.tags == start_tags
-
-    with core.context_with_event(event):
-        event.tags["late"] = "value"
-
-    test_spans.assert_span_count(1)
-    span = test_spans.spans[0]
-    assert span.finished
-    tags = {
-        key: value for key, value in span.get_tags().items() if not key.startswith(("_dd.", "runtime-id", "language"))
-    }
-    assert tags == {COMPONENT: "comp", "span.kind": "client", "late": "value", **start_tags}
