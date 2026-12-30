@@ -93,7 +93,7 @@ class StripeLastPaymentError(Protocol):
     def decline_code(self) -> Optional[str]: ...
 
     @property
-    def payment_method(self) -> StripeTypedPaymentMethod: ...
+    def payment_method(self) -> Optional[StripeTypedPaymentMethod]: ...
 
 
 class StripeEventPaymentIntent(Protocol):
@@ -117,7 +117,7 @@ class StripeSucceededEventPaymentIntent(StripeEventPaymentIntent, Protocol):
 
 class StripeFailedEventPaymentIntent(StripeEventPaymentIntent, Protocol):
     @property
-    def last_payment_error(self) -> StripeLastPaymentError: ...
+    def last_payment_error(self) -> Optional[StripeLastPaymentError]: ...
 
 
 class StripeCanceledEventPaymentIntent(StripeEventPaymentIntent, Protocol):

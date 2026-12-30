@@ -358,3 +358,63 @@ def test_stripe_webhook_events(
 
     for metric, value in expected_metrics(payment_intent).items():
         assert span.get_metric(metric) == value
+
+
+def _sparse_payment_failed_webhook(remove_payment_method: bool) -> dict[str, Any]:
+    # Stripe omits the error fields that do not apply, e.g. decline_code is only sent for card declines.
+    payload = include_webhook("payment_failed.json")
+    last_payment_error = payload["data"]["object"]["last_payment_error"]
+    last_payment_error["code"] = "payment_intent_authentication_failure"
+    last_payment_error["type"] = "invalid_request_error"
+    for key in ("advice_code", "charge", "decline_code", "network_decline_code"):
+        del last_payment_error[key]
+    if remove_payment_method:
+        del last_payment_error["payment_method"]
+    return payload
+
+
+@pytest.mark.parametrize("remove_payment_method", [False, True], ids=["with_payment_method", "no_payment_method"])
+@pytest.mark.parametrize(
+    "stripe_construct_event",
+    [
+        lambda payload, signature_header, secret: stripe.Webhook.construct_event(payload, signature_header, secret),
+        lambda payload, signature_header, secret: stripe_client.construct_event(payload, signature_header, secret),
+    ],
+)
+def test_stripe_webhook_payment_failed_sparse_last_payment_error(
+    tracer: Tracer,
+    remove_payment_method,
+    stripe_construct_event,
+):
+    config = {
+        "_asm_enabled": True,
+        "_asm_static_rule_file": RULES_STRIPE,
+    }
+    payload = _sparse_payment_failed_webhook(remove_payment_method)
+    payload_json, signature_header = _build_webhook_signature(payload, "whsec_test")
+
+    with override_global_config(config):
+        tracer._recreate()
+        with tracer.trace("request", service="test", span_type=SpanTypes.WEB) as span:
+            _event = stripe_construct_event(payload_json, signature_header, "whsec_test")
+
+    payment_intent = payload["data"]["object"]
+    last_payment_error = payment_intent["last_payment_error"]
+    assert span.get_tag("appsec.events.payments.integration") == "stripe"
+    assert span.get_tag("appsec.events.payments.failure.id") == payment_intent["id"]
+    assert span.get_tag("appsec.events.payments.failure.currency") == payment_intent["currency"]
+    assert span.get_metric("appsec.events.payments.failure.amount") == payment_intent["amount"]
+    assert span.get_tag("appsec.events.payments.failure.last_payment_error.code") == last_payment_error["code"]
+    assert span.get_tag("appsec.events.payments.failure.last_payment_error.decline_code") is None
+    if remove_payment_method:
+        assert span.get_tag("appsec.events.payments.failure.last_payment_error.payment_method.id") is None
+        assert span.get_tag("appsec.events.payments.failure.last_payment_error.payment_method.type") is None
+    else:
+        payment_method = last_payment_error["payment_method"]
+        assert (
+            span.get_tag("appsec.events.payments.failure.last_payment_error.payment_method.id") == payment_method["id"]
+        )
+        assert (
+            span.get_tag("appsec.events.payments.failure.last_payment_error.payment_method.type")
+            == payment_method["type"]
+        )

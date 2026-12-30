@@ -103,12 +103,16 @@ def _on_payment_intent_event(event: StripeEvent) -> None:
         elif event.type == "payment_intent.payment_failed":
             waf_data_name = "PAYMENT_FAILURE"
             payment_intent = cast(StripeFailedEventPaymentIntent, event.data.object)  # noqa: F821
+            # Stripe omits the error fields that do not apply (decline_code is only sent for card declines),
+            # and StripeObject raises AttributeError for a missing field.
+            last_payment_error = getattr(payment_intent, "last_payment_error", None)
+            failed_payment_method = getattr(last_payment_error, "payment_method", None)
 
             payment_intent_webhook_data = {
-                "last_payment_error.code": payment_intent.last_payment_error.code,
-                "last_payment_error.decline_code": payment_intent.last_payment_error.decline_code,
-                "last_payment_error.payment_method.id": payment_intent.last_payment_error.payment_method.id,
-                "last_payment_error.payment_method.type": payment_intent.last_payment_error.payment_method.type,
+                "last_payment_error.code": getattr(last_payment_error, "code", None),
+                "last_payment_error.decline_code": getattr(last_payment_error, "decline_code", None),
+                "last_payment_error.payment_method.id": getattr(failed_payment_method, "id", None),
+                "last_payment_error.payment_method.type": getattr(failed_payment_method, "type", None),
             }
         elif event.type == "payment_intent.canceled":
             waf_data_name = "PAYMENT_CANCELLATION"
