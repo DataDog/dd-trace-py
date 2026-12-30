@@ -10,7 +10,6 @@ from typing import Iterable
 from typing import Optional
 from typing import cast
 
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
@@ -400,7 +399,7 @@ class _DDWSGIMiddlewareBase:
                         distributed_context=request_span,
                         service=request_span.service if request_span is not None else None,
                         measured=False,
-                        service_mode=ServiceMode.RESOLVE_ONCE,
+                        resolve_service_on_end=False,
                     ),
                     dispatch_end_event=False,
                 )
