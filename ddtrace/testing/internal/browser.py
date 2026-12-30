@@ -1,22 +1,17 @@
 """Correlates browser tests with the RUM sessions of the pages they load.
 
-Loaded through the ddtrace.integration_hooks entry point when a browser automation integration is patched.
+Works for any browser automation integration that dispatches the events of ddtrace.internal.core.events.browser.
 """
 
 import time
 import typing as t
 
-from ddtrace import config
 from ddtrace.internal.core.events.browser import BrowserClosingEvent
 from ddtrace.internal.core.events.browser import BrowserPageLoadedEvent
 from ddtrace.internal.core.subscriber import Subscriber
-from ddtrace.internal.logger import get_logger
-from ddtrace.internal.settings import env
 from ddtrace.trace import Span
 from ddtrace.trace import tracer
 
-
-log = get_logger(__name__)
 
 _COOKIE_NAME = "datadog-ci-visibility-test-execution-id"
 
@@ -28,30 +23,6 @@ if (window.DD_RUM && window.DD_RUM.stopSession) {
     return false;
 }
 """
-
-_DEFAULT_FLUSH_SLEEP_MS = 500
-
-
-def _get_flush_sleep_ms() -> int:
-    env_flush_sleep_ms = env.get("DD_CIVISIBILITY_RUM_FLUSH_WAIT_MILLIS")
-    if env_flush_sleep_ms is None:
-        return _DEFAULT_FLUSH_SLEEP_MS
-
-    try:
-        return int(env_flush_sleep_ms)
-    except Exception:  # noqa E722
-        log.warning(
-            "Could not convert DD_CIVISIBILITY_RUM_FLUSH_WAIT_MILLIS value %s to int, using default: %s",
-            env_flush_sleep_ms,
-            _DEFAULT_FLUSH_SLEEP_MS,
-        )
-        return _DEFAULT_FLUSH_SLEEP_MS
-
-
-config._add(
-    "selenium",
-    dict(flush_sleep_ms=_get_flush_sleep_ms()),
-)
 
 
 def _active_test_span() -> t.Optional[Span]:
@@ -106,19 +77,9 @@ class BrowserClosingSubscriber(Subscriber):
         driver = event_instance.driver
 
         is_rum_active = driver.execute_script(_RUM_STOP_SESSION_SCRIPT)
-        time.sleep(config.selenium.flush_sleep_ms / 1000)
+        time.sleep(event_instance.flush_wait_ms / 1000)
 
         if is_rum_active:
             test_span.set_tag("test.is_rum_active", "true")
 
         driver.delete_cookie(_COOKIE_NAME)
-
-
-def listen() -> None:
-    BrowserPageLoadedSubscriber.register()
-    BrowserClosingSubscriber.register()
-
-
-def unlisten() -> None:
-    BrowserPageLoadedSubscriber.unregister()
-    BrowserClosingSubscriber.unregister()

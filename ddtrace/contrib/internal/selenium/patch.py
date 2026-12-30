@@ -4,11 +4,12 @@ import typing as t
 
 from wrapt.importer import when_imported
 
+from ddtrace import config
 from ddtrace.internal import core
-from ddtrace.internal import integration_hooks
 from ddtrace.internal.core.events.browser import BrowserClosingEvent
 from ddtrace.internal.core.events.browser import BrowserPageLoadedEvent
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.settings import env
 from ddtrace.internal.wrapping.context import WrappingContext
 
 
@@ -18,6 +19,30 @@ if t.TYPE_CHECKING:
 log = get_logger(__name__)
 
 T = t.TypeVar("T")
+
+_DEFAULT_FLUSH_SLEEP_MS = 500
+
+
+def _get_flush_sleep_ms() -> int:
+    env_flush_sleep_ms = env.get("DD_CIVISIBILITY_RUM_FLUSH_WAIT_MILLIS")
+    if env_flush_sleep_ms is None:
+        return _DEFAULT_FLUSH_SLEEP_MS
+
+    try:
+        return int(env_flush_sleep_ms)
+    except Exception:  # noqa E722
+        log.warning(
+            "Could not convert DD_CIVISIBILITY_RUM_FLUSH_WAIT_MILLIS value %s to int, using default: %s",
+            env_flush_sleep_ms,
+            _DEFAULT_FLUSH_SLEEP_MS,
+        )
+        return _DEFAULT_FLUSH_SLEEP_MS
+
+
+config._add(
+    "selenium",
+    dict(flush_sleep_ms=_get_flush_sleep_ms()),
+)
 
 
 class SeleniumWrappingContextBase(WrappingContext):
@@ -69,7 +94,7 @@ class SeleniumQuitWrappingContext(SeleniumWrappingContextBase):
     def _handle_enter(self) -> None:
         driver = self._get_webdriver_instance()
         if driver is not None:
-            core.dispatch_event(BrowserClosingEvent(driver=driver))
+            core.dispatch_event(BrowserClosingEvent(driver=driver, flush_wait_ms=config.selenium.flush_sleep_ms))
 
 
 def get_version() -> str:
@@ -92,8 +117,6 @@ def patch() -> None:
     if getattr(selenium, "_datadog_patch", False):
         return
 
-    integration_hooks.on_patch("selenium")
-
     @when_imported("selenium.webdriver.remote.webdriver")
     def _(m):
         SeleniumGetWrappingContext(m.WebDriver.get).wrap()
@@ -109,8 +132,6 @@ def unpatch() -> None:
 
     if not getattr(selenium, "_datadog_patch", False):
         return
-
-    integration_hooks.on_unpatch("selenium")
 
     SeleniumGetWrappingContext.extract(WebDriver.get).unwrap()
     SeleniumQuitWrappingContext.extract(WebDriver.quit).unwrap()

@@ -37,3 +37,5 @@ class BrowserClosingEvent(Event):
     event_name = "browser.closing"
 
     driver: WebDriver
+    # How long the library waits for the browser to send its data before it closes
+    flush_wait_ms: int = 0

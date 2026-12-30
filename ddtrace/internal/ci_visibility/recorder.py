@@ -77,6 +77,7 @@ from ddtrace.internal.test_visibility._library_capabilities import LibraryCapabi
 from ddtrace.internal.test_visibility.coverage_report_utils import create_coverage_report_event
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.formats import parse_tags_str
+from ddtrace.testing.internal._registration import BROWSER_SUBSCRIBERS
 from ddtrace.testing.internal.platform import get_runtime_tags_overrides
 from ddtrace.trace import Span
 from ddtrace.trace import TraceFilter
@@ -680,6 +681,7 @@ class CIVisibility(Service, CIVisibilityProtocol):
         cls.enabled = True
 
         cls._instance.start()
+        BROWSER_SUBSCRIBERS.register()
         atexit.register(cls.disable)
 
         log.debug("%s enabled", cls.__name__)
