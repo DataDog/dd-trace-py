@@ -41,7 +41,7 @@ dependencies = [
     "bytecode>=0.14.0,<1; python_version~='3.11.0'",
     "bytecode>=0.13.0,<1; python_version<'3.11'",
     "ddtrace-internal==0.6.0",
-    "ddtrace-native==0.4.0.dev164530628+context.provider.g10fc3f42",
+    "ddtrace-native==0.4.0.dev0+context.provider",
     "envier~=0.6.1",
     "opentelemetry-api>=1,<2",
     # TODO: lift the `!=2.2.0` exclusion once wrapt ships a release that
@@ -134,6 +134,7 @@ Homepage = "https://github.com/DataDog/dd-trace-py"
 "Source Code" = "https://github.com/DataDog/dd-trace-py/"
 
 [tool.uv]
+find-links = ["https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/10fc3f42efa923c7a38518c3a26f1cca63741eb6/index-ddtrace-native.html"]
 # The test agent used by lint pins an older SDK than the logging extra supports.
 conflicts = [[{ extra = "opentelemetry" }, { group = "lint" }]]
 
@@ -148,7 +149,7 @@ lint = [
     "coverage==7.3.0",
     "envier==0.6.1",
     "ddtrace-internal==0.6.0",
-    "ddtrace-native==0.4.0.dev164530628+context.provider.g10fc3f42",
+    "ddtrace-native==0.4.0.dev0+context.provider",
     # ddtrace-internal depends on wrapt. Keep the untyped wrapt 1.x mypy sees today: wrapt 2.x
     # ships type information that mypy flags across contrib code (fix tracked in #21989).
     "wrapt==1.17.3",
