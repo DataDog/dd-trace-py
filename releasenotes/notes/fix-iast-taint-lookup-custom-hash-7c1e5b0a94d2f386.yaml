@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    Code Security: Fixes a rare crash and missed vulnerability detections in applications that use ``str`` or ``bytes`` subclasses with a custom ``__hash__`` method.

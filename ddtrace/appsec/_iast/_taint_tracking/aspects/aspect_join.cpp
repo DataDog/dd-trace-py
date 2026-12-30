@@ -86,7 +86,7 @@ aspect_join(PyObject* sep, PyObject* result, PyObject* iterable_elements, const 
     for (size_t i = 0; i < len_iterable; i++) {
         PyObject* element = GetElement(iterable_elements, i);
         if (!element) {
-            // Hashing an element can run Python code that shrinks the list.
+            // The list is shorter than when it was measured. The join already succeeded.
             PyErr_Clear();
             break;
         }

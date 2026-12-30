@@ -51,7 +51,12 @@ set_fast_tainted_if_notinterned_unicode(PyObject* objptr)
     if (auto e = (_PyASCIIObject_State_Hidden*)&(((PyASCIIObject*)objptr)->state)) {
         Py_hash_t hash = ((PyASCIIObject*)objptr)->hash;
         if (hash == -1) {
-            hash = PyObject_Hash(objptr);
+            // Not PyObject_Hash, which would run the __hash__ of a str subclass.
+            hash = PyUnicode_Type.tp_hash(objptr);
+            if (hash == -1) {
+                PyErr_Clear();
+                return;
+            }
         }
         e->hidden = GET_HASH_KEY(hash);
     }
