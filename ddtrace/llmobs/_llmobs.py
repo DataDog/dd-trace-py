@@ -698,6 +698,7 @@ class LLMObs(Service):
     ) -> None:
         super().__init__()
         self.tracer = tracer or ddtrace.tracer
+        core.set_current_value(core.Product.LLMOBS, None)
         self._llmobs_context_provider = core._create_context_provider(
             core.Product.LLMOBS,
             ancestor_span_type=SpanTypes.LLM,

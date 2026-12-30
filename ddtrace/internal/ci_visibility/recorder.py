@@ -63,6 +63,7 @@ from ddtrace.internal.ci_visibility.writer import CIVisibilityWriter
 from ddtrace.internal.codeowners import Codeowners
 from ddtrace.internal.core import Product
 from ddtrace.internal.core import _create_context_provider
+from ddtrace.internal.core import set_current_value
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH_V4
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_EVENT_VALUE
@@ -189,12 +190,14 @@ class CIVisibility(Service, CIVisibilityProtocol):
                 if env_agent_url is not None:
                     log.debug("Using _CI_DD_AGENT_URL for CI Visibility tracer: %s", env_agent_url)
                     self.tracer._span_aggregator.writer.intake_url = env_agent_url  # type: ignore[attr-defined]
+                set_current_value(Product.CI_VISIBILITY, None)
                 self.tracer.context_provider = cast(
                     BaseContextProvider,
                     _create_context_provider(Product.CI_VISIBILITY),
                 )
             elif asbool(env.get("DD_CIVISIBILITY_USE_BETA_WRITER")):
                 self.tracer = CIVisibilityTracer()
+                set_current_value(Product.CI_VISIBILITY, None)
                 self.tracer.context_provider = cast(
                     BaseContextProvider,
                     _create_context_provider(Product.CI_VISIBILITY),

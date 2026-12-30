@@ -414,7 +414,6 @@ def _create_context_provider(
     ancestor_span_type: Optional[str] = None,
     reactivate_parent_context: bool = True,
 ) -> _DefaultContextProvider:
-    set_current_value(product, None)
     return _DefaultContextProvider(
         context_var=_PRODUCT_CONTEXTVARS[product],
         ancestor_span_type=ancestor_span_type,
