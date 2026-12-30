@@ -195,8 +195,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
         self._end_event_dispatched: bool = False
 
     def __enter__(self) -> "ExecutionContext[ContextEventType_co]":
-        if "_CURRENT_CONTEXT" in globals():
-            self._token = _CURRENT_CONTEXT.set(self)
+        self._token = _CURRENT_CONTEXT.set(self)
         try:
             dispatch("context.started." + self.identifier, (self,))
         except BaseException as e:
@@ -475,9 +474,9 @@ def context_with_event(
     context_name_override: Optional[str] = None,
     dispatch_end_event: bool = True,
 ) -> ExecutionContext[EventType]:
-    identifier = context_name_override or event.event_name
+    # PERF: positional arguments, since the constructor collects unknown keyword arguments.
     return _CONTEXT_CLASS(
-        identifier, parent=(parent or _CURRENT_CONTEXT.get()), event=event, dispatch_end_event=dispatch_end_event
+        context_name_override or event.event_name, parent or _CURRENT_CONTEXT.get(), event, dispatch_end_event
     )
 
 

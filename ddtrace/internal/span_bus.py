@@ -34,7 +34,8 @@ def find_span_on_context(ctx: core.ExecutionContext[t.Any]) -> t.Optional["Span"
 
 
 def span_from_context(ctx: core.ExecutionContext[t.Any]) -> "Span":
-    if ctx.get_item("_inner_span") is None:
+    span: t.Optional[Span] = ctx._data.get("_inner_span")
+    if span is None:
         log.warning(
             "No span found in %s. "
             "This may indicate the context.started event handler did not set a span. "
@@ -42,8 +43,9 @@ def span_from_context(ctx: core.ExecutionContext[t.Any]) -> "Span":
             ctx,
         )
         tracer = ctx.find_item("tracer")
-        ctx.set_item("_inner_span", tracer.current_span() or tracer.trace("default"))
-    return ctx["_inner_span"]  # type: ignore
+        span = tracer.current_span() or tracer.trace("default")
+        ctx.set_item("_inner_span", span)
+    return span
 
 
 def store_span_on_context(ctx: core.ExecutionContext[t.Any], value: "Span") -> None:

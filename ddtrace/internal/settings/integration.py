@@ -101,12 +101,6 @@ class IntegrationConfig(AttrDict):
             return self.global_config._header_tag_name(header_name)
         return tag_name
 
-    def __getattr__(self, key):
-        return super().__getattr__(key)
-
-    def __setattr__(self, key, value):
-        return super().__setattr__(key, value)
-
     def get_analytics_sample_rate(self, use_global_config=False):
         return 1
 

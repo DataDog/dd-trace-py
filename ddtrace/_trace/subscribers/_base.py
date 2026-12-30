@@ -1,6 +1,5 @@
 from collections.abc import Sequence
 from types import TracebackType
-from typing import Any
 from typing import ClassVar
 from typing import Generic
 from typing import Optional
@@ -73,8 +72,6 @@ def _set_changes_since_start(ctx: core.ExecutionContext[TracingEventType]) -> No
     """Report what the integration learned after the start, without touching tags that only user code changed."""
     event = ctx.event
     start_tags = event._start_tags
-    if event.tags == start_tags and event.resource == event._start_resource:
-        return
     # Without start tags the span was not started by _start_span.
     span = find_span_on_context(ctx)
     if span is None or start_tags is None:
@@ -109,12 +106,12 @@ def _finish_span(
     span = span_from_context(ctx)
     event = ctx.event
     if event.service_mode is ServiceMode.RESOLVE and event.integration_config is not None:
-        set_service_and_source(
-            span,
-            ctx.get_item("service", event.service),
-            event.integration_config,
-            default_service_key=event.default_service_key,
-        )
+        service = ctx.get_item("service", event.service)
+        # PERF: most spans still have the service that was resolved when they started.
+        if service is None or service != event._start_service or service != span.service or config.service_mapping:
+            set_service_and_source(
+                span, service, event.integration_config, default_service_key=event.default_service_key
+            )
 
     exc_type, exc_value, exc_traceback = exc_info
     error = event.error
@@ -148,7 +145,7 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     event = ctx.event
 
     integration_config = event.integration_config
-    if integration_config and event.activate_distributed_headers:
+    if event.activate_distributed_headers and integration_config:
         activate_distributed_headers(
             tracer,
             int_config=integration_config,
@@ -157,34 +154,34 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
             override=getattr(event, "distributed_headers_config_override", None),
         )
 
-    # Without a config nothing sets the service after the start.
-    inherit_service = event.service_mode is ServiceMode.RESOLVE_AFTER_START and integration_config is not None
-    span_kwargs: dict[str, Any] = {
-        "span_type": event.span_type,
-        "resource": event.resource,
-        "service": None if inherit_service else event.service,
-        "activate": event.activate,
-    }
-
-    if config._inferred_proxy_services_enabled:
+    child_of: Optional[Union[Span, Context]] = None
+    inferred_proxy_services_enabled = config._inferred_proxy_services_enabled
+    if inferred_proxy_services_enabled:
         # TODO(IDM): Subscriber should be added for Inferred Proxy span handling
         # dispatch event for checking headers and possibly making an inferred proxy span
-        core.dispatch("inferred_proxy.start", (ctx, span_kwargs, event.use_active_context))
-        # re-get span_kwargs in case an inferred span was created and we have a new span_kwargs.child_of field
-        span_kwargs = ctx.get_item("span_kwargs", span_kwargs)
-
-    default_child_of: Optional[Union[Span, Context]]
-    if event.parent is not None:
+        core.dispatch("inferred_proxy.start", (ctx, {}, event.use_active_context))
+        # an inferred span that was created is the parent
+        child_of = ctx.get_item("span_kwargs", {}).get("child_of")
+    if child_of is None:
         parent = event.parent
-        default_child_of = find_span_on_context(parent) if isinstance(parent, core.ExecutionContext) else parent
-    elif event.use_active_context:
-        default_child_of = tracer.context_provider.active()
-    else:
-        default_child_of = event.distributed_context
-    if default_child_of is not None:
-        span_kwargs.setdefault("child_of", default_child_of)
+        if parent is not None:
+            child_of = find_span_on_context(parent) if isinstance(parent, core.ExecutionContext) else parent
+        elif event.use_active_context:
+            child_of = tracer.context_provider.active()
+        else:
+            child_of = event.distributed_context
 
-    span = tracer.start_span(event.operation_name, **span_kwargs)
+    service_mode = event.service_mode
+    # Without a config nothing sets the service after the start.
+    inherit_service = service_mode is ServiceMode.RESOLVE_AFTER_START and integration_config is not None
+    span = tracer.start_span(
+        event.operation_name,
+        child_of,
+        None if inherit_service else event.service,
+        event.resource,
+        event.span_type,
+        event.activate,
+    )
     if event.start_ns is not None:
         span.start_ns = event.start_ns
     if event.component is not None:
@@ -201,16 +198,17 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     if event.measured:
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
 
-    if event.service_mode is not ServiceMode.KEEP and integration_config is not None:
+    if service_mode is not ServiceMode.KEEP and integration_config is not None:
+        event._start_service = event.service or ctx.get_item("service") or ""
         set_service_and_source(
             span,
-            event.service or ctx.get_item("service") or "",
+            event._start_service,
             integration_config,
             default_service_key=event.default_service_key,
         )
     store_span_on_context(ctx, span)
 
-    if config._inferred_proxy_services_enabled:
+    if inferred_proxy_services_enabled:
         # TODO(IDM): Subscriber should be added for Inferred Proxy span handling
         # dispatch event for inferred proxy finish
         core.dispatch("inferred_proxy.finish", (ctx,))
@@ -218,16 +216,17 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     return span
 
 
-# PERF: every span with an event looks these up, so avoid the enum access.
-_SPAN_STARTING = SpanLifecycleEvents.SPAN_STARTING.value + "."
-_SPAN_STARTED = SpanLifecycleEvents.SPAN_STARTED.value + "."
-_SPAN_FINISHING = SpanLifecycleEvents.SPAN_FINISHING.value + "."
+# PERF: the names of the lifecycle events of each context identifier, which every span looks up.
+_LIFECYCLE_EVENTS: dict[str, tuple[str, str, str]] = {}
 
 
-def _dispatch_lifecycle(phase: str, ctx: core.ExecutionContext[TracingEventType]) -> None:
-    event_name = phase + ctx.identifier
-    if core.has_listeners(event_name):
-        core.dispatch(event_name, (ctx,))
+def _add_lifecycle_events(identifier: str) -> tuple[str, str, str]:
+    names = _LIFECYCLE_EVENTS[identifier] = (
+        f"{SpanLifecycleEvents.SPAN_STARTING.value}.{identifier}",
+        f"{SpanLifecycleEvents.SPAN_STARTED.value}.{identifier}",
+        f"{SpanLifecycleEvents.SPAN_FINISHING.value}.{identifier}",
+    )
+    return names
 
 
 class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEventType]):
@@ -270,12 +269,16 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
 
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
-        _dispatch_lifecycle(_SPAN_STARTING, ctx)
+        identifier = ctx.identifier
+        starting, started, _ = _LIFECYCLE_EVENTS.get(identifier) or _add_lifecycle_events(identifier)
+        if core.has_listeners(starting):
+            core.dispatch(starting, (ctx,))
         cls._prepare_span(ctx)
         _start_span(ctx)
         for handler in cls._started_handlers:
             handler(ctx)
-        _dispatch_lifecycle(_SPAN_STARTED, ctx)
+        if core.has_listeners(started):
+            core.dispatch(started, (ctx,))
 
     @classmethod
     def _on_context_ended(
@@ -288,13 +291,18 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
             return
         try:
             try:
-                _dispatch_lifecycle(_SPAN_FINISHING, ctx)
+                identifier = ctx.identifier
+                _, _, finishing = _LIFECYCLE_EVENTS.get(identifier) or _add_lifecycle_events(identifier)
+                if core.has_listeners(finishing):
+                    core.dispatch(finishing, (ctx,))
             finally:
-                _set_changes_since_start(ctx)
+                event = ctx.event
+                if event.tags != event._start_tags or event.resource != event._start_resource:
+                    _set_changes_since_start(ctx)
                 for handler in cls._ended_handlers:
                     handler(ctx, exc_info)
         finally:
-            if getattr(ctx.event, "_end_span", True):
+            if ctx.event._end_span:
                 _finish_span(ctx, exc_info)
 
 

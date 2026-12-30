@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
@@ -8,7 +7,6 @@ from typing import Any
 from typing import ClassVar
 from typing import Optional
 from typing import Union
-from typing import cast
 
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
@@ -104,60 +102,36 @@ class TracingEvent(Event):
     # The tags and the resource that the span started with. The span gets later changes to them when it finishes.
     _start_tags: Optional[dict[str, str]] = field(default=None, init=False)
     _start_resource: Optional[str] = field(default=None, init=False)
+    # The service that was resolved when the span started.
+    _start_service: Optional[str] = field(default=None, init=False)
 
-    @classmethod
-    def create(
-        cls,
-        component: Optional[str],
-        integration_config: Optional["IntegrationConfig"],
-        operation_name: str,
-        span_type: Optional[str],
-        span_kind: str,
-        tags: Optional[Mapping[str, str]] = None,
-        activate: bool = True,
-        use_active_context: bool = True,
-        service: Optional[str] = None,
-        distributed_context: Optional["ActiveTrace"] = None,
-        parent: Optional[Union["ActiveTrace", core.ExecutionContext[Any]]] = None,
-        resource: Optional[str] = None,
-        measured: bool = True,
-        activate_distributed_headers: bool = False,
-        service_mode: ServiceMode = ServiceMode.RESOLVE,
-        start_ns: Optional[int] = None,
-        is_error: Optional[Callable[[BaseException], bool]] = None,
-        ignored_exceptions: tuple[type[BaseException], ...] = (),
-    ) -> "TracingEvent":
-        """This methods allow to dispatch a TracingEvent to create/finish a span
-        without having to define a subclass when the span has no additional properties.
+    # Creates the event of a span that has no additional properties: TracingEvent.create(operation_name=..., ...)
+    create: ClassVar[type["SpanEvent"]]
 
-        This should be used as a replacement to the for context_name in (): _start_span/_finish_span
-        in trace_handlers.py
 
-        Without an integration_config, the span does not report an integration as the source of its service.
-        """
+@dataclass
+class SpanEvent(TracingEvent):
+    """The event of a span that has no additional properties, created with TracingEvent.create(...).
 
-        event = cls(
-            component=component,
-            # The fields of categories that need the config stay non-optional, only plain spans can go without.
-            integration_config=cast(IntegrationConfig, integration_config),
-            tags=dict(tags or {}),
-            activate=activate,
-            use_active_context=use_active_context,
-            service=service,
-            distributed_context=distributed_context,
-            parent=parent,
-            resource=resource,
-            measured=measured,
-            activate_distributed_headers=activate_distributed_headers,
-            service_mode=service_mode,
-            start_ns=start_ns,
-            is_error=is_error,
-            ignored_exceptions=ignored_exceptions,
-        )
-        event.operation_name = operation_name
-        setattr(event, "span_type", span_type)
-        setattr(event, "span_kind", span_kind)
-        return event
+    This should be used as a replacement to the for context_name in (): _start_span/_finish_span
+    in trace_handlers.py
+    """
+
+    # Without an integration_config, the span does not report an integration as the source of its service.
+    # The fields of categories that need the config stay non-optional, only plain spans can go without.
+    integration_config: Optional[IntegrationConfig] = event_field()  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+    operation_name: str = event_field()
+    # Override ClassVars from TracingEvent with instance fields, since plain spans differ only by these values.
+    span_type: Optional[str] = event_field()  # type: ignore[misc]  # ty: ignore[incompatible-attribute-override]
+    span_kind: str = event_field()  # type: ignore[misc]  # ty: ignore[incompatible-attribute-override]
+
+    def __post_init__(self) -> None:
+        # Callers can pass a constant, or None.
+        self.tags = dict(self.tags) if self.tags else {}
+
+
+# PERF: calling the class directly avoids passing every field twice.
+TracingEvent.create = SpanEvent
 
 
 @dataclass

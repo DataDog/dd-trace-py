@@ -21,7 +21,7 @@ class _ServiceOverride(Protocol):
 class _SpanLike(Protocol):
     service: Optional[str]
 
-    def set_tag(self, key: str, value: Any) -> None: ...
+    def _set_attribute(self, key: str, value: Any) -> None: ...
 
 
 def int_service(
@@ -34,6 +34,7 @@ def int_service(
     For internal integrations we prioritize overrides, then global defaults and
     lastly the default provided by the integration.
     """
+    # PERF: integrations call this for every span. Reading the keys costs less than attribute access.
     # Explicit service overrides take precedence over integration configuration.
     if pin is not None and pin.service:
         return pin.service
@@ -41,10 +42,12 @@ def int_service(
     # Config is next since it is also configured via code
     # Note that both service and service_name are used by
     # integrations.
-    if "service" in int_config and int_config.service is not None:
-        return cast(str, int_config.service)
-    if "service_name" in int_config and int_config.service_name is not None:
-        return cast(str, int_config.service_name)
+    service = int_config.get("service")
+    if service is not None:
+        return cast(str, service)
+    service = int_config.get("service_name")
+    if service is not None:
+        return cast(str, service)
 
     global_service = int_config.global_config._get_service()
     # We check if global_service != _inferred_base_service since global service (config.service)
@@ -59,8 +62,9 @@ def int_service(
     ):
         return cast(str, global_service)
 
-    if "_default_service" in int_config and int_config._default_service is not None:
-        return cast(str, int_config._default_service)
+    service = int_config.get("_default_service")
+    if service is not None:
+        return cast(str, service)
 
     if default is None and global_service:
         return cast(str, global_service)
@@ -78,13 +82,16 @@ def ext_service(
     if pin is not None and pin.service:
         return pin.service
 
-    if "service" in int_config and int_config.service is not None:
-        return cast(str, int_config.service)
-    if "service_name" in int_config and int_config.service_name is not None:
-        return cast(str, int_config.service_name)
+    service = int_config.get("service")
+    if service is not None:
+        return cast(str, service)
+    service = int_config.get("service_name")
+    if service is not None:
+        return cast(str, service)
 
-    if "_default_service" in int_config and int_config._default_service is not None:
-        return cast(str, int_config._default_service)
+    service = int_config.get("_default_service")
+    if service is not None:
+        return cast(str, service)
 
     # A default is required since it's an external service.
     return default
@@ -105,14 +112,10 @@ def set_service_and_source(
         service_source = "opt.split_by_domain"
     # NB "not service" here makes svc_src make sense in cases of service inheritance
     elif not service or service == int_config.get(default_service_key):
-        service_source = getattr(
-            int_config,
-            "integration_name",
-            int_config.get("integration_name", "") if hasattr(int_config, "get") else "",
-        )
+        service_source = getattr(int_config, "integration_name", None) or int_config.get("integration_name", "")
     elif _service_state.is_user_provided_service():
         service_source = "m"
     if service_source:
-        span.set_tag(_SERVICE_SOURCE, service_source)
+        span._set_attribute(_SERVICE_SOURCE, service_source)
     if service:
         span.service = service

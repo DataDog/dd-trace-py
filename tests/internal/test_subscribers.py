@@ -12,6 +12,7 @@ from ddtrace._trace.subscribers._base import ContextUpdateSubscriber
 from ddtrace._trace.subscribers._base import SpanExceptionSubscriber
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.constants import SPAN_KIND
+from ddtrace.internal import _service_state
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core import event_hub
@@ -22,6 +23,7 @@ from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.core.events.update import OperationError
 from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
+from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.trace import tracer
 
@@ -856,3 +858,73 @@ def test_service_without_integration_config(test_spans, service_mode):
         assert span.service == "worker-service"
     assert span.service == "worker-service"
     assert span.get_tag("_dd.svc_src") == "m"
+
+
+@pytest.fixture
+def user_provided_service():
+    previous = config._is_user_provided_service
+    _service_state.set_is_user_provided_service(True)
+    yield
+    _service_state.set_is_user_provided_service(previous)
+
+
+def _integration_event(**kwargs):
+    integration_config = IntegrationConfig(config, "test")
+    integration_config["_default_service"] = "test-default"
+    event = _worker_event(**kwargs)
+    event.integration_config = integration_config
+    return event
+
+
+def _service_and_source(span):
+    return span.service, span.get_tag("_dd.svc_src")
+
+
+@pytest.mark.parametrize("service_mode", (ServiceMode.RESOLVE, ServiceMode.RESOLVE_ONCE))
+def test_configured_service_mapping(test_spans, monkeypatch, service_mode):
+    monkeypatch.setitem(config.service_mapping, "worker-service", "mapped")
+    TracingSubscriber.register()
+    with core.context_with_event(_integration_event(service="worker-service", service_mode=service_mode)) as ctx:
+        span = span_from_context(ctx)
+        assert _service_and_source(span) == ("mapped", "opt.service_mapping")
+    assert _service_and_source(span) == ("mapped", "opt.service_mapping")
+
+
+def test_mapping_applies_to_a_service_learned_after_the_start(test_spans, monkeypatch):
+    monkeypatch.setitem(config.service_mapping, "learned", "mapped")
+    TracingSubscriber.register()
+    event = _integration_event(service="worker-service")
+    with core.context_with_event(event) as ctx:
+        event.service = "learned"
+    assert _service_and_source(span_from_context(ctx)) == ("mapped", "opt.service_mapping")
+
+
+@pytest.mark.parametrize(
+    "service_mode, expected", ((ServiceMode.RESOLVE, "worker-service"), (ServiceMode.RESOLVE_ONCE, "user"))
+)
+def test_service_changed_by_the_application(test_spans, service_mode, expected):
+    TracingSubscriber.register()
+    with core.context_with_event(_integration_event(service="worker-service", service_mode=service_mode)) as ctx:
+        span_from_context(ctx).service = "user"
+    assert span_from_context(ctx).service == expected
+
+
+@pytest.mark.parametrize(
+    "start, end, expected",
+    (
+        ("test-default", "test-default", ("test-default", "test")),
+        ("worker-service", "worker-service", ("worker-service", "m")),
+        ("test-default", "worker-service", ("worker-service", "m")),
+        ("worker-service", "test-default", ("test-default", "test")),
+        # The service of the parent, which the integration only names at the end.
+        (None, "parent-service", ("parent-service", "m")),
+        (None, None, ("parent-service", "test")),
+    ),
+)
+def test_service_source_follows_the_service_at_the_end(test_spans, user_provided_service, start, end, expected):
+    TracingSubscriber.register()
+    event = _integration_event(service=start)
+    with tracer.trace("parent", service="parent-service"):
+        with core.context_with_event(event) as ctx:
+            event.service = end
+    assert _service_and_source(span_from_context(ctx)) == expected
