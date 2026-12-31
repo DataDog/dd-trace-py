@@ -1,5 +1,7 @@
 import pytest
 
+from tests.profiling.collector import test_utils
+
 
 @pytest.mark.subprocess(
     env=dict(
@@ -158,3 +160,93 @@ def test_asyncio_profiler_started_inside_running_loop() -> None:
     profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
     task_names = set(pprof_utils.get_label_str_values(profile, profile.sample, "task name"))
     assert {"inside-0", "inside-1"} <= task_names, task_names
+
+
+@pytest.mark.skipif(not test_utils.uvloop_available(), reason="uvloop is not installed in this environment")
+@pytest.mark.subprocess(
+    env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_uvloop_made_while_stdlib_loop_runs",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+    ),
+    err=None,
+)
+def test_asyncio_uvloop_made_while_stdlib_loop_runs() -> None:
+    import asyncio
+    import os
+    import time
+
+    import uvloop
+
+    from ddtrace.internal.datadog.profiling import stack
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    assert stack.is_available, stack.failure_msg
+    p = profiler.Profiler()
+    p.start()
+
+    def sync_leaf() -> None:
+        time.sleep(0.5)
+
+    async def task_body() -> None:
+        # An idle uvloop must not change how the running stdlib loop's tasks are unwound.
+        uvloop.new_event_loop().close()
+        sync_leaf()
+
+    async def main() -> None:
+        await asyncio.create_task(task_body(), name="stdlib-task")
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(main())
+    finally:
+        loop.close()
+        p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    samples = [
+        sample
+        for sample in pprof_utils.get_samples_with_label_key(profile, "task name")
+        if pprof_utils.get_str_label(profile, sample, "task name") == "stdlib-task"
+    ]
+    assert samples
+    assert any(pprof_utils._sample_has_function_name(profile, sample, "sync_leaf") for sample in samples)
+
+
+@pytest.mark.skipif(not test_utils.uvloop_available(), reason="uvloop is not installed in this environment")
+@pytest.mark.subprocess(
+    env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_uvloop_profiling_disabled",
+        DD_PROFILING_STACK_UVLOOP="false",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+    ),
+    err=None,
+)
+def test_asyncio_uvloop_profiling_disabled() -> None:
+    import os
+    import time
+
+    import uvloop
+
+    from ddtrace.internal.datadog.profiling import stack
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    assert stack.is_available, stack.failure_msg
+    p = profiler.Profiler()
+    p.start()
+
+    def sync_leaf() -> None:
+        time.sleep(0.5)
+
+    async def main() -> None:
+        sync_leaf()
+
+    try:
+        uvloop.run(main())
+    finally:
+        p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    # With uvloop profiling off, the thread is sampled as a plain thread.
+    assert any(pprof_utils._sample_has_function_name(profile, sample, "sync_leaf") for sample in profile.sample)
