@@ -13,6 +13,15 @@ REQUEST_SUBSCRIBERS = (
             "AppSecRequestInspectSubscriber",
             "AppSecRequestBlockedSubscriber",
             "AppSecResponseBodySubscriber",
+            "AppSecRequestReturnedSubscriber",
+        ),
+    ),
+    SubscriberBundle(
+        module="ddtrace.appsec._contrib.flask.subscribers",
+        subscribers=(
+            "AppSecFlaskRequestBodySubscriber",
+            "AppSecFlaskViewCallSubscriber",
+            "AppSecFlaskRequestHandleSubscriber",
         ),
     ),
 )

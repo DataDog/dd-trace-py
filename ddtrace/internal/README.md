@@ -214,16 +214,21 @@ product `stop()` also removes the operation listeners. These bundles do not own
 request cleanup, whose listeners remain registered separately. Repeated activation
 restores listeners after a reset without caching registration state.
 
-The subscribers of the web request events are in the `REQUEST_SUBSCRIBERS` bundles of the
-same module. AppSec registers them once, when it loads its listeners, and keeps them after it
-is disabled: requests that are running at that moment still need them to finish.
+The subscribers of the web request events are in the `REQUEST_SUBSCRIBERS` bundles of
+AppSec (same module) and IAST (`ddtrace.internal.iast.product_subscribers`). Each product
+registers them once, when it loads its listeners, and keeps them after it is disabled:
+requests that are running at that moment still need them to finish.
 
 ### WSGI request lifecycle
 
 Flask and WSGI open a `WSGIRequestEvent` context (defined in `ddtrace._trace.wsgi`) that
-stays open until the response iterable completes, with a nested `TracingEvent.create`
-context for the response span.
-- AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
+stays open until the response iterable completes. The application and response spans are
+sibling `TracingEvent.create` contexts below it; the application context closes when the
+application returns.
+- Products act on the events of `ddtrace.internal.core.events.web`. Integrations send
+  the response of a blocked request that `blocked_response()` returns, without knowing which
+  product blocked it.
+- AppSec and IAST finalize on `WebRequestReturnedEvent`, at application return, before
   the response is iterated.
 - Completion does not tag HTTP metadata. Request attributes, the response status and
   headers, and the service are tagged at entry or by `start_response` hooks, so changes

@@ -73,20 +73,19 @@ The common pattern is that integration code generates events by calling ``dispat
 listens to those events by calling ``on``. This allows product code to react to integration code at the
 appropriate moments while maintaining clear separation of concerns.
 
-For example, the Flask integration calls ``dispatch`` to indicate that a blocked response just started,
+For example, the Flask integration calls ``dispatch`` to indicate that the debugger page was rendered,
 passing some data along with the event::
 
 
-    call = tracer.trace("operation")
-    core.dispatch("flask.blocked_request_callable", call)
+    core.dispatch("werkzeug.render_debugger_html", (html,))
 
 
-The AppSec code listens for this event and does some AppSec-specific stuff in the handler::
+The IAST code listens for this event and does some IAST-specific stuff in the handler::
 
 
-    def _on_flask_blocked_request():
-        core.set_item(HTTP_REQUEST_BLOCKED, True)
-    core.on("flask.blocked_request_callable", _on_flask_blocked_request)
+    def _on_werkzeug_render_debugger_html(html):
+        iast_check_stacktrace_leak(html)
+    core.on("werkzeug.render_debugger_html", _on_werkzeug_render_debugger_html)
 
 
 ``ExecutionContexts`` also generate their own start and end events that Product code can respond to

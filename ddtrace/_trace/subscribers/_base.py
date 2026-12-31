@@ -107,6 +107,9 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     for _k, _v in event.tags.items():
         span._set_attribute(_k, _v)
 
+    for ignored_exception in event.ignored_exceptions:
+        span._ignore_exception(ignored_exception)
+
     if event.measured:
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
 

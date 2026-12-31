@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Sized
+import contextlib
+import functools
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
@@ -14,9 +16,13 @@ from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace.contrib._events.wsgi import WSGIRequestEvent
+from ddtrace.contrib.internal.web_blocking import blocked_response
 from ddtrace.internal.compat import ExcInfoType
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.web import ResponseOverride
+from ddtrace.internal.core.events.web import WebRequestReturnedEvent
+from ddtrace.internal.core.events.web import WebRequestUpdateEvent
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
-from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
 
 
@@ -29,22 +35,18 @@ from urllib.parse import quote
 from urllib.parse import unquote_to_bytes
 
 from ddtrace import config
-from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
+from ddtrace.ext import http
 from ddtrace.internal import core
-from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal._exceptions import find_exception
-from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
-from ddtrace.internal.utils import get_blocked
-from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.propagation._utils import from_wsgi_header
 from ddtrace.propagation.http import HTTPPropagator
+from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -72,7 +74,6 @@ _RESPONSE_ITERABLE_SLOTS = (
     "__wrapped__",
     "_iterator",
     "_on_complete",
-    "_completed",
     "_closed",
     "_iterable",
 )
@@ -94,8 +95,8 @@ class _WSGIResponseIterable:
         iterator = iter(wrapped)
         _set(self, "_iterator", iterator)
         _set(self, "__wrapped__", wrapped if wrapped_is_iterator else iterator)
+        # None once the completion was reported.
         _set(self, "_on_complete", on_complete)
-        _set(self, "_completed", False)
         _set(self, "_closed", False)
         # PEP 3333 requires calling close() on the iterable the application returned,
         # which differs from the iterator when its __iter__ returns a new object.
@@ -145,11 +146,9 @@ class _WSGIResponseIterable:
             self._complete(exc_info)
 
     def _complete(self, exc_info: ExcInfoType = (None, None, None)) -> None:
-        if not self._completed:
-            object.__setattr__(self, "_completed", True)
+        if (on_complete := self._on_complete) is not None:
             # Drop the callback before running it: outer middleware may keep this wrapper alive,
             # and the callback holds the request contexts and WSGI environ.
-            on_complete = self._on_complete
             object.__setattr__(self, "_on_complete", None)
             on_complete(exc_info)
 
@@ -205,6 +204,35 @@ def _wrap_response(
     return _WSGIResponseIterable(response, on_complete, app_is_iterator or is_file_wrapper)
 
 
+def _send_override(start_response: Callable[..., Any], override: ResponseOverride) -> list[bytes]:
+    status, headers, body = override
+    start_response(str(status), list(headers.items()))
+    return [body]
+
+
+def _close_unsent_response(response: Iterable[Any]) -> None:
+    """Close the application's response after a setup failure: the server never receives an iterable to close."""
+    # Looking up close() runs application code too, so it is guarded with the call to keep
+    # the original setup failure.
+    try:
+        if (close := getattr(response, "close", None)) is not None:
+            close()
+    except Exception:
+        log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+
+
+def _complete_response(
+    ctx: core.ExecutionContext[WSGIRequestEvent],
+    response_ctx: core.ExecutionContext[TracingEvent],
+    exc_info: ExcInfoType,
+) -> None:
+    try:
+        response_ctx.dispatch_ended_event(*exc_info)
+    finally:
+        # Response failures belong to the response span only.
+        ctx.dispatch_ended_event()
+
+
 class _DDWSGIMiddlewareBase:
     """Base WSGI middleware class.
 
@@ -253,8 +281,7 @@ class _DDWSGIMiddlewareBase:
             "request_method": "",
             "request_url": "",
             "query": None,
-            # Middlewares that wrap start_response themselves (Flask) tag the response in that hook.
-            "tag_response_on_start": not hasattr(self, "_wrapped_start_response"),
+            "tag_response_on_start": True,
         }
 
     def __call__(self, environ: dict[str, Any], start_response: Callable[..., Any]) -> _WSGIResponseIterable:
@@ -264,7 +291,7 @@ class _DDWSGIMiddlewareBase:
         event = WSGIRequestEvent(
             component=self._config.integration_name,
             integration_config=self._config,
-            http_operation=getattr(self, "_request_call_name", None) or self._request_span_name,
+            http_operation=self._request_span_name,
             request_headers=headers,
             distributed_request_headers=environ,
             headers_case_sensitive=True,
@@ -280,7 +307,6 @@ class _DDWSGIMiddlewareBase:
                 "remote_addr": environ.get("REMOTE_ADDR"),
                 "distributed_headers": environ,
                 "environ": environ,
-                "middleware": self,
                 "span_key": "req_span",
             }
         )
@@ -302,56 +328,16 @@ class _DDWSGIMiddlewareBase:
             return original_start_response(status, response_headers, *args, **kwargs)
 
         start_response = report_start_response
-        closing_iterable = ()
-        not_blocked = True
-        application_exc_info: ExcInfoType = (None, None, None)
-        response_ctx: Optional[core.ExecutionContext[TracingEvent]] = None
-
-        def complete(exc_info: ExcInfoType) -> None:
-            try:
-                if response_ctx is not None:
-                    response_ctx.dispatch_ended_event(*exc_info)
-            finally:
-                # Response failures belong to the response span only.
-                ctx.dispatch_ended_event()
-
+        closing_iterable: Iterable[Any] = ()
         with ctx:
+            application_exc_info: ExcInfoType = (None, None, None)
+            stop_iteration_exception = None
             try:
-                ctx.set_item("wsgi.construct_url", construct_url)
-
-                def blocked_view():
-                    result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                        "wsgi.block.started", (ctx, construct_url)
-                    ).status_headers_content
-                    if result:
-                        status, headers, content = result.value
-                    else:
-                        status, headers, content = 403, [], ""
-                    return content, status, headers
-
-                if get_blocked():
-                    content, status, headers = blocked_view()
-                    start_response(str(status), headers)
-                    closing_iterable = [content]
-                    not_blocked = False
-
-                core.dispatch("wsgi.block_decided", (blocked_view,))
-                stop_iteration_exception = None
-
-                if not_blocked:
-                    core.dispatch("wsgi.request.prepare", (ctx, start_response))
-                    # The callback closes over this context; keeping it in the context would form a
-                    # reference cycle that holds the environ and spans until cyclic garbage collection.
-                    intercept_start_response = ctx.find_item("intercept_start_response")
-                    ctx.discard_local_item("intercept_start_response")
+                if override := self._blocked_response(ctx, environ):
+                    closing_iterable = _send_override(start_response, override)
+                else:
                     try:
-                        closing_iterable = self.app(environ, intercept_start_response)
-                    except BlockingException as e:
-                        set_blocked(e.args[0])
-                        content, status, headers = blocked_view()
-                        start_response(str(status), headers)
-                        closing_iterable = [content]
-                        core.dispatch("wsgi.app.exception", (ctx,))
+                        closing_iterable = self._call_application(ctx, environ, start_response)
                     except StopIteration as e:
                         """
                         WSGI frameworks emit `StopIteration` when closing connections
@@ -363,110 +349,134 @@ class _DDWSGIMiddlewareBase:
                         handling pathways.
                         """
                         stop_iteration_exception = e
-                    except BaseException as exc:
-                        # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
-                        if blocking_exc := find_exception(exc, BlockingException):
-                            set_blocked(blocking_exc.args[0])
-                            content, status, headers = blocked_view()
-                            start_response(str(status), headers)
-                            closing_iterable = [content]
-                            core.dispatch("wsgi.app.exception", (ctx,))
-                        else:
-                            core.dispatch("wsgi.app.exception", (ctx,))
-                            raise
-                    else:
-                        if get_blocked():
-                            _, _, content = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                                "wsgi.block.started", (ctx, construct_url)
-                            ).status_headers_content.value or (None, None, "")
-                            closing_iterable = [content]
-                        core.dispatch("wsgi.app.success", (ctx, closing_iterable))
 
-                modifier = getattr(self, "_response_call_modifier", None) or self._response_span_modifier
                 # The response span keeps the request span as its parent and is not measured.
                 # Passing the request span's service keeps the service and service source the
                 # response span would inherit from it. Completion does not resolve it again, so
                 # changes made while the response streams survive.
-                request_span = find_span_on_context(ctx)
-                response_ctx = core.context_with_event(
+                with core.context_with_event(
                     TracingEvent.create(
                         component=self._config.integration_name,
                         integration_config=self._config,
-                        operation_name=getattr(self, "_response_call_name", None) or self._response_span_name,
+                        operation_name=self._response_span_name,
                         span_type=SpanTypes.CUSTOM,
                         span_kind=SpanKind.INTERNAL,
                         use_active_context=False,
-                        distributed_context=request_span,
-                        service=request_span.service if request_span is not None else None,
+                        distributed_context=span_from_context(ctx),
+                        service=span_from_context(ctx).service,
                         measured=False,
                         resolve_service_on_end=False,
+                        # A server closing the response early raises GeneratorExit; that is not an error.
+                        ignored_exceptions=(GeneratorExit,),
                     ),
                     dispatch_end_event=False,
-                )
-                with response_ctx:
-                    # After a disconnect there is no response to modify; the spans finish below.
+                ) as response_ctx:
+                    # After a disconnect there is no response to modify; the spans end below.
                     if stop_iteration_exception is None:
-                        modifier(span_from_context(response_ctx), closing_iterable)
-                        response = _wrap_response(environ, closing_iterable, complete, self.app_is_iterator)
+                        try:
+                            self._response_span_modifier(span_from_context(response_ctx), closing_iterable)
+                            response = _wrap_response(
+                                environ,
+                                closing_iterable,
+                                functools.partial(_complete_response, ctx, response_ctx),
+                                self.app_is_iterator,
+                            )
+                        except BaseException:
+                            response_ctx.dispatch_ended_event(*sys.exc_info())
+                            raise
+                if stop_iteration_exception is not None:
+                    # Close the spans without treating socket closure as an error.
+                    _complete_response(ctx, response_ctx, (None, None, None))
             except BaseException:
-                # Failures before the iterable is returned also belong to the request span.
                 application_exc_info = sys.exc_info()
-                try:
-                    if response_ctx is not None:
-                        # A server closing the response early raises GeneratorExit; that is not an error.
-                        response_ctx.dispatch_ended_event(
-                            *((None, None, None) if application_exc_info[0] is GeneratorExit else application_exc_info)
-                        )
-                finally:
-                    ctx.dispatch_ended_event(*application_exc_info)
-                # The server never receives an iterable to close, so close the application's response here.
-                # Looking up close() runs application code too, so it is guarded with the call to keep
-                # the original setup failure.
-                try:
-                    if (close := getattr(closing_iterable, "close", None)) is not None:
-                        close()
-                except Exception:
-                    log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+                # End the request span here: security analysis still reads its final tags, and stops below.
+                ctx.dispatch_ended_event(*application_exc_info)
+                _close_unsent_response(closing_iterable)
                 raise
-            else:
-                if stop_iteration_exception:
-                    # Close the request and app spans without treating socket closure as an error.
-                    core.dispatch("wsgi.app.success", (ctx, closing_iterable))
-                    complete((None, None, None))
-                    raise stop_iteration_exception
-                return response
             finally:
                 # Security analysis ends at application return, before deferred response iteration.
                 try:
-                    core.dispatch("wsgi.application.returned", (ctx, application_exc_info))
+                    core.dispatch_event(WebRequestReturnedEvent(context=ctx, exc_info=application_exc_info))
+                except BaseException:
+                    # The server never receives the response that would end the request span.
+                    ctx.dispatch_ended_event(*sys.exc_info())
+                    raise
                 finally:
                     application_exc_info = (None, None, None)
-        # The request context suppresses no exceptions, so every path above returns or raises.
-        raise RuntimeError("WSGI request context suppressed an exception")
+            if stop_iteration_exception is not None:
+                raise stop_iteration_exception
+        return response
+
+    def _call_application(
+        self,
+        ctx: core.ExecutionContext[WSGIRequestEvent],
+        environ: dict[str, Any],
+        start_response: Callable[..., Any],
+    ) -> Iterable[Any]:
+        """Call the application in its own span, and replace its response if a product blocks the request."""
+        self._request_span_modifier(span_from_context(ctx), environ)
+        with core.context_with_event(
+            TracingEvent.create(
+                component=self._config.integration_name,
+                integration_config=self._config,
+                operation_name=self._application_span_name,
+                span_type=SpanTypes.CUSTOM,
+                span_kind=SpanKind.INTERNAL,
+                measured=False,
+                resolve_service_on_end=False,
+                ignored_exceptions=(StopIteration,),
+            )
+        ) as app_ctx:
+            app_span = span_from_context(app_ctx)
+            try:
+                response = self.app(
+                    environ, functools.partial(self._traced_start_response, start_response, ctx, app_span)
+                )
+            except BaseException as exc:
+                override = self._blocked_response(ctx, environ, exc)
+                if override is None:
+                    raise
+                response = _send_override(start_response, override)
+                for blocked_ctx in (ctx, app_ctx):
+                    core.dispatch_event(ContextExceptionEvent(blocked_ctx, sys.exc_info()))
+            else:
+                # start_response already sent the status and headers if the request was blocked there.
+                if override := self._blocked_response(ctx, environ):
+                    response = [override[2]]
+                try:
+                    self._application_span_modifier(app_span, environ, response)
+                except BaseException as exc:
+                    if config._raise or not isinstance(exc, Exception):
+                        _close_unsent_response(response)
+                        raise
+                    log.debug("Failed to apply WSGI application span modifier", exc_info=True)
+        return response
+
+    def _blocked_response(
+        self,
+        ctx: core.ExecutionContext[WSGIRequestEvent],
+        environ: dict[str, Any],
+        exception: Optional[BaseException] = None,
+    ) -> Optional[ResponseOverride]:
+        return blocked_response(
+            ctx,
+            exception,
+            method=environ.get("REQUEST_METHOD"),
+            get_url=functools.partial(construct_url, environ),
+            query=environ.get("QUERY_STRING"),
+        )
 
     def _traced_start_response(
         self,
-        start_response: Callable,
-        request_span: Span,
+        start_response: Callable[..., Any],
+        ctx: core.ExecutionContext[WSGIRequestEvent],
         app_span: Span,
         status: str,
-        environ: dict,
+        headers: list[tuple[str, str]],
         exc_info: Any = None,
-    ) -> None:
-        """sets the status code on a request span when start_response is called"""
-        with core.context_with_data(
-            "wsgi.response",
-            middleware=self,
-            request_span=request_span,
-            parent_call=app_span,
-            status=status,
-            environ=environ,
-            span_type=SpanTypes.WEB,
-            service=trace_utils.int_service(None, self._config),
-            start_span=False,
-            tags={COMPONENT: self._config.integration_name, SPAN_KIND: SpanKind.SERVER},
-        ):
-            return start_response(status, environ, exc_info)
+    ) -> Any:
+        """The start_response callable given to the application"""
+        return start_response(status, headers, exc_info)
 
     def _request_span_modifier(self, req_span: Span, environ: dict, parsed_headers: Optional[dict] = None) -> None:
         """Implement to modify span attributes on the request_span"""
@@ -632,25 +642,35 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
         super().__init__(application, tracer, config.wsgi, app_is_iterator=app_is_iterator)
         self.span_modifier = span_modifier
 
-    def _traced_start_response(self, start_response, request_span, app_span, status, environ, exc_info=None):
-        with (
-            core.context_with_data(
-                "wsgi.response",
-                middleware=self,
-                request_span=request_span,
-                parent_call=app_span,
-                status=status,
-                environ=environ,
-                span_type=SpanTypes.WEB,
-                span_name="wsgi.start_response",
-                service=trace_utils.int_service(None, self._config),
-                start_span=True,
-                tags={COMPONENT: self._config.integration_name, SPAN_KIND: SpanKind.SERVER},
+    def _traced_start_response(self, start_response, ctx, app_span, status, headers, exc_info=None):
+        # A status line without a reason phrase, such as one of our own blocked responses, has no span.
+        # NOTE: the active span has always ended here in that case, which decides the parent of later spans.
+        if " " not in str(status):
+            with tracer.current_span() or contextlib.nullcontext():
+                return start_response(status, headers, exc_info)
+        core.dispatch_event(
+            WebRequestUpdateEvent(
+                context=ctx,
                 integration_config=self._config,
-            ) as ctx,
-            span_from_context(ctx),
+                tags={http.STATUS_MSG: str(status).split(" ", 1)[1]},
+            )
+        )
+        # The application can call this while its response is iterated, when its span is no longer active.
+        with core.context_with_event(
+            TracingEvent.create(
+                component=self._config.integration_name,
+                integration_config=self._config,
+                operation_name="wsgi.start_response",
+                span_type=SpanTypes.WEB,
+                span_kind=SpanKind.SERVER,
+                service=trace_utils.int_service(None, self._config),
+                use_active_context=False,
+                distributed_context=app_span,
+                measured=False,
+                resolve_service_on_end=False,
+            )
         ):
-            return start_response(status, environ, exc_info)
+            return start_response(status, headers, exc_info)
 
     def _request_event_fields(self, environ):
         # WebFrameworkRequestSubscriber tags these when the span starts, before span_modifier
@@ -675,4 +695,7 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
                 log.debug("Failed to apply WSGI span modifier", exc_info=True)
 
     def _response_span_modifier(self, resp_span, response):
-        core.dispatch("wsgi.response.prepared", (resp_span, response))
+        # A response iterable reports the class of the object it wraps, which may have no __name__ or hide its class.
+        with contextlib.suppress(Exception):
+            if resp_class := getattr(response.__class__, "__name__", None):
+                resp_span._set_attribute("result_class", resp_class)

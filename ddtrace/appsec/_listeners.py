@@ -95,7 +95,6 @@ def load_appsec(reconfigure_tracer: bool = False, origin: str = "") -> bool:
     from ddtrace.appsec._contrib.aws_lambda import listen as aws_lambda_listen
     from ddtrace.appsec._contrib.django import listen as django_listen
     from ddtrace.appsec._contrib.fastapi import listen as fastapi_listen
-    from ddtrace.appsec._contrib.flask import listen as flask_listen
     from ddtrace.appsec._contrib.openai.handlers import listen as openai_listen
     from ddtrace.appsec._contrib.stripe.handlers import listen as stripe_listen
     from ddtrace.appsec._contrib.tornado import listen as tornado_listen
@@ -108,7 +107,6 @@ def load_appsec(reconfigure_tracer: bool = False, origin: str = "") -> bool:
         asm_listen()
         aws_lambda_listen()
         appsec_product_subscribers.register_request_subscribers()
-        flask_listen()
         django_listen()
         fastapi_listen()
         openai_listen()

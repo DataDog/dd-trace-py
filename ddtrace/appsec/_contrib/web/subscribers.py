@@ -4,6 +4,7 @@ from collections.abc import Callable
 import json
 from typing import Any
 
+from ddtrace.appsec._asm_request_context import _on_context_ended
 from ddtrace.appsec._asm_request_context import _set_headers_and_response
 from ddtrace.appsec._asm_request_context import _set_headers_and_response_chunk
 from ddtrace.appsec._asm_request_context import call_waf_callback
@@ -22,6 +23,7 @@ from ddtrace.internal.constants import RESPONSE_HEADERS
 from ddtrace.internal.constants import STATUS_403_TYPE_AUTO
 from ddtrace.internal.core.events.web import WebRequestBlockedEvent
 from ddtrace.internal.core.events.web import WebRequestInspectEvent
+from ddtrace.internal.core.events.web import WebRequestReturnedEvent
 from ddtrace.internal.core.events.web import WebResponseBodyEvent
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.logger import get_logger
@@ -139,3 +141,11 @@ class AppSecResponseBodySubscriber(Subscriber):
         _set_headers_and_response_chunk(event_instance.body, event_instance.headers, event_instance.is_subapp)
         if block_config := get_blocked():
             event_instance.blocking_exception = BlockingException(block_config)
+
+
+class AppSecRequestReturnedSubscriber(Subscriber):
+    event_names = (WebRequestReturnedEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: WebRequestReturnedEvent) -> None:
+        _on_context_ended(event_instance.context, event_instance.exc_info)

@@ -135,8 +135,8 @@ learns later. To set the parent of a span, pass it as `distributed_context` with
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
-listeners consume to create spans. Used by botocore,
-Flask child operations and django. This pattern decouples patch code from span creation.
+listeners consume to create spans. Used by botocore
+and django. This pattern decouples patch code from span creation.
 
 **Direct spans** (existing integrations): Read integration configuration directly and use
 is_tracing_enabled() before creating spans with tracer.trace().

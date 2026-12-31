@@ -1,5 +1,4 @@
 from collections.abc import Mapping
-import functools
 import sys
 from types import TracebackType
 from typing import Any
@@ -20,7 +19,6 @@ from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.http_tags import set_url_tags_server
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
-from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
 from ddtrace._trace.utils import extract_DD_context_from_messages
@@ -62,15 +60,9 @@ from ddtrace.ext import net
 from ddtrace.ext import redis as redisx
 from ddtrace.ext import websocket
 from ddtrace.internal import core
-from ddtrace.internal import span_bus
 from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
 from ddtrace.internal.compat import is_valid_ip
-from ddtrace.internal.compat import maybe_stringify
 from ddtrace.internal.constants import COMPONENT
-from ddtrace.internal.constants import FLASK_ENDPOINT
-from ddtrace.internal.constants import FLASK_RESOURCE_FULL
-from ddtrace.internal.constants import FLASK_URL_RULE
-from ddtrace.internal.constants import FLASK_VIEW_ARGS
 from ddtrace.internal.constants import HTTP_REQUEST_UPGRADED
 from ddtrace.internal.constants import MESSAGING_BATCH_COUNT
 from ddtrace.internal.constants import MESSAGING_DESTINATION_NAME
@@ -334,233 +326,6 @@ def _on_inferred_proxy_finish(ctx):
         and span_from_context(ctx).parent_id == inferred_proxy_span.span_id
     ):
         span_from_context(ctx)._on_finish_callbacks.append(inferred_proxy_finish_callback)
-
-
-def _on_traced_request_context_started_flask(ctx):
-    current_span = tracer.current_span()
-    if not current_span:
-        return
-
-    store_span_on_context(ctx, current_span)
-    flask_config = ctx.get_item("flask_config")
-    flask_request = ctx.get_item("flask_request")
-    _set_flask_request_tags(flask_request, current_span, flask_config)
-    # The active span here is flask.application. Also update the outer request
-    # span before start_response so timed-out workers keep the route resource.
-    req_span = ctx.find_item("req_span")
-    if req_span is not None and req_span is not current_span:
-        _set_flask_request_route_tags(flask_request, req_span, flask_config)
-    request_span = _start_span(ctx)
-    request_span._ignore_exception(ctx.get_item("ignored_exception_type"))
-
-
-def _maybe_start_http_response_span(ctx: core.ExecutionContext) -> None:
-    # The request span's status and response headers are tagged by
-    # WebFrameworkResponseStartedSubscriber when start_response reaches the server.
-    request_span = ctx.get_item("request_span")
-    status_msg = ctx.get_item("status").split(" ", 1)[1]
-    if ctx.get_item("start_span", False):
-        request_span._set_attribute(http.STATUS_MSG, status_msg)
-        _start_span(
-            ctx,
-            call_trace=False,
-            child_of=ctx.get_item("parent_call"),
-            activate=True,
-        )
-
-
-def _on_request_prepare(ctx, start_response):
-    middleware = ctx.get_item("middleware")
-    req_span = ctx.get_item("req_span")
-    req_span._set_attribute(COMPONENT, middleware._config.integration_name)
-    # set span.kind to the type of operation being performed
-    req_span._set_attribute(SPAN_KIND, SpanKind.SERVER)
-    if hasattr(middleware, "_request_call_modifier"):
-        modifier = middleware._request_call_modifier
-        args = [ctx]
-    else:
-        modifier = middleware._request_span_modifier
-        args = [req_span, ctx.get_item("environ")]
-    modifier(*args)
-    app_span = tracer.trace(
-        middleware._application_call_name
-        if hasattr(middleware, "_application_call_name")
-        else middleware._application_span_name
-    )
-
-    app_span._set_attribute(COMPONENT, middleware._config.integration_name)
-    ctx.set_item("app_span", app_span)
-
-    if hasattr(middleware, "_wrapped_start_response"):
-        wrapped = middleware._wrapped_start_response
-        args = [start_response, ctx]
-    else:
-        wrapped = middleware._traced_start_response
-        args = [start_response, req_span, app_span]
-    intercept_start_response = functools.partial(wrapped, *args)
-    ctx.set_item("intercept_start_response", intercept_start_response)
-
-
-def _on_app_success(ctx, closing_iterable):
-    app_span = ctx.get_item("app_span")
-    middleware = ctx.get_item("middleware")
-    modifier = (
-        middleware._application_call_modifier
-        if hasattr(middleware, "_application_call_modifier")
-        else middleware._application_span_modifier
-    )
-    modifier(app_span, ctx.get_item("environ"), closing_iterable)
-    app_span.finish()
-
-
-def _on_app_exception(ctx):
-    req_span = ctx.get_item("req_span")
-    app_span = ctx.get_item("app_span")
-    req_span.set_exc_info(*sys.exc_info())
-    if app_span is not None:
-        app_span.set_exc_info(*sys.exc_info())
-        app_span.finish()
-
-
-def _on_response_prepared(resp_span, response):
-    if hasattr(response, "__class__"):
-        resp_class = getattr(response.__class__, "__name__", None)
-        if resp_class:
-            resp_span._set_attribute("result_class", resp_class)
-
-
-def _set_flask_request_tags(request, span, flask_config):
-    try:
-        span._set_attribute(COMPONENT, flask_config.integration_name)
-
-        if span.name.split(".")[-1] == "request":
-            span._set_attribute(SPAN_KIND, SpanKind.SERVER)
-
-        _set_flask_request_route_tags(request, span, flask_config)
-
-        if not span.get_tag(FLASK_VIEW_ARGS) and request.view_args and flask_config.get("collect_view_args"):
-            for k, v in request.view_args.items():
-                # DEV: Do not use `set_tag_str` here since view args can be string/int/float/path/uuid/etc
-                #      https://flask.palletsprojects.com/en/1.1.x/api/#url-route-registrations
-                span.set_tag(".".join((FLASK_VIEW_ARGS, k)), v)
-            trace_utils.set_http_meta(span, flask_config, request_path_params=request.view_args)
-    except Exception:
-        log.debug('failed to set tags for "flask.request" span', exc_info=True)
-
-
-def _set_flask_request_route_tags(request, span, flask_config):
-    try:
-        # DEV: This name will include the blueprint name as well (e.g. `bp.index`)
-        if not span.get_tag(FLASK_ENDPOINT) and request.endpoint:
-            set_instrumentation_resource(span, " ".join((request.method, request.endpoint)))
-            span._set_attribute(FLASK_ENDPOINT, request.endpoint)
-
-        if not span.get_tag(FLASK_URL_RULE) and request.url_rule and request.url_rule.rule:
-            # Only the request span is a server span; the flask.application span keeps the Datadog resource.
-            if config._otel_trace_semantics_enabled and span.name.split(".")[-1] == "request":
-                set_method_tag(span, request.method)
-                set_otel_resource_for_method(span, request.method, request.url_rule.rule)
-                span._set_attribute(http.ROUTE, request.url_rule.rule)
-            else:
-                set_instrumentation_resource(span, " ".join((request.method, request.url_rule.rule)))
-            span._set_attribute(FLASK_URL_RULE, request.url_rule.rule)
-            # Side-channel tag for backend resource remapping; resource itself stays app-local.
-            if request.script_root:
-                span._set_attribute(
-                    FLASK_RESOURCE_FULL,
-                    " ".join((request.method, request.script_root + request.url_rule.rule)),
-                )
-    except Exception:
-        log.debug('failed to set route tags for "flask.request" span', exc_info=True)
-
-
-def _on_start_response_pre(request, ctx, flask_config, status_code, headers):
-    span = ctx.get_item("req_span")
-    code, _, _ = status_code.partition(" ")
-    # If values are accessible, set the resource as `<method> <path>` and add other request tags
-    _set_flask_request_tags(request, span, flask_config)
-    # Override root span resource name to be `<method> 404` for 404 requests
-    # DEV: We do this because we want to make it easier to see all unknown requests together
-    #      Also, we do this to reduce the cardinality on unknown urls
-    # DEV: If we have an endpoint or url rule tag, then we don't need to do this,
-    #      we still want `GET /product/<int:product_id>` grouped together,
-    #      even if it is a 404
-    if not span.get_tag(FLASK_ENDPOINT) and not span.get_tag(FLASK_URL_RULE):
-        set_instrumentation_resource(span, " ".join((request.method, code)))
-
-    response_cookies = _cookies_from_response_headers(headers)
-    _on_web_framework_finish_request(
-        span=span,
-        int_config=flask_config,
-        method=request.method,
-        url=None,
-        status_code=code,
-        query=None,
-        req_headers=None,
-        res_headers=headers,
-        route=span.get_tag(FLASK_URL_RULE),
-        finish=False,
-        response_cookies=response_cookies,
-    )
-
-
-def _cookies_from_response_headers(response_headers):
-    cookies = {}
-    for header_tuple in response_headers:
-        if header_tuple[0] == "Set-Cookie":
-            cookie_tokens = header_tuple[1].split("=", 1)
-            cookies[cookie_tokens[0]] = cookie_tokens[1]
-
-    return cookies
-
-
-def _on_flask_render(template, flask_config):
-    span = span_bus.get_span()
-    if not span:
-        return
-    name = maybe_stringify(getattr(template, "name", None) or flask_config.get("template_default_name"))
-    if name is not None:
-        span.resource = name
-        span._set_attribute("flask.template_name", name)
-
-
-def _on_request_span_modifier(
-    ctx, flask_config, request, environ, _HAS_JSON_MIXIN, flask_version, flask_version_str, exception_type
-):
-    span = ctx.get_item("req_span")
-    # Default resource is method and path:
-    #   GET /
-    #   POST /save
-    # We will override this below in `traced_dispatch_request` when we have a `
-    # RequestContext` and possibly a url rule
-    # OTel span names never use the raw path; the span is named from the method and route later.
-    if not config._otel_trace_semantics_enabled:
-        set_instrumentation_resource(span, " ".join((request.method, request.path)))
-
-    span._set_attribute(_SPAN_MEASURED_KEY, 1)
-
-    span._set_attribute(flask_version, flask_version_str)
-
-
-def _on_request_span_modifier_post(ctx, flask_config, request, req_body):
-    span = ctx.get_item("req_span")
-    try:
-        raw_uri = ctx.get_item("wsgi.construct_url")(ctx.get_item("environ"))
-    except Exception:
-        raw_uri = request.url
-    trace_utils.set_http_meta(
-        span,
-        flask_config,
-        method=request.method,
-        url=request.base_url,
-        raw_uri=raw_uri,
-        query=request.query_string,
-        parsed_query=request.args,
-        request_headers=request.headers,
-        request_cookies=request.cookies,
-        request_body=req_body,
-        peer_ip=request.remote_addr,
-    )
 
 
 def _on_traced_get_response_pre(_, ctx: core.ExecutionContext, request, before_request_tags):
@@ -1656,16 +1421,6 @@ def _on_proxy_request_end(
 
 
 def listen():
-    core.on("wsgi.request.prepare", _on_request_prepare)
-    core.on("wsgi.app.success", _on_app_success)
-    core.on("wsgi.app.exception", _on_app_exception)
-    core.on("wsgi.response.prepared", _on_response_prepared)
-    core.on("flask.start_response.pre", _on_start_response_pre)
-    core.on("flask.request_call_modifier", _on_request_span_modifier)
-    core.on("flask.request_call_modifier.post", _on_request_span_modifier_post)
-    core.on("flask.render", _on_flask_render)
-    core.on("context.started.wsgi.response", _maybe_start_http_response_span)
-    core.on("context.started.flask._patched_request", _on_traced_request_context_started_flask)
     core.on("django.traced_get_response.pre", _on_traced_get_response_pre)
     core.on("django.finalize_response.pre", _on_django_finalize_response_pre)
     core.on("django.start_response", _on_django_start_response)
@@ -1751,9 +1506,6 @@ def listen():
         # web frameworks
         "pyramid.request",
         "tornado.request",
-        "flask.call",
-        "flask.jsonify",
-        "flask.render_template",
         "asgi.websocket.close.message",
         "asgi.websocket.disconnect.message",
         "asgi.websocket.receive.message",

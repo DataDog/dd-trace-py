@@ -16,6 +16,7 @@ from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.flask.patch import flask_version
 from ddtrace.ext import http
 from ddtrace.internal import core
+from ddtrace.internal.core.events.web import WebRequestBodyEvent
 from ddtrace.propagation.http import HTTP_HEADER_PARENT_ID
 from ddtrace.propagation.http import HTTP_HEADER_TRACE_ID
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
@@ -147,19 +148,20 @@ class FlaskRequestTestCase(BaseFlaskTestCase):
 
         captured = []
 
-        def record_resource(ctx, *args):
-            captured.append(ctx.get_item("req_span").resource)
+        def record_resource(event):
+            captured.append(event.context.get_item("req_span").resource)
 
-        # Registered after the integration's listener, so it sees the resource that listener left.
-        core.on("flask.request_call_modifier", record_resource)
+        # Dispatched after the integration reported the request metadata, method included. The resource
+        # is the method here, never the raw path.
+        core.on(WebRequestBodyEvent.event_name, record_resource)
         try:
             with self.override_global_config(dict(_otel_trace_semantics_enabled=True)):
                 response = self.client.get("/users/42")
         finally:
-            core.reset_listeners("flask.request_call_modifier", record_resource)
+            core.reset_listeners(WebRequestBodyEvent.event_name, record_resource)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(captured, ["flask.request"])
+        self.assertEqual(captured, ["GET"])
 
     def test_route_params_request(self):
         """

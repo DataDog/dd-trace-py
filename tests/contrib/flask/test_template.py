@@ -60,6 +60,7 @@ class FlaskTemplateTestCase(BaseFlaskTestCase):
                     "_dd.p.dm",
                     "_dd.svc_src",
                     "component",
+                    "span.kind",
                     "language",
                     "_dd.tags.process",
                 ]
@@ -114,6 +115,7 @@ class FlaskTemplateTestCase(BaseFlaskTestCase):
                     "_dd.p.dm",
                     "_dd.svc_src",
                     "component",
+                    "span.kind",
                     "language",
                     "_dd.tags.process",
                 ]
@@ -137,3 +139,29 @@ class FlaskTemplateTestCase(BaseFlaskTestCase):
                 self.assertEqual(response, "hello world")
 
         self.assertEqual(len(self.get_spans()), 0)
+
+    def test_untraced_render_in_an_application_span(self):
+        """
+        When a template is rendered with a function that is not traced
+            Then the span of the view is tagged, and not the span that the application opened
+        """
+
+        @self.app.route("/")
+        def index():
+            with self.tracer.trace("app.span", resource="mine"):
+                return flask.templating.render_template_string("hello")
+
+        self.assertEqual(self.client.get("/").data, b"hello")
+
+        spans = {span.name: span for span in self.get_spans()}
+        app_span = spans["app.span"]
+        self.assertEqual((app_span.resource, app_span.get_tag("flask.template_name")), ("mine", None))
+        view_span = app_span._parent
+        self.assertEqual((view_span.resource, view_span.get_tag("flask.template_name")), ("<memory>", "<memory>"))
+
+    def test_untraced_render_outside_of_a_request(self):
+        with self.tracer.trace("app.job", resource="job") as span:
+            with self.app.app_context():
+                self.assertEqual(flask.templating.render_template_string("hello"), "hello")
+
+        self.assertEqual((span.resource, span.get_tag("flask.template_name")), ("job", None))

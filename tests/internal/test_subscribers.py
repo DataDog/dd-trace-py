@@ -724,3 +724,16 @@ def test_error_in_a_started_handler_does_not_end_the_span(test_spans, monkeypatc
         assert not span.finished
     assert test_spans.pop() == [span]
     assert span.error == 0
+
+
+def test_ignored_exceptions(test_spans):
+    TracingSubscriber.register()
+    with pytest.raises(ValueError):
+        with core.context_with_event(_worker_event(ignored_exceptions=(ValueError,))) as ctx:
+            span = span_from_context(ctx)
+            try:
+                raise ValueError("raised")
+            except ValueError:
+                span.set_traceback()
+                raise
+    assert (span.error, span.get_tag("error.type")) == (0, None)

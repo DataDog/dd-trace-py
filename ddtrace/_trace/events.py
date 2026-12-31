@@ -61,6 +61,8 @@ class TracingEvent(Event):
     resource: Optional[str] = None
     measured: bool = True
     activate_distributed_headers: bool = False
+    # Exceptions that are not an error of the span, also when other code records them on it.
+    ignored_exceptions: tuple[type[BaseException], ...] = ()
     # When the operation started, for spans created after it. None starts the span now. Set it after creating the event.
     start_ns: Optional[int] = field(default=None, init=False)
 
@@ -80,6 +82,7 @@ class TracingEvent(Event):
         resource: Optional[str] = None,
         measured: bool = True,
         resolve_service_on_end: bool = True,
+        ignored_exceptions: tuple[type[BaseException], ...] = (),
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
         without having to define a subclass when the span has no additional properties.
@@ -98,6 +101,7 @@ class TracingEvent(Event):
             distributed_context=distributed_context,
             resource=resource,
             measured=measured,
+            ignored_exceptions=ignored_exceptions,
         )
         event.operation_name = operation_name
         setattr(event, "span_type", span_type)

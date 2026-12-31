@@ -11,7 +11,7 @@
     "meta": {
       "_dd.base_service": "tests.contrib.wsgi",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "6b36ba9c00000000",
+      "_dd.p.tid": "6b36d97200000000",
       "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "wsgi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.wsgi",
@@ -21,7 +21,7 @@
       "http.status_msg": "OK",
       "http.url": "http://localhost:80/stopIteration",
       "language": "python",
-      "runtime-id": "e09eacc0d4a04bf786ad08add12797f8",
+      "runtime-id": "1a50859310cf4c99a535a881542cba49",
       "span.kind": "server"
     },
     "metrics": {
@@ -30,8 +30,8 @@
       "_sampling_priority_v1": 1.0,
       "process_id": 1.0
     },
-    "duration": 454070,
-    "start": 1798748828936314289
+    "duration": 816670,
+    "start": 1798756722228922374
   },
      {
        "name": "wsgi.application",
@@ -40,15 +40,16 @@
        "trace_id": 0,
        "span_id": 2,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 0,
        "meta": {
          "_dd.base_service": "tests.contrib.wsgi",
          "_dd.svc_src": "wsgi",
-         "component": "wsgi"
+         "component": "wsgi",
+         "span.kind": "internal"
        },
-       "duration": 247006,
-       "start": 1798748828936485751
+       "duration": 226025,
+       "start": 1798756722229434725
      },
         {
           "name": "wsgi.start_response",
@@ -65,8 +66,8 @@
             "component": "wsgi",
             "span.kind": "server"
           },
-          "duration": 87212,
-          "start": 1798748828936555773
+          "duration": 86605,
+          "start": 1798756722229529838
         },
      {
        "name": "wsgi.response",
@@ -83,6 +84,6 @@
          "component": "wsgi",
          "span.kind": "internal"
        },
-       "duration": 51889,
-       "start": 1798748828936697894
+       "duration": 26519,
+       "start": 1798756722229694670
      }]]

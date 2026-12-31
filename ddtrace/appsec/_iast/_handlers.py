@@ -23,7 +23,6 @@ from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings.asm import config as asm_config
-from ddtrace.internal.span_bus import span_from_context
 
 
 MessageMapContainer = None
@@ -130,7 +129,7 @@ def _on_flask_patch(flask_version):
 
             iast_funcs.patch()
 
-            # Instrumented on _ddtrace.appsec._asm_request_context._on_wrapped_view
+            # Instrumented on IastFlaskViewCallSubscriber
             _set_metric_iast_instrumented_source(OriginType.PATH_PARAMETER)
 
             # Instrumented on _on_set_request_tags_iast
@@ -141,21 +140,6 @@ def _on_flask_patch(flask_version):
             iast_instrumentation_wrapt_debug_log("Patching flask correctly")
         except Exception:
             iast_instrumentation_wrapt_debug_log("Unexpected exception while patching Flask", exc_info=True)
-
-
-def _iast_on_wrapped_view(kwargs):
-    # If IAST is enabled, taint the Flask function kwargs (path parameters)
-    if kwargs and asm_config._iast_enabled:
-        if not is_iast_request_enabled():
-            return kwargs
-
-        _kwargs = {}
-        for k, v in kwargs.items():
-            _kwargs[k] = taint_pyobject(
-                pyobject=v, source_name=k, source_value=v, source_origin=OriginType.PATH_PARAMETER
-            )
-        return _kwargs
-    return kwargs
 
 
 def _on_wsgi_environ(wrapped, _instance, args, kwargs):
@@ -511,12 +495,7 @@ def _on_aiohttp_response(request, response):
         )
 
 
-def _on_pre_tracedrequest_iast(ctx):
-    current_span = span_from_context(ctx)
-    _on_set_request_tags_iast(ctx.get_item("flask_request"), current_span, ctx.get_item("flask_config"))
-
-
-def _on_set_request_tags_iast(request, span, flask_config):
+def _on_set_request_tags_iast(request: Any, span: Any, flask_config: Any) -> None:
     if is_iast_request_enabled():
         try:
             if request.url_rule is not None:
@@ -572,20 +551,6 @@ def _on_django_technical_500_response(request, response, exc_type, exc_value, tb
         iast_propagation_listener_log_log(
             "Unexpected exception checking for stacktrace leak on 500 response view", exc_info=True
         )
-
-
-def _on_flask_finalize_request_post(response, _):
-    if not response or not is_iast_request_enabled() or get_iast_stacktrace_reported():
-        return
-
-    try:
-        from .taint_sinks.stacktrace_leak import iast_check_stacktrace_leak
-
-        content = response[0].decode("utf-8", errors="ignore")
-
-        iast_check_stacktrace_leak(content)
-    except Exception:
-        log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
 def _on_asgi_finalize_response(body, *_):

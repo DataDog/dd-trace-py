@@ -18,7 +18,7 @@
           {
             "key": "runtime-id",
             "value": {
-              "stringValue": "380d823c8b484e1a9cc44189d67de61a"
+              "stringValue": "ecc13e0ce28d4dd692d355fadc3e45ea"
             }
           },
           {
@@ -42,7 +42,7 @@
           {
             "key": "telemetry.sdk.version",
             "value": {
-              "stringValue": "4.16.0rc1"
+              "stringValue": "4.19.0rc1"
             }
           }
         ]
@@ -54,11 +54,11 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000001",
-              "traceState": "dd=p:cecb8c7cd9964c30;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:57ccdd20007603b6;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "name": "GET /checkuser/<user_id>",
               "kind": 2,
-              "startTimeUnixNano": "1792161065942774387",
-              "endTimeUnixNano": "1792161065943568726",
+              "startTimeUnixNano": "1798737774054740873",
+              "endTimeUnixNano": "1798737774057522484",
               "attributes": [
                 {
                   "key": "_dd.measured",
@@ -75,7 +75,7 @@
                 {
                   "key": "_dd.p.tid",
                   "value": {
-                    "stringValue": "6ad2352900000000"
+                    "stringValue": "6b368f6e00000000"
                   }
                 },
                 {
@@ -135,7 +135,7 @@
                 {
                   "key": "flask.version",
                   "value": {
-                    "stringValue": "2.3.3"
+                    "stringValue": "3.1.3"
                   }
                 },
                 {
@@ -171,13 +171,7 @@
                 {
                   "key": "process_id",
                   "value": {
-                    "intValue": "29"
-                  }
-                },
-                {
-                  "key": "runtime-id",
-                  "value": {
-                    "stringValue": "380d823c8b484e1a9cc44189d67de61a"
+                    "intValue": "31"
                   }
                 },
                 {
@@ -195,7 +189,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:cecb8c7cd9964c30;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:57ccdd20007603b6;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 },
                 {
@@ -229,17 +223,17 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000002",
-              "traceState": "dd=p:6283621db574677b;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:706793927d38f25e;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000001",
               "name": "GET /checkuser/<user_id>",
               "kind": 1,
-              "startTimeUnixNano": "1792161065942999067",
-              "endTimeUnixNano": "1792161065943463303",
+              "startTimeUnixNano": "1798737774055539443",
+              "endTimeUnixNano": "1798737774057036299",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
                   "value": {
-                    "stringValue": "m"
+                    "stringValue": "flask"
                   }
                 },
                 {
@@ -275,7 +269,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:6283621db574677b;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:706793927d38f25e;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -285,12 +279,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000003",
-              "traceState": "dd=p:4f27bb0fb2c0d1c4;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:a64a86e4fba5fac7;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000001",
               "name": "flask.response",
               "kind": 1,
-              "startTimeUnixNano": "1792161065943468720",
-              "endTimeUnixNano": "1792161065943562184",
+              "startTimeUnixNano": "1798737774057067602",
+              "endTimeUnixNano": "1798737774057480351",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -313,7 +307,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:4f27bb0fb2c0d1c4;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:a64a86e4fba5fac7;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -323,12 +317,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000004",
-              "traceState": "dd=p:d085b499802423a4;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:72aaae388fc25255;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.preprocess_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065943167327",
-              "endTimeUnixNano": "1792161065943181203",
+              "startTimeUnixNano": "1798737774056054116",
+              "endTimeUnixNano": "1798737774056102305",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -351,7 +345,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:d085b499802423a4;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:72aaae388fc25255;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -361,12 +355,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000005",
-              "traceState": "dd=p:ad65f5e560d10f96;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:91991f818b32387e;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.dispatch_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065943212871",
-              "endTimeUnixNano": "1792161065943305419",
+              "startTimeUnixNano": "1798737774056200208",
+              "endTimeUnixNano": "1798737774056515013",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -389,7 +383,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:ad65f5e560d10f96;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:91991f818b32387e;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -399,12 +393,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000006",
-              "traceState": "dd=p:0171b01b708a7520;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:f49f5c7c1ebded47;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.process_response",
               "kind": 1,
-              "startTimeUnixNano": "1792161065943335754",
-              "endTimeUnixNano": "1792161065943347463",
+              "startTimeUnixNano": "1798737774056624830",
+              "endTimeUnixNano": "1798737774056664042",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -427,7 +421,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:0171b01b708a7520;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:f49f5c7c1ebded47;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -437,12 +431,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000007",
-              "traceState": "dd=p:d027db0d270b5e60;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:ba5aadfa9bc9f5f7;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.do_teardown_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065943416050",
-              "endTimeUnixNano": "1792161065943427301",
+              "startTimeUnixNano": "1798737774056878302",
+              "endTimeUnixNano": "1798737774056918080",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -465,7 +459,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:d027db0d270b5e60;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:ba5aadfa9bc9f5f7;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -475,12 +469,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000008",
-              "traceState": "dd=p:61e906b4d937c711;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:08ea9c2a8033ec89;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.do_teardown_appcontext",
               "kind": 1,
-              "startTimeUnixNano": "1792161065943445344",
-              "endTimeUnixNano": "1792161065943453969",
+              "startTimeUnixNano": "1798737774056971717",
+              "endTimeUnixNano": "1798737774057001698",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -503,7 +497,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:61e906b4d937c711;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:08ea9c2a8033ec89;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -513,12 +507,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000009",
-              "traceState": "dd=p:3c616682bfa17155;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0",
+              "traceState": "dd=p:675e5f5d71713972;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0",
               "parentSpanId": "0000000000000005",
               "name": "/checkuser/<user_id>",
               "kind": 1,
-              "startTimeUnixNano": "1792161065943236790",
-              "endTimeUnixNano": "1792161065943298418",
+              "startTimeUnixNano": "1798737774056275818",
+              "endTimeUnixNano": "1798737774056490496",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -541,7 +535,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:3c616682bfa17155;s:1;t.dm:-0,ot=rv:f7ea23e1b144cc;th:0"
+                    "stringValue": "dd=p:675e5f5d71713972;s:1;t.dm:-0,ot=rv:ac7634d85e9663;th:0"
                   }
                 }
               ],
@@ -551,11 +545,11 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000a",
-              "traceState": "dd=p:8c3ec4aea0c04c26;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:a589dc666bdee9b2;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "name": "GET",
               "kind": 2,
-              "startTimeUnixNano": "1792161065944535658",
-              "endTimeUnixNano": "1792161065945133776",
+              "startTimeUnixNano": "1798737774059426174",
+              "endTimeUnixNano": "1798737774061414664",
               "attributes": [
                 {
                   "key": "_dd.measured",
@@ -572,7 +566,7 @@
                 {
                   "key": "_dd.p.tid",
                   "value": {
-                    "stringValue": "6ad2352900000000"
+                    "stringValue": "6b368f6e00000000"
                   }
                 },
                 {
@@ -620,7 +614,7 @@
                 {
                   "key": "flask.version",
                   "value": {
-                    "stringValue": "2.3.3"
+                    "stringValue": "3.1.3"
                   }
                 },
                 {
@@ -644,13 +638,7 @@
                 {
                   "key": "process_id",
                   "value": {
-                    "intValue": "29"
-                  }
-                },
-                {
-                  "key": "runtime-id",
-                  "value": {
-                    "stringValue": "380d823c8b484e1a9cc44189d67de61a"
+                    "intValue": "31"
                   }
                 },
                 {
@@ -668,7 +656,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:8c3ec4aea0c04c26;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:a589dc666bdee9b2;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 },
                 {
@@ -696,17 +684,17 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000b",
-              "traceState": "dd=p:08c573f0d4769675;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:32ca4e0452d23e1e;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000a",
               "name": "flask.application",
               "kind": 1,
-              "startTimeUnixNano": "1792161065944637622",
-              "endTimeUnixNano": "1792161065945023937",
+              "startTimeUnixNano": "1798737774059791958",
+              "endTimeUnixNano": "1798737774060956721",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
                   "value": {
-                    "stringValue": "m"
+                    "stringValue": "flask"
                   }
                 },
                 {
@@ -724,7 +712,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:08c573f0d4769675;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:32ca4e0452d23e1e;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -734,12 +722,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000c",
-              "traceState": "dd=p:6c7ffb7d51df7e73;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:f12e0ea3d5831ee3;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000a",
               "name": "flask.response",
               "kind": 1,
-              "startTimeUnixNano": "1792161065945028895",
-              "endTimeUnixNano": "1792161065945126193",
+              "startTimeUnixNano": "1798737774060984150",
+              "endTimeUnixNano": "1798737774061377372",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -762,7 +750,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:6c7ffb7d51df7e73;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:f12e0ea3d5831ee3;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -772,12 +760,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000d",
-              "traceState": "dd=p:d7e949a09dd21fa1;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:99656a98a1c3bb7a;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.preprocess_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065944718002",
-              "endTimeUnixNano": "1792161065944735211",
+              "startTimeUnixNano": "1798737774060016786",
+              "endTimeUnixNano": "1798737774060054956",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -800,7 +788,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:d7e949a09dd21fa1;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:99656a98a1c3bb7a;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -810,12 +798,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000e",
-              "traceState": "dd=p:94c050af851a5e4a;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:db052ddeb5089930;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.dispatch_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065944757212",
-              "endTimeUnixNano": "1792161065944769213",
+              "startTimeUnixNano": "1798737774060119333",
+              "endTimeUnixNano": "1798737774060151907",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -838,7 +826,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:94c050af851a5e4a;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:db052ddeb5089930;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -848,12 +836,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000f",
-              "traceState": "dd=p:b039e6ff5b99630d;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:9c983ab7bd33db43;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.handle_user_exception",
               "kind": 1,
-              "startTimeUnixNano": "1792161065944784214",
-              "endTimeUnixNano": "1792161065944817258",
+              "startTimeUnixNano": "1798737774060194410",
+              "endTimeUnixNano": "1798737774060295981",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -876,7 +864,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:b039e6ff5b99630d;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:9c983ab7bd33db43;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -886,12 +874,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "0000000000000010",
-              "traceState": "dd=p:0df79fbca3d5db79;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:a5d065419f584d3a;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.process_response",
               "kind": 1,
-              "startTimeUnixNano": "1792161065944897096",
-              "endTimeUnixNano": "1792161065944915805",
+              "startTimeUnixNano": "1798737774060584857",
+              "endTimeUnixNano": "1798737774060623520",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -914,7 +902,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:0df79fbca3d5db79;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:a5d065419f584d3a;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -924,12 +912,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "0000000000000011",
-              "traceState": "dd=p:54c1b67b88df1e31;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:405e47ed2b2df75b;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.do_teardown_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065944978392",
-              "endTimeUnixNano": "1792161065944993101",
+              "startTimeUnixNano": "1798737774060811679",
+              "endTimeUnixNano": "1798737774060849505",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -952,7 +940,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:54c1b67b88df1e31;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:405e47ed2b2df75b;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -962,12 +950,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "0000000000000012",
-              "traceState": "dd=p:c9c4ef5b3a64f9a6;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:f63ec08ecb0c83fd;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.do_teardown_appcontext",
               "kind": 1,
-              "startTimeUnixNano": "1792161065945008311",
-              "endTimeUnixNano": "1792161065945016394",
+              "startTimeUnixNano": "1798737774060897702",
+              "endTimeUnixNano": "1798737774060929980",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -990,7 +978,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:c9c4ef5b3a64f9a6;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:f63ec08ecb0c83fd;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -1000,12 +988,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "0000000000000013",
-              "traceState": "dd=p:8105aca077c7f5ee;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0",
+              "traceState": "dd=p:a5d28c1ea2e531b4;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0",
               "parentSpanId": "000000000000000f",
               "name": "flask.handle_http_exception",
               "kind": 1,
-              "startTimeUnixNano": "1792161065944800965",
-              "endTimeUnixNano": "1792161065944812549",
+              "startTimeUnixNano": "1798737774060241482",
+              "endTimeUnixNano": "1798737774060279587",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1028,7 +1016,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:8105aca077c7f5ee;s:1;t.dm:-0,ot=rv:30aa06f4ea841b;th:0"
+                    "stringValue": "dd=p:a5d28c1ea2e531b4;s:1;t.dm:-0,ot=rv:b725e3fc948182;th:0"
                   }
                 }
               ],
@@ -1038,11 +1026,11 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000014",
-              "traceState": "dd=p:f502e89c67d36d36;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:ce301f7fdfcebc2b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "name": "HTTP /items",
               "kind": 2,
-              "startTimeUnixNano": "1792161065945980035",
-              "endTimeUnixNano": "1792161065946457604",
+              "startTimeUnixNano": "1798737774063148722",
+              "endTimeUnixNano": "1798737774064862906",
               "attributes": [
                 {
                   "key": "_dd.measured",
@@ -1059,7 +1047,7 @@
                 {
                   "key": "_dd.p.tid",
                   "value": {
-                    "stringValue": "6ad2352900000000"
+                    "stringValue": "6b368f6e00000000"
                   }
                 },
                 {
@@ -1119,7 +1107,7 @@
                 {
                   "key": "flask.version",
                   "value": {
-                    "stringValue": "2.3.3"
+                    "stringValue": "3.1.3"
                   }
                 },
                 {
@@ -1155,13 +1143,7 @@
                 {
                   "key": "process_id",
                   "value": {
-                    "intValue": "29"
-                  }
-                },
-                {
-                  "key": "runtime-id",
-                  "value": {
-                    "stringValue": "380d823c8b484e1a9cc44189d67de61a"
+                    "intValue": "31"
                   }
                 },
                 {
@@ -1179,7 +1161,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:f502e89c67d36d36;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:ce301f7fdfcebc2b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 },
                 {
@@ -1207,17 +1189,17 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000015",
-              "traceState": "dd=p:fa2579af0c6b2275;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:86644c6722027601;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000014",
               "name": "PROPFIND /items",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946071415",
-              "endTimeUnixNano": "1792161065946358432",
+              "startTimeUnixNano": "1798737774063518025",
+              "endTimeUnixNano": "1798737774064451093",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
                   "value": {
-                    "stringValue": "m"
+                    "stringValue": "flask"
                   }
                 },
                 {
@@ -1247,7 +1229,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:fa2579af0c6b2275;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:86644c6722027601;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],
@@ -1257,12 +1239,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000016",
-              "traceState": "dd=p:88cc63886d8b41b9;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:7cddeed64a7fd299;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000014",
               "name": "flask.response",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946363140",
-              "endTimeUnixNano": "1792161065946451812",
+              "startTimeUnixNano": "1798737774064480130",
+              "endTimeUnixNano": "1798737774064828839",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1285,7 +1267,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:88cc63886d8b41b9;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:7cddeed64a7fd299;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],
@@ -1295,12 +1277,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000017",
-              "traceState": "dd=p:672da0ceeb58ee65;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:673245971659faab;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000015",
               "name": "flask.preprocess_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946162587",
-              "endTimeUnixNano": "1792161065946174504",
+              "startTimeUnixNano": "1798737774063793610",
+              "endTimeUnixNano": "1798737774063832313",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1323,7 +1305,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:672da0ceeb58ee65;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:673245971659faab;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],
@@ -1333,12 +1315,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000018",
-              "traceState": "dd=p:25c160f673aaf210;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:fdd01ab5c0e3489b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000015",
               "name": "flask.dispatch_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946195464",
-              "endTimeUnixNano": "1792161065946228883",
+              "startTimeUnixNano": "1798737774063891899",
+              "endTimeUnixNano": "1798737774063995447",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1361,7 +1343,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:25c160f673aaf210;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:fdd01ab5c0e3489b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],
@@ -1371,12 +1353,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000019",
-              "traceState": "dd=p:c55cfd7097ee6b75;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:0352b6eade92b3ff;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000015",
               "name": "flask.process_response",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946253759",
-              "endTimeUnixNano": "1792161065946263593",
+              "startTimeUnixNano": "1798737774064074659",
+              "endTimeUnixNano": "1798737774064103648",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1399,7 +1381,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:c55cfd7097ee6b75;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:0352b6eade92b3ff;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],
@@ -1409,12 +1391,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "000000000000001a",
-              "traceState": "dd=p:501b77a861073e09;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:0bbb65e5f926a60b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000015",
               "name": "flask.do_teardown_request",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946315596",
-              "endTimeUnixNano": "1792161065946327263",
+              "startTimeUnixNano": "1798737774064268824",
+              "endTimeUnixNano": "1798737774064303918",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1437,7 +1419,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:501b77a861073e09;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:0bbb65e5f926a60b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],
@@ -1447,12 +1429,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "000000000000001b",
-              "traceState": "dd=p:11ce45451f504e3c;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:d23f4bcc39d7993b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000015",
               "name": "flask.do_teardown_appcontext",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946342556",
-              "endTimeUnixNano": "1792161065946350223",
+              "startTimeUnixNano": "1798737774064375589",
+              "endTimeUnixNano": "1798737774064419675",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1475,7 +1457,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:11ce45451f504e3c;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:d23f4bcc39d7993b;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],
@@ -1485,12 +1467,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "000000000000001c",
-              "traceState": "dd=p:da1791897848f094;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0",
+              "traceState": "dd=p:7817d07dfcf653fb;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0",
               "parentSpanId": "0000000000000018",
               "name": "/items",
               "kind": 1,
-              "startTimeUnixNano": "1792161065946216257",
-              "endTimeUnixNano": "1792161065946224216",
+              "startTimeUnixNano": "1798737774063957129",
+              "endTimeUnixNano": "1798737774063979619",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1513,7 +1495,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:da1791897848f094;s:1;t.dm:-0,ot=rv:76981a0dce88d5;th:0"
+                    "stringValue": "dd=p:7817d07dfcf653fb;s:1;t.dm:-0,ot=rv:6d4819d6c1ea58;th:0"
                   }
                 }
               ],

@@ -29,6 +29,7 @@ from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.constants import _SERVICE_SOURCE
+from ddtrace.internal.core.events.web import WebRequestReturnedEvent
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.trace import Span
 from ddtrace.trace import tracer as global_tracer
@@ -214,22 +215,22 @@ def test_web_request_starting_isolates_listener_errors():
 
 def test_web_request_starting_dispatch_precedes_span_creation(tracer):
     events = []
-    original_context_with_data = wsgi_module.core.context_with_data
+    original_context_with_event = wsgi_module.core.context_with_event
 
     def record_request_starting(*args, **kwargs):
         events.append("request_starting")
 
-    def record_context_with_data(*args, **kwargs):
+    def record_context_with_event(*args, **kwargs):
         events.append("span")
-        return original_context_with_data(*args, **kwargs)
+        return original_context_with_event(*args, **kwargs)
 
     app = TestApp(DDWSGIMiddleware(application, tracer=tracer))
     core.on(WebFrameworkEvents.WEB_REQUEST_STARTING.value, record_request_starting)
     try:
         with mock.patch.object(
             wsgi_module.core,
-            "context_with_data",
-            side_effect=record_context_with_data,
+            "context_with_event",
+            side_effect=record_context_with_event,
         ):
             app.post("/aws/lambda-microvms/runtime/v1/run")
     finally:
@@ -994,11 +995,14 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
     finish_order: list[str] = []
     chunks: list[Any] = []
     response_contexts: list[core.ExecutionContext[Any]] = []
+    application_contexts: list[core.ExecutionContext[Any]] = []
 
     def request_started(ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
         contexts.append(ctx)
 
     def response_started(ctx: core.ExecutionContext[Any]) -> None:
+        if ctx.event.operation_name == "wsgi.application":
+            application_contexts.append(ctx)
         if ctx.event.operation_name != "wsgi.response":
             return
         assert ctx.parent is contexts[0]
@@ -1009,10 +1013,10 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
         completions.append(exc_info)
         phases.append("response_completed")
 
-    def application_returned(ctx: core.ExecutionContext[WebFrameworkRequestEvent], exc_info: ExcInfoType) -> None:
-        assert ctx is contexts[0]
-        assert exc_info == (None, None, None)
-        assert not span_from_context(ctx).finished
+    def application_returned(event: WebRequestReturnedEvent) -> None:
+        assert event.context is contexts[0]
+        assert event.exc_info == (None, None, None)
+        assert not span_from_context(event.context).finished
         phases.append("application_returned")
 
     class Response:
@@ -1038,7 +1042,7 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
         ("context.started.web.request.wsgi", request_started),
         ("context.ended.web.request.wsgi", request_ended),
         ("context.started.span.lifecycle", response_started),
-        ("wsgi.application.returned", application_returned),
+        (WebRequestReturnedEvent.event_name, application_returned),
     )
     for event_name, callback in listeners:
         core.on(event_name, callback)
@@ -1048,7 +1052,7 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
         ctx = contexts[0]
         request_span = span_from_context(ctx)
         response_span = span_from_context(response_contexts[0])
-        app_span = ctx.get_item("app_span")
+        app_span = span_from_context(application_contexts[0])
         response_span._on_finish_callbacks.append(lambda span: finish_order.append("response"))
         request_span._on_finish_callbacks.append(lambda span: finish_order.append("request"))
         assert phases == ["application_returned"]
@@ -2082,10 +2086,13 @@ def test_application_failure_reports_return_once(tracer: Any, test_spans: Any) -
     def request_started(ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
         started.append(ctx)
 
-    def returned(ctx: core.ExecutionContext[WebFrameworkRequestEvent], exc_info: ExcInfoType) -> None:
-        returns.append((ctx, exc_info[0], core.current is ctx))
+    def returned(event: WebRequestReturnedEvent) -> None:
+        returns.append((event.context, event.exc_info[0], core.current is event.context))
 
-    listeners = (("context.started.web.request.wsgi", request_started), ("wsgi.application.returned", returned))
+    listeners = (
+        ("context.started.web.request.wsgi", request_started),
+        (WebRequestReturnedEvent.event_name, returned),
+    )
     for event_name, callback in listeners:
         core.on(event_name, callback)
     try:
@@ -2104,13 +2111,32 @@ def test_application_failure_reports_return_once(tracer: Any, test_spans: Any) -
     assert request_span.error == 1
 
 
+def test_interrupted_return_ends_the_request_span(tracer: Any, test_spans: Any) -> None:
+    request_spans: list[Any] = []
+
+    def returned(event: WebRequestReturnedEvent) -> None:
+        request_spans.append(span_from_context(event.context))
+        raise KeyboardInterrupt
+
+    core.on(WebRequestReturnedEvent.event_name, returned)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            DDWSGIMiddleware(application)(_environ(), lambda *args: None)
+    finally:
+        core.reset_listeners(WebRequestReturnedEvent.event_name, returned)
+
+    (request_span,) = request_spans
+    assert request_span.finished
+    assert request_span.get_tag("error.type") == "builtins.KeyboardInterrupt"
+
+
 def test_success_inside_handled_exception_reports_no_application_error(tracer: Any, test_spans: Any) -> None:
     returns: list[ExcInfoType] = []
 
-    def returned(ctx: core.ExecutionContext[WebFrameworkRequestEvent], exc_info: ExcInfoType) -> None:
-        returns.append(exc_info)
+    def returned(event: WebRequestReturnedEvent) -> None:
+        returns.append(event.exc_info)
 
-    core.on("wsgi.application.returned", returned)
+    core.on(WebRequestReturnedEvent.event_name, returned)
     try:
         try:
             raise ValueError("already handled by caller")
@@ -2120,7 +2146,7 @@ def test_success_inside_handled_exception_reports_no_application_error(tracer: A
             assert list(response) == [b"<html><body><h1>Hello World</h1></body></html>"]
             response.close()
     finally:
-        core.reset_listeners("wsgi.application.returned", returned)
+        core.reset_listeners(WebRequestReturnedEvent.event_name, returned)
 
     assert returns == [(None, None, None)]
     request_span = next(span for span in test_spans.pop() if span.name == "wsgi.request")
@@ -2140,6 +2166,49 @@ def test_failing_span_modifier_does_not_break_the_request(tracer: Any, test_span
     assert {"wsgi.request", "wsgi.application", "wsgi.start_response", "wsgi.response"} <= set(spans)
     assert all(span.finished for span in spans.values())
     assert spans["wsgi.request"].get_tag("http.status_code") == "200"
+
+
+class _ClosableResponse:
+    def __init__(self) -> None:
+        self.closed = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        return iter([b"body"])
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+@pytest.mark.parametrize("exception", [ValueError, KeyboardInterrupt])
+def test_failing_application_span_modifier(tracer: Any, test_spans: Any, exception: type[BaseException]) -> None:
+    class Middleware(DDWSGIMiddleware):
+        def _application_span_modifier(self, app_span: Span, environ: Any, result: Any) -> None:
+            raise exception
+
+    response = _ClosableResponse()
+    middleware = Middleware(lambda environ, start_response: response)
+    with override_global_config(dict(_raise=False)):
+        if exception is KeyboardInterrupt:
+            with pytest.raises(KeyboardInterrupt):
+                middleware(_environ(), lambda *args: None)
+        else:
+            result = middleware(_environ(), lambda *args: None)
+            assert list(result) == [b"body"]
+            result.close()
+    assert response.closed == 1
+
+
+def test_response_that_hides_its_class_is_served(tracer: Any, test_spans: Any) -> None:
+    class Response(_ClosableResponse):
+        @property
+        def __class__(self) -> Any:
+            raise AttributeError("__class__")
+
+    result = DDWSGIMiddleware(lambda environ, start_response: Response())(_environ(), lambda *args: None)
+    assert list(result) == [b"body"]
+    result.close()
+    span = next(span for span in test_spans.pop() if span.name == "wsgi.response")
+    assert span.get_tag("result_class") is None
 
 
 def test_wsgi_completion_keeps_request_span_changes_made_while_streaming(tracer: Any, test_spans: Any) -> None:
@@ -2215,6 +2284,49 @@ def test_inferred_proxy_keeps_forwarded_client_ip():
         request = next(s for s in spans if s.name == "wsgi.request")
         assert request.get_tag("http.client_ip") == "203.0.113.50"
     assert asm_ips == ["203.0.113.50", "203.0.113.50"]
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_APPSEC_ENABLED": "true",
+        "DD_APPSEC_RULES": "tests/appsec/appsec/rules-good.json",
+        "DD_REMOTE_CONFIGURATION_ENABLED": "false",
+        "DD_TESTING_RAISE": "false",
+    },
+    err=None,
+)
+def test_blocked_request_does_not_reach_the_application_if_the_block_page_fails():
+    import os
+    import tempfile
+
+    import ddtrace.auto  # noqa: F401  # starts AppSec
+    from ddtrace.contrib.internal.wsgi.wsgi import DDWSGIMiddleware
+    import tests.appsec.rules as rules
+
+    calls = []
+    responses = []
+
+    def application(environ, start_response):
+        calls.append(environ["PATH_INFO"])
+        start_response("200 OK", [])
+        return [b"application"]
+
+    environ = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "REMOTE_ADDR": rules._IP.BLOCKED,
+        "wsgi.url_scheme": "http",
+    }
+    with tempfile.NamedTemporaryFile() as template:
+        template.write(b"\xff")  # not valid UTF-8
+        template.flush()
+        os.environ["DD_APPSEC_HTTP_BLOCKED_TEMPLATE_JSON"] = template.name
+        body = list(DDWSGIMiddleware(application)(environ, lambda *args: responses.append(args)))
+    assert calls == []
+    assert responses == [("403", [])]
+    assert body == [b""]
 
 
 @pytest.mark.subprocess(env={"DD_TRACE_PROPAGATION_HTTP_BAGGAGE_ENABLED": "true"}, err=None)

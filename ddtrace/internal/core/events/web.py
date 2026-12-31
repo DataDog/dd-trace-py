@@ -20,6 +20,7 @@ from typing import Optional
 from typing import Union
 
 from ddtrace.internal import core
+from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 from ddtrace.internal.core.events.update import ContextUpdateEvent
@@ -134,6 +135,18 @@ class WebRequestInspectEvent(WebRequestBaseEvent):
 
 
 @dataclass
+class WebViewCallEvent(WebRequestBaseEvent):
+    """A view is about to be called."""
+
+    event_name = "web.view.call"
+
+    # Written by products to change the arguments of the view.
+    kwargs: dict[str, Any] = event_field(default_factory=dict)
+    # Written by products to replace the call.
+    response_override: Optional[ResponseOverride] = event_field(default=None)
+
+
+@dataclass
 class WebResponseBodyEvent(WebRequestBaseEvent):
     """The application produced the response body, or a part of it, and it was not sent yet.
 
@@ -156,6 +169,15 @@ class WebResponseBodyEvent(WebRequestBaseEvent):
     # Written by products, for chunks and with status_code, when the request is blocked. Integrations raise it instead
     # of sending.
     blocking_exception: Optional[BaseException] = event_field(default=None)
+
+
+@dataclass
+class WebRequestReturnedEvent(WebRequestBaseEvent):
+    """The application returned or failed. Its response may still have to be iterated."""
+
+    event_name = "web.request.returned"
+
+    exc_info: ExcInfoType = event_field()
 
 
 @dataclass
