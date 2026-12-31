@@ -51,11 +51,17 @@ def wrap_executor(tracer, fn, args, kwargs, span_name, service=None, resource=No
         service_mode=ServiceMode.RESOLVE_AFTER_START,
     )
 
-    with core.context_with_event(event) as ctx:
-        result = fn(*args, **kwargs)
-        # duck-typing: if it has `add_done_callback` it's a Future
-        # object whatever is the underlying implementation
-        if callable(getattr(result, "add_done_callback", None)):
-            ctx.keep_open()
-            result.add_done_callback(partial(_end_with_future, ctx))
+    with core.context_with_event(event, dispatch_end_event=False) as ctx:
+        try:
+            result = fn(*args, **kwargs)
+            # duck-typing: if it has `add_done_callback` it's a Future
+            # object whatever is the underlying implementation
+            is_future = callable(getattr(result, "add_done_callback", None))
+            if is_future:
+                result.add_done_callback(partial(_end_with_future, ctx))
+        except BaseException as e:
+            ctx.dispatch_ended_event(type(e), e, e.__traceback__)
+            raise
+        if not is_future:
+            ctx.dispatch_ended_event()
         return result

@@ -49,6 +49,26 @@ def _raised(error):
     return error
 
 
+@pytest.mark.parametrize(
+    "error", (None, ValueError("failed"), KeyboardInterrupt()), ids=("result", "error", "interrupt")
+)
+def test_function_without_a_future(test_spans, error):
+    def function():
+        if error is not None:
+            raise error
+        return "result"
+
+    expected = (0, None)
+    if error is None:
+        assert wrap_executor(tracer, function, (), {}, "tornado.executor") == "result"
+    else:
+        with pytest.raises(type(error)):
+            wrap_executor(tracer, function, (), {}, "tornado.executor")
+        expected = (1, f"builtins.{type(error).__name__}")
+    (span,) = test_spans.pop()
+    assert (span.error, span.get_tag("error.type")) == expected
+
+
 def test_future_with_only_a_callback(test_spans):
     future = CallbackOnlyFuture()
     assert _wrap(future) is future
