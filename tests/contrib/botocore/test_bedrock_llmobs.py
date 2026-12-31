@@ -5,6 +5,7 @@ from unittest.mock import patch as mock_patch
 import pytest
 
 from ddtrace.contrib.internal.bedrock_inference_profiles import _clear_inference_profile_cache
+from ddtrace.contrib.internal.botocore.patch import unpatch
 from ddtrace.contrib.internal.botocore.services.bedrock import _extract_streamed_response_metadata
 from ddtrace.contrib.internal.botocore.services.bedrock import get_cache_write_tokens_by_ttl
 from ddtrace.llmobs import LLMObs as llmobs_service
@@ -578,27 +579,32 @@ class TestLLMObsBedrock:
     def test_llmobs_only_patches_bedrock(self, tracer, bedrock_llmobs, test_spans):
         llmobs_service.disable()
 
-        with override_global_config(
-            {"_dd_api_key": "<not-a-real-api_key>", "_llmobs_ml_app": "<ml-app-name>", "service": "tests.llmobs"}
-        ):
-            llmobs_service.enable(integrations_enabled=True)
-            # ensure we don't get spans for non-bedrock services
-            from botocore.exceptions import ClientError
-            import botocore.session
+        try:
+            with override_global_config(
+                {"_dd_api_key": "<not-a-real-api_key>", "_llmobs_ml_app": "<ml-app-name>", "service": "tests.llmobs"}
+            ):
+                llmobs_service.enable(integrations_enabled=True)
+                # ensure we don't get spans for non-bedrock services
+                from botocore.exceptions import ClientError
+                import botocore.session
 
-            session = botocore.session.get_session()
-            sqs_client = session.create_client("sqs", region_name="us-east-1")
-            try:
-                sqs_client.list_queues()
-            except ClientError:
-                pass
-            # Filter out urllib3 spans - we only care that SQS/botocore spans aren't generated
-            traces = test_spans.pop_traces()
-            non_urllib3_traces = [[s for s in t if s.name != "urllib3.request"] for t in traces]
-            non_urllib3_traces = [t for t in non_urllib3_traces if t]  # Remove empty traces
-            assert non_urllib3_traces == []
-
-        llmobs_service.disable()
+                session = botocore.session.get_session()
+                sqs_client = session.create_client("sqs", region_name="us-east-1")
+                try:
+                    sqs_client.list_queues()
+                except ClientError:
+                    pass
+                # Filter out urllib3 spans - we only care that SQS/botocore spans aren't generated
+                traces = test_spans.pop_traces()
+                non_urllib3_traces = [[s for s in t if s.name != "urllib3.request"] for t in traces]
+                non_urllib3_traces = [t for t in non_urllib3_traces if t]  # Remove empty traces
+                assert non_urllib3_traces == []
+        finally:
+            llmobs_service.disable()
+            # enable(integrations_enabled=True) patched botocore with a Bedrock-only submodule
+            # filter, and disable() does not unpatch integrations. Unpatch so the filter does not
+            # leak into later tests, where patch() is a no-op and non-Bedrock calls go untraced.
+            unpatch()
 
     def test_llmobs_error(self, bedrock_client, bedrock_llmobs, test_spans, request_vcr):
         import botocore
