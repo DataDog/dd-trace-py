@@ -8,7 +8,9 @@ from ._constants import ATTR_MODEL_NAME
 
 
 if TYPE_CHECKING:
+    from torch import Tensor
     from vllm.v1.engine.core import EngineCoreOutput
+    from vllm.v1.engine.output_processor import OutputProcessor
     from vllm.v1.engine.output_processor import RequestState
     from vllm.v1.stats import RequestStateStats
 
@@ -44,7 +46,7 @@ class LatencyMetrics:
     time_in_model_inference: Optional[float] = None
 
 
-def get_embedding_shape(tensor) -> tuple[int, Optional[int]]:
+def get_embedding_shape(tensor: Optional[Tensor]) -> tuple[int, Optional[int]]:
     """Extract (num_embeddings, embedding_dim) from torch.Tensor."""
     if tensor is None or len(tensor.shape) == 0:
         return 1, None
@@ -132,7 +134,7 @@ def get_num_cached_tokens(req_state: RequestState, engine_core_output: EngineCor
     return int(getattr(req_state, "num_cached_tokens", 0) or 0)
 
 
-def get_model_name(instance) -> Optional[str]:
+def get_model_name(instance: OutputProcessor) -> Optional[str]:
     """Extract injected model name (set by traced_engine_init)"""
     return getattr(instance, ATTR_MODEL_NAME, None)
 
