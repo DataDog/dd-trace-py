@@ -1,4 +1,5 @@
 import os
+from unittest import mock
 
 import consul
 from wrapt import BoundFunctionWrapper
@@ -132,6 +133,23 @@ class TestConsulPatch(TracerTestCase):
         }
         for k, v in tags.items():
             assert span.get_tag(k) == v
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="app", DD_VERSION="1.2"))
+    def test_service_and_version(self):
+        request = self.c.http.get
+
+        def change_service(*args, **kwargs):
+            self.tracer.current_span().service = "changed"
+            return request(*args, **kwargs)
+
+        with self.tracer.trace("parent"):
+            self.c.kv.get("key")
+            with mock.patch.object(self.c.http, "get", change_service):
+                self.c.kv.get("key")
+        _, span, changed = self.get_spans()
+        # The span starts in the service of its parent, which gives it the version tag.
+        assert (span.service, span.get_tag("version")) == ("consul", "1.2")
+        assert (changed.service, changed.get_tag("version")) == ("changed", "1.2")
 
     def test_patch_idempotence(self):
         key = "test/patch/idempotence"

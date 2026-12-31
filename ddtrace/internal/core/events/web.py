@@ -71,6 +71,8 @@ class WebRequestUpdateEvent(ContextUpdateEvent):
     resource_route: Optional[str] = event_field(default=None)
     method: Optional[str] = event_field(default=None)
     url: Optional[str] = event_field(default=None)
+    # The host that an HTTP client connects to.
+    target_host: Optional[str] = event_field(default=None)
     raw_uri: Optional[str] = event_field(default=None)
     query: Any = event_field(default=None)
     parsed_query: Optional[Mapping[str, Any]] = event_field(default=None)

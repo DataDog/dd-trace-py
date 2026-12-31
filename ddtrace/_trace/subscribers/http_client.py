@@ -46,7 +46,7 @@ class HttpClientTracingSubscriber(TracingSubscriber[HttpClientRequestEvent]):
             record_initial_instrumentation_resource(span, event.resource)
             set_otel_resource_for_method(span, event.request_method)
 
-        if _http_propagation_suppressed.get():
+        if _http_propagation_suppressed.get() and not event.inject_if_suppressed:
             return
 
         if trace_utils.distributed_tracing_enabled(event.integration_config) and event.request_headers is not None:
@@ -59,18 +59,19 @@ class HttpClientTracingSubscriber(TracingSubscriber[HttpClientRequestEvent]):
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: HttpClientRequestEvent = ctx.event
+        request_tagged = event.tagged_by_updates
 
         try:
             trace_utils.set_http_meta(
                 span_from_context(ctx),
                 event.integration_config,
-                method=event.request_method,
-                url=event.request_url,
+                method=None if request_tagged else event.request_method,
+                url=None if request_tagged else event.request_url,
                 target_host=event.target_host,
                 status_code=event.response_status_code,
                 status_msg=event.response_status_msg,
-                query=event.query,
-                request_headers=event.request_headers,
+                query=None if request_tagged else event.query,
+                request_headers=None if request_tagged else event.request_headers,
                 response_headers=event.response_headers,
                 server_address=event.server_address,
                 retries_remain=event.retries_remain,

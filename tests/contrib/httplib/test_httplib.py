@@ -17,6 +17,7 @@ from ddtrace.contrib.internal.httplib.patch import unpatch
 from ddtrace.ext import http
 from ddtrace.internal.constants import _HTTPLIB_NO_TRACE_REQUEST
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
+from ddtrace.internal.span_bus import span_from_context
 from tests.utils import TracerTestCase
 from tests.utils import assert_span_http_status_code
 from tests.utils import override_global_tracer
@@ -271,9 +272,10 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
     def _putrequest_tags(self, conn, target):
         with self.override_global_config(dict(_otel_trace_semantics_enabled=True)):
             conn.putrequest("GET", target)
-        span = conn._datadog_span
+            ctx = conn._datadog_ctx
+            ctx.dispatch_ended_event()
+        span = span_from_context(ctx)
         tags = {**span.get_tags(), **span.get_metrics()}
-        span.finish()
         return tags
 
     def test_otel_semantics_ipv6_host(self):
@@ -504,6 +506,22 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         s = spans[0]
         self.assertEqual(s.get_tag("http.request.headers.my-header"), "my_value")
         self.assertEqual(s.get_tag("http.response.headers.access-control-allow-origin"), "*")
+
+    def test_changes_to_the_open_span_are_kept(self):
+        replaced = ("http.url", "http.method", "out.host", "http.request.headers.my-header")
+        self.addCleanup(config.httplib.http._reset)
+        config.httplib.http.trace_headers(["my-header"])
+        conn = self.get_http_connection(SOCKET)
+        with contextlib.closing(conn):
+            conn.request("GET", "/status/200", headers={"my-header": "my_value"})
+            for tag in replaced:
+                assert self.tracer.current_span().get_tag(tag)
+                self.tracer.current_span().set_tag(tag, "redacted")
+            conn.getresponse()
+
+        (span,) = self.pop_spans()
+        assert {span.get_tag(tag) for tag in replaced} == {"redacted"}
+        assert_span_http_status_code(span, 200)
 
     def test_urllib_request(self):
         """
@@ -835,6 +853,17 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         assert len(spans) == 1
         assert spans[0].duration is not None, "span left unfinished by the block"
 
+    def test_error_of_a_failed_request_is_reported_once(self):
+        for error in (ValueError("failed"), KeyboardInterrupt()):
+            conn = self.get_http_connection(SOCKET)
+            with contextlib.closing(conn):
+                with mock.patch.object(httplib.HTTPConnection, "_send_request", side_effect=error):
+                    with pytest.raises(type(error)):
+                        conn.request("GET", "/status/200")
+            (span,) = self.pop_spans()
+            assert (span.error, span.get_tag("error.type")) == (1, f"builtins.{type(error).__name__}")
+            assert self.tracer.current_span() is None
+
     def test_span_is_finished_when_putrequest_raises_a_base_exception(self):
         """Same contract for the putrequest wrapper, which owns the span when used directly."""
         from ddtrace.internal._exceptions import BlockingException
@@ -857,7 +886,7 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
     def test_a_reused_connection_gets_a_fresh_span_after_a_block(self):
         """Connections are reusable, so a finished span must not stay attached to one.
 
-        _wrap_putrequest reuses whatever _datadog_span the connection already carries, so leaving
+        _wrap_putrequest reuses whatever _datadog_ctx the connection already carries, so leaving
         a finished one behind means the next request on that connection reports nothing.
         """
         from ddtrace.internal._exceptions import BlockingException
@@ -871,7 +900,7 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
                 with pytest.raises(BlockingException):
                     conn.request("GET", "/status/200")
 
-            assert not hasattr(conn, "_datadog_span"), "finished span left attached to the connection"
+            assert not hasattr(conn, "_datadog_ctx"), "finished span left attached to the connection"
 
             conn.request("GET", "/status/200")
             conn.getresponse()

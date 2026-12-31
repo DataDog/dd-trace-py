@@ -1,3 +1,4 @@
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
@@ -35,6 +36,15 @@ class HttpClientRequestEvent(HttpRequestBaseEvent, TracingEvent):
     span_kind = SpanKind.CLIENT
     span_type = SpanTypes.HTTP
 
+    # None when the library rejects the call before the request is known, or for what WebRequestUpdateEvent reports.
+    request_url: Optional[str] = event_field()  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+    request_method: Optional[str] = event_field()  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+    request_headers: Optional[MutableMapping[str, str]] = event_field()  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+    # The integration reports the method, URL, query and headers of the request with WebRequestUpdateEvent. Completion
+    # then leaves them alone, since the application may have replaced them on the open span.
+    tagged_by_updates: bool = event_field(default=False)
+    # Inject the headers of this span also if a library above, which has its own span, already injected its own.
+    inject_if_suppressed: bool = event_field(default=False)
     target_host: Optional[str] = event_field(default=None)
     retries_remain: Optional[Union[int, str]] = event_field(default=None)
     server_address: Optional[str] = event_field(default=None)

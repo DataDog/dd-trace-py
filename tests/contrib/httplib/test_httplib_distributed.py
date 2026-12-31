@@ -7,6 +7,7 @@ import wrapt
 
 # Project
 from ddtrace._trace.span import _get_64_highest_order_bits_as_hex
+from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
 from tests.utils import TracerTestCase
 
 from .test_httplib import SOCKET
@@ -67,6 +68,15 @@ class TestHTTPLibDistributed(HTTPLibBaseMixin, TracerTestCase):
             self.request()
         self.check_disabled()
 
+    def test_propagation_when_suppressed_by_the_library_above(self):
+        # requests and botocore suppress the injection of the clients they use, but not that of http.client.
+        token = _http_propagation_suppressed.set(True)
+        try:
+            self.request()
+        finally:
+            _http_propagation_suppressed.reset(token)
+        self.check_enabled()
+
     def test_otel_resource_set_before_header_injection(self):
         # Sampling is decided when headers are injected, so sampling rules matching on
         # resource must already see the OTel resource at that point.
@@ -78,7 +88,7 @@ class TestHTTPLibDistributed(HTTPLibBaseMixin, TracerTestCase):
 
         with (
             self.override_global_config(dict(_otel_trace_semantics_enabled=True)),
-            mock.patch("ddtrace.contrib.internal.httplib.patch.HTTPPropagator.inject", side_effect=record_inject),
+            mock.patch("ddtrace._trace.subscribers.http_client.HTTPPropagator.inject", side_effect=record_inject),
             self.override_config("httplib", dict(distributed_tracing=True)),
         ):
             for method in ("GET", "BREW"):
