@@ -1,0 +1,12 @@
+---
+features:
+  - |
+    pika: Adds instrumentation support for ``pika>=1.0.0``, covering ``BlockingConnection``, the thread-safe
+    ``Connection`` added in pika 1.5.0, and the asynchronous connection adapters (enabled by default; disable with
+    ``DD_TRACE_PIKA_ENABLED=false``). Trace context propagation through message headers is opt-in with
+    ``DD_PIKA_DISTRIBUTED_TRACING=true``. See the
+    `pika <https://ddtrace.readthedocs.io/en/stable/integrations.html#pika>`_
+    documentation for more information.
+  - |
+    data streams monitoring: Adds Data Streams Monitoring support for ``pika``. Enable it with
+    ``DD_DATA_STREAMS_ENABLED=true``.

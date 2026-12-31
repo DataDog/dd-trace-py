@@ -196,6 +196,7 @@ INTEGRATION_CONFIGS = frozenset(
         "boto",
         "mariadb",
         "aio_pika",
+        "pika",
         "aiohttp",
         "wsgi",
         "botocore",

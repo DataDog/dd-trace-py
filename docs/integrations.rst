@@ -471,6 +471,13 @@ OpenAI Agents
 .. automodule:: ddtrace.contrib.internal.openai_agents
 
 
+.. _pika:
+
+pika
+^^^^
+.. automodule:: ddtrace.contrib.internal.pika
+
+
 .. _pylibmc:
 
 pylibmc

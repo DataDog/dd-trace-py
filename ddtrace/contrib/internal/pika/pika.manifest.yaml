@@ -1,0 +1,12 @@
+_v: 1
+name: pika
+display_name: pika
+description: Instruments pika RabbitMQ message publishing, push and pull consumption on blocking, thread-safe and
+  asynchronous connection adapters, including opt-in distributed trace propagation and data-stream pathway checkpoints.
+packages:
+- name: pika
+category:
+- messaging.consumer
+- messaging.producer
+systems: []
+creation_date: '2026-12-22'

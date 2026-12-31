@@ -31,6 +31,7 @@ required_module_to_integration = {
     "aiokafka": "aiokafka",
     "google.cloud.pubsub_v1": "google_cloud_pubsub",
     "aio_pika": "rabbitmq",
+    "pika": "rabbitmq",
 }
 _processor: Optional[DataStreamsProcessor] = None
 # Serializes processor creation and RC stop, so neither orphans a running processor.
