@@ -4,6 +4,7 @@ from unittest import mock
 import pytest
 
 from ddtrace.debugging._function.discovery import FunctionDiscovery
+from ddtrace.debugging._function.discovery import _FunctionCodePair
 from ddtrace.internal.utils.inspection import ModuleCodeCollector
 from ddtrace.internal.utils.inspection import collect_code_objects
 import tests.submod.stuff as stuff
@@ -245,6 +246,31 @@ def test_discovery_after_external_wrapping_context():
     WrappingContext(f).wrap()
 
     DebuggerModuleWatchdog.register_origin_hook(origin(stuff), hook)
+
+
+def test_fallback_resolution_does_not_call_module_getattr():
+    module = ModuleType("fallback_module")
+    module.__file__ = "fallback_module.py"
+    exec(
+        compile(
+            "class C:\n"
+            "    def m(self):\n        return 1\n"
+            "    @staticmethod\n    def s():\n        return 2\n"
+            "    @classmethod\n    def c(cls):\n        return 3\n",
+            module.__file__,
+            "exec",
+        ),
+        vars(module),
+    )
+    module.__getattr__ = mock.Mock(side_effect=AssertionError("module __getattr__ called"))
+    discovery = FunctionDiscovery(module)
+
+    with mock.patch.object(_FunctionCodePair, "resolve", side_effect=ValueError("not found")):
+        assert discovery.by_name("C.m") is vars(module.C)["m"]
+        assert discovery.by_name("C.s") is vars(module.C)["s"].__func__
+        assert discovery.by_name("C.c") is vars(module.C)["c"].__func__
+
+    module.__getattr__.assert_not_called()
 
 
 def test_discovery_cache_does_not_call_module_getattr():
