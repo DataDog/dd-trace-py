@@ -1,3 +1,4 @@
+import os
 from typing import Any
 
 import pytest
@@ -43,3 +44,103 @@ def test_link_spans_sets_span_from_context(monkeypatch: pytest.MonkeyPatch, prov
     unlink()
 
     assert calls == expected
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_thread_sample_takes_current_context_span",
+        "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+    },
+    err=None,
+)
+def test_stack_thread_sample_takes_current_context_span() -> None:
+    """Label thread samples with the span of the Context the thread runs in, not the span it activated last."""
+    import contextvars
+    import os
+    import time
+
+    from ddtrace.profiling import profiler
+    from ddtrace.trace import tracer
+    from tests.profiling.collector import pprof_utils
+
+    def spin_outer() -> None:
+        deadline = time.thread_time_ns() + 300_000_000
+        while time.thread_time_ns() < deadline:
+            pass
+
+    def start_inner() -> int:
+        # Left active in a Context that is dropped when run() returns.
+        return tracer.trace("inner").span_id
+
+    p = profiler.Profiler(tracer=tracer)
+    p.start()
+    with tracer.trace("outer") as outer:
+        contextvars.Context().run(start_inner)
+        spin_outer()
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    samples = pprof_utils.get_samples_with_function(profile, wall_samples, "spin_outer")
+    assert samples
+    outer_span_id = pprof_utils.reinterpret_int_as_int64(outer.span_id)
+    assert {pprof_utils.get_num_label(profile, sample, "span id") for sample in samples} == {outer_span_id}
+
+
+@pytest.mark.skipif(not os.getenv("DD_PROFILE_TEST_GEVENT"), reason="requires the profiling gevent test environment")
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_suspended_greenlets_keep_their_own_span",
+        "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+    },
+    err=None,
+)
+def test_stack_suspended_greenlets_keep_their_own_span() -> None:
+    """Label a suspended greenlet's samples with its own span, not the running greenlet's."""
+    from gevent import monkey
+
+    monkey.patch_all()
+
+    import os
+    import time
+
+    import gevent
+
+    from ddtrace.profiling import profiler
+    from ddtrace.trace import tracer
+    from tests.profiling.collector import pprof_utils
+
+    def spin() -> None:
+        deadline = time.thread_time_ns() + 2_000_000
+        while time.thread_time_ns() < deadline:
+            pass
+
+    def wait_a() -> None:
+        gevent.sleep(0.02)
+
+    def wait_b() -> None:
+        gevent.sleep(0.02)
+
+    def worker(name: str, wait) -> int:
+        with tracer.trace(name) as span:
+            for _ in range(100):
+                spin()
+                wait()
+        return span.span_id
+
+    p = profiler.Profiler(tracer=tracer)
+    p.start()
+    greenlet_a = gevent.spawn(worker, "a", wait_a)
+    greenlet_b = gevent.spawn(worker, "b", wait_b)
+    span_a, span_b = greenlet_a.get(timeout=10), greenlet_b.get(timeout=10)
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    for wait, own, other in ((wait_a, span_a, span_b), (wait_b, span_b, span_a)):
+        samples = pprof_utils.get_samples_with_function(profile, wall_samples, wait.__name__)
+        assert samples, wait.__name__
+        span_ids = {pprof_utils.get_num_label(profile, sample, "span id") for sample in samples}
+        assert pprof_utils.reinterpret_int_as_int64(own) in span_ids, (wait.__name__, span_ids)
+        assert pprof_utils.reinterpret_int_as_int64(other) not in span_ids, (wait.__name__, span_ids)
