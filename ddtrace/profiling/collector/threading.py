@@ -1,11 +1,13 @@
 from types import ModuleType
 import typing
 
+from ddtrace.internal import forksafe
 from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.datadog.profiling import stack
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._threads import periodic_threads
 from ddtrace.internal.settings.profiling import config
+from ddtrace.profiling._threading import get_thread_by_id
 
 from . import _lock
 
@@ -138,6 +140,16 @@ def _unregister_thread(thread: ddtrace_threading.Thread) -> None:
 def _install_thread_hooks() -> None:
     _install_thread_hook("_set_native_id", _register_thread)
     _install_thread_hook("_bootstrap_inner", _unregister_thread)
+
+
+@forksafe.register
+def _refresh_native_id_after_fork() -> None:
+    # Python does this itself only from 3.13, and only when it runs its own fork hooks, which it does not in uWSGI
+    # workers. Otherwise, init_stack would register the forking thread with the native id it had in the parent when
+    # another thread starts the profiler in the child, and its CPU time would be missing.
+    thread = get_thread_by_id(ddtrace_threading.get_ident())
+    if thread is not None:
+        typing.cast(typing.Any, thread)._native_id = ddtrace_threading.get_native_id()
 
 
 # Also patch threading.Thread so echion can track thread lifetimes
