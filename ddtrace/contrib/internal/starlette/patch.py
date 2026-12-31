@@ -389,8 +389,8 @@ def _trace_background_tasks(module):
         async def traced_task(*args, **kwargs):
             # The request may have ended, so the task gets its own trace, linked to the span that added it.
             event = TracingEvent.create(
-                component=None,
-                integration_config=None,
+                component=module_name,
+                integration_config=getattr(config, module_name),
                 operation_name=f"{module_name}.background_task",
                 resource=task_name,
                 span_type=None,

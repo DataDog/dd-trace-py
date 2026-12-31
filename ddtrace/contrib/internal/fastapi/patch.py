@@ -127,8 +127,8 @@ async def traced_serialize_response(wrapped, instance, args, kwargs):
         return await wrapped(*args, **kwargs)
 
     event = TracingEvent.create(
-        component=None,
-        integration_config=None,
+        component=config.fastapi.integration_name,
+        integration_config=config.fastapi,
         operation_name="fastapi.serialize_response",
         span_type=None,
         span_kind="",

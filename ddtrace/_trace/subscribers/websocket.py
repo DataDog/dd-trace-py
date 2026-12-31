@@ -18,7 +18,6 @@ from ddtrace.ext import net
 from ddtrace.ext import websocket
 from ddtrace.internal import core
 from ddtrace.internal.compat import is_valid_ip
-from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import SPAN_LINK_KIND
 from ddtrace.internal.constants import W3C_TRACESTATE_KEY
@@ -155,7 +154,6 @@ class WebSocketMessageSubscriber(TracingSubscriber[WebSocketMessageEvent]):
         if message is None:
             return
         span = span_from_context(ctx)
-        span._set_attribute(COMPONENT, event.integration_config.integration_name)
         span._set_attribute(SPAN_KIND, SpanKind.CONSUMER if event.is_incoming else SpanKind.PRODUCER)
 
         if not event.is_incoming:

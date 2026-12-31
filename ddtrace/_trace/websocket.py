@@ -19,12 +19,11 @@ class WebSocketMessageEvent(TracingEvent):
 
     event_name = "websocket.message"
     span_type = SpanTypes.WEBSOCKET
-    # The component and kind are reported together with the message.
+    # The kind is reported together with the message.
     span_kind = ""
 
-    component: Optional[str] = event_field(default=None)
     measured: bool = event_field(default=False)
-    # Only the explicit parent counts. None starts a new trace.
+    # Only distributed_context counts. None starts a new trace.
     use_active_context: bool = event_field(default=False)
 
     # The ASGI connection scope.

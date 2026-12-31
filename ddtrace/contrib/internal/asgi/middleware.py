@@ -385,10 +385,11 @@ class TraceMiddleware:
                 # Messages sent from now on do not answer the previously received one.
                 scope.get("datadog", {}).pop("current_receive_context", None)
                 receive_event = WebSocketMessageEvent(
+                    component=self.integration_config.integration_name,
                     integration_config=self.integration_config,
                     scope=scope,
                     request_context=ctx,
-                    parent=None if separate_traces else ctx,
+                    distributed_context=None if separate_traces else span,
                     is_incoming=True,
                 )
                 with core.context_with_event(receive_event) as receive_ctx:
@@ -400,10 +401,11 @@ class TraceMiddleware:
 
                     elif message["type"] == "websocket.disconnect":
                         close_event = WebSocketMessageEvent(
+                            component=self.integration_config.integration_name,
                             integration_config=self.integration_config,
                             scope=scope,
                             request_context=ctx,
-                            parent=None if separate_traces else ctx,
+                            distributed_context=None if separate_traces else span,
                             message=message,
                             is_incoming=True,
                             is_close=True,
@@ -587,10 +589,11 @@ class TraceMiddleware:
         if self.integration_config.websocket_messages_separate_traces:
             parent_context = scope.get("datadog", {}).get("current_receive_context")
         event = WebSocketMessageEvent(
+            component=self.integration_config.integration_name,
             integration_config=self.integration_config,
             scope=scope,
             request_context=ctx,
-            parent=parent_context or ctx,
+            distributed_context=span_from_context(parent_context or ctx),
             message=message,
             is_incoming=False,
             is_close=is_close,
