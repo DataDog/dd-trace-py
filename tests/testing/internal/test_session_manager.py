@@ -2600,6 +2600,7 @@ def test_mock_test_environment_resolves_and_restores_agentless_config(monkeypatc
 def test_checkout_root_drives_ownership_metadata_and_requests(tmp_path: Path) -> None:
     from ddtrace.testing.internal.api_client import APIClient
     from ddtrace.testing.internal.git import GitTag
+    from ddtrace.testing.internal.test_data import TestTag
 
     outer = tmp_path / "workflow"
     inner = outer / "tools"
@@ -2649,12 +2650,13 @@ def test_checkout_root_drives_ownership_metadata_and_requests(tmp_path: Path) ->
     client.get_settings()
     client.get_skippable_tests()
     client.get_test_management_properties()
-    assert connector.post_json.call_count == 3
+    assert connector.post_json.call_count == 2
     for request in connector.post_json.call_args_list:
+        assert not request.args[0].endswith("/setting")
         attributes = request.args[1]["data"]["attributes"]
         assert attributes["sha"] == "a" * 40
         assert attributes["repository_url"] == "https://github.com/example/tools.git"
-    assert connector.post_json.call_args_list[0].args[1]["data"]["attributes"]["branch"] == ""
+    assert client.configuration_errors == {TestTag.LIBRARY_CONFIGURATION_ERROR_SETTINGS: "true"}
 
 
 @pytest.mark.parametrize("workspace_kind", ["missing", "file"])

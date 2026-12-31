@@ -200,6 +200,7 @@ def test_ci_visibility_service_enable_with_app_key_and_itr_disabled(_do_request,
                 DD_APP_KEY="foobar",
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="1",
                 DD_CIVISIBILITY_ITR_ENABLED="0",
+                DD_GIT_BRANCH="main",
             )
         ),
         _dummy_noop_git_client(),
@@ -227,6 +228,7 @@ def test_ci_visibility_service_settings_timeout(_do_request, tracer):
                 DD_API_KEY="foobar.baz",
                 DD_APP_KEY="foobar",
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="1",
+                DD_GIT_BRANCH="main",
             )
         ),
         _dummy_noop_git_client(),
@@ -248,6 +250,7 @@ def test_ci_visibility_service_settings_socket_timeout(_do_request):
                 DD_API_KEY="foobar.baz",
                 DD_APP_KEY="foobar",
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="1",
+                DD_GIT_BRANCH="main",
             )
         ),
         _dummy_noop_git_client(),
@@ -390,6 +393,7 @@ def test_ci_visibility_service_enable_with_itr_enabled(_do_request):
             dict(
                 DD_API_KEY="foobar.baz",
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="1",
+                DD_GIT_BRANCH="main",
             )
         ),
         _dummy_noop_git_client(),
@@ -446,6 +450,7 @@ def test_ci_visibility_service_enable_with_itr_disabled_in_env(_do_request, agen
                 DD_API_KEY="foobar.baz",
                 DD_CIVISIBILITY_AGENTLESS_ENABLED=agentless_enabled_str,
                 DD_CIVISIBILITY_ITR_ENABLED="0",
+                DD_GIT_BRANCH="main",
             )
         ),
         mock.patch(
@@ -470,6 +475,7 @@ def test_ci_visibility_service_enable_with_app_key_and_error_response(_do_reques
                 DD_API_KEY="foobar.baz",
                 DD_APP_KEY="foobar",
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="1",
+                DD_GIT_BRANCH="main",
             )
         ),
         _dummy_noop_git_client(),

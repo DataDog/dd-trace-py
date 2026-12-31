@@ -91,27 +91,36 @@ class APIClient:
         )
 
         try:
-            request_data = {
-                "data": {
-                    "id": str(uuid.uuid4()),
-                    "type": "ci_app_test_service_libraries_settings",
-                    "attributes": {
-                        "test_level": self.itr_skipping_level.value,
-                        "service": self.service,
-                        "env": self.env,
-                        "repository_url": self.env_tags[GitTag.REPOSITORY_URL],
-                        "sha": self.env_tags[GitTag.COMMIT_SHA],
-                        "branch": self.env_tags.get(GitTag.BRANCH) or self.env_tags.get(GitTag.TAG) or "",
-                        "configurations": self.configurations,
-                    },
-                }
-            }
-
+            repository_url = self.env_tags[GitTag.REPOSITORY_URL]
+            commit_sha = self.env_tags[GitTag.COMMIT_SHA]
         except KeyError as e:
             log.warning("Git info not available, cannot fetch settings (missing key: %s)", e)
             telemetry.record_error(ErrorType.UNKNOWN)
             self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SETTINGS] = "true"
             return Settings()
+
+        branch = self.env_tags.get(GitTag.BRANCH) or self.env_tags.get(GitTag.TAG)
+        if not branch:
+            log.warning("Git branch not available, skipping settings request")
+            telemetry.record_error(ErrorType.UNKNOWN)
+            self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_SETTINGS] = "true"
+            return Settings()
+
+        request_data = {
+            "data": {
+                "id": str(uuid.uuid4()),
+                "type": "ci_app_test_service_libraries_settings",
+                "attributes": {
+                    "test_level": self.itr_skipping_level.value,
+                    "service": self.service,
+                    "env": self.env,
+                    "repository_url": repository_url,
+                    "sha": commit_sha,
+                    "branch": branch,
+                    "configurations": self.configurations,
+                },
+            }
+        }
 
         try:
             result = self.connector.post_json(

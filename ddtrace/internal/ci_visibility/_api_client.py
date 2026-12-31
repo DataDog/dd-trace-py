@@ -404,6 +404,10 @@ class _TestVisibilityAPIClientBase(abc.ABC):
         This raises encountered exceptions because fetch_settings may be used multiple times during a session.
         """
 
+        if not self._git_data.branch:
+            log.warning("Git branch not available, skipping settings request")
+            return TestVisibilityAPISettings()
+
         metric_names = APIRequestMetricNames(
             count=GIT_TELEMETRY.SETTINGS_COUNT.value,
             duration=GIT_TELEMETRY.SETTINGS_MS.value,
@@ -421,7 +425,7 @@ class _TestVisibilityAPIClientBase(abc.ABC):
                     "env": self._dd_env,
                     "repository_url": self._git_data.repository_url,
                     "sha": self._git_data.commit_sha,
-                    "branch": self._git_data.branch or "",
+                    "branch": self._git_data.branch,
                     "configurations": self._configurations,
                 },
             }

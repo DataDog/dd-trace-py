@@ -46,7 +46,6 @@ class TestAPIClientGetSettings:
         [
             ({GitTag.BRANCH: "some-branch"}, "some-branch"),
             ({GitTag.TAG: "v1.0"}, "v1.0"),
-            ({}, ""),
         ],
     )
     @pytest.mark.parametrize(
@@ -197,6 +196,59 @@ class TestAPIClientGetSettings:
 
         assert api_client.configuration_errors == {TestTag.LIBRARY_CONFIGURATION_ERROR_SETTINGS: "true"}
 
+        assert mock_telemetry.with_request_metric_names.return_value.record_error.call_args_list == [
+            call(ErrorType.UNKNOWN)
+        ]
+
+    @pytest.mark.parametrize(
+        "git_ref",
+        [
+            {},
+            {GitTag.BRANCH: ""},
+            {GitTag.BRANCH: "", GitTag.TAG: ""},
+        ],
+    )
+    def test_get_settings_missing_branch_skips_request(
+        self, mock_telemetry: Mock, caplog: pytest.LogCaptureFixture, git_ref: dict[str, str]
+    ) -> None:
+        mock_connector = mock_backend_connector().build()
+        mock_connector_setup = Mock()
+        mock_connector_setup.get_connector_for_subdomain.return_value = mock_connector
+
+        api_client = APIClient(
+            service="some-service",
+            env="some-env",
+            env_tags={
+                GitTag.REPOSITORY_URL: "http://github.com/DataDog/some-repo.git",
+                GitTag.COMMIT_SHA: "abcd1234",
+                **git_ref,
+                GitTag.COMMIT_MESSAGE: "I am a commit",
+            },
+            itr_skipping_level=ITRSkippingLevel.TEST,
+            configurations={
+                "os.platform": "Linux",
+            },
+            connector_setup=mock_connector_setup,
+            telemetry_api=mock_telemetry,
+        )
+
+        with caplog.at_level(level=logging.WARNING, logger="ddtrace.testing"):
+            settings = api_client.get_settings()
+
+        assert "Git branch not available, skipping settings request" in caplog.text
+        assert mock_connector.post_json.call_args_list == []
+
+        assert settings.early_flake_detection.enabled is False
+        assert settings.auto_test_retries.enabled is False
+        assert settings.test_management.enabled is False
+        assert settings.test_management.attempt_to_fix_retries == 20
+        assert settings.known_tests_enabled is False
+        assert settings.coverage_enabled is False
+        assert settings.skipping_enabled is False
+        assert settings.require_git is False
+        assert settings.itr_enabled is False
+
+        assert api_client.configuration_errors == {TestTag.LIBRARY_CONFIGURATION_ERROR_SETTINGS: "true"}
         assert mock_telemetry.with_request_metric_names.return_value.record_error.call_args_list == [
             call(ErrorType.UNKNOWN)
         ]

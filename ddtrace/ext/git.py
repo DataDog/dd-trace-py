@@ -15,6 +15,7 @@ from typing import NamedTuple  # noqa:F401
 from typing import Optional  # noqa:F401
 from typing import TypeVar
 from typing import Union  # noqa:F401
+from urllib import parse
 
 from ddtrace.internal import compat
 from ddtrace.internal.logger import get_logger
@@ -109,6 +110,7 @@ _GIT_LONG_TIMEOUT = 300.0
 _RE_REFS = re.compile(r"^refs/(heads/)?")
 _RE_ORIGIN = re.compile(r"^origin/")
 _RE_TAGS = re.compile(r"^tags/")
+_RE_SCP_URL = re.compile(r"^[^/@:\s]+@([^/@:\s]+):(.+)$")
 
 log = get_logger(__name__)
 
@@ -156,6 +158,41 @@ def _matches_provider_revision(sha: Optional[str], provider: dict[str, Optional[
     )
 
 
+def _normalize_repository_identity(url: Optional[str]) -> Optional[tuple[str, str]]:
+    if not url:
+        return None
+    url = url.strip()
+    if not url:
+        return None
+    match = _RE_SCP_URL.match(url)
+    if match:
+        host, path = match.group(1).lower(), match.group(2)
+    else:
+        try:
+            parsed = parse.urlsplit(url)
+        except ValueError:
+            return None
+        if parsed.scheme.lower() not in ("http", "https", "git", "ssh") or not parsed.hostname:
+            return None
+        host, path = parsed.hostname.lower(), parsed.path
+    path = path.strip("/").lower()
+    if path.endswith(".git"):
+        path = path[:-4].rstrip("/")
+    if not host or not path:
+        return None
+    if host == "ssh.dev.azure.com":
+        parts = path.split("/")
+        if len(parts) == 4 and parts[0] == "v3":
+            host = "dev.azure.com"
+            path = f"{parts[1]}/{parts[2]}/_git/{parts[3]}"
+    return (host, path)
+
+
+def _same_repository_url(left: Optional[str], right: Optional[str]) -> bool:
+    left_id = _normalize_repository_identity(left)
+    return left_id is not None and left_id == _normalize_repository_identity(right)
+
+
 def _select_checkout_tags(
     local: dict[str, Optional[str]], provider: dict[str, Optional[str]]
 ) -> dict[str, Optional[str]]:
@@ -171,18 +208,35 @@ def _select_checkout_tags(
     }
     tags.update({key: value for key, value in local.items() if value})
     root, workspace = local.get(CHECKOUT_ROOT), provider.get("ci.workspace_path")
+    matched_path = False
     if root:
         if not workspace:
             tags["ci.workspace_path"] = root
         elif not _same_checkout_path(root, workspace):
             tags[CHECKOUT_IS_CUSTOM] = "true"
-        elif not local.get(BRANCH) and _matches_provider_revision(local.get(COMMIT_SHA), provider):
-            # Only a positively matched detached checkout may borrow CI identity.
+        else:
+            matched_path = True
+
+    if not local.get(BRANCH):
+        matches_revision = _matches_provider_revision(local.get(COMMIT_SHA), provider)
+        if matched_path and matches_revision:
+            # Only a positively matched detached checkout may borrow canonical CI identity.
             for key in (BRANCH, TAG, REPOSITORY_URL):
                 if provider.get(key):
                     tags[key] = provider[key]
             if provider.get(BRANCH) and not provider.get(TAG):
                 tags.pop(TAG, None)
+        elif _same_repository_url(local.get(REPOSITORY_URL), provider.get(REPOSITORY_URL)):
+            provider_branch = provider.get(BRANCH)
+            provider_tag = provider.get(TAG)
+            if provider_branch and (
+                matches_revision or (not is_ref_a_tag(provider_branch) and provider_branch != provider_tag)
+            ):
+                tags[BRANCH] = provider_branch
+                if not provider_tag:
+                    tags.pop(TAG, None)
+            if matches_revision and provider_tag:
+                tags[TAG] = provider_tag
     return tags
 
 

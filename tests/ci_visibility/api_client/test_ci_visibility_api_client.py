@@ -241,13 +241,22 @@ class TestTestVisibilityAPIClient(TestTestVisibilityAPIClientBase):
         git_data = GitData("https://example.com/repo.git", branch, "a" * 40, "selected commit")
         client = self._get_test_client(requests_mode=requests_mode, git_data=git_data)
 
-        with mock.patch.object(client, "_do_request", return_value=_get_setting_api_response()) as request:
-            client.fetch_settings(read_from_cache=False)
+        with (
+            mock.patch("ddtrace.internal.ci_visibility._api_client.log") as mock_log,
+            mock.patch.object(client, "_do_request", return_value=_get_setting_api_response()) as request,
+        ):
+            settings = client.fetch_settings(read_from_cache=False)
 
-        attributes = json.loads(request.call_args[0][2])["data"]["attributes"]
-        assert attributes["branch"] == (branch or "")
-        assert attributes["sha"] == git_data.commit_sha
-        assert attributes["repository_url"] == git_data.repository_url
+        if branch:
+            attributes = json.loads(request.call_args[0][2])["data"]["attributes"]
+            assert attributes["branch"] == branch
+            assert attributes["sha"] == git_data.commit_sha
+            assert attributes["repository_url"] == git_data.repository_url
+            mock_log.warning.assert_not_called()
+        else:
+            request.assert_not_called()
+            assert settings == TestVisibilityAPISettings()
+            mock_log.warning.assert_called_once_with("Git branch not available, skipping settings request")
         assert git_data.branch == branch
 
     def test_civisibility_api_client_settings_retry_on_errors(self):
