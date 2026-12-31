@@ -61,12 +61,9 @@ def test_asyncio_run_frames_captured() -> None:
     if use_uvloop:
         event_loop_frames = []
     else:
+        # Task samples stop at _run_once: the selector wait below it goes to the thread sample.
         base_event_loop_prefix = "BaseEventLoop." if sys.version_info >= (3, 11) else ""
-        selector_prefix = (
-            ("KqueueSelector." if sys.platform == "darwin" else "EpollSelector.") if sys.version_info >= (3, 11) else ""
-        )
         event_loop_frames = [
-            pprof_utils.StackLocation(function_name=f"{selector_prefix}select", filename="", line_no=-1),
             pprof_utils.StackLocation(function_name=f"{base_event_loop_prefix}_run_once", filename="", line_no=-1),
             pprof_utils.StackLocation(function_name=f"{base_event_loop_prefix}run_forever", filename="", line_no=-1),
             pprof_utils.StackLocation(
@@ -139,3 +136,78 @@ def test_asyncio_run_frames_captured() -> None:
         ),
         print_samples_on_failure=True,
     )
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_loop_work_outside_tasks",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+    ),
+    err=None,
+)
+def test_asyncio_loop_work_outside_tasks_is_a_thread_sample() -> None:
+    """Work on a loop thread while no task runs goes to thread samples, and never to a pending task's samples."""
+    import asyncio
+    import os
+    import time
+
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    def spin(seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            pass
+
+    def callback(loop: asyncio.AbstractEventLoop, end: float) -> None:
+        spin(0.02)
+        if time.monotonic() < end:
+            loop.call_later(0.03, callback, loop, end)
+
+    def between_runs() -> None:
+        spin(0.5)
+
+    async def pending() -> None:
+        await asyncio.sleep(10)
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        loop.call_soon(callback, loop, time.monotonic() + 1)
+        await asyncio.sleep(1.2)
+
+    p = profiler.Profiler()
+    p.start()
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    task = loop.create_task(pending(), name="pending")
+    loop.run_until_complete(main())
+    # The loop is not running, but the pending task still exists.
+    between_runs()
+    task.cancel()
+    try:
+        loop.run_until_complete(task)
+    except asyncio.CancelledError:
+        pass
+    loop.close()
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    samples = [
+        sample
+        for sample in pprof_utils.get_samples_with_value_type(profile, "wall-time")
+        if pprof_utils.get_str_label(profile, sample, "thread name") == "MainThread"
+    ]
+
+    def functions(sample) -> set:
+        return {
+            pprof_utils.get_location_from_id(profile, location_id).function_name.rpartition(".")[2]
+            for location_id in sample.location_id
+        }
+
+    thread_samples = [s for s in samples if pprof_utils.get_str_label(profile, s, "task name") is None]
+    task_samples = [s for s in samples if pprof_utils.get_str_label(profile, s, "task name") is not None]
+    assert task_samples
+    for name in ("callback", "between_runs"):
+        assert any(name in functions(s) for s in thread_samples), name
+    for sample in task_samples:
+        assert not functions(sample) & {"callback", "between_runs", "spin", "select"}, functions(sample)

@@ -68,9 +68,6 @@ def test_asyncio_mixed_workload() -> None:
 
     handle = "Handle." if sys.version_info >= (3, 11) else ""
     base_event_loop = "BaseEventLoop." if sys.version_info >= (3, 11) else ""
-    selector = (
-        ("KqueueSelector." if sys.platform == "darwin" else "EpollSelector.") if sys.version_info >= (3, 11) else ""
-    )
 
     pprof_utils.assert_profile_has_sample(
         profile,
@@ -84,11 +81,9 @@ def test_asyncio_mixed_workload() -> None:
                         loc("main"),
                         loc(f"{base_event_loop}run_until_complete"),
                         loc(f"{base_event_loop}run_forever"),
+                        # No task runs while the loop waits in select, so the pending task's sample stops at
+                        # _run_once: select goes to the thread sample.
                         loc(f"{base_event_loop}_run_once"),
-                        # This is select because we are EITHER running the idle coroutine OR the heavy computation
-                        # one, never both. So if we are in dependency/sleep, we are only running the idle coroutine,
-                        # so we will see select.
-                        loc(f"{selector}select"),
                         # loc("Task-1"),
                         loc("async_main"),
                         loc("mixed_workload"),
