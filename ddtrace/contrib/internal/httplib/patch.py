@@ -122,18 +122,16 @@ def _request_url(instance, path):
 
 def _start_request(call, instance, event):
     """Call under the request context, which stays open until the response is read."""
-    with core.context_with_event(event) as ctx:
-        instance._datadog_ctx = ctx
+    with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
-            result = call()
+            instance._datadog_ctx = ctx
+            return call()
         except BaseException:
             # AppSec RASP blocks an outgoing request by raising BlockingException, which
-            # derives from BaseException, so this guard must not be narrowed to Exception. The context
-            # ends with the exception on leaving the block.
+            # derives from BaseException, so this guard must not be narrowed to Exception.
             instance.__dict__.pop("_datadog_ctx", None)
+            ctx.dispatch_ended_event(*sys.exc_info())
             raise
-        ctx.keep_open()
-        return result
 
 
 def _wrap_request(func, instance, args, kwargs):

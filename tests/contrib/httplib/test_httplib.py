@@ -853,6 +853,17 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         assert len(spans) == 1
         assert spans[0].duration is not None, "span left unfinished by the block"
 
+    def test_error_of_a_failed_request_is_reported_once(self):
+        for error in (ValueError("failed"), KeyboardInterrupt()):
+            conn = self.get_http_connection(SOCKET)
+            with contextlib.closing(conn):
+                with mock.patch.object(httplib.HTTPConnection, "_send_request", side_effect=error):
+                    with pytest.raises(type(error)):
+                        conn.request("GET", "/status/200")
+            (span,) = self.pop_spans()
+            assert (span.error, span.get_tag("error.type")) == (1, f"builtins.{type(error).__name__}")
+            assert self.tracer.current_span() is None
+
     def test_span_is_finished_when_putrequest_raises_a_base_exception(self):
         """Same contract for the putrequest wrapper, which owns the span when used directly."""
         from ddtrace.internal._exceptions import BlockingException
