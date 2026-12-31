@@ -6,16 +6,15 @@ import mako
 from mako.template import DefTemplate
 
 from ddtrace import config
-from ddtrace.constants import _SPAN_MEASURED_KEY
+from ddtrace._trace.template import TemplateRenderEvent
 from ddtrace.contrib.internal.trace_utils import int_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.contrib.internal.trace_utils import wrap as _w
-from ddtrace.ext import SpanTypes
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils.importlib import func_name
-from ddtrace.trace import tracer
 
 from .constants import DEFAULT_TEMPLATE_NAME
 
@@ -63,16 +62,18 @@ def _wrap_render(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ..
         template_name = getattr(instance, "filename", None)
     template_name = template_name or DEFAULT_TEMPLATE_NAME
 
-    with tracer.trace(
-        func_name(wrapped),
-        int_service(None, config.mako, schematize_service_name("mako")),
-        span_type=SpanTypes.TEMPLATE,
-    ) as span:
-        span._set_attribute(COMPONENT, "mako")
-
-        span._set_attribute(_SPAN_MEASURED_KEY, 1)
+    with core.context_with_event(
+        TemplateRenderEvent(
+            component=config.mako.integration_name,
+            integration_config=config.mako,
+            operation_name=func_name(wrapped),
+            service=int_service(None, config.mako, schematize_service_name("mako")),
+            measured=True,
+        )
+    ) as ctx:
         try:
             return wrapped(*args, **kwargs)
         finally:
-            span.resource = template_name
-            span.set_tag("mako.template_name", template_name)
+            core.dispatch_event(
+                ContextUpdateEvent(context=ctx, resource=template_name, tags={"mako.template_name": template_name})
+            )

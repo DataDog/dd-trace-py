@@ -1,25 +1,20 @@
 from typing import Any
 from typing import Callable
-from typing import TypeVar
 
 import jinja2
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace.constants import _SPAN_MEASURED_KEY
+from ddtrace._trace.template import TemplateRenderEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
-from ddtrace.ext import SpanTypes
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
-from ddtrace.trace import tracer
 
 from .constants import DEFAULT_TEMPLATE_NAME
-
-
-_T = TypeVar("_T")
 
 
 # default settings
@@ -60,28 +55,42 @@ def unpatch() -> None:
     _u(jinja2.Environment, "_load_template")
 
 
+def _template_event(operation_name: str, measured: bool = False) -> TemplateRenderEvent:
+    return TemplateRenderEvent(
+        component=config.jinja2.integration_name,
+        integration_config=config.jinja2,
+        operation_name=operation_name,
+        service=config.jinja2.service_name,
+        measured=measured,
+    )
+
+
+def _report_template(ctx: core.ExecutionContext[Any], name: Any, path: Any = None) -> None:
+    """Report the template when the operation ends, over what user code set. Unnamed ones get the tag "None"."""
+    tags = {"jinja2.template_name": "None" if name is None else name}
+    if path is not None:
+        tags["jinja2.template_path"] = path
+    core.dispatch_event(ContextUpdateEvent(context=ctx, resource=name, tags=tags))
+
+
 def _wrap_render(
-    wrapped: Callable[..., _T], instance: jinja2.Template, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> _T:
+    wrapped: Callable[..., Any], instance: jinja2.Template, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     """Wrap `Template.render()` or `Template.generate()`"""
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
     template_name = str(instance.name or DEFAULT_TEMPLATE_NAME)
-    with tracer.trace("jinja2.render", config.jinja2.service_name, span_type=SpanTypes.TEMPLATE) as span:
-        span._set_attribute(COMPONENT, config.jinja2.integration_name)
-
-        span._set_attribute(_SPAN_MEASURED_KEY, 1)
+    with core.context_with_event(_template_event("jinja2.render", measured=True)) as ctx:
         try:
             return wrapped(*args, **kwargs)
         finally:
-            span.resource = template_name
-            span._set_attribute("jinja2.template_name", template_name)
+            _report_template(ctx, template_name)
 
 
 def _wrap_compile(
-    wrapped: Callable[..., _T], instance: jinja2.Environment, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> _T:
+    wrapped: Callable[..., Any], instance: jinja2.Environment, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
@@ -90,30 +99,24 @@ def _wrap_compile(
     except ArgumentError:
         template_name = DEFAULT_TEMPLATE_NAME
 
-    with tracer.trace("jinja2.compile", config.jinja2.service_name, span_type=SpanTypes.TEMPLATE) as span:
+    with core.context_with_event(_template_event("jinja2.compile")) as ctx:
         try:
             return wrapped(*args, **kwargs)
         finally:
-            span._set_attribute(COMPONENT, config.jinja2.integration_name)
-
-            span.resource = template_name
-            span._set_attribute("jinja2.template_name", template_name)
+            _report_template(ctx, template_name)
 
 
 def _wrap_load_template(
-    wrapped: Callable[..., jinja2.Template], instance: jinja2.Environment, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> jinja2.Template:
+    wrapped: Callable[..., Any], instance: jinja2.Environment, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
     template_name: Any = get_argument_value(args, kwargs, 0, "name")
-    with tracer.trace("jinja2.load", config.jinja2.service_name, span_type=SpanTypes.TEMPLATE) as span:
+    with core.context_with_event(_template_event("jinja2.load")) as ctx:
         template = None
         try:
             template = wrapped(*args, **kwargs)
             return template
         finally:
-            span.resource = template_name
-            span._set_attribute("jinja2.template_name", template_name)
-            if template and template.filename is not None:
-                span._set_attribute("jinja2.template_path", template.filename)
+            _report_template(ctx, template_name, getattr(template, "filename", None))
