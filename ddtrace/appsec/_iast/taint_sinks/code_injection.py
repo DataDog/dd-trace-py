@@ -98,7 +98,7 @@ def _iast_coi(wrapped, instance, args, kwargs):
                 func_globals = caller_frame.f_globals
                 if func_locals is None:
                     func_locals = caller_frame.f_locals
-                    if not isinstance(func_locals, dict) and type(func_locals) is type(frames.f_locals):
+                    if type(func_locals) is not dict and type(func_locals) is type(frames.f_locals):
                         # Since Python 3.13, f_locals of a function or comprehension is a proxy that writes
                         # through to its variables, while eval works on a snapshot. This function's own frame
                         # gives the proxy type: other mappings are class namespaces, which eval uses directly.
