@@ -7,7 +7,6 @@ from typing import Optional
 from typing import TypeVar
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.events import TracingEvents
 from ddtrace._trace.propagation import activate_distributed_headers
@@ -47,13 +46,8 @@ def _finish_span(
     if not span:
         return
 
-    event = ctx.event
-    if event.resolve_service_on_end and event.service_mode is ServiceMode.RESOLVE:
-        set_service_and_source(
-            span,
-            ctx.get_item("service", event.service),
-            event.integration_config or dict(),
-        )
+    if ctx.event.resolve_service_on_end:
+        set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
 
     exc_type, exc_value, exc_traceback = exc_info
     if exc_type and exc_value and exc_traceback:
@@ -88,7 +82,7 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     span_kwargs: dict[str, Any] = {
         "span_type": event.span_type,
         "resource": event.resource,
-        "service": None if event.service_mode is ServiceMode.RESOLVE_AFTER_START else event.service,
+        "service": event.service,
         "activate": event.activate,
     }
 
@@ -106,8 +100,7 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     span = tracer.start_span(event.operation_name, **span_kwargs)
     if event.start_ns is not None:
         span.start_ns = event.start_ns
-    if event.component is not None:
-        span._set_attribute(COMPONENT, event.component)
+    span._set_attribute(COMPONENT, event.component)
     if event.span_kind:
         span._set_attribute(SPAN_KIND, event.span_kind)
     for _k, _v in event.tags.items():
@@ -116,12 +109,7 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     if event.measured:
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
 
-    if event.service_mode is not ServiceMode.KEEP:
-        set_service_and_source(
-            span,
-            event.service or ctx.get_item("service") or "",
-            integration_config or dict(),
-        )
+    set_service_and_source(span, event.service or ctx.get_item("service") or "", integration_config or dict())
     store_span_on_context(ctx, span)
 
     if config._inferred_proxy_services_enabled:
