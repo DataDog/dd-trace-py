@@ -31,6 +31,8 @@ class TracingEvent(Event):
 
     event_name = TracingEvents.SPAN_LIFECYCLE.value
 
+    # Every span has both: SpanTypes.CUSTOM when no other type fits, and SpanKind.INTERNAL when the operation neither
+    # serves nor calls another process.
     span_type: ClassVar[str]
     span_kind: ClassVar[str]
     # If False, finishing the span does not resolve its service again. Events whose spans
@@ -54,10 +56,12 @@ class TracingEvent(Event):
     activate: bool = True  # if False, does not activate the span as active span context
     use_active_context: bool = True  # if True, use the active span ctx as parent
     service: Optional[str] = None
-    distributed_context: Optional["ActiveTrace"] = None  # if set, use the context as parent
+    distributed_context: Optional["ActiveTrace"] = None  # the parent, if use_active_context is False
     resource: Optional[str] = None
     measured: bool = True
     activate_distributed_headers: bool = False
+    # When the operation started, for spans created after it. None starts the span now. Set it after creating the event.
+    start_ns: Optional[int] = field(default=None, init=False)
 
     @classmethod
     def create(
@@ -74,7 +78,6 @@ class TracingEvent(Event):
         distributed_context: Optional["ActiveTrace"] = None,
         resource: Optional[str] = None,
         measured: bool = True,
-        activate_distributed_headers: bool = False,
         resolve_service_on_end: bool = True,
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
@@ -94,7 +97,6 @@ class TracingEvent(Event):
             distributed_context=distributed_context,
             resource=resource,
             measured=measured,
-            activate_distributed_headers=activate_distributed_headers,
         )
         event.operation_name = operation_name
         setattr(event, "span_type", span_type)

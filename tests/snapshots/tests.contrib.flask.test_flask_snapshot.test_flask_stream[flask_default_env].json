@@ -11,7 +11,8 @@
     "meta": {
       "_dd.base_service": "",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69dd2d3c00000000",
+      "_dd.p.tid": "6b36c19900000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "flask",
       "_dd.tags.process": "entrypoint.name:flask,entrypoint.type:script,entrypoint.workdir:project,svc.auto:flask",
       "component": "flask",
@@ -24,7 +25,7 @@
       "http.url": "http://0.0.0.0:8000/stream",
       "http.useragent": "python-httpx/x.xx.x",
       "language": "python",
-      "runtime-id": "8c7e6c4e4f8e4f0e848c18d27c614752",
+      "runtime-id": "6f7f5fe584a34e2ca5a3360c50bcdbec",
       "span.kind": "server"
     },
     "metrics": {
@@ -32,10 +33,10 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 86874.0
+      "process_id": 486.0
     },
-    "duration": 971042,
-    "start": 1776102716190111053
+    "duration": 2450436,
+    "start": 1798750617524642787
   },
      {
        "name": "flask.application",
@@ -53,8 +54,8 @@
          "flask.endpoint": "hello",
          "flask.url_rule": "/stream"
        },
-       "duration": 522125,
-       "start": 1776102716190281095
+       "duration": 1098819,
+       "start": 1798750617525071388
      },
         {
           "name": "flask.try_trigger_before_first_request_functions",
@@ -70,8 +71,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 39875,
-          "start": 1776102716190377262
+          "duration": 56952,
+          "start": 1798750617525294928
         },
         {
           "name": "flask.preprocess_request",
@@ -87,8 +88,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 20917,
-          "start": 1776102716190478428
+          "duration": 36398,
+          "start": 1798750617525527887
         },
         {
           "name": "flask.dispatch_request",
@@ -104,8 +105,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 84000,
-          "start": 1776102716190528512
+          "duration": 135581,
+          "start": 1798750617525625019
         },
            {
              "name": "tests.contrib.flask.app.hello",
@@ -121,8 +122,8 @@
                "_dd.svc_src": "flask",
                "component": "flask"
              },
-             "duration": 29750,
-             "start": 1776102716190574637
+             "duration": 57132,
+             "start": 1798750617525685384
            },
         {
           "name": "flask.process_response",
@@ -138,8 +139,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 15000,
-          "start": 1776102716190634387
+          "duration": 38235,
+          "start": 1798750617525812334
         },
         {
           "name": "flask.do_teardown_request",
@@ -155,8 +156,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 18791,
-          "start": 1776102716190727512
+          "duration": 39918,
+          "start": 1798750617526003619
         },
         {
           "name": "flask.do_teardown_appcontext",
@@ -172,8 +173,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 14959,
-          "start": 1776102716190773178
+          "duration": 29702,
+          "start": 1798750617526107471
         },
      {
        "name": "flask.response",
@@ -182,13 +183,14 @@
        "trace_id": 0,
        "span_id": 3,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 0,
        "meta": {
          "_dd.base_service": "",
          "_dd.svc_src": "flask",
-         "component": "flask"
+         "component": "flask",
+         "span.kind": "internal"
        },
-       "duration": 258625,
-       "start": 1776102716190812595
+       "duration": 833458,
+       "start": 1798750617526208377
      }]]

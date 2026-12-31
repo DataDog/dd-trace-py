@@ -109,6 +109,26 @@ headers are known, so completion does not overwrite later changes. Event subclas
 `tag_http_meta_on_end = False` to skip completion tagging entirely, and
 `resolve_service_on_end = False` to keep a service changed during the request.
 
+Direct-span integrations moved onto events keep the spans they emit today:
+
+- A span that starts with a service other than the one of its trace gets no `version` tag. If the integration set the
+  service after `tracer.trace()`, the span has the inherited version. To keep it, leave `event.service` empty and call
+  `ctx.set_item("service", service)` on the context before entering it.
+- If the integration did not set the service again at the end, set `resolve_service_on_end=False`. A service that the
+  application sets during the operation then stays.
+- `measured=False` leaves the span unmeasured. `start_ns`, set after creating the event, backdates it.
+
+Every event span has a component, a type and a kind:
+
+- If the span had no type, use `SpanTypes.CUSTOM`. Never give an internal span the type `web`: products treat those
+  spans as requests.
+- If it had no kind, use the role of the operation, and `SpanKind.INTERNAL` only when it neither serves nor calls
+  another process.
+- The one exception is `LlmRequestEvent`, whose type stays optional: LLM Observability uses the `llm` type to decide
+  what to submit, so a request that it does not submit has no type.
+
+New integrations use the defaults.
+
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
 listeners consume to create spans. Used by botocore,

@@ -382,18 +382,18 @@ class _DDWSGIMiddlewareBase:
                         core.dispatch("wsgi.app.success", (ctx, closing_iterable))
 
                 modifier = getattr(self, "_response_call_modifier", None) or self._response_span_modifier
-                # The response span keeps the request span as its parent, has no type or kind,
-                # and is not measured. Passing the request span's service keeps the service and
-                # service source the response span would inherit from it. Completion does not
-                # resolve it again, so changes made while the response streams survive.
+                # The response span keeps the request span as its parent and is not measured.
+                # Passing the request span's service keeps the service and service source the
+                # response span would inherit from it. Completion does not resolve it again, so
+                # changes made while the response streams survive.
                 request_span = find_span_on_context(ctx)
                 response_ctx = core.context_with_event(
                     TracingEvent.create(
                         component=self._config.integration_name,
                         integration_config=self._config,
                         operation_name=getattr(self, "_response_call_name", None) or self._response_span_name,
-                        span_type="",
-                        span_kind="",
+                        span_type=SpanTypes.CUSTOM,
+                        span_kind=SpanKind.INTERNAL,
                         use_active_context=False,
                         distributed_context=request_span,
                         service=request_span.service if request_span is not None else None,
