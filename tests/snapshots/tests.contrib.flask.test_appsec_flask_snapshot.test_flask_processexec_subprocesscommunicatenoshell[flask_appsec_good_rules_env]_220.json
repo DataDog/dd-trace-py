@@ -14,45 +14,46 @@
       "_dd.appsec.waf.version": "2.2.1",
       "_dd.base_service": "",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69dd2bad00000000",
+      "_dd.p.tid": "6b36bfb700000000",
       "_dd.runtime_family": "python",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "flask",
       "_dd.tags.process": "entrypoint.name:flask,entrypoint.type:script,entrypoint.workdir:project,svc.auto:flask",
       "component": "flask",
       "flask.endpoint": "run_subcommunicatenoshell",
       "flask.url_rule": "/executions/subcommunicatenoshell",
-      "flask.version": "2.3.3",
+      "flask.version": "3.1.3",
       "http.client_ip": "127.0.0.1",
       "http.method": "GET",
       "http.request.headers.accept": "*/*",
       "http.request.headers.accept-encoding": "gzip, deflate",
       "http.request.headers.host": "0.0.0.0:8000",
-      "http.request.headers.user-agent": "python-requests/2.32.5",
+      "http.request.headers.user-agent": "python-requests/2.33.1",
       "http.response.headers.content-length": "1",
       "http.response.headers.content-type": "text/html; charset=utf-8",
       "http.route": "/executions/subcommunicatenoshell",
       "http.status_code": "200",
       "http.url": "http://0.0.0.0:8000/executions/subcommunicatenoshell",
-      "http.useragent": "python-requests/2.32.5",
+      "http.useragent": "python-requests/2.33.1",
       "language": "python",
       "network.client.ip": "127.0.0.1",
-      "runtime-id": "ee24e34e0aaf4007beb21c71fb5cf63d",
+      "runtime-id": "ca60805b9a3d42498b12196e539c570c",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.appsec.enabled": 1.0,
       "_dd.appsec.event_rules.error_count": 0.0,
       "_dd.appsec.event_rules.loaded": 8.0,
-      "_dd.appsec.waf.duration": 7.667999999999999,
-      "_dd.appsec.waf.duration_ext": 168.87400011000864,
+      "_dd.appsec.waf.duration": 51.289,
+      "_dd.appsec.waf.duration_ext": 538.787106052041,
       "_dd.measured": 1.0,
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 46565.0
+      "process_id": 493.0
     },
-    "duration": 3361000,
-    "start": 1776102317432344549
+    "duration": 36331948,
+    "start": 1798750135535362902
   },
      {
        "name": "flask.application",
@@ -68,8 +69,8 @@
          "flask.endpoint": "run_subcommunicatenoshell",
          "flask.url_rule": "/executions/subcommunicatenoshell"
        },
-       "duration": 2758417,
-       "start": 1776102317432579299
+       "duration": 30476946,
+       "start": 1798750135536242939
      },
         {
           "name": "flask.preprocess_request",
@@ -83,8 +84,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 18375,
-          "start": 1776102317432675174
+          "duration": 55605,
+          "start": 1798750135536561987
         },
         {
           "name": "flask.dispatch_request",
@@ -98,8 +99,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 2178250,
-          "start": 1776102317432711966
+          "duration": 29042949,
+          "start": 1798750135536681420
         },
            {
              "name": "tests.contrib.flask.app.run_subcommunicatenoshell",
@@ -113,8 +114,8 @@
                "_dd.svc_src": "flask",
                "component": "flask"
              },
-             "duration": 2139083,
-             "start": 1776102317432742508
+             "duration": 28933887,
+             "start": 1798750135536768763
            },
               {
                 "name": "command_execution",
@@ -128,8 +129,8 @@
                   "_dd.base_service": "",
                   "_dd.svc_src": "flask"
                 },
-                "duration": 710708,
-                "start": 1776102317433359883
+                "duration": 4571439,
+                "start": 1798750135538384117
               },
               {
                 "name": "command_execution",
@@ -146,8 +147,8 @@
                   "cmd.exit_code": "0",
                   "component": "subprocess"
                 },
-                "duration": 695042,
-                "start": 1776102317434101466
+                "duration": 22347162,
+                "start": 1798750135543107883
               },
               {
                 "name": "command_execution",
@@ -164,8 +165,8 @@
                   "cmd.exit_code": "0",
                   "component": "subprocess"
                 },
-                "duration": 27792,
-                "start": 1776102317434845466
+                "duration": 64500,
+                "start": 1798750135565615003
               },
         {
           "name": "flask.process_response",
@@ -179,8 +180,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 22625,
-          "start": 1776102317434959591
+          "duration": 51873,
+          "start": 1798750135565865529
         },
         {
           "name": "flask.do_teardown_request",
@@ -194,8 +195,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 54791,
-          "start": 1776102317435213633
+          "duration": 63532,
+          "start": 1798750135566505035
         },
         {
           "name": "flask.do_teardown_appcontext",
@@ -209,8 +210,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 24375,
-          "start": 1776102317435295841
+          "duration": 34945,
+          "start": 1798750135566639016
         },
      {
        "name": "flask.response",
@@ -219,11 +220,13 @@
        "trace_id": 0,
        "span_id": 3,
        "parent_id": 1,
+       "type": "custom",
        "meta": {
          "_dd.base_service": "",
          "_dd.svc_src": "flask",
-         "component": "flask"
+         "component": "flask",
+         "span.kind": "internal"
        },
-       "duration": 351500,
-       "start": 1776102317435344924
+       "duration": 4845381,
+       "start": 1798750135566769346
      }]]

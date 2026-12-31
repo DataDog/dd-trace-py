@@ -10,7 +10,8 @@
     "error": 0,
     "meta": {
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "6a3eb11300000000",
+      "_dd.p.tid": "6b36ba8f00000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "wsgi",
       "_dd.tags.process": "entrypoint.basedir:ddtrace_subprocess_dir,entrypoint.name:test,entrypoint.type:script,entrypoint.workdir:project,svc.user:true",
       "component": "wsgi",
@@ -19,17 +20,17 @@
       "http.status_msg": "OK",
       "http.url": "http://localhost:80/",
       "language": "python",
-      "runtime-id": "5cdce2af45b54c15a4b077bb3f55fdba",
+      "runtime-id": "0e5673e000014df6ab6c486161971d53",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 17159.0
+      "process_id": 28.0
     },
-    "duration": 276667,
-    "start": 1782493459003725384
+    "duration": 843131,
+    "start": 1798748815975965819
   },
      {
        "name": "wsgi.application",
@@ -44,8 +45,8 @@
          "_dd.svc_src": "wsgi",
          "component": "wsgi"
        },
-       "duration": 106708,
-       "start": 1782493459003824051
+       "duration": 357899,
+       "start": 1798748815976250913
      },
         {
           "name": "wsgi.start_response",
@@ -61,8 +62,8 @@
             "component": "wsgi",
             "span.kind": "server"
           },
-          "duration": 35041,
-          "start": 1782493459003876718
+          "duration": 165751,
+          "start": 1798748815976363611
         },
      {
        "name": "wsgi.response",
@@ -71,13 +72,14 @@
        "trace_id": 0,
        "span_id": 3,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 0,
        "meta": {
          "_dd.svc_src": "wsgi",
          "component": "wsgi",
-         "result_class": "list"
+         "result_class": "list",
+         "span.kind": "internal"
        },
-       "duration": 55208,
-       "start": 1782493459003941426
+       "duration": 119360,
+       "start": 1798748815976660512
      }]]

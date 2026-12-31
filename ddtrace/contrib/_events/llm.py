@@ -48,6 +48,7 @@ class LlmRequestEvent(TracingEvent):
 
     # Override ClassVar from TracingEvent with an instance field so products can set the
     # span_type per request (for example LLMObs, when the request is submitted to it).
+    # The only event whose span can have no type: LLMObs uses the "llm" type to decide what to submit.
     span_type: Optional[str] = field(init=False)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:

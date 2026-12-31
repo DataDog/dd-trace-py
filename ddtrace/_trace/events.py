@@ -31,9 +31,9 @@ class TracingEvent(Event):
 
     event_name = TracingEvents.SPAN_LIFECYCLE.value
 
-    # None leaves the span without a type.
-    span_type: ClassVar[Optional[str]]
-    # An empty kind leaves the span without a span.kind tag.
+    # Every span has both: SpanTypes.CUSTOM when no other type fits, and SpanKind.INTERNAL when the operation neither
+    # serves nor calls another process.
+    span_type: ClassVar[str]
     span_kind: ClassVar[str]
     # If False, finishing the span does not resolve its service again. Events whose spans
     # outlive the code that set the service (for example, streamed responses) disable it.
@@ -57,12 +57,11 @@ class TracingEvent(Event):
     activate: bool = True  # if False, does not activate the span as active span context
     use_active_context: bool = True  # if True, use the active span ctx as parent
     service: Optional[str] = None
-    distributed_context: Optional["ActiveTrace"] = None  # if set, use the context as parent
+    distributed_context: Optional["ActiveTrace"] = None  # the parent, if use_active_context is False
     resource: Optional[str] = None
     measured: bool = True
     activate_distributed_headers: bool = False
-    # When the operation started, for spans created after it. None starts the span now. Few spans need it, so it is not
-    # a constructor argument: set it after creating the event.
+    # When the operation started, for spans created after it. None starts the span now. Set it after creating the event.
     start_ns: Optional[int] = field(default=None, init=False)
 
     @classmethod
@@ -71,7 +70,7 @@ class TracingEvent(Event):
         component: str,
         integration_config: "IntegrationConfig",
         operation_name: str,
-        span_type: Optional[str],
+        span_type: str,
         span_kind: str,
         tags: Optional[Mapping[str, str]] = None,
         activate: bool = True,
