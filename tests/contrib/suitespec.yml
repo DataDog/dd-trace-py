@@ -46,6 +46,7 @@ components:
     - ddtrace/contrib/internal/azure_servicebus/*
     - ddtrace/ext/azure_servicebus.py
   botocore:
+    - ddtrace/_trace/aws.py
     - ddtrace/_trace/utils_botocore/*
     - ddtrace/contrib/internal/bedrock_inference_profiles.py
     - ddtrace/contrib/internal/botocore/*

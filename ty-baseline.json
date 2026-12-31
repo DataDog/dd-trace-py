@@ -1220,18 +1220,6 @@
       },
       {
         "rule": "missing-union-attribute",
-        "startColumn": 54,
-        "endColumn": 74,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
         "startColumn": 12,
         "endColumn": 41,
         "lineCount": 1
@@ -1240,18 +1228,6 @@
         "rule": "missing-union-attribute",
         "startColumn": 29,
         "endColumn": 48,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 54,
-        "endColumn": 71,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 26,
         "lineCount": 1
       }
     ],

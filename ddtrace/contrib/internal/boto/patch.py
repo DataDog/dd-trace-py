@@ -5,24 +5,17 @@ import boto.connection
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.utils_botocore.span_tags import _derive_peer_hostname
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
+from ddtrace._trace.aws import AwsApiCallEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
-from ddtrace.ext import aws
 from ddtrace.ext import http
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_cloud_api_operation
 from ddtrace.internal.schema import schematize_service_name
-from ddtrace.internal.serverless import in_aws_lambda
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap
-from ddtrace.trace import tracer
 
 
 # Original boto client class
@@ -76,63 +69,51 @@ def unpatch():
         unwrap(boto.connection.AWSAuthConnection, "make_request")
 
 
+def _api_call_context(instance, endpoint_name, operation, resource, **fields):
+    event = AwsApiCallEvent(
+        component=config.boto.integration_name,
+        integration_config=config.boto,
+        operation_name=schematize_cloud_api_operation(
+            f"{endpoint_name}.command", cloud_provider="aws", cloud_service=endpoint_name
+        ),
+        resource=resource,
+        endpoint_name=endpoint_name,
+        # Calls whose operation is unknown are tagged with "None".
+        operation=str(operation),
+        region_name=_get_instance_region_name(instance) or None,
+        **fields,
+    )
+    ctx = core.context_with_event(event)
+    # Not event.service: the span starts with the service it inherits, which gives it the version tag of that service.
+    ctx.set_item("service", schematize_service_name(f"aws.{endpoint_name}"))
+    return ctx
+
+
+def _make_request(ctx, original_func, args, kwargs):
+    # Original func returns a boto.connection.HTTPResponse object
+    result = original_func(*args, **kwargs)
+    core.dispatch_event(
+        ContextUpdateEvent(context=ctx, tags={http.STATUS_CODE: result.status, http.METHOD: result._method})
+    )
+    return result
+
+
 # ec2, sqs, kinesis
 def patched_query_request(original_func, instance, args, kwargs):
     if not is_tracing_enabled():
         return original_func(*args, **kwargs)
 
     endpoint_name = instance.host.split(".")[0]
+    operation_name = None
+    params = None
+    resource = endpoint_name
+    if args:
+        operation_name = args[0]
+        params = get_argument_value(args, kwargs, 1, "params", True)
+        resource = f"{endpoint_name}.{operation_name.lower()}"
 
-    with tracer.trace(
-        schematize_cloud_api_operation(f"{endpoint_name}.command", cloud_provider="aws", cloud_service=endpoint_name),
-        span_type=SpanTypes.HTTP,
-    ) as span:
-        set_service_and_source(span, schematize_service_name(f"aws.{endpoint_name}"), config.boto)
-        span._set_attribute(COMPONENT, config.boto.integration_name)
-
-        # set span.kind to the type of request being performed
-        span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-        span._set_attribute(_SPAN_MEASURED_KEY, 1)
-
-        operation_name = None
-        if args:
-            operation_name = get_argument_value(args, kwargs, 0, "action")
-            params = get_argument_value(args, kwargs, 1, "params")
-
-            span.resource = "%s.%s" % (endpoint_name, operation_name.lower())
-
-            if params and not config.boto["tag_no_params"]:
-                aws._add_api_param_span_tags(span, endpoint_name, params)
-        else:
-            span.resource = endpoint_name
-
-        # Obtaining region name
-        region_name = _get_instance_region_name(instance)
-
-        meta = {
-            aws.AGENT: "boto",
-            aws.OPERATION: operation_name,
-        }
-        if region_name:
-            meta[aws.REGION] = region_name
-            meta[aws.AWSREGION] = region_name
-            meta[aws.PARTITION] = aws.get_aws_partition(region_name)
-
-            if in_aws_lambda():
-                # Derive the peer hostname now that we have both service and region.
-                hostname = _derive_peer_hostname(endpoint_name, region_name, params)
-                if hostname:
-                    meta["peer.service"] = hostname
-
-        span.set_tags(meta)
-
-        # Original func returns a boto.connection.HTTPResponse object
-        result = original_func(*args, **kwargs)
-        span._set_attribute(http.STATUS_CODE, result.status)
-        span._set_attribute(http.METHOD, result._method)
-
-        return result
+    with _api_call_context(instance, endpoint_name, operation_name, resource, params=params) as ctx:
+        return _make_request(ctx, original_func, args, kwargs)
 
 
 # s3, lambda
@@ -159,50 +140,12 @@ def patched_auth_request(original_func, instance, args, kwargs):
         return original_func(*args, **kwargs)
 
     endpoint_name = instance.host.split(".")[0]
+    resource = endpoint_name
+    if args:
+        resource = f"{endpoint_name}.{args[0].lower()}"
 
-    with tracer.trace(
-        schematize_cloud_api_operation(f"{endpoint_name}.command", cloud_provider="aws", cloud_service=endpoint_name),
-        span_type=SpanTypes.HTTP,
-    ) as span:
-        set_service_and_source(span, schematize_service_name(f"aws.{endpoint_name}"), config.boto)
-        span._set_attribute(_SPAN_MEASURED_KEY, 1)
-        if args:
-            http_method = get_argument_value(args, kwargs, 0, "method")
-            span.resource = "%s.%s" % (endpoint_name, http_method.lower())
-        else:
-            span.resource = endpoint_name
-
-        # Obtaining region name
-        region_name = _get_instance_region_name(instance)
-
-        meta = {
-            aws.AGENT: "boto",
-            aws.OPERATION: operation_name,
-        }
-        if region_name:
-            meta[aws.REGION] = region_name
-            meta[aws.AWSREGION] = region_name
-            meta[aws.PARTITION] = aws.get_aws_partition(region_name)
-
-            if in_aws_lambda():
-                # Derive the peer hostname
-                hostname = _derive_peer_hostname(endpoint_name, region_name, None)
-                if hostname:
-                    meta["peer.service"] = hostname
-
-        span.set_tags(meta)
-
-        # Original func returns a boto.connection.HTTPResponse object
-        result = original_func(*args, **kwargs)
-        span._set_attribute(http.STATUS_CODE, result.status)
-        span._set_attribute(http.METHOD, result._method)
-
-        span._set_attribute(COMPONENT, config.boto.integration_name)
-
-        # set span.kind to the type of request being performed
-        span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-        return result
+    with _api_call_context(instance, endpoint_name, operation_name, resource) as ctx:
+        return _make_request(ctx, original_func, args, kwargs)
 
 
 def _get_instance_region_name(instance):
