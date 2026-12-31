@@ -137,15 +137,13 @@ class _FlaskWSGIMiddleware(_DDWSGIMiddlewareBase):
 
     def _traced_start_response(self, start_response, ctx, app_span, status, headers, exc_info=None):
         try:
-            core.dispatch_event(_response_metadata(ctx, flask.request, status, headers))
+            _report_response(ctx, flask.request, status, headers)
         except Exception:
-            log.debug("Failed to read Flask response metadata", exc_info=True)
+            log.debug("Failed to report the Flask response", exc_info=True)
         inspection = WebRequestInspectEvent(context=ctx, skip_blocked=True)
         core.dispatch_event(inspection)
-        override = None
-        if inspection.blocking_exception is not None:
-            override = self._blocked_response(ctx, ctx.get_item("environ"))
-        if override is None:
+        blocking = inspection.blocking_exception
+        if blocking is None or (override := self._blocked_response(ctx, ctx.get_item("environ"), blocking)) is None:
             return start_response(status, headers)
         # The status must be sent here. The body is replaced once the application returns.
         blocked_status, blocked_headers, _ = override
@@ -161,168 +159,119 @@ class _FlaskWSGIMiddleware(_DDWSGIMiddlewareBase):
         # DEV: This executes before a request context is created
         request = _RequestType(environ)
         try:
-            core.dispatch_event(_request_metadata(ctx, request, environ))
+            _report_request(ctx, request, environ)
         except Exception:
             # Reading a malformed request can fail, and reporting that is up to the application.
             log.debug("Failed to read Flask request metadata", exc_info=True)
-        if core.has_listeners(WebRequestBodyEvent.event_name):
-            core.dispatch_event(WebRequestBodyEvent(context=ctx, request=request, environ=environ))
+        core.dispatch_event(WebRequestBodyEvent(context=ctx, request=request, environ=environ))
 
 
-def _request_metadata(ctx, request, environ):
-    url = raw_uri = None
+def _report_request(ctx, request, environ):
+    # The default resource is the method and path. The route replaces it once Flask matched the request.
+    # OTel span names never use the raw path; the span is named from the method and route later.
+    core.dispatch_event(
+        ContextUpdateEvent(
+            context=ctx,
+            resource=None if config._otel_trace_semantics_enabled else f"{request.method} {request.path}",
+            # Requests that a product blocks before this point are not measured.
+            tags={FLASK_VERSION: flask_version_str, _SPAN_MEASURED_KEY: 1},
+        )
+    )
     try:
-        url = request.base_url
-        try:
-            raw_uri = construct_url(environ)
-        except Exception:
-            raw_uri = request.url
+        raw_uri = construct_url(environ)
     except Exception:
-        log.debug("Failed to build the URL of a Flask request", exc_info=True)
-    return WebRequestUpdateEvent(
-        context=ctx,
-        # Default resource is method and path:
-        #   GET /
-        #   POST /save
-        # The route replaces it once Flask matched the request.
-        # OTel span names never use the raw path; the span is named from the method and route later.
-        resource=None if config._otel_trace_semantics_enabled else f"{request.method} {request.path}",
-        # Requests that a product blocks before this point are not measured.
-        tags={FLASK_VERSION: flask_version_str, _SPAN_MEASURED_KEY: 1},
-        method=request.method,
-        url=url,
-        raw_uri=raw_uri,
-        query=request.query_string,
-        parsed_query=request.args,
-        request_headers=request.headers,
-        request_cookies=request.cookies,
-        peer_ip=request.remote_addr,
+        raw_uri = request.url
+    core.dispatch_event(
+        WebRequestUpdateEvent(
+            context=ctx,
+            method=request.method,
+            url=request.base_url,
+            raw_uri=raw_uri,
+            query=request.query_string,
+            parsed_query=request.args,
+            request_headers=request.headers,
+            request_cookies=request.cookies,
+            peer_ip=request.remote_addr,
+        )
     )
 
 
-def _route_tags(request, span, is_request_span):
-    """The resource and tags of a request that Flask matched to a route, without those that the span already has."""
+def _report_route(request, ctx=None):
+    """Report the matched route, if the span does not have it yet. Without ctx, on the active span."""
+    span = tracer.current_span() if ctx is None else span_from_context(ctx)
+    if span is None:
+        return
     resource = None
-    tags = {}
-    try:
-        # DEV: This name will include the blueprint name as well (e.g. `bp.index`)
-        if not span.get_tag(FLASK_ENDPOINT) and request.endpoint:
-            resource = " ".join((request.method, request.endpoint))
-            tags[FLASK_ENDPOINT] = request.endpoint
-
-        if not span.get_tag(FLASK_URL_RULE) and request.url_rule and request.url_rule.rule:
-            resource = " ".join((request.method, request.url_rule.rule))
-            tags[FLASK_URL_RULE] = request.url_rule.rule
-            if is_request_span and config._otel_trace_semantics_enabled:
-                tags[http.ROUTE] = request.url_rule.rule
-            # Side-channel tag for backend resource remapping; resource itself stays app-local.
-            if request.script_root:
-                tags[FLASK_RESOURCE_FULL] = " ".join((request.method, request.script_root + request.url_rule.rule))
-    except Exception:
-        log.debug("Failed to read the route of a Flask request", exc_info=True)
-    return resource, tags
-
-
-def _view_args(request):
-    """The tags and path parameters of the view arguments."""
-    tags = {}
-    try:
-        view_args = request.view_args if config.flask.get("collect_view_args") else None
-        if not view_args:
-            return tags, None
-        for name, value in view_args.items():
-            # DEV: view args can be string/int/float/path/uuid/etc
-            #      https://flask.palletsprojects.com/en/1.1.x/api/#url-route-registrations
-            is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
-            try:
-                tags[f"{FLASK_VIEW_ARGS}.{name}"] = value if is_number else str(value)
-            except Exception:
-                log.debug("Failed to read the view argument %s", name, exc_info=True)
-        return tags, view_args
-    except Exception:
-        log.debug("Failed to read the view arguments of a Flask request", exc_info=True)
-        return tags, None
-
-
-def _report_route(request):
-    """Report the matched route on the request span and on the active one, usually flask.application."""
-    active_span = tracer.current_span()
-    if active_span is None:
-        return
-    resource, tags = _route_tags(request, active_span, is_request_span=False)
-    view_tags, path_params = _view_args(request)
-    tags = {COMPONENT: config.flask.integration_name, **tags, **view_tags}
-    if path_params is None:
-        core.dispatch_event(ContextUpdateEvent(resource=resource, tags=tags))
-    else:
-        core.dispatch_event(
-            WebRequestUpdateEvent(
-                integration_config=config.flask, resource=resource, tags=tags, path_params=path_params
+    tags = {COMPONENT: config.flask.integration_name}
+    # DEV: This name will include the blueprint name as well (e.g. `bp.index`)
+    if not span.get_tag(FLASK_ENDPOINT) and request.endpoint:
+        resource = f"{request.method} {request.endpoint}"
+        tags[FLASK_ENDPOINT] = request.endpoint
+    if not span.get_tag(FLASK_URL_RULE) and request.url_rule and request.url_rule.rule:
+        rule = request.url_rule.rule
+        resource = f"{request.method} {rule}"
+        tags[FLASK_URL_RULE] = rule
+        # Side-channel tag for backend resource remapping; resource itself stays app-local.
+        if request.script_root:
+            tags[FLASK_RESOURCE_FULL] = f"{request.method} {request.script_root}{rule}"
+        if ctx is not None and config._otel_trace_semantics_enabled:
+            # Only the request span is a server span, which OTel names from the method and the route.
+            tags[http.ROUTE] = rule
+            core.dispatch_event(
+                WebRequestUpdateEvent(
+                    context=ctx, resource=resource, resource_route=rule, tags=tags, method=request.method
+                )
             )
-        )
+            return
+    core.dispatch_event(ContextUpdateEvent(context=ctx, resource=resource, tags=tags))
 
-    ctx = core.current
-    while ctx is not None and ctx.get_item("req_span") is None:
-        ctx = ctx.parent
-    if ctx is None:
+
+def _report_view_args(request, ctx=None):
+    view_args = request.view_args
+    if not view_args or not config.flask.get("collect_view_args"):
         return
-    # Also update the outer request span before start_response so timed-out workers keep the route resource.
-    resource, tags = _route_tags(request, span_from_context(ctx), is_request_span=True)
-    if route := tags.get(http.ROUTE):
-        # Only with OTel semantics, which name the span from the normalized method and the route.
-        core.dispatch_event(
-            WebRequestUpdateEvent(
-                context=ctx,
-                integration_config=config.flask,
-                resource=resource,
-                resource_route=route,
-                tags=tags,
-                method=request.method,
-            )
-        )
-    elif tags:
-        core.dispatch_event(ContextUpdateEvent(context=ctx, resource=resource, tags=tags))
-
-
-def _response_metadata(ctx, request, status, headers):
-    span = span_from_context(ctx)
-    code, _, _ = status.partition(" ")
-    resource, tags = _route_tags(request, span, is_request_span=True)
-    # Override root span resource name to be `<method> 404` for 404 requests
-    # DEV: We do this because we want to make it easier to see all unknown requests together
-    #      Also, we do this to reduce the cardinality on unknown urls
-    # DEV: If we have an endpoint or url rule tag, then we don't need to do this,
-    #      we still want `GET /product/<int:product_id>` grouped together,
-    #      even if it is a 404
-    route = tags.get(FLASK_URL_RULE) or span.get_tag(FLASK_URL_RULE)
-    if not route and not tags.get(FLASK_ENDPOINT) and not span.get_tag(FLASK_ENDPOINT):
-        resource = " ".join((request.method, code))
-    view_tags, path_params = _view_args(request)
-    response_headers, cookies = _response_headers(headers)
-    return WebRequestUpdateEvent(
-        context=ctx,
-        resource=resource,
-        tags={COMPONENT: config.flask.integration_name, **tags, **view_tags},
-        method=request.method,
-        status_code=code,
-        path_params=path_params,
-        response_headers=response_headers,
-        route=route,
-        response_cookies=cookies,
+    # As Span.set_tag does: view args can be string/int/float/path/uuid/etc, and numbers stay numbers.
+    tags = {f"{FLASK_VIEW_ARGS}.{k}": str(v) if isinstance(v, (bool, bytes)) else v for k, v in view_args.items()}
+    core.dispatch_event(
+        WebRequestUpdateEvent(context=ctx, integration_config=config.flask, tags=tags, path_params=view_args)
     )
 
 
-def _response_headers(headers):
-    cookies = {}
+def _report_matched_request(request):
+    """Report the route on the active span, usually flask.application, and on the request span."""
     try:
-        for header in headers:
-            if header[0] == "Set-Cookie":
-                name, _, value = header[1].partition("=")
-                cookies[name] = value
-        return dict(headers), cookies
+        _report_route(request)
+        _report_view_args(request)
+        ctx = core.current
+        while ctx is not None and ctx.get_item("req_span") is None:
+            ctx = ctx.parent
+        if ctx is not None:
+            # Also update the outer request span before start_response so timed-out workers keep the route resource.
+            _report_route(request, ctx)
     except Exception:
-        log.debug("Failed to read Flask response headers", exc_info=True)
-        return None, cookies
+        log.debug("Failed to report the Flask route", exc_info=True)
+
+
+def _report_response(ctx, request, status, headers):
+    _report_route(request, ctx)
+    _report_view_args(request, ctx)
+    span = span_from_context(ctx)
+    route = span.get_tag(FLASK_URL_RULE)
+    code, _, _ = status.partition(" ")
+    # Unknown URLs are grouped as `<method> 404`, which also keeps their cardinality low. A 404 of a matched
+    # route keeps its name, such as `GET /product/<int:product_id>`.
+    if not route and not span.get_tag(FLASK_ENDPOINT):
+        core.dispatch_event(ContextUpdateEvent(context=ctx, resource=f"{request.method} {code}"))
+    core.dispatch_event(
+        WebRequestUpdateEvent(
+            context=ctx,
+            method=request.method,
+            status_code=code,
+            route=route,
+            response_headers=dict(headers),
+            response_cookies=dict(value.split("=", 1) for name, value in headers if name == "Set-Cookie"),
+        )
+    )
 
 
 def patch():
@@ -642,7 +591,7 @@ def patched_finalize_request(wrapped, instance, args, kwargs):
     Wrapper for flask.app.Flask.finalize_request
     """
     rv = wrapped(*args, **kwargs)
-    if getattr(rv, "is_sequence", False) and core.has_listeners(WebResponseBodyEvent.event_name):
+    if getattr(rv, "is_sequence", False):
         core.dispatch_event(WebResponseBodyEvent(context=core.current, body=rv.response, headers=rv.headers))
     return rv
 
@@ -758,15 +707,14 @@ def patched_register_error_handler(wrapped, instance, args, kwargs):
 def request_patcher(name):
     @with_tracing_enabled
     def _patched_request(wrapped, instance, args, kwargs):
-        _report_route(flask.request)
+        _report_matched_request(flask.request)
         event = flask_span_event(
             f"flask.{name}",
             service=trace_utils.int_service(None, config.flask),
             ignored_exceptions=(NotFound,),
         )
         with core.context_with_event(event) as ctx:
-            if core.has_listeners(WebRequestHandleEvent.event_name):
-                core.dispatch_event(WebRequestHandleEvent(context=ctx, request=flask.request))
+            core.dispatch_event(WebRequestHandleEvent(context=ctx, request=flask.request))
             return wrapped(*args, **kwargs)
 
     return _patched_request

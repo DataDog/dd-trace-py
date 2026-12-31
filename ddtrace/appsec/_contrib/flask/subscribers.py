@@ -136,12 +136,13 @@ class AppSecFlaskRequestHandleSubscriber(Subscriber):
     def on_event(cls, event_instance: WebRequestHandleEvent) -> None:
         if not asm_config._asm_enabled or event_instance.framework != "flask":
             return
-        # _on_flask_blocked_request reads them when the application blocks the request.
-        event_instance.context.set_items(
-            {"flask_request": event_instance.request, "flask_config": event_instance.config}
-        )
         set_block_request_callable(
-            functools.partial(_flask_block_request_callable, span_from_context(event_instance.context))
+            functools.partial(
+                _flask_block_request_callable,
+                span_from_context(event_instance.context),
+                event_instance.request,
+                event_instance.config,
+            )
         )
         if get_blocked():
             block_request()

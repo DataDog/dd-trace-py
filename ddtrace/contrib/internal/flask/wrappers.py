@@ -43,7 +43,7 @@ def _wrap_call(wrapped, name, resource=None, signal=None, span_type=None, is_vie
         tags={"flask.signal": signal} if signal else None,
     )
     with core.context_with_event(event) as ctx:
-        if is_view and core.has_listeners(WebViewCallEvent.event_name):
+        if is_view:
             call = WebViewCallEvent(context=ctx, kwargs=kwargs)
             core.dispatch_event(call)
             if call.response_override is not None:

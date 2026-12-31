@@ -392,8 +392,7 @@ class _DDWSGIMiddlewareBase:
             finally:
                 # Security analysis ends at application return, before deferred response iteration.
                 try:
-                    if core.has_listeners(WebRequestReturnedEvent.event_name):
-                        core.dispatch_event(WebRequestReturnedEvent(context=ctx, exc_info=application_exc_info))
+                    core.dispatch_event(WebRequestReturnedEvent(context=ctx, exc_info=application_exc_info))
                 except BaseException:
                     # The server never receives the response that would end the request span.
                     ctx.dispatch_ended_event(*sys.exc_info())

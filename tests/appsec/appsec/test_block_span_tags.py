@@ -84,9 +84,8 @@ def test_flask_blocked_request_tags(otel_enabled):
     with (
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("flask", {"trace_query_string": True}),
-        core.context_with_data("flask.block.test", flask_request=request, flask_config=config.flask),
     ):
-        _on_flask_blocked_request(span)
+        _on_flask_blocked_request(span, request, config.flask)
 
     _assert_block_tags(span, otel_enabled)
 
@@ -99,9 +98,8 @@ def test_flask_blocked_request_tags_bytes_query_string(otel_enabled):
     with (
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("flask", {"trace_query_string": True}),
-        core.context_with_data("flask.block.test", flask_request=request, flask_config=config.flask),
     ):
-        _on_flask_blocked_request(span)
+        _on_flask_blocked_request(span, request, config.flask)
 
     query_key = otel_http.URL_QUERY if otel_enabled else http.QUERY_STRING
     assert span.get_tag(query_key) in (_QUERY, _QUERY.encode())
@@ -117,9 +115,8 @@ def test_flask_blocked_request_without_query_string(otel_enabled):
     with (
         override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
         override_http_config("flask", {"trace_query_string": True}),
-        core.context_with_data("flask.block.test", flask_request=request, flask_config=config.flask),
     ):
-        _on_flask_blocked_request(span)
+        _on_flask_blocked_request(span, request, config.flask)
 
     if otel_enabled:
         assert span.get_metric(otel_http.RESPONSE_STATUS_CODE) == 403
@@ -136,11 +133,8 @@ def test_flask_blocked_request_without_query_string(otel_enabled):
 @pytest.mark.parametrize("otel_enabled", [False, True])
 def test_flask_blocked_request_tags_keep_status_when_request_unreadable(otel_enabled):
     span = _new_span()
-    with (
-        override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)),
-        core.context_with_data("flask.block.test", flask_request=None, flask_config=config.flask),
-    ):
-        _on_flask_blocked_request(span)
+    with override_global_config(dict(_otel_trace_semantics_enabled=otel_enabled)):
+        _on_flask_blocked_request(span, None, config.flask)
 
     if otel_enabled:
         assert span.get_metric(otel_http.RESPONSE_STATUS_CODE) == 403
