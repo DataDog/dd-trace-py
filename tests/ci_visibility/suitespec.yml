@@ -16,6 +16,7 @@ components:
     - ddtrace/contrib/internal/selenium/*
   unittest:
     - ddtrace/contrib/internal/unittest/*
+    - ddtrace/internal/core/events/testing.py
   testing:
     - ddtrace/testing/*
 suites:
