@@ -25,6 +25,8 @@ from ddtrace.contrib.internal.asgi.middleware import span_from_scope
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.web import WebResponseBodyEvent
+from ddtrace.internal.span_bus import store_span_on_context
 from ddtrace.propagation import http as http_propagation
 from ddtrace.trace import tracer
 from tests.conftest import DEFAULT_DDTRACE_SUBPROCESS_TEST_SERVICE_NAME
@@ -205,21 +207,21 @@ async def test_asgi_dispatches_web_request_starting(scope, method, path, root_pa
 @pytest.mark.asyncio
 async def test_web_request_starting_dispatch_precedes_span_creation(scope):
     events = []
-    original_trace = tracer.trace
+    original_start_span = tracer.start_span
 
     def record_request_starting(*args, **kwargs):
         events.append("request_starting")
 
     def record_span_creation(*args, **kwargs):
         events.append("span")
-        return original_trace(*args, **kwargs)
+        return original_start_span(*args, **kwargs)
 
     app = TraceMiddleware(basic_app)
     instance = ApplicationCommunicator(app, scope)
 
     core.on(WebFrameworkEvents.WEB_REQUEST_STARTING.value, record_request_starting)
     try:
-        with mock.patch.object(tracer, "trace", side_effect=record_span_creation):
+        with mock.patch.object(tracer, "start_span", side_effect=record_span_creation):
             await instance.send_input({"type": "http.request", "body": b""})
             await instance.receive_output(1)
             await instance.receive_output(1)
@@ -334,16 +336,17 @@ def test_otel_semantics_does_not_replace_resource_with_404(tracer):
     from ddtrace.ext import SpanTypes
 
     middleware = TraceMiddleware(basic_app)
+    ctx = core.ExecutionContext("asgi.request.test")
     with (
         tracer.start_span("asgi.request", resource="GET /items/{id}", span_type=SpanTypes.WEB, activate=False) as span,
         override_global_config(dict(_otel_trace_semantics_enabled=True)),
         override_config("asgi", dict(obfuscate_404_resource=True)),
     ):
         span._set_ctx_item(INSTRUMENTATION_HTTP_RESOURCE, span.resource)
+        store_span_on_context(ctx, span)
         middleware._handle_http_response(
-            {},
             {"type": "http.response.start", "status": 404},
-            span,
+            ctx,
             "GET",
             {},
         )
@@ -1132,8 +1135,11 @@ async def _send_complete_http_response(
         ("handled_exception", None),
     ],
 )
-async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outcome, exc_type):
+async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, request, outcome, exc_type):
     requests, finished, response_times, finished_errors = [], [], [], []
+
+    def block_response(event):
+        event.blocking_exception = BlockingException({"type": "auto", "status_code": 403})
 
     def record_finish(span):
         finished.append(span)
@@ -1152,7 +1158,8 @@ async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outco
         if outcome in ("blocked", "blocked_active"):
             blocked = {"type": "auto", "status_code": 403}
             if outcome == "blocked_active":
-                monkeypatch.setattr("ddtrace.contrib.internal.asgi.middleware.get_blocked", lambda: blocked)
+                request.addfinalizer(lambda: core.reset_listeners(WebResponseBodyEvent.event_name, block_response))
+                core.on(WebResponseBodyEvent.event_name, block_response)
             raise BlockingException(blocked)
         if outcome in ("late", "child_error", "callback_error", "handled_exception"):
             requests[-1].error = 1
@@ -1181,7 +1188,7 @@ async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outco
     assert finished == requests[::-1]
     assert all(child._parent is parent for parent, child in zip(requests, requests[1:]))
     assert not scope["datadog"]["request_spans"]
-    assert not scope["datadog"].get("request_spans_to_finish")
+    assert not scope["datadog"]["request_contexts"]
     assert not tracer._span_aggregator._traces
     if exc_type:
         assert all(error and error.endswith(exc_type.__name__) for error in finished_errors)
@@ -1191,6 +1198,26 @@ async def test_nested_request_spans_finish_inside_out(tracer, monkeypatch, outco
         queued = requests if outcome in ("response", "blocked") else requests[:-1]
         for span, end_time in zip(queued, response_times):
             assert span.start_ns + span.duration_ns == int(end_time * 1e9)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message_type", ["http.response.start", "http.response.body"])
+async def test_cancelled_block_response_is_an_error(test_spans, message_type):
+    """An outer layer that also blocks cancels the nested layers while they send their block response."""
+
+    async def app(scope, receive, send):
+        raise BlockingException({"type": "auto", "status_code": 403})
+
+    async def send(message):
+        if message["type"] == message_type:
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await TraceMiddleware(app)(_http_scope(), mock.AsyncMock(), send)
+
+    (span,) = test_spans.pop()
+    assert span.error == 1
+    assert span.get_tag(ERROR_TYPE) == "asyncio.exceptions.CancelledError"
 
 
 @pytest.mark.asyncio

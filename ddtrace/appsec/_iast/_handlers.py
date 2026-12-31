@@ -588,19 +588,6 @@ def _on_flask_finalize_request_post(response, _):
         log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
 
 
-def _on_asgi_finalize_response(body, *_):
-    if not body or not is_iast_request_enabled():
-        return
-
-    try:
-        from .taint_sinks.stacktrace_leak import iast_check_stacktrace_leak
-
-        content = body.decode("utf-8", errors="ignore")
-        iast_check_stacktrace_leak(content)
-    except Exception:
-        log.debug("Unexpected exception checking for stacktrace leak", exc_info=True)
-
-
 def _on_werkzeug_render_debugger_html(html):
     # we don't check is_iast_request_enabled() due to werkzeug.render_debugger_html works outside the request
     if not html or not asm_config._iast_enabled:
@@ -636,19 +623,6 @@ async def _iast_instrument_starlette_request_body(wrapped, instance, args, kwarg
     return taint_pyobject(
         result, source_name=origin_to_str(OriginType.PATH), source_value=result, source_origin=OriginType.BODY
     )
-
-
-def _iast_instrument_starlette_scope(scope, route):
-    try:
-        if is_iast_request_enabled():
-            set_iast_request_endpoint(scope.get("method"), route)
-            if scope.get("path_params"):
-                for k, v in scope["path_params"].items():
-                    scope["path_params"][k] = taint_pyobject(
-                        v, source_name=k, source_value=v, source_origin=OriginType.PATH_PARAMETER
-                    )
-    except Exception:
-        iast_propagation_listener_log_log("Unexpected exception while tainting path parameters", exc_info=True)
 
 
 def _iast_instrument_starlette_url(wrapped, instance, args, kwargs):

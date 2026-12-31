@@ -811,3 +811,14 @@ def test_service_without_integration_config(test_spans, service_mode):
         assert span.service == "worker-service"
     assert span.service == "worker-service"
     assert span.get_tag("_dd.svc_src") == "m"
+
+
+def test_finish_time(test_spans):
+    """The span ends when the operation did, not when its context is ended later."""
+    TracingSubscriber.register()
+    event = _worker_event()
+    event.start_ns = 1_000_000_000
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        event.finish_time = 3.5
+    assert (span.start_ns, span.duration_ns) == (1_000_000_000, 2_500_000_000)

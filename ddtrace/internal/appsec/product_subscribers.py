@@ -15,6 +15,10 @@ REQUEST_SUBSCRIBERS = (
             "AppSecResponseBodySubscriber",
         ),
     ),
+    SubscriberBundle(
+        module="ddtrace.appsec._contrib.fastapi.subscribers",
+        subscribers=("AppSecAsgiRequestBodySubscriber",),
+    ),
 )
 
 EXPLOIT_PREVENTION_SUBSCRIBERS = (

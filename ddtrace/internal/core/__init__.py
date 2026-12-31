@@ -355,8 +355,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
         return self.set_item(data_key, data_value)
 
     def set_items(self, keys_values: Mapping[str, Any]) -> None:
-        for data_key, data_value in keys_values.items():
-            self.set_item(data_key, data_value)
+        self._data.update(keys_values)
 
     def discard_item(self, data_key: str) -> None:
         """Traverse up the context tree to find and delete the first occurrence of `data_key`."""

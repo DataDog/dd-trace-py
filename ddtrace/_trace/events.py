@@ -89,6 +89,8 @@ class TracingEvent(Event):
     # When the operation started, for spans created after it. None starts the span now. Few spans need it, so it is not
     # a constructor argument that all others would pay for: set it after creating the event.
     start_ns: Optional[int] = field(default=None, init=False)
+    # When the operation finished, in seconds, for contexts ended after it. None finishes the span now.
+    finish_time: Optional[float] = field(default=None, init=False)
 
     # The tags and the resource that the span started with. The span gets later changes to them when it finishes.
     _start_tags: Optional[dict[str, str]] = field(default=None, init=False)

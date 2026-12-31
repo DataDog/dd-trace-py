@@ -20,6 +20,7 @@ from ddtrace import config
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._contrib.fastapi import _RequestBodyReader
 from ddtrace.contrib.asgi import TraceMiddleware
+from ddtrace.internal._exceptions import BlockingException
 from tests.appsec.contrib_appsec import utils
 from tests.appsec.contrib_appsec.asgi_client import STALL
 from tests.appsec.contrib_appsec.asgi_client import AsgiClient
@@ -617,6 +618,33 @@ class Test_FastAPI_Request_Body(_Test_FastAPI_Base, utils._Contrib_TestClass_Bas
                 self.assert_blocked(response, entry_span, get_entry_span_tag, BODY_RULE)
                 assert received == messages[:1]
             assert entry_span().error == 0
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_late_block_is_an_error_of_the_application_it_interrupts(self, interface, test_spans, nested):
+        inner_application = TraceMiddleware(body_reader([], False), integration_config=config.starlette)
+        if nested:
+            inner_application = TraceMiddleware(inner_application, integration_config=config.starlette)
+
+        async def application(scope, receive, send):
+            transport = httpx.ASGITransport(app=inner_application)
+            async with httpx.AsyncClient(transport=transport, base_url="http://inner") as client:
+                await client.post("/inner", content=Request(scope, receive).stream())
+            await respond(send)
+
+        with configure(), override_config("fastapi", {"service": "outer"}):
+            self.update_tracer(interface)
+            steps = [chunk(JSON_ATTACK[:20], True), STALL, chunk(JSON_ATTACK[20:])]
+            client = AsgiClient(TraceMiddleware(application, integration_config=config.fastapi))
+            assert client.post("/", steps).status_code == 403
+
+        reported = [
+            (span.name, span.error, span.get_tag("error.type"), span.get_tag("http.status_code"))
+            for span in test_spans.spans
+            if span.name in ("fastapi.request", "starlette.request")
+        ]
+        error_type = f"{BlockingException.__module__}.{BlockingException.__name__}"
+        interrupted = [("starlette.request", 1, error_type, None)] * (2 if nested else 1)
+        assert reported == [("fastapi.request", 0, None, "403"), *interrupted]
 
     def test_late_body_does_not_interrupt_started_response(self, interface, entry_span):
         async def application(scope, receive, send):
