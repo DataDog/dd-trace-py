@@ -10,6 +10,7 @@ from starlette.middleware import Middleware
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
+from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import copy_server_url_tags
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.otel.http.resource import INSTRUMENTATION_HTTP_ROUTE
@@ -26,6 +27,7 @@ from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
+from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils import get_blocked
@@ -384,11 +386,21 @@ def _trace_background_tasks(module):
         task_name = getattr(task, "__name__", "<unknown>")
 
         async def traced_task(*args, **kwargs):
-            with tracer.start_span(
-                f"{module_name}.background_task", resource=task_name, child_of=None, activate=True
-            ) as span:
+            # The request may have ended, so the task gets its own trace, linked to the span that added it.
+            event = TracingEvent.create(
+                component=module_name,
+                integration_config=getattr(config, module_name),
+                operation_name=f"{module_name}.background_task",
+                resource=task_name,
+                span_type=None,
+                span_kind="",
+                use_active_context=False,
+                measured=False,
+                resolve_service_on_end=False,
+            )
+            with core.context_with_event(event) as ctx:
                 if current_span:
-                    span.link_span(current_span.context)
+                    span_from_context(ctx).link_span(current_span.context)
                 if inspect.iscoroutinefunction(task):
                     await task(*args, **kwargs)
                 else:

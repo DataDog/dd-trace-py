@@ -13,10 +13,7 @@ from ddtrace._trace._inferred_proxy import POSSIBLE_HEADER_PUBSUB_MESSAGE_ID
 from ddtrace._trace._inferred_proxy import POSSIBLE_HEADER_PUBSUB_SUBSCRIPTION
 from ddtrace._trace._inferred_proxy import _set_inferred_proxy_tags as _set_inferred_proxy_tags
 from ddtrace._trace._inferred_proxy import create_inferred_proxy_span_if_headers_exist
-from ddtrace._trace._span_link import SpanLinkKind as _SpanLinkKind
 from ddtrace._trace._span_pointer import _SpanPointerDescription
-from ddtrace._trace._span_pointer import _SpanPointerDirection
-from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.http_tags import set_url_tags_server
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
@@ -51,20 +48,16 @@ from ddtrace.contrib.internal.ray.constants import DD_REQUEST_METADATA_TRACE_CON
 from ddtrace.contrib.internal.ray.constants import RAY_APP_NAME
 from ddtrace.contrib.internal.ray.constants import RAY_DEPLOYMENT_ARGS
 from ddtrace.contrib.internal.ray.constants import RAY_DEPLOYMENT_KWARGS
-from ddtrace.contrib.internal.trace_utils import _copy_trace_level_tags
 from ddtrace.contrib.internal.trace_utils import set_service_and_source
 from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanLinkKind
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.ext import http
 from ddtrace.ext import net
 from ddtrace.ext import redis as redisx
-from ddtrace.ext import websocket
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
 from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
-from ddtrace.internal.compat import is_valid_ip
 from ddtrace.internal.compat import maybe_stringify
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.constants import FLASK_ENDPOINT
@@ -77,11 +70,9 @@ from ddtrace.internal.constants import MESSAGING_DESTINATION_NAME
 from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
 from ddtrace.internal.constants import MESSAGING_OPERATION
 from ddtrace.internal.constants import MESSAGING_SYSTEM
-from ddtrace.internal.constants import SPAN_LINK_KIND
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.inferred_spans import PUBSUB_PUSH_SPAN_NAME
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.sampling import _inherit_sampling_tags
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.span_bus import store_span_on_context
@@ -93,8 +84,6 @@ from ddtrace.trace import tracer
 log = get_logger(__name__)
 
 _DJANGO_OTEL_ROUTE_APPLIED = "_dd.django_otel_route_applied"
-_WEBSOCKET_LINK_ATTRS_EXECUTED = {SPAN_LINK_KIND: SpanLinkKind.EXECUTED}
-_WEBSOCKET_LINK_ATTRS_RESUMING = {SPAN_LINK_KIND: SpanLinkKind.RESUMING}
 
 
 def _get_parameters_for_new_span_directly_from_context(ctx: core.ExecutionContext) -> dict[str, Any]:
@@ -959,249 +948,6 @@ def _on_azure_message_modifier(
     _set_azure_messaging_tags(ctx, entity_name, operation, system, fully_qualified_namespace, message_id, batch_count)
 
 
-def _set_websocket_message_tags_on_span(websocket_span: Span, message: Mapping[str, Any]):
-    if "text" in message:
-        websocket_span._set_attribute(websocket.MESSAGE_TYPE, "text")
-        websocket_span._set_attribute(websocket.MESSAGE_LENGTH, len(message["text"].encode("utf-8")))
-    elif "binary" in message:
-        websocket_span._set_attribute(websocket.MESSAGE_TYPE, "binary")
-        websocket_span._set_attribute(websocket.MESSAGE_LENGTH, len(message["bytes"]))
-
-
-def _set_websocket_close_tags(span: Span, message: Mapping[str, Any]):
-    code = message.get("code")
-    reason = message.get("reason")
-    if code is not None:
-        span._set_attribute(websocket.CLOSE_CODE, code)
-    if reason:
-        span.set_tag(websocket.CLOSE_REASON, reason)
-
-
-def _set_client_ip_tags(scope: Mapping[str, Any], span: Span):
-    client = scope.get("client")
-    if len(client) >= 1:  # type: ignore[arg-type]
-        client_ip = client[0]  # type: ignore[index]
-        span._set_attribute(net.TARGET_HOST, client_ip)
-        try:
-            is_valid_ip(client_ip)
-            span._set_attribute("network.client.ip", client_ip)
-        except ValueError as e:
-            log.debug("Could not validate client IP address for websocket send message: %s", str(e))
-
-
-def _init_websocket_message_counters(scope: dict[str, Any]) -> None:
-    if "datadog" not in scope:
-        scope["datadog"] = {}
-    if "websocket_receive_counter" not in scope["datadog"]:
-        scope["datadog"]["websocket_receive_counter"] = 0
-    if "websocket_send_counter" not in scope["datadog"]:
-        scope["datadog"]["websocket_send_counter"] = 0
-
-
-def _increment_websocket_counter(scope: dict[str, Any], counter_type: str) -> int:
-    """
-    Increment and return websocket message counter (either websocket_receive_counter or websocket_send_counter)
-    """
-    scope["datadog"][counter_type] += 1
-    return scope["datadog"][counter_type]
-
-
-def _build_websocket_span_pointer_hash(
-    handshake_trace_id: int,
-    handshake_span_id: int,
-    counter: int,
-    is_server: bool,
-    is_incoming: bool,
-) -> str:
-    """
-    Build websocket span pointer hash.
-
-    Format: <prefix><128 bit hex trace id><64 bit hex span id><32 bit hex counter>
-    Prefix: 'S' for server outgoing or client incoming, 'C' for server incoming or client outgoing
-    """
-    if (is_server and not is_incoming) or (not is_server and is_incoming):
-        prefix = "S"
-    else:
-        prefix = "C"
-
-    trace_id_hex = f"{handshake_trace_id:032x}"
-    span_id_hex = f"{handshake_span_id:016x}"
-    counter_hex = f"{counter:08x}"
-
-    return f"{prefix}{trace_id_hex}{span_id_hex}{counter_hex}"
-
-
-def _has_distributed_tracing_context(span: Span) -> bool:
-    """
-    Check if the handshake span has extracted distributed tracing context.
-
-    A websocket server must not set the span pointer if the handshake has not extracted a context
-
-    A span has distributed tracing context if it has a parent context that was
-    extracted from headers.
-    """
-    if not span or not span._parent_context:
-        return False
-    return span._parent_context._is_remote
-
-
-def _add_websocket_span_pointer_attributes(
-    link_attributes: dict[str, Any],
-    integration_config: Any,
-    handshake_span: Span,
-    scope: dict[str, Any],
-    is_incoming: bool,
-) -> None:
-    """
-    Add span pointer attributes to link_attributes for websocket message correlation.
-    """
-
-    if not integration_config.distributed_tracing or not _has_distributed_tracing_context(handshake_span):
-        return
-
-    # Increment counter based on message direction
-    counter_type = "websocket_receive_counter" if is_incoming else "websocket_send_counter"
-    counter = _increment_websocket_counter(scope, counter_type)
-
-    ptr_hash = _build_websocket_span_pointer_hash(
-        handshake_trace_id=handshake_span.trace_id,
-        handshake_span_id=handshake_span.span_id,
-        counter=counter,
-        is_server=True,
-        is_incoming=is_incoming,
-    )
-
-    if is_incoming:
-        link_name = _SpanPointerDirectionName.UPSTREAM
-        ptr_direction = _SpanPointerDirection.UPSTREAM
-    else:
-        link_name = _SpanPointerDirectionName.DOWNSTREAM
-        ptr_direction = _SpanPointerDirection.DOWNSTREAM
-
-    link_attributes.update(
-        {
-            "link.name": link_name,
-            "dd.kind": _SpanLinkKind.SPAN_POINTER.value,
-            "ptr.kind": SpanTypes.WEBSOCKET,
-            "ptr.dir": ptr_direction,
-            "ptr.hash": ptr_hash,
-        }
-    )
-
-
-def _on_asgi_websocket_receive_message(ctx, scope, message):
-    """
-    Handle websocket receive message events.
-    """
-    span = span_from_context(ctx)
-    integration_config = ctx.get_item("integration_config")
-
-    span._set_attribute(COMPONENT, integration_config.integration_name)
-    span._set_attribute(SPAN_KIND, SpanKind.CONSUMER)
-    span._set_attribute(websocket.RECEIVE_DURATION_TYPE, "blocking")
-
-    _set_websocket_message_tags_on_span(span, message)
-
-    span._set_attribute(websocket.MESSAGE_FRAMES, 1)
-
-    if hasattr(ctx, "parent") and span_from_context(ctx.parent):
-        handshake_span = span_from_context(ctx.parent)
-        link_attributes = _WEBSOCKET_LINK_ATTRS_EXECUTED.copy()
-
-        _add_websocket_span_pointer_attributes(
-            link_attributes, integration_config, handshake_span, scope, is_incoming=True
-        )
-
-        span.link_span(handshake_span.context, link_attributes)
-
-        if getattr(integration_config, "asgi_websocket_messages_inherit_sampling", True):
-            _inherit_sampling_tags(span, handshake_span._local_root)
-
-        _copy_trace_level_tags(span, handshake_span)
-
-
-def _on_asgi_websocket_send_message(ctx, scope, message):
-    """
-    Handle websocket send message events.
-    """
-    span = span_from_context(ctx)
-    integration_config = ctx.get_item("integration_config")
-
-    span._set_attribute(COMPONENT, integration_config.integration_name)
-    span._set_attribute(SPAN_KIND, SpanKind.PRODUCER)
-    _set_client_ip_tags(scope, span)
-    _set_websocket_message_tags_on_span(span, message)
-
-    span._set_attribute(websocket.MESSAGE_FRAMES, 1)
-
-    if hasattr(ctx, "parent") and span_from_context(ctx.parent):
-        handshake_span = span_from_context(ctx.parent)
-        link_attributes = _WEBSOCKET_LINK_ATTRS_RESUMING.copy()
-
-        _add_websocket_span_pointer_attributes(
-            link_attributes, integration_config, handshake_span, scope, is_incoming=False
-        )
-
-        span.link_span(handshake_span.context, link_attributes)
-
-
-def _on_asgi_websocket_close_message(ctx, scope, message):
-    """
-    Handle websocket close message events.
-    """
-    span = span_from_context(ctx)
-    integration_config = ctx.get_item("integration_config")
-
-    span._set_attribute(COMPONENT, integration_config.integration_name)
-    span._set_attribute(SPAN_KIND, SpanKind.PRODUCER)
-
-    _set_client_ip_tags(scope, span)
-
-    _set_websocket_message_tags_on_span(span, message)
-
-    _set_websocket_close_tags(span, message)
-
-    if hasattr(ctx, "parent") and span_from_context(ctx.parent):
-        handshake_span = span_from_context(ctx.parent)
-        link_attributes = _WEBSOCKET_LINK_ATTRS_RESUMING.copy()
-
-        _add_websocket_span_pointer_attributes(
-            link_attributes, integration_config, handshake_span, scope, is_incoming=False
-        )
-
-        span.link_span(handshake_span.context, link_attributes)
-
-        _copy_trace_level_tags(span, handshake_span)
-
-
-def _on_asgi_websocket_disconnect_message(ctx, scope, message):
-    """
-    Handle websocket disconnect message events.
-    """
-    span = span_from_context(ctx)
-    integration_config = ctx.get_item("integration_config")
-
-    span._set_attribute(COMPONENT, integration_config.integration_name)
-    span._set_attribute(SPAN_KIND, SpanKind.CONSUMER)
-
-    _set_websocket_close_tags(span, message)
-
-    if hasattr(ctx, "parent") and span_from_context(ctx.parent):
-        handshake_span = span_from_context(ctx.parent)
-        link_attributes = _WEBSOCKET_LINK_ATTRS_EXECUTED.copy()
-
-        _add_websocket_span_pointer_attributes(
-            link_attributes, integration_config, handshake_span, scope, is_incoming=True
-        )
-
-        span.link_span(handshake_span.context, link_attributes)
-
-        if getattr(integration_config, "asgi_websocket_messages_inherit_sampling", True):
-            _inherit_sampling_tags(span, handshake_span._local_root)
-
-        _copy_trace_level_tags(span, handshake_span)
-
-
 def _on_asgi_request(ctx: core.ExecutionContext) -> None:
     """Handler for ASGI request context started event."""
     scope = ctx.get_item("scope")
@@ -1224,7 +970,6 @@ def _on_asgi_request(ctx: core.ExecutionContext) -> None:
 
     if scope["type"] == "websocket":
         span._set_attribute(HTTP_REQUEST_UPGRADED, SpanTypes.WEBSOCKET)
-        _init_websocket_message_counters(scope)
 
 
 def _inject_context_into_ray_serve_grpc_context(span: Span, grpc_context: Any) -> None:
@@ -1707,10 +1452,6 @@ def listen():
     core.on("azure.functions.trigger_call_modifier", _on_azure_functions_trigger_span_modifier)
     core.on("azure.functions.service_bus_trigger_modifier", _on_azure_functions_message_trigger_span_modifier)
     core.on("azure.servicebus.message_modifier", _on_azure_message_modifier)
-    core.on("asgi.websocket.receive.message", _on_asgi_websocket_receive_message)
-    core.on("asgi.websocket.send.message", _on_asgi_websocket_send_message)
-    core.on("asgi.websocket.disconnect.message", _on_asgi_websocket_disconnect_message)
-    core.on("asgi.websocket.close.message", _on_asgi_websocket_close_message)
     core.on("context.started.asgi.request", _on_asgi_request)
     core.on("context.started.google_cloud_pubsub.request", _on_pubsub_request_start)
     core.on("context.started.google_cloud_pubsub.send", _on_pubsub_send_start)
@@ -1754,10 +1495,6 @@ def listen():
         "flask.call",
         "flask.jsonify",
         "flask.render_template",
-        "asgi.websocket.close.message",
-        "asgi.websocket.disconnect.message",
-        "asgi.websocket.receive.message",
-        "asgi.websocket.send.message",
         "django.cache",
         "django.middleware.__call__",
         "django.middleware.func",
@@ -1806,10 +1543,6 @@ def listen():
 
     for name in (
         "asgi.request",
-        "asgi.websocket.close.message",
-        "asgi.websocket.disconnect.message",
-        "asgi.websocket.receive.message",
-        "asgi.websocket.send.message",
         "django.middleware.__call__",
         "django.middleware.func",
         "django.middleware.process_exception",

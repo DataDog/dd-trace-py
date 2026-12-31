@@ -8,19 +8,17 @@ from urllib import parse
 
 from ddtrace import config
 from ddtrace._trace.http_tags import set_status_code_tag
-from ddtrace.constants import SPAN_KIND
+from ddtrace._trace.websocket import WebSocketMessageEvent
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.contrib.internal.asgi.utils import bytes_to_str
 from ddtrace.contrib.internal.asgi.utils import extract_headers
 from ddtrace.contrib.internal.asgi.utils import guarantee_single_callable
-from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal._exceptions import find_exception
 from ddtrace.internal.compat import is_valid_ip
-from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_url_operation
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
@@ -131,13 +129,6 @@ def _parse_response_cookies(response_headers: Mapping[str, str]) -> Mapping[str,
     except Exception:
         log.debug("failed to extract response cookies", exc_info=True)
     return cookies
-
-
-def _cleanup_previous_receive(scope: Mapping[str, Any]):
-    current_receive_span = scope.get("datadog", {}).get("current_receive_span")
-    if current_receive_span:
-        current_receive_span.finish()
-        scope["datadog"].pop("current_receive_span", None)
 
 
 def _call_route_resource_resolver(scope: Mapping[str, Any], span: Span) -> None:
@@ -385,49 +376,44 @@ class TraceMiddleware:
 
                 Note:
                     - Spans are linked to the handshake span
-                    - Receive spans are finished exactly when the next receive operation starts
                 """
 
                 if not self.integration_config.trace_asgi_websocket_messages:
                     return await receive()
 
-                current_receive_span = scope.get("datadog", {}).get("current_receive_span")
-
-                with core.context_with_data(
-                    "asgi.websocket.receive.message",
+                separate_traces = self.integration_config.websocket_messages_separate_traces
+                # Messages sent from now on do not answer the previously received one.
+                scope.get("datadog", {}).pop("current_receive_context", None)
+                receive_event = WebSocketMessageEvent(
+                    component=self.integration_config.integration_name,
                     integration_config=self.integration_config,
-                    span_name="websocket.receive",
-                    service=span.service,
-                    resource=f"websocket {scope.get('path', '')}",
-                    span_type=SpanTypes.WEBSOCKET,
-                    child_of=span if not self.integration_config.websocket_messages_separate_traces else None,
-                    call_trace=False,
-                    activate=True,
-                ) as ctx:
-                    if current_receive_span:
-                        current_receive_span.finish()
-                        scope["datadog"].pop("current_receive_span", None)
+                    scope=scope,
+                    request_context=ctx,
+                    distributed_context=None if separate_traces else span,
+                    is_incoming=True,
+                )
+                with core.context_with_event(receive_event) as receive_ctx:
+                    message = await receive()
 
-                    recv_span = span_from_context(ctx)
-                    try:
-                        message = await receive()
+                    if message["type"] == "websocket.receive":
+                        receive_event.message = message
+                        scope.get("datadog", {})["current_receive_context"] = receive_ctx
 
-                        if scope["type"] == "websocket" and message["type"] == "websocket.receive":
-                            self._handle_websocket_receive_message(ctx, scope, message, recv_span, span)
+                    elif message["type"] == "websocket.disconnect":
+                        close_event = WebSocketMessageEvent(
+                            component=self.integration_config.integration_name,
+                            integration_config=self.integration_config,
+                            scope=scope,
+                            request_context=ctx,
+                            distributed_context=None if separate_traces else span,
+                            message=message,
+                            is_incoming=True,
+                            is_close=True,
+                        )
+                        with core.context_with_event(close_event):
+                            pass
 
-                        elif message["type"] == "websocket.disconnect":
-                            self._handle_websocket_disconnect_message(scope, message, span)
-
-                        return message
-                    except Exception:
-                        recv_span.set_exc_info(*sys.exc_info())
-                        recv_span.finish()
-                        raise
-                    finally:
-                        # Ensure the recv_span is finished if it wasn't stored in scope
-                        # handles cases where the message type is not websocket.receive or websocket.disconnect
-                        if "datadog" not in scope or "current_receive_span" not in scope["datadog"]:
-                            recv_span.finish()
+                    return message
 
             blocked_by_parent = False
 
@@ -470,14 +456,15 @@ class TraceMiddleware:
                         and self.integration_config.trace_asgi_websocket_messages
                         and message.get("type") == "websocket.send"
                     ):
-                        self._handle_websocket_send_message(scope, message, span)
+                        self._report_sent_message(scope, message, ctx, is_close=False)
 
                     elif (
                         scope["type"] == "websocket"
                         and self.integration_config.trace_asgi_websocket_messages
                         and message.get("type") == "websocket.close"
                     ):
-                        self._handle_websocket_close_message(scope, message, span)
+                        self._report_sent_message(scope, message, ctx, is_close=True)
+                        scope.get("datadog", {}).pop("current_receive_context", None)
                         send_directly = True
 
                     if not send_directly:
@@ -588,56 +575,31 @@ class TraceMiddleware:
                         span.finish(finish_time=pending.pop(span))
                     except Exception:
                         log.exception("error closing ASGI request span")
+                scope.get("datadog", {}).pop("current_receive_context", None)
 
-                # Safety mechanism: finish any remaining receive spans to ensure no spans are unfinished
-                if scope["type"] == "websocket" and "datadog" in scope:
-                    _cleanup_previous_receive(scope)
-
-    def _handle_websocket_send_message(self, scope: Mapping[str, Any], message: Mapping[str, Any], request_span: Span):
-        current_receive_span = scope.get("datadog", {}).get("current_receive_span")
-
-        if self.integration_config.websocket_messages_separate_traces and current_receive_span:
-            parent_span = current_receive_span
-        else:
-            parent_span = request_span
-
-        with core.context_with_data(
-            "asgi.websocket.send.message",
+    def _report_sent_message(
+        self,
+        scope: Mapping[str, Any],
+        message: Mapping[str, Any],
+        ctx: core.ExecutionContext,
+        is_close: bool,
+    ) -> None:
+        # Use the last received message as parent if it exists, otherwise use the handshake
+        parent_context = None
+        if self.integration_config.websocket_messages_separate_traces:
+            parent_context = scope.get("datadog", {}).get("current_receive_context")
+        event = WebSocketMessageEvent(
+            component=self.integration_config.integration_name,
             integration_config=self.integration_config,
-            span_name="websocket.send",
-            service=request_span.service,
-            resource=f"websocket {scope.get('path', '')}",
-            span_type=SpanTypes.WEBSOCKET,
-            child_of=parent_span,
-            call_trace=False,
-            activate=True,
-            tags={COMPONENT: self.integration_config.integration_name, SPAN_KIND: SpanKind.PRODUCER},
-        ) as ctx:  # noqa: F841
-            core.dispatch("asgi.websocket.send.message", (ctx, scope, message))
-
-    def _handle_websocket_close_message(self, scope: Mapping[str, Any], message: Mapping[str, Any], request_span: Span):
-        current_receive_span = scope.get("datadog", {}).get("current_receive_span")
-
-        # Use receive span as parent if it exists, otherwise use main span
-        if self.integration_config.websocket_messages_separate_traces and current_receive_span:
-            parent_span = current_receive_span
-        else:
-            parent_span = request_span
-
-        with core.context_with_data(
-            "asgi.websocket.close.message",
-            integration_config=self.integration_config,
-            span_name="websocket.close",
-            resource=f"websocket {scope.get('path', '')}",
-            span_type=SpanTypes.WEBSOCKET,
-            child_of=parent_span,
-            call_trace=False,
-            activate=True,
-            tags={COMPONENT: self.integration_config.integration_name, SPAN_KIND: SpanKind.PRODUCER},
-        ) as ctx:  # noqa: F841
-            core.dispatch("asgi.websocket.close.message", (ctx, scope, message))
-
-        _cleanup_previous_receive(scope)
+            scope=scope,
+            request_context=ctx,
+            distributed_context=span_from_context(parent_context or ctx),
+            message=message,
+            is_incoming=False,
+            is_close=is_close,
+        )
+        with core.context_with_event(event):
+            pass
 
     def _handle_http_response(
         self,
@@ -665,36 +627,3 @@ class TraceMiddleware:
                 response_cookies=cookies,
             )
             core.dispatch("asgi.start_response", ("asgi",))
-
-    def _handle_websocket_receive_message(
-        self,
-        ctx: core.ExecutionContext,
-        scope: Mapping[str, Any],
-        message: Mapping[str, Any],
-        recv_span: Span,
-        request_span: Span,
-    ):
-        _cleanup_previous_receive(scope)
-        core.dispatch("asgi.websocket.receive.message", (ctx, scope, message))
-
-        scope["datadog"]["current_receive_span"] = recv_span
-
-    def _handle_websocket_disconnect_message(
-        self, scope: Mapping[str, Any], message: Mapping[str, Any], request_span: Span
-    ):
-        _cleanup_previous_receive(scope)
-
-        # Create the span when the handler is invoked (when receive() is called)
-        with core.context_with_data(
-            "asgi.websocket.disconnect.message",
-            integration_config=self.integration_config,
-            span_name="websocket.close",
-            service=request_span.service,
-            resource=f"websocket {scope.get('path', '')}",
-            span_type=SpanTypes.WEBSOCKET,
-            child_of=request_span if not self.integration_config.websocket_messages_separate_traces else None,
-            call_trace=False,
-            activate=True,
-            tags={COMPONENT: self.integration_config.integration_name, SPAN_KIND: SpanKind.CONSUMER},
-        ) as ctx:
-            core.dispatch("asgi.websocket.disconnect.message", (ctx, scope, message))

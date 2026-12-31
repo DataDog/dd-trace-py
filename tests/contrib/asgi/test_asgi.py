@@ -553,6 +553,50 @@ async def test_otel_semantics_preserves_query_without_datadog_query_tracing(scop
 
 
 @pytest.mark.asyncio
+async def test_cancelled_websocket_receive_is_not_an_error(test_spans):
+    """Servers cancel a pending receive when they shut down."""
+
+    async def app(scope, receive, send):
+        await send({"type": "websocket.accept"})
+        with pytest.raises(asyncio.CancelledError):
+            await receive()
+
+    scope = {"type": "websocket", "scheme": "ws", "path": "/live", "headers": [], "client": ("127.0.0.1", 32767)}
+    with override_config("asgi", {"trace_asgi_websocket_messages": True}):
+        receive = mock.AsyncMock(side_effect=asyncio.CancelledError)
+        await TraceMiddleware(app)(scope, receive, mock.AsyncMock())
+
+    (span,) = (span for span in test_spans.pop() if span.name == "websocket.receive")
+    assert span.error == 0
+    assert span.get_tag(ERROR_TYPE) is None
+
+
+@pytest.mark.asyncio
+async def test_websocket_receive_ends_before_the_application_answers(test_spans):
+    """The answer belongs to the trace of the received message, whose span only lasts until receive() returns."""
+    active = []
+
+    async def app(scope, receive, send):
+        await send({"type": "websocket.accept"})
+        await receive()
+        active.append(tracer.current_span())
+        await send({"type": "websocket.send", "text": "answer"})
+
+    scope = {"type": "websocket", "scheme": "ws", "path": "/live", "headers": [], "client": ("127.0.0.1", 32767)}
+    config = {"trace_asgi_websocket_messages": True, "websocket_messages_separate_traces": True}
+    with override_config("asgi", config):
+        receive = mock.AsyncMock(return_value={"type": "websocket.receive", "text": "question"})
+        await TraceMiddleware(app)(scope, receive, mock.AsyncMock())
+
+    spans = {span.name: span for span in test_spans.pop()}
+    received, sent = spans["websocket.receive"], spans["websocket.send"]
+    assert active == [None]
+    assert received.start_ns + received.duration_ns <= sent.start_ns
+    assert (sent.trace_id, sent.parent_id) == (received.trace_id, received.span_id)
+    assert received.trace_id != spans["asgi.request"].trace_id
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "message",
     [{"type": "websocket.accept"}, {"type": "websocket.close", "code": 1000, "reason": ""}],

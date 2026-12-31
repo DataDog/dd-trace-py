@@ -11,20 +11,22 @@
     "meta": {
       "_dd.base_service": "tests.contrib.fastapi",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69de530f00000000",
+      "_dd.p.tid": "6b3679a600000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "fastapi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
+      "component": "fastapi",
       "language": "python",
-      "runtime-id": "dadd78cb1d684e1e85f172be729d1a20"
+      "runtime-id": "64642d6b4d3a4502b56a4eb943d45ab9"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 84943.0
+      "process_id": 1.0
     },
-    "duration": 1109459,
-    "start": 1776177935040548970
+    "duration": 584827,
+    "start": 1798732198684495107
   }],
 [
   {
@@ -40,6 +42,7 @@
       "_dd.base_service": "tests.contrib.fastapi",
       "_dd.origin": "rum",
       "_dd.p.dm": "-0",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "fastapi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
       "baggage.account.id": "456",
@@ -50,17 +53,17 @@
       "http.url": "ws://testserver/ws",
       "http.useragent": "testclient",
       "language": "python",
-      "runtime-id": "dadd78cb1d684e1e85f172be729d1a20",
+      "runtime-id": "64642d6b4d3a4502b56a4eb943d45ab9",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 84943.0
+      "process_id": 1.0
     },
-    "duration": 1632375,
-    "start": 1776177935040246762
+    "duration": 2009601,
+    "start": 1798732198683265868
   },
      {
        "name": "websocket.send",
@@ -75,7 +78,8 @@
          "_dd.base_service": "tests.contrib.fastapi",
          "_dd.origin": "rum",
          "_dd.p.dm": "-0",
-         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1521c2c9bf332248b000000001\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+         "_dd.sdk.otlp_export": "false",
+         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"ptr.kind\": \"websocket\", \"ptr.hash\": \"S000000000000000000000000075bcd1598acdd9f41ed2df200000001\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
          "_dd.svc_src": "fastapi",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
          "baggage.account.id": "456",
@@ -92,10 +96,10 @@
          "_dd.tracer_kr": 1.0,
          "_sampling_priority_v1": 1.0,
          "websocket.message.frames": 1.0,
-         "websocket.message.length": 27.0
+         "websocket.message.length": 26.0
        },
-       "duration": 166584,
-       "start": 1776177935042035220
+       "duration": 222449,
+       "start": 1798732198685493536
      }],
 [
   {
@@ -113,8 +117,9 @@
       "_dd.dm.service": "fastapi",
       "_dd.origin": "rum",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69de530f00000000",
-      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.UPSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"ptr.hash\": \"C000000000000000000000000075bcd1521c2c9bf332248b000000001\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+      "_dd.p.tid": "6b3679a600000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"link.name\": \"_SpanPointerDirectionName.UPSTREAM\", \"ptr.hash\": \"C000000000000000000000000075bcd1598acdd9f41ed2df200000001\", \"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"dd.kind\": \"span-pointer\", \"ptr.kind\": \"websocket\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
       "_dd.svc_src": "fastapi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
       "baggage.account.id": "456",
@@ -122,7 +127,7 @@
       "baggage.user.id": "123",
       "component": "fastapi",
       "language": "python",
-      "runtime-id": "dadd78cb1d684e1e85f172be729d1a20",
+      "runtime-id": "64642d6b4d3a4502b56a4eb943d45ab9",
       "span.kind": "consumer",
       "websocket.duration.style": "blocking",
       "websocket.message.type": "text"
@@ -132,12 +137,12 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 84943.0,
+      "process_id": 1.0,
       "websocket.message.frames": 1.0,
       "websocket.message.length": 9.0
     },
-    "duration": 515875,
-    "start": 1776177935042353554
+    "duration": 839644,
+    "start": 1798732198685916936
   },
      {
        "name": "websocket.send",
@@ -150,8 +155,9 @@
        "error": 0,
        "meta": {
          "_dd.base_service": "tests.contrib.fastapi",
-         "_dd.p.tid": "69de530f00000000",
-         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1521c2c9bf332248b000000002\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+         "_dd.p.tid": "6b3679a600000000",
+         "_dd.sdk.otlp_export": "false",
+         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1598acdd9f41ed2df200000002\", \"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
          "_dd.svc_src": "fastapi",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
          "component": "fastapi",
@@ -167,8 +173,8 @@
          "websocket.message.frames": 1.0,
          "websocket.message.length": 6.0
        },
-       "duration": 117041,
-       "start": 1776177935043040304
+       "duration": 111417,
+       "start": 1798732198686923628
      }],
 [
   {
@@ -186,8 +192,9 @@
       "_dd.dm.service": "fastapi",
       "_dd.origin": "rum",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69de530f00000000",
-      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.UPSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"ptr.hash\": \"C000000000000000000000000075bcd1521c2c9bf332248b000000002\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+      "_dd.p.tid": "6b3679a600000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.hash\": \"C000000000000000000000000075bcd1598acdd9f41ed2df200000002\", \"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.UPSTREAM\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
       "_dd.svc_src": "fastapi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
       "baggage.account.id": "456",
@@ -195,7 +202,7 @@
       "baggage.user.id": "123",
       "component": "fastapi",
       "language": "python",
-      "runtime-id": "dadd78cb1d684e1e85f172be729d1a20",
+      "runtime-id": "64642d6b4d3a4502b56a4eb943d45ab9",
       "span.kind": "consumer",
       "websocket.duration.style": "blocking",
       "websocket.message.type": "text"
@@ -205,12 +212,12 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 84943.0,
+      "process_id": 1.0,
       "websocket.message.frames": 1.0,
       "websocket.message.length": 9.0
     },
-    "duration": 1138583,
-    "start": 1776177935043283429
+    "duration": 604429,
+    "start": 1798732198687214769
   },
      {
        "name": "websocket.send",
@@ -223,8 +230,9 @@
        "error": 0,
        "meta": {
          "_dd.base_service": "tests.contrib.fastapi",
-         "_dd.p.tid": "69de530f00000000",
-         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1521c2c9bf332248b000000003\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+         "_dd.p.tid": "6b3679a600000000",
+         "_dd.sdk.otlp_export": "false",
+         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"ptr.hash\": \"S000000000000000000000000075bcd1598acdd9f41ed2df200000003\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"dd.kind\": \"span-pointer\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
          "_dd.svc_src": "fastapi",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
          "component": "fastapi",
@@ -240,8 +248,8 @@
          "websocket.message.frames": 1.0,
          "websocket.message.length": 6.0
        },
-       "duration": 105083,
-       "start": 1776177935044552804
+       "duration": 110704,
+       "start": 1798732198687977835
      }],
 [
   {
@@ -259,8 +267,9 @@
       "_dd.dm.service": "fastapi",
       "_dd.origin": "rum",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69de530f00000000",
-      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.UPSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"ptr.hash\": \"C000000000000000000000000075bcd1521c2c9bf332248b000000003\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+      "_dd.p.tid": "6b3679a600000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"link.name\": \"_SpanPointerDirectionName.UPSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.hash\": \"C000000000000000000000000075bcd1598acdd9f41ed2df200000003\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
       "_dd.svc_src": "fastapi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
       "baggage.account.id": "456",
@@ -268,7 +277,7 @@
       "baggage.user.id": "123",
       "component": "fastapi",
       "language": "python",
-      "runtime-id": "dadd78cb1d684e1e85f172be729d1a20",
+      "runtime-id": "64642d6b4d3a4502b56a4eb943d45ab9",
       "span.kind": "consumer",
       "websocket.duration.style": "blocking",
       "websocket.message.type": "text"
@@ -278,12 +287,12 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 84943.0,
+      "process_id": 1.0,
       "websocket.message.frames": 1.0,
       "websocket.message.length": 9.0
     },
-    "duration": 2284833,
-    "start": 1776177935044773637
+    "duration": 584138,
+    "start": 1798732198688261059
   },
      {
        "name": "websocket.send",
@@ -296,8 +305,9 @@
        "error": 0,
        "meta": {
          "_dd.base_service": "tests.contrib.fastapi",
-         "_dd.p.tid": "69de530f00000000",
-         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1521c2c9bf332248b000000004\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+         "_dd.p.tid": "6b3679a600000000",
+         "_dd.sdk.otlp_export": "false",
+         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"ptr.hash\": \"S000000000000000000000000075bcd1598acdd9f41ed2df200000004\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.kind\": \"websocket\", \"dd.kind\": \"span-pointer\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
          "_dd.svc_src": "fastapi",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
          "component": "fastapi",
@@ -313,8 +323,8 @@
          "websocket.message.frames": 1.0,
          "websocket.message.length": 6.0
        },
-       "duration": 96583,
-       "start": 1776177935047180762
+       "duration": 98240,
+       "start": 1798732198688983280
      }],
 [
   {
@@ -332,8 +342,9 @@
       "_dd.dm.service": "fastapi",
       "_dd.origin": "rum",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69de530f00000000",
-      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.UPSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"ptr.hash\": \"C000000000000000000000000075bcd1521c2c9bf332248b000000004\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+      "_dd.p.tid": "6b3679a600000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"link.name\": \"_SpanPointerDirectionName.UPSTREAM\", \"dd.kind\": \"span-pointer\", \"ptr.dir\": \"_SpanPointerDirection.UPSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.hash\": \"C000000000000000000000000075bcd1598acdd9f41ed2df200000004\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
       "_dd.svc_src": "fastapi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
       "baggage.account.id": "456",
@@ -341,7 +352,7 @@
       "baggage.user.id": "123",
       "component": "fastapi",
       "language": "python",
-      "runtime-id": "dadd78cb1d684e1e85f172be729d1a20",
+      "runtime-id": "64642d6b4d3a4502b56a4eb943d45ab9",
       "span.kind": "consumer",
       "websocket.duration.style": "blocking",
       "websocket.message.type": "text"
@@ -351,12 +362,12 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 84943.0,
+      "process_id": 1.0,
       "websocket.message.frames": 1.0,
       "websocket.message.length": 7.0
     },
-    "duration": 365625,
-    "start": 1776177935047400762
+    "duration": 582833,
+    "start": 1798732198689246639
   },
      {
        "name": "websocket.send",
@@ -369,8 +380,9 @@
        "error": 0,
        "meta": {
          "_dd.base_service": "tests.contrib.fastapi",
-         "_dd.p.tid": "69de530f00000000",
-         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1521c2c9bf332248b000000005\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+         "_dd.p.tid": "6b3679a600000000",
+         "_dd.sdk.otlp_export": "false",
+         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"ptr.kind\": \"websocket\", \"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1598acdd9f41ed2df200000005\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
          "_dd.svc_src": "fastapi",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
          "component": "fastapi",
@@ -386,8 +398,8 @@
          "websocket.message.frames": 1.0,
          "websocket.message.length": 3.0
        },
-       "duration": 230875,
-       "start": 1776177935047964012
+       "duration": 100348,
+       "start": 1798732198689976360
      },
      {
        "name": "websocket.close",
@@ -402,8 +414,9 @@
          "_dd.base_service": "tests.contrib.fastapi",
          "_dd.origin": "rum",
          "_dd.p.dm": "-0",
-         "_dd.p.tid": "69de530f00000000",
-         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"21c2c9bf332248b0\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1521c2c9bf332248b000000006\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0\", \"flags\": 1}]",
+         "_dd.p.tid": "6b3679a600000000",
+         "_dd.sdk.otlp_export": "false",
+         "_dd.span_links": "[{\"trace_id\": \"000000000000000000000000075bcd15\", \"span_id\": \"98acdd9f41ed2df2\", \"attributes\": {\"dd.kind\": \"span-pointer\", \"ptr.kind\": \"websocket\", \"ptr.dir\": \"_SpanPointerDirection.DOWNSTREAM\", \"link.name\": \"_SpanPointerDirectionName.DOWNSTREAM\", \"ptr.hash\": \"S000000000000000000000000075bcd1598acdd9f41ed2df200000006\"}, \"tracestate\": \"dd=s:1;o:rum;t.dm:-0,ot=rv:2cea58f837094f;th:0\", \"flags\": 1}]",
          "_dd.svc_src": "fastapi",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.fastapi",
          "baggage.account.id": "456",
@@ -420,6 +433,6 @@
          "_sampling_priority_v1": 1.0,
          "websocket.close.code": 1000.0
        },
-       "duration": 107167,
-       "start": 1776177935048376845
+       "duration": 143794,
+       "start": 1798732198690267075
      }]]

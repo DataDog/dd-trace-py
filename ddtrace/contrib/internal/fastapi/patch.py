@@ -7,6 +7,7 @@ import wrapt
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
+from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib.internal.asgi.middleware import TraceMiddleware
 from ddtrace.contrib.internal.starlette.patch import _set_route_resource_resolver
 from ddtrace.contrib.internal.starlette.patch import _trace_background_tasks
@@ -22,7 +23,6 @@ from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.internal.utils.wrappers import unwrap as _u
-from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -125,7 +125,16 @@ async def traced_serialize_response(wrapped, instance, args, kwargs):
     if not is_tracing_enabled():
         return await wrapped(*args, **kwargs)
 
-    with tracer.trace("fastapi.serialize_response"):
+    event = TracingEvent.create(
+        component=config.fastapi.integration_name,
+        integration_config=config.fastapi,
+        operation_name="fastapi.serialize_response",
+        span_type=None,
+        span_kind="",
+        measured=False,
+        resolve_service_on_end=False,
+    )
+    with core.context_with_event(event):
         return await wrapped(*args, **kwargs)
 
 
