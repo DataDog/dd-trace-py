@@ -246,9 +246,9 @@ def test_install_disabled_profiling_enabled_stack_disabled_installs_nothing() ->
     except ImportError:
         pass
     else:
-        from ddtrace.profiling import _gevent
+        from ddtrace.profiling import _gevent_tracer
 
-        assert not _gevent._greenlet_tracer_enabled
+        assert not _gevent_tracer.is_enabled()
 
     print("OK")
 
@@ -278,9 +278,9 @@ def test_install_enabled_profiling_disabled_stack_disabled_installs_at_startup()
     except ImportError:
         pass
     else:
-        from ddtrace.profiling import _gevent
+        from ddtrace.profiling import _gevent_tracer
 
-        assert _gevent._greenlet_tracer_enabled
+        assert _gevent_tracer.is_enabled()
 
     print("OK")
 
@@ -342,9 +342,9 @@ def test_install_disabled_profiling_enabled_stack_disabled_installs_nothing_on_p
         except ImportError:
             pass
         else:
-            from ddtrace.profiling import _gevent
+            from ddtrace.profiling import _gevent_tracer
 
-            assert not _gevent._greenlet_tracer_enabled
+            assert not _gevent_tracer.is_enabled()
     finally:
         p.stop(flush=False)
 
@@ -378,9 +378,9 @@ def test_install_disabled_profiling_disabled_stack_disabled_installs_nothing_on_
         except ImportError:
             pass
         else:
-            from ddtrace.profiling import _gevent
+            from ddtrace.profiling import _gevent_tracer
 
-            assert not _gevent._greenlet_tracer_enabled
+            assert not _gevent_tracer.is_enabled()
     finally:
         p.stop(flush=False)
 
