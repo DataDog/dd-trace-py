@@ -144,3 +144,55 @@ def test_stack_suspended_greenlets_keep_their_own_span() -> None:
         span_ids = {pprof_utils.get_num_label(profile, sample, "span id") for sample in samples}
         assert pprof_utils.reinterpret_int_as_int64(own) in span_ids, (wait.__name__, span_ids)
         assert pprof_utils.reinterpret_int_as_int64(other) not in span_ids, (wait.__name__, span_ids)
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_loop_callback_takes_its_context_span",
+        "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+    },
+    err=None,
+)
+def test_stack_loop_callback_takes_its_context_span() -> None:
+    """Label a loop callback's thread samples with the span active in the callback's Context."""
+    import asyncio
+    import contextvars
+    import os
+    import time
+
+    from ddtrace.profiling import profiler
+    from ddtrace.trace import tracer
+    from tests.profiling.collector import pprof_utils
+
+    def spin_callback() -> None:
+        deadline = time.thread_time_ns() + 300_000_000
+        while time.thread_time_ns() < deadline:
+            pass
+
+    async def main() -> int:
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+        context = contextvars.Context()
+        span = context.run(tracer.trace, "callback")
+
+        def callback() -> None:
+            spin_callback()
+            done.set_result(None)
+
+        loop.call_soon(callback, context=context)
+        await done
+        span.finish()
+        return span.span_id
+
+    p = profiler.Profiler(tracer=tracer)
+    p.start()
+    span_id = asyncio.run(main())
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    samples = pprof_utils.get_samples_with_function(profile, wall_samples, "spin_callback")
+    assert samples
+    for sample in samples:
+        assert pprof_utils.get_str_label(profile, sample, "task name") is None
+        assert pprof_utils.get_num_label(profile, sample, "span id") == pprof_utils.reinterpret_int_as_int64(span_id)
