@@ -37,7 +37,8 @@ class TracingEvent(Event):
     span_kind: ClassVar[str]
     # If False, finishing the span does not resolve its service again. Events whose spans
     # outlive the code that set the service (for example, streamed responses) disable it.
-    resolve_service_on_end: ClassVar[bool] = True
+    # Set it on the class, or on a single event after creating it.
+    resolve_service_on_end: bool = field(default=True, init=False)
 
     # These attributes are required but can be known only at instance-creation time.
     component: str = field()

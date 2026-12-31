@@ -6,6 +6,7 @@ import pytest
 
 from ddtrace import config
 from ddtrace._trace.events import TracingEvent
+from ddtrace._trace.subscribers._base import ContextUpdateSubscriber
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
@@ -13,6 +14,7 @@ from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core import event_hub
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.span_bus import span_from_context
@@ -635,3 +637,90 @@ def test_service_and_version(test_spans, monkeypatch, service, item, resolve_on_
             assert span.get_tag("_dd.svc_src") == "worker"
             span.service = "application"
     assert span.service == at_end
+
+
+def test_service_replaced_during_the_operation_is_kept(test_spans):
+    @dataclass
+    class WorkerEvent(TracingEvent):
+        event_name = "span.lifecycle"
+        span_type = "worker"
+        span_kind = "internal"
+
+        def __post_init__(self):
+            self.operation_name = "worker.run"
+
+    @dataclass
+    class KeepingEvent(WorkerEvent):
+        resolve_service_on_end = False
+
+    TracingSubscriber.register()
+    events = [cls(component="worker", integration_config={}, service="worker") for cls in (WorkerEvent, KeepingEvent)]
+    events.append(WorkerEvent(component="worker", integration_config={}, service="worker"))
+    events[2].resolve_service_on_end = False
+    services = []
+    for event in events:
+        with core.context_with_event(event) as ctx:
+            span = span_from_context(ctx)
+            span.service = "application"
+        services.append(span.service)
+    assert services == ["worker", "application", "application"]
+
+
+def _worker_event(**kwargs):
+    return TracingEvent.create(
+        operation_name="worker.run",
+        span_type="worker",
+        span_kind="internal",
+        component="test",
+        integration_config={},
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("active_span", (False, True))
+def test_context_update(test_spans, active_span):
+    TracingSubscriber.register()
+    ContextUpdateSubscriber.register()
+    with core.context_with_event(_worker_event(resource="start")) as ctx, tracer.trace("child") as child:
+        span, other = (child, span_from_context(ctx)) if active_span else (span_from_context(ctx), child)
+        core.dispatch_event(
+            ContextUpdateEvent(
+                context=None if active_span else ctx,
+                resource="updated",
+                tags={"text": "a", "number": 1.5},
+            )
+        )
+        assert (span.resource, span.get_tag("text"), span.get_metric("number")) == ("updated", "a", 1.5)
+        assert other.get_tag("text") is None
+    assert span.resource == "updated"
+
+
+def test_context_update_replaces_the_start_resource_with_otel_semantics(test_spans, monkeypatch):
+    monkeypatch.setattr(config, "_otel_trace_semantics_enabled", True)
+    TracingSubscriber.register()
+    ContextUpdateSubscriber.register()
+    with core.context_with_event(_worker_event(resource="start")) as ctx:
+        core.dispatch_event(ContextUpdateEvent(context=ctx, resource="updated"))
+        span = span_from_context(ctx)
+    assert span.resource == "updated"
+
+
+def test_error_in_a_started_handler_does_not_end_the_span(test_spans, monkeypatch):
+    """dispatch does not raise it to the application, so the operation still runs under its span."""
+
+    class FailingSubscriber(TracingSubscriber):
+        event_names = ("span.lifecycle",)
+
+        @classmethod
+        def on_started(cls, ctx):
+            raise ValueError("handler")
+
+    FailingSubscriber.register()
+    # Outside of tests, dispatch does not raise what a listener raises.
+    monkeypatch.setattr(config, "_raise", False)
+    with core.context_with_event(_worker_event()) as ctx:
+        span = span_from_context(ctx)
+        assert tracer.current_span() is span
+        assert not span.finished
+    assert test_spans.pop() == [span]
+    assert span.error == 0

@@ -9,6 +9,7 @@ from typing import TypeVar
 from ddtrace import config
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.events import TracingEvents
+from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.propagation import activate_distributed_headers
 from ddtrace._trace.span import Span
 from ddtrace.constants import _SPAN_MEASURED_KEY
@@ -16,6 +17,7 @@ from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.events.exception import ContextExceptionEvent
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.core.span_lifecycle import SpanContextSnapshot
 from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleEvents
@@ -125,6 +127,9 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
     This base class handles span creation and finishing, so subclasses only need to
     override on_started/on_ended for their specific logic.
 
+    The span gets event.tags and event.resource when it starts. To add tags or change the resource later, dispatch a
+    ContextUpdateEvent.
+
     Example:
         class MySpanSubscriber(TracingSubscriber):
             event_names = ("my.span",)
@@ -162,6 +167,21 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
         finally:
             if getattr(ctx.event, "_end_span", True):
                 _finish_span(ctx, exc_info)
+
+
+class ContextUpdateSubscriber(Subscriber):
+    event_names: Sequence[str] = (ContextUpdateEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: ContextUpdateEvent) -> None:
+        event = event_instance
+        span = tracer.current_span() if event.context is None else find_span_on_context(event.context)
+        if span is None:
+            return
+        if event.resource is not None:
+            set_instrumentation_resource(span, event.resource)
+        for key, value in event.tags.items():
+            span._set_attribute(key, value)
 
 
 class SpanLifecycleSubscriber(TracingSubscriber[TracingEventType], Generic[TracingEventType]):
