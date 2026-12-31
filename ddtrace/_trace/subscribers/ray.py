@@ -104,7 +104,8 @@ class RayJobStartSubscriber(TracingSubscriber[RayJobEvent]):
             job_span.set_exc_info(exc_type, exc_val, exc_tb)
             job_span._set_attribute(RAY_JOB_STATUS, RAY_STATUS_ERROR)
 
-        stop_long_running_job(event.submission_id, event.ended_job_info)
+        # An interrupted submission has not registered its span, and must not end another job's.
+        stop_long_running_job(event.submission_id, event.ended_job_info, job_span)
 
 
 class RayExecutionSubscriber(TracingSubscriber[RayExecutionEvent]):

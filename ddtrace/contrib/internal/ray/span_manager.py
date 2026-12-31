@@ -248,11 +248,15 @@ class RaySpanManager:
                 timer.cancel()
             self._job_spans.pop(submission_id, None)
 
-    def stop_long_running_job(self, submission_id: str, job_info: Optional[JobInfo]) -> None:
+    def stop_long_running_job(
+        self, submission_id: str, job_info: Optional[JobInfo], job_span: Optional[Span] = None
+    ) -> None:
+        """Finish the job of submission_id. Given job_span, only if it is that job's span."""
         with self._lock:
-            job_span = self._root_spans.pop(submission_id, None)
-            if job_span is None:
+            registered_span = self._root_spans.get(submission_id)
+            if registered_span is None or (job_span is not None and registered_span is not job_span):
                 return
+            job_span = self._root_spans.pop(submission_id)
 
             timer = self._timers.pop(submission_id, None)
             if timer:
@@ -283,8 +287,10 @@ def start_long_running_job(job_span: Span) -> None:
     start_long_running_span(job_span)
 
 
-def stop_long_running_job(submission_id: str, job_info: Optional[JobInfo] = None) -> None:
-    get_span_manager().stop_long_running_job(submission_id, job_info)
+def stop_long_running_job(
+    submission_id: str, job_info: Optional[JobInfo] = None, job_span: Optional[Span] = None
+) -> None:
+    get_span_manager().stop_long_running_job(submission_id, job_info, job_span)
 
 
 def start_long_running_span(span: Span) -> None:

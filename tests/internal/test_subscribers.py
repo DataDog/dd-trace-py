@@ -698,6 +698,114 @@ def test_context_update(test_spans, active_span):
     assert span.resource == "updated"
 
 
+def test_context_update_after_the_span_finished_is_ignored(test_spans):
+    TracingSubscriber.register()
+    ContextUpdateSubscriber.register()
+    with tracer.trace("parent"):
+        with core.context_with_event(_worker_event(resource="start")) as ctx:
+            span = span_from_context(ctx)
+        core.dispatch_event(ContextUpdateEvent(context=ctx, resource="late", tags={"late": "a"}))
+    assert (span.resource, span.get_tag("late")) == ("start", None)
+
+
+@pytest.mark.parametrize("start_resource", (None, "start"))
+def test_context_update_keeps_a_resource_set_by_a_span_start_callback(test_spans, monkeypatch, start_resource):
+    monkeypatch.setattr(config, "_otel_trace_semantics_enabled", True)
+    TracingSubscriber.register()
+    ContextUpdateSubscriber.register()
+
+    def rename(span):
+        if span.name == "worker.run":
+            span.resource = "custom"
+
+    core.on("trace.span_start", rename)
+    with core.context_with_event(_worker_event(resource=start_resource)) as ctx:
+        core.dispatch_event(ContextUpdateEvent(context=ctx, resource="updated"))
+        span = span_from_context(ctx)
+    assert span.resource == "custom"
+
+
+def test_context_update_replaces_the_start_resource_with_otel_semantics(test_spans, monkeypatch):
+    monkeypatch.setattr(config, "_otel_trace_semantics_enabled", True)
+    TracingSubscriber.register()
+    ContextUpdateSubscriber.register()
+    with core.context_with_event(_worker_event(resource="start")) as ctx:
+        core.dispatch_event(ContextUpdateEvent(context=ctx, resource="updated"))
+        span = span_from_context(ctx)
+    assert span.resource == "updated"
+
+
+def test_signal_to_stop_is_kept_when_ending_the_span_fails(test_spans):
+    class FailingSubscriber(TracingSubscriber):
+        event_names = ("span.lifecycle",)
+
+        @classmethod
+        def on_started(cls, ctx):
+            raise KeyboardInterrupt("stop")
+
+        @classmethod
+        def on_ended(cls, ctx, exc_info):
+            raise ValueError("cleanup")
+
+    FailingSubscriber.register()
+    with pytest.raises(KeyboardInterrupt):
+        core.context_with_event(_worker_event()).__enter__()
+    (span,) = test_spans.pop()
+    assert (span.finished, span.error, span.get_tag("error.message")) == (True, 1, "stop")
+
+
+def test_interrupted_context_is_not_ended_twice(test_spans):
+    ended = []
+
+    class StoppedSubscriber(TracingSubscriber):
+        event_names = ("span.lifecycle",)
+
+        @classmethod
+        def on_started(cls, ctx):
+            raise KeyboardInterrupt("stop")
+
+        @classmethod
+        def on_ended(cls, ctx, exc_info):
+            ended.append(exc_info[0])
+
+    StoppedSubscriber.register()
+    core.on("span.exception", lambda *args: ended.append("span.exception"))
+    ctx = core.context_with_event(_worker_event())
+    with pytest.raises(KeyboardInterrupt):
+        ctx.__enter__()
+    # The error path of an integration ends its context once more, as WSGI does.
+    ctx.dispatch_ended_event(KeyboardInterrupt, KeyboardInterrupt("stop"), None)
+    assert ended == [KeyboardInterrupt, "span.exception"]
+    assert len(test_spans.pop()) == 1
+
+
+def test_interrupted_span_that_its_handlers_finish_is_finished(test_spans):
+    """An event with _end_span=False is interrupted before its handlers took over the span."""
+
+    @dataclass
+    class ManualEvent(TracingEvent):
+        event_name = "test.manual"
+        span_type = "test"
+        span_kind = "internal"
+        _end_span: bool = False
+
+        def __post_init__(self):
+            self.operation_name = "test.manual"
+
+    class ManualSubscriber(TracingSubscriber):
+        event_names = (ManualEvent.event_name,)
+
+        @classmethod
+        def on_started(cls, ctx):
+            raise KeyboardInterrupt("stop")
+
+    ManualSubscriber.register()
+    with pytest.raises(KeyboardInterrupt):
+        core.context_with_event(ManualEvent(component="test", integration_config={})).__enter__()
+    (span,) = test_spans.pop()
+    assert (span.finished, span.error, span.get_tag("error.message")) == (True, 1, "stop")
+
+
 @pytest.mark.parametrize("base", (TracingSubscriber, SpanLifecycleSubscriber))
 def test_signal_to_stop_in_a_started_handler_ends_the_span(test_spans, base):
     """The with block is not entered, so nothing else ends the span."""
