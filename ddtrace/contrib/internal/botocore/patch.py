@@ -57,9 +57,6 @@ from .utils import update_eventbridge_detail
 
 
 _PATCHED_SUBMODULES: set[str] = set()
-# Replaced by each patch(), so that a call still in flight from before an unpatch() cannot mark
-# the hooks of the next patch() as attached.
-_bedrock_hooks = {"attached": False}
 
 # Original botocore client class
 _Botocore_client = botocore.client.BaseClient
@@ -288,10 +285,8 @@ def _supported_versions() -> dict[str, str]:
 
 
 def patch():
-    global _bedrock_hooks
     if getattr(botocore.client, "_datadog_patch", False):
         return
-    _bedrock_hooks = {"attached": False}
     botocore.client._datadog_patch = True
 
     wrapt.wrap_function_wrapper("botocore.client", "BaseClient._make_api_call", patched_api_call(botocore))
@@ -299,33 +294,11 @@ def patch():
     _PATCHED_SUBMODULES.clear()
 
 
-def _attach_bedrock_hooks() -> None:
-    """Let products (LLMObs) attach their own Bedrock LlmEvents subscribers without this module importing them.
-
-    This runs on the first Bedrock call instead of in patch(), because loading LLMObs is slow and most
-    botocore users never call Bedrock.
-    """
-    hooks = _bedrock_hooks
-    if not hooks["attached"]:
-        try:
-            integration_hooks.on_patch(BEDROCK_COMPONENT)
-        except Exception:
-            # Do not fail the application's Bedrock call.
-            log.error("Failed to attach the Bedrock integration hooks", exc_info=True)
-        # Set this last, so that a concurrent first call does not go ahead without the subscribers.
-        hooks["attached"] = True
-
-
 def unpatch():
     _PATCHED_SUBMODULES.clear()
     if getattr(botocore.client, "_datadog_patch", False):
         botocore.client._datadog_patch = False
-        if _bedrock_hooks["attached"]:
-            try:
-                integration_hooks.on_unpatch(BEDROCK_COMPONENT)
-            except Exception:
-                # Do not leave the wrappers below in place.
-                log.error("Failed to detach the Bedrock integration hooks", exc_info=True)
+        integration_hooks.on_unpatch(BEDROCK_COMPONENT)
         unwrap(botocore.parsers.ResponseParser, "parse")
         unwrap(botocore.client.BaseClient, "_make_api_call")
         # The before-sign handler is registered per-client on its own emitter
@@ -413,7 +386,9 @@ def patched_api_call(botocore, original_func, instance, args, kwargs):
         if supported_operations is None or operation in supported_operations:
             patching_fn = patched_endpoint[PATCHING_FN_KEY]
             if patching_fn in (patched_bedrock_api_call, patched_bedrock_agents_api_call):
-                _attach_bedrock_hooks()
+                # Let products (LLMObs) attach their own Bedrock LlmEvents subscribers without this
+                # module importing them. Loading them is slow, so don't do it in patch().
+                integration_hooks.on_patch(BEDROCK_COMPONENT)
 
     # Suppress the urllib3-layer injection for this AWS call so trace headers are
     # not injected post-signing. Three cases:
