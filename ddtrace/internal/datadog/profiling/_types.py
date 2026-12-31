@@ -1,23 +1,11 @@
-from typing import Optional
-from typing import Protocol
-from typing import Union
+"""Keep the legacy import path for :mod:`_datadog_profiling.internal._types`."""
+
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-StringType = Union[None, str, bytes]
-
-
-class _EndpointCallCounter(Protocol):
-    def reset(self) -> tuple[dict[str, int], dict[str, list[int]]]: ...
-
-
-class ProfilerTracer(Protocol):
-    """The subset of ddtrace.trace.Tracer the profiler uses, so profiling does not import the tracing product."""
-
-    @property
-    def context_provider(self) -> object: ...
-
-    @property
-    def agent_trace_url(self) -> Optional[str]: ...
-
-    @property
-    def _endpoint_call_counter_span_processor(self) -> _EndpointCallCounter: ...
+if TYPE_CHECKING:
+    from _datadog_profiling.internal._types import *  # noqa: F403
+else:
+    sys.modules[__name__] = import_module("_datadog_profiling.internal._types")

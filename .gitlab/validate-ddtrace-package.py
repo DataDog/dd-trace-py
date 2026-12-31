@@ -180,6 +180,38 @@ def check_native_dependency(wheel: ZipFile, metadata: Message, flavor: str) -> N
         raise ValueError(f"contains artifacts owned by {expected}: {bundled}")
 
 
+def check_profiling_dependency(wheel: ZipFile, metadata: Message, flavor: str) -> None:
+    requirements = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
+    profiling = [req for req in requirements if req.name == "datadog-profiling"]
+    # datadog-profiling has no Windows wheels.
+    if len(profiling) != 1 or str(profiling[0].marker) != 'sys_platform != "win32"':
+        raise ValueError(f'expected a dependency on datadog-profiling for sys_platform != "win32", found {profiling}')
+    # The extra pulls in the native package of the same flavor as the wheel's own native dependency.
+    extra = "serverless" if flavor == "_serverless" else "native"
+    if profiling[0].extras != {extra}:
+        raise ValueError(f"expected datadog-profiling[{extra}], found {profiling}")
+    specs = list(profiling[0].specifier)
+    if len(specs) != 1 or specs[0].operator != "==" or specs[0].version.endswith(".*"):
+        raise ValueError(f"expected an exact pin for datadog-profiling, found {profiling}")
+
+    moved_extensions = (
+        "ddtrace/profiling/_threading.",
+        "ddtrace/profiling/collector/_exception.",
+        "ddtrace/profiling/collector/_fast_sampling.",
+        "ddtrace/profiling/collector/_lock.",
+        "ddtrace/profiling/collector/_sampler.",
+        "ddtrace/profiling/collector/_task.",
+    )
+    bundled = [
+        path
+        for path in wheel.namelist()
+        if path.startswith("_datadog_profiling/")
+        or (Path(path).suffix in {".so", ".dylib", ".pyd", ".dll"} and path.startswith(moved_extensions))
+    ]
+    if bundled:
+        raise ValueError(f"contains artifacts owned by datadog-profiling: {bundled}")
+
+
 def parse_actual_wheels(
     wheels_dir: str,
 ) -> tuple[set[tuple[str, str, str, str]], list[str], int]:
@@ -212,6 +244,7 @@ def parse_actual_wheels(
             with ZipFile(wheel_file) as wheel:
                 metadata = read_wheel_metadata(wheel, name, version)
                 check_native_dependency(wheel, metadata, flavor)
+                check_profiling_dependency(wheel, metadata, flavor)
             actual.add((str(version), py_tag, platform, flavor))
         except Exception as e:
             errors.append(f"{wheel_file.name}: {e}")

@@ -48,7 +48,7 @@ IGNORED_ENVIRONMENT_VARIABLES = [
 # Keep this a superset of ddtrace/_error_attribution.py's _SPLIT_PACKAGES (a test enforces it):
 # every package whose errors count as the tracer's holds tracer code, so its env var reads belong
 # in the registry. The reverse need not hold.
-SPLIT_PACKAGES = ("_ddtrace_internal", "_ddtrace_coverage", "_ddtrace_native", "_ddtrace_testing")
+SPLIT_PACKAGES = ("_datadog_profiling", "_ddtrace_internal", "_ddtrace_coverage", "_ddtrace_native", "_ddtrace_testing")
 INTEGRATIONS_WITHOUT_SERVICE_CONFIG = {"anyio", "trio"}
 HEADER = """\
 # AUTO-GENERATED from supported-configurations.json — do not edit manually.

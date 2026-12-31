@@ -33,15 +33,16 @@ pytestmark = [
 def test_install_disabled_profiling_enabled_installs_at_startup() -> None:
     import sys
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     hooks = profiling_threading._installed_thread_hooks
     assert set(hooks) == {"_set_native_id", "_bootstrap_inner"}, hooks
     assert ddtrace_threading.Thread._set_native_id is hooks["_set_native_id"]  # type: ignore[attr-defined]
     assert ddtrace_threading.Thread._bootstrap_inner is hooks["_bootstrap_inner"]  # type: ignore[attr-defined]
-    assert "ddtrace.profiling._faulthandler" in sys.modules
+    assert "_datadog_profiling._faulthandler" in sys.modules
     assert _task._gevent_support_initialized  # type: ignore[attr-defined]
 
     print("OK")
@@ -56,11 +57,12 @@ def test_install_disabled_profiling_enabled_installs_at_startup() -> None:
 def test_install_disabled_profiling_disabled_installs_nothing() -> None:
     import sys
 
-    assert "ddtrace.profiling._faulthandler" not in sys.modules
+    assert "_datadog_profiling._faulthandler" not in sys.modules
+
+    from _datadog_profiling.collector import threading as profiling_threading
 
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     assert profiling_threading._installed_thread_hooks == {}
     set_native_id = ddtrace_threading.Thread._set_native_id  # type: ignore[attr-defined]
@@ -81,10 +83,11 @@ def test_install_disabled_profiling_disabled_installs_nothing() -> None:
 def test_install_disabled_profiling_disabled_installs_on_profiler_start() -> None:
     import sys
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.profiling import Profiler
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     assert profiling_threading._installed_thread_hooks == {}
     assert not _task._gevent_support_initialized  # type: ignore[attr-defined]
@@ -96,7 +99,7 @@ def test_install_disabled_profiling_disabled_installs_on_profiler_start() -> Non
         assert set(hooks) == {"_set_native_id", "_bootstrap_inner"}, hooks
         assert ddtrace_threading.Thread._set_native_id is hooks["_set_native_id"]  # type: ignore[attr-defined]
         assert ddtrace_threading.Thread._bootstrap_inner is hooks["_bootstrap_inner"]  # type: ignore[attr-defined]
-        assert "ddtrace.profiling._faulthandler" in sys.modules
+        assert "_datadog_profiling._faulthandler" in sys.modules
         assert _task._gevent_support_initialized  # type: ignore[attr-defined]
     finally:
         p.stop(flush=False)
@@ -113,15 +116,16 @@ def test_install_disabled_profiling_disabled_installs_on_profiler_start() -> Non
 def test_install_enabled_profiling_disabled_installs_at_startup() -> None:
     import sys
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     hooks = profiling_threading._installed_thread_hooks
     assert set(hooks) == {"_set_native_id", "_bootstrap_inner"}, hooks
     assert ddtrace_threading.Thread._set_native_id is hooks["_set_native_id"]  # type: ignore[attr-defined]
     assert ddtrace_threading.Thread._bootstrap_inner is hooks["_bootstrap_inner"]  # type: ignore[attr-defined]
-    assert "ddtrace.profiling._faulthandler" in sys.modules
+    assert "_datadog_profiling._faulthandler" in sys.modules
     assert _task._gevent_support_initialized  # type: ignore[attr-defined]
 
     print("OK")
@@ -141,10 +145,11 @@ def test_install_remote_config_experiment_installs_at_startup() -> None:
     # Remote config can start the profiler at runtime, so the experiment installs the hooks like the armed mode.
     import sys
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.settings.profiling import config
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     assert config.install
     assert not config.enabled
@@ -153,7 +158,7 @@ def test_install_remote_config_experiment_installs_at_startup() -> None:
     assert set(hooks) == {"_set_native_id", "_bootstrap_inner"}, hooks
     assert ddtrace_threading.Thread._set_native_id is hooks["_set_native_id"]  # type: ignore[attr-defined]
     assert ddtrace_threading.Thread._bootstrap_inner is hooks["_bootstrap_inner"]  # type: ignore[attr-defined]
-    assert "ddtrace.profiling._faulthandler" in sys.modules
+    assert "_datadog_profiling._faulthandler" in sys.modules
     assert _task._gevent_support_initialized  # type: ignore[attr-defined]
 
     print("OK")
@@ -173,12 +178,13 @@ def test_install_remote_config_experiment_remote_config_disabled_installs_nothin
     # Nothing can start the profiler at runtime without Remote Config, so the experiment does not install the hooks.
     import sys
 
-    assert "ddtrace.profiling._faulthandler" not in sys.modules
+    assert "_datadog_profiling._faulthandler" not in sys.modules
+
+    from _datadog_profiling.collector import threading as profiling_threading
 
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.settings.profiling import config
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     assert not config.install
     assert profiling_threading._installed_thread_hooks == {}
@@ -203,14 +209,15 @@ def test_install_remote_config_experiment_profiling_explicitly_disabled_installs
     # An explicit DD_PROFILING_ENABLED=false opts out of the experiment, so Remote Config cannot start the profiler.
     import sys
 
-    assert "ddtrace.profiling._faulthandler" not in sys.modules
+    assert "_datadog_profiling._faulthandler" not in sys.modules
+
+    from _datadog_profiling.collector import threading as profiling_threading
 
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.native import RemoteConfigProduct
     from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
     from ddtrace.internal.settings.profiling import config
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     assert not config.remote_config_experiment
     assert not config.install
@@ -232,9 +239,10 @@ def test_install_remote_config_experiment_profiling_explicitly_disabled_installs
 def test_install_disabled_profiling_enabled_stack_disabled_installs_nothing() -> None:
     import asyncio
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.wrapping import is_wrapped
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     assert profiling_threading._installed_thread_hooks == {}
     set_native_id = ddtrace_threading.Thread._set_native_id  # type: ignore[attr-defined]
@@ -263,14 +271,15 @@ def test_install_enabled_profiling_disabled_stack_disabled_installs_at_startup()
     import asyncio
     import sys
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.wrapping import is_wrapped
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     hooks = profiling_threading._installed_thread_hooks
     assert set(hooks) == {"_set_native_id", "_bootstrap_inner"}, hooks
     assert ddtrace_threading.Thread._set_native_id is hooks["_set_native_id"]  # type: ignore[attr-defined]
-    assert "ddtrace.profiling._faulthandler" in sys.modules
+    assert "_datadog_profiling._faulthandler" in sys.modules
     assert is_wrapped(asyncio.tasks._GatheringFuture.__init__)  # type: ignore[attr-defined]
 
     try:
@@ -294,14 +303,15 @@ def test_install_enabled_profiling_disabled_stack_disabled_installs_at_startup()
 def test_install_disabled_profiling_disabled_stack_disabled_installs_nothing() -> None:
     import sys
 
-    assert "ddtrace.profiling._faulthandler" not in sys.modules
+    assert "_datadog_profiling._faulthandler" not in sys.modules
 
     import asyncio
+
+    from _datadog_profiling.collector import threading as profiling_threading
 
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.wrapping import is_wrapped
     from ddtrace.profiling.collector import _task
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     assert profiling_threading._installed_thread_hooks == {}
     set_native_id = ddtrace_threading.Thread._set_native_id  # type: ignore[attr-defined]
@@ -321,11 +331,12 @@ def test_install_disabled_profiling_disabled_stack_disabled_installs_nothing() -
 def test_install_disabled_profiling_enabled_stack_disabled_installs_nothing_on_profiler_restart() -> None:
     import asyncio
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.wrapping import is_wrapped
     from ddtrace.profiling import Profiler
     from ddtrace.profiling import bootstrap
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     bootstrap.profiler.stop(flush=False)  # type: ignore[attr-defined]
 
@@ -360,10 +371,11 @@ def test_install_disabled_profiling_enabled_stack_disabled_installs_nothing_on_p
 def test_install_disabled_profiling_disabled_stack_disabled_installs_nothing_on_profiler_start() -> None:
     import asyncio
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.internal.wrapping import is_wrapped
     from ddtrace.profiling import Profiler
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     p = Profiler()
     p.start()
@@ -686,7 +698,7 @@ def test_install_enabled_runtime_start_samples_pre_started_greenlet() -> None:
 
     from ddtrace.profiling import Profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.stack.test_stack import _main_thread_has_native_id
+    from tests.profiling.collector.test_utils import _main_thread_has_native_id
 
     p = Profiler()
     p.start()
@@ -729,9 +741,10 @@ def test_install_enabled_runtime_start_samples_pre_started_greenlet() -> None:
 def test_install_enabled_profiler_restart_does_not_stack_hooks() -> None:
     import threading
 
+    from _datadog_profiling.collector import threading as profiling_threading
+
     from ddtrace.internal._unpatched import _threading as ddtrace_threading
     from ddtrace.profiling import Profiler
-    from ddtrace.profiling.collector import threading as profiling_threading
 
     hooks = dict(profiling_threading._installed_thread_hooks)
     assert set(hooks) == {"_set_native_id", "_bootstrap_inner"}, hooks
@@ -1003,10 +1016,11 @@ def test_install_enabled_ddup_unavailable_installs_nothing() -> None:
     import sys
     import types
 
-    ddup_stub = types.ModuleType("ddtrace.internal.datadog.profiling.ddup")
+    ddup_stub = types.ModuleType("_ddtrace_native.profiling.ddup")
     ddup_stub.failure_msg = "ddup stub"  # type: ignore[attr-defined]
     ddup_stub.is_available = False  # type: ignore[attr-defined]
-    sys.modules["ddtrace.internal.datadog.profiling.ddup"] = ddup_stub
+    sys.modules["_ddtrace_native.profiling.ddup"] = ddup_stub
+    sys.modules.pop("_datadog_profiling.settings", None)
     sys.modules.pop("ddtrace.internal.settings.profiling", None)
 
     from ddtrace.internal.settings.profiling import config

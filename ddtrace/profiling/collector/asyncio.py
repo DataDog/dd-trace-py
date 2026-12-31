@@ -1,54 +1,36 @@
-from __future__ import annotations
+"""Keep the legacy import path and constructors of :mod:`_datadog_profiling.collector.asyncio`."""
 
-import asyncio
-from types import ModuleType
+from _datadog_profiling.collector import asyncio as _shared
 
-from . import _lock
-
-
-class _ProfiledAsyncioLock(_lock._ProfiledLock):
-    pass
+from ddtrace.internal.profiling.legacy_api import LegacyClassMeta
+from ddtrace.internal.profiling.legacy_api import LegacyLockCollector
+from ddtrace.internal.profiling.legacy_api import module_getattr
 
 
-class _ProfiledAsyncioSemaphore(_lock._ProfiledLock):
-    pass
-
-
-class _ProfiledAsyncioBoundedSemaphore(_lock._ProfiledLock):
-    pass
-
-
-class _ProfiledAsyncioCondition(_lock._ProfiledLock):
-    pass
-
-
-class AsyncioLockCollector(_lock.LockCollector):
+class AsyncioLockCollector(LegacyLockCollector, _shared.AsyncioLockCollector, metaclass=LegacyClassMeta):
     """Record asyncio.Lock usage."""
 
-    PROFILED_LOCK_CLASS: type[_ProfiledAsyncioLock] = _ProfiledAsyncioLock
-    MODULE: ModuleType = asyncio
-    PATCHED_LOCK_NAME: str = "Lock"
+    _legacy_base = _shared.AsyncioLockCollector
 
 
-class AsyncioSemaphoreCollector(_lock.LockCollector):
+class AsyncioSemaphoreCollector(LegacyLockCollector, _shared.AsyncioSemaphoreCollector, metaclass=LegacyClassMeta):
     """Record asyncio.Semaphore usage."""
 
-    PROFILED_LOCK_CLASS: type[_ProfiledAsyncioSemaphore] = _ProfiledAsyncioSemaphore
-    MODULE: ModuleType = asyncio
-    PATCHED_LOCK_NAME: str = "Semaphore"
+    _legacy_base = _shared.AsyncioSemaphoreCollector
 
 
-class AsyncioBoundedSemaphoreCollector(_lock.LockCollector):
+class AsyncioBoundedSemaphoreCollector(
+    LegacyLockCollector, _shared.AsyncioBoundedSemaphoreCollector, metaclass=LegacyClassMeta
+):
     """Record asyncio.BoundedSemaphore usage."""
 
-    PROFILED_LOCK_CLASS: type[_ProfiledAsyncioBoundedSemaphore] = _ProfiledAsyncioBoundedSemaphore
-    MODULE: ModuleType = asyncio
-    PATCHED_LOCK_NAME: str = "BoundedSemaphore"
+    _legacy_base = _shared.AsyncioBoundedSemaphoreCollector
 
 
-class AsyncioConditionCollector(_lock.LockCollector):
+class AsyncioConditionCollector(LegacyLockCollector, _shared.AsyncioConditionCollector, metaclass=LegacyClassMeta):
     """Record asyncio.Condition usage."""
 
-    PROFILED_LOCK_CLASS: type[_ProfiledAsyncioCondition] = _ProfiledAsyncioCondition
-    MODULE: ModuleType = asyncio
-    PATCHED_LOCK_NAME: str = "Condition"
+    _legacy_base = _shared.AsyncioConditionCollector
+
+
+__getattr__ = module_getattr(__name__, _shared)

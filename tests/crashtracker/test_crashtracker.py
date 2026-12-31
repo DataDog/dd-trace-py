@@ -460,10 +460,10 @@ def test_crashtracker_start_failure_reinstalls_segv_handler() -> None:
     PanicException.__module__ = "pyo3_runtime"
 
     calls: list[str] = []
-    stack_mod = types.ModuleType("ddtrace.internal.datadog.profiling.stack")
+    stack_mod = types.ModuleType("_ddtrace_native.profiling.stack")
     stack_mod.uninstall_segv_handler = lambda: calls.append("uninstall")  # type: ignore[attr-defined]
     stack_mod.reinstall_segv_handler = lambda: calls.append("reinstall")  # type: ignore[attr-defined]
-    sys.modules["ddtrace.internal.datadog.profiling.stack"] = stack_mod
+    sys.modules["_ddtrace_native.profiling.stack"] = stack_mod
 
     for exc_type in (RuntimeError, PanicException):
 
@@ -475,6 +475,62 @@ def test_crashtracker_start_failure_reinstalls_segv_handler() -> None:
 
         assert crashtracking.start() is False
         assert calls == ["uninstall", "reinstall"], (exc_type, calls)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+@pytest.mark.subprocess(env={"DD_CRASHTRACKING_ENABLED": "true", "DD_PROFILING_ENABLED": "false"}, err=None)
+def test_crashtracker_start_keeps_profiler_segv_handler_on_top() -> None:
+    # The profiler's SIGSEGV handler recovers from the faults its stack sampler expects and passes the others on.
+    # It must stay above the crashtracker's, even when profiling is off: importing the profiling settings loads the
+    # native stack module, which installs the handler.
+    import ctypes
+    import os
+    import sys
+
+    from ddtrace.internal.core import crashtracking
+
+    assert "_ddtrace_native.profiling.stack" in sys.modules
+    stack_dir = os.path.dirname(os.path.realpath(sys.modules["_ddtrace_native.profiling.stack"].__file__))
+
+    libc = ctypes.CDLL(None)
+
+    class Sigaction(ctypes.Structure):
+        # The handler is the first field of struct sigaction. The padding covers the rest on Linux.
+        _fields_ = [("handler", ctypes.c_void_p), ("rest", ctypes.c_char * 256)]
+
+    class DlInfo(ctypes.Structure):
+        _fields_ = [
+            ("fname", ctypes.c_char_p),
+            ("fbase", ctypes.c_void_p),
+            ("sname", ctypes.c_char_p),
+            ("saddr", ctypes.c_void_p),
+        ]
+
+    def segv_handler_library() -> str:
+        action = Sigaction()
+        assert libc.sigaction(11, None, ctypes.byref(action)) == 0
+        info = DlInfo()
+        assert libc.dladdr(ctypes.c_void_p(action.handler), ctypes.byref(info)) != 0
+        return os.path.realpath(info.fname.decode())
+
+    assert os.path.dirname(segv_handler_library()) == stack_dir
+
+    assert crashtracking.start()
+    top = segv_handler_library()
+    assert os.path.dirname(top) == stack_dir, top
+
+    # The crashtracker restarts in the child.
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        os.write(write_fd, segv_handler_library().encode())
+        os._exit(0)
+    os.close(write_fd)
+    os.waitpid(pid, 0)
+    with os.fdopen(read_fd) as child:
+        child_top = child.read()
+    assert os.path.dirname(child_top) == stack_dir, child_top
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")

@@ -18,7 +18,8 @@ def test_asyncio_task_count_present() -> None:
     import sys
     import time
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
     from ddtrace.trace import tracer
     from tests.profiling.collector import pprof_utils

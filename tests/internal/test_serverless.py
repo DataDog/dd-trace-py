@@ -97,9 +97,9 @@ standard_blocklist = [
     "ddtrace.appsec._iast._taint_tracking._native",
     "ddtrace.appsec._iast._taint_tracking._vendor",
     "ddtrace.internal.security._stacktrace",
-    "ddtrace.internal.datadog.profiling.libdd_wrapper",
-    "ddtrace.internal.datadog.profiling.ddup._ddup",
-    "ddtrace.internal.datadog.profiling.stack._stack",
+    "_ddtrace_native.profiling.libdd_wrapper",
+    "_ddtrace_native.profiling.ddup._ddup",
+    "_ddtrace_native.profiling.stack._stack",
     "ddtrace.internal._file_queue",
     "secrets",
 ]

@@ -1,73 +1,40 @@
-import typing
+"""Keep the legacy import path for :mod:`_datadog_profiling.collector`.
 
-from ddtrace.internal import service
-from ddtrace.internal.settings.profiling import config
+The stack, threading and asyncio submodules are ddtrace's: they keep the constructors that take the
+tracer. Every other submodule is the datadog-profiling module.
+"""
 
+from importlib import import_module
+from typing import Any
 
-class CaptureSampler:
-    """Determine the events that should be captured based on a sampling percentage.
+from _datadog_profiling import collector as _shared
+from _datadog_profiling.collector import CaptureSampler as CaptureSampler
+from _datadog_profiling.collector import CaptureSamplerCollector as CaptureSamplerCollector
+from _datadog_profiling.collector import Collector as Collector
+from _datadog_profiling.collector import CollectorError as CollectorError
+from _datadog_profiling.collector import CollectorUnavailable as CollectorUnavailable
 
-    At runtime, this is replaced by the Cython extension from ``_sampler.pyx``
-    when compiled extensions are available (the default). This pure-Python
-    definition serves as the fallback for ``DD_CYTHONIZE=0`` builds and as the
-    canonical type for static type checkers.
-    """
-
-    def __init__(self, capture_pct: float = 100.0) -> None:
-        if capture_pct < 0 or capture_pct > 100:
-            raise ValueError("Capture percentage should be between 0 and 100 included")
-        self.capture_pct: float = capture_pct
-        self._counter: float = 0.0
-
-    def __repr__(self) -> str:
-        return f"CaptureSampler(capture_pct={self.capture_pct})"
-
-    def capture(self) -> bool:
-        self._counter += self.capture_pct
-        if self._counter >= 100:
-            self._counter -= 100
-            return True
-        return False
+from ddtrace.internal.datadog.profiling._aliases import install_profiling_aliases
+from ddtrace.internal.profiling.legacy_api import module_getattr
 
 
-if not typing.TYPE_CHECKING:
-    try:
-        from ddtrace.profiling.collector._sampler import CaptureSampler  # noqa: F811
-    except ImportError:
-        pass
+install_profiling_aliases()
+
+_LEGACY_SUBMODULES = frozenset({"asyncio", "stack", "threading"})
+
+_shared_getattr = module_getattr(__name__, _shared)
 
 
-class CollectorError(Exception):
+def __getattr__(name: str) -> Any:
+    # The datadog-profiling package has its own submodules of these names.
+    if name in _LEGACY_SUBMODULES:
+        return import_module(f"{__name__}.{name}")
+    return _shared_getattr(name)
+
+
+# `from ddtrace.profiling.collector import _memalloc` worked without importing it first. It names a ddtrace-native
+# module, so bind it here.
+try:
+    import_module(f"{__name__}._memalloc")
+except ImportError:
     pass
-
-
-class CollectorUnavailable(CollectorError):
-    pass
-
-
-class Collector(service.Service):
-    """A profile collector."""
-
-    def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
-        super().__init__(*args, **kwargs)
-
-    def _rollback_start(self) -> None:
-        """Rollback the start of the collector (after it failed to start)
-
-        This does not assume the collector started successfully. It may be
-        overridden by subclasses that need to perform additional cleanup.
-        """
-        with self._service_lock:
-            self._stop_service()
-            self.status = service.ServiceStatus.STOPPED
-
-    @staticmethod
-    def snapshot() -> None:
-        """Take a snapshot of collected data, to be exported."""
-
-
-class CaptureSamplerCollector(Collector):
-    def __init__(self, capture_pct: float = config.capture_pct, *args: typing.Any, **kwargs: typing.Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.capture_pct = capture_pct
-        self._capture_sampler = CaptureSampler(self.capture_pct)

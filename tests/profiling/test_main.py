@@ -375,9 +375,10 @@ def test_unarmed_sigsegv_chains_to_crashtracker_and_keeps_handler() -> None:
 
     # Import after crashtracker_init so the profiler saves Crash Tracking as
     # the previous SIGSEGV/SIGBUS disposition.
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.internal.datadog.profiling import stack
-    from ddtrace.internal.datadog.profiling.stack import _stack
 
     assert stack.segv_handler_installed() is True
     ddup.config(env="test", service="test", version="0.0.0")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from _datadog_profiling import profiler as _profiler
 import pytest
 from typing_extensions import TypeAlias
 
@@ -29,7 +30,7 @@ class TestProfiler(profiler._ProfilerInstance):
 def install_recording_watchdog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[list[_ModuleHook], list[_ModuleHook]]:
-    """Replace profiler.ModuleWatchdog with a class that records hook calls."""
+    """Replace the profiler's ModuleWatchdog with a class that records hook calls."""
     registered_hooks: list[_ModuleHook] = []
     unregistered_hooks: list[_ModuleHook] = []
 
@@ -42,5 +43,6 @@ def install_recording_watchdog(
         def unregister_module_hook(module: str, hook: Callable[[Any], None]) -> None:
             unregistered_hooks.append((module, hook))
 
-    monkeypatch.setattr(profiler, "ModuleWatchdog", WatchdogMock)
+    # The datadog-profiling base class registers the hooks through its own module.
+    monkeypatch.setattr(_profiler, "ModuleWatchdog", WatchdogMock)
     return registered_hooks, unregistered_hooks

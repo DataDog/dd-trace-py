@@ -109,7 +109,8 @@ def test_fast_copy_memory_enabled() -> None:
     from typing import Optional
 
     # Underscore-prefixed, so only on the _stack submodule (`import *` skips it).
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
     from ddtrace.trace import tracer
     from tests.profiling.collector import pprof_utils
@@ -180,7 +181,8 @@ def test_fast_copy_faulthandler_enable_during_warmup() -> None:
     """faulthandler.enable() inside the warmup window must not cost us the handler."""
     import faulthandler
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
     from ddtrace.trace import tracer
     from tests.profiling.collector.test_utils import wait_for_fast_copy_state
@@ -216,7 +218,8 @@ def test_fast_copy_fork_during_warmup() -> None:
     """A child forked mid-warmup re-runs the warmup decision rather than inheriting it."""
     import os
 
-    from ddtrace.internal.datadog.profiling.stack import _stack
+    from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.profiling import profiler
     from ddtrace.trace import tracer
     from tests.profiling.collector.test_utils import wait_for_fast_copy_state

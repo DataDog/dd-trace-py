@@ -21,7 +21,13 @@ def _normalize_path(path: str) -> str:
 _PACKAGE_ROOT = _normalize_path(os.path.dirname(__file__)) + os.sep
 # The top-level packages split out of ddtrace that a ddtrace install depends on (package-split doc). Their code is
 # the tracer's own even though it lives outside ddtrace/.
-_SPLIT_PACKAGES = ("_ddtrace_internal", "_ddtrace_coverage", "_ddtrace_native", "_ddtrace_testing")
+_SPLIT_PACKAGES = (
+    "_datadog_profiling",
+    "_ddtrace_internal",
+    "_ddtrace_coverage",
+    "_ddtrace_native",
+    "_ddtrace_testing",
+)
 
 
 def is_library_code(filename: str) -> bool:

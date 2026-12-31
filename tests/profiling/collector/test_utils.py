@@ -3,14 +3,19 @@
 import asyncio
 from collections.abc import Coroutine
 import os
+import threading
 import time
 from types import TracebackType
 from typing import Any
 from typing import Optional
 from typing import TypeVar
 
+from ddtrace.internal import core
 from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.internal.profiling.tracer_hooks import link_spans
+from ddtrace.internal.profiling.tracer_hooks import profiler_hooks
 from ddtrace.profiling import profiler
+from ddtrace.trace import Tracer
 
 
 T = TypeVar("T")
@@ -32,6 +37,21 @@ def init_ddup(test_name: str) -> None:
         output_filename="/tmp/" + test_name,
     )
     ddup.start()
+
+
+def upload(tracer: Optional[Tracer] = None) -> tuple[str, Optional[str]]:
+    """Upload the profile with the agent URL and endpoint counts of tracer, as the profiler does."""
+    hooks = profiler_hooks(tracer)
+    return ddup.upload(agent_url=hooks["agent_url"], drain_endpoint_counts=hooks["drain_endpoint_counts"])
+
+
+def activate_with_span_links(tracer: Tracer, span: Any) -> None:
+    """Dispatch the activation of span in tracer while the stack collector links spans."""
+    unlink = link_spans(tracer)()
+    try:
+        core.dispatch("ddtrace.context_provider.activate", (tracer.context_provider, span))
+    finally:
+        unlink()
 
 
 def async_run(coro: Coroutine[Any, Any, T]) -> T:
@@ -56,6 +76,11 @@ def wait_for_fast_copy_state(stack_module: Any, want_active: bool, timeout: floa
             return True
         time.sleep(0.05)
     return False
+
+
+def _main_thread_has_native_id() -> bool:
+    """True if main thread has native_id (False for _DummyThread which lacks _native_id)."""
+    return getattr(threading.main_thread(), "native_id", None) is not None
 
 
 def uvloop_available() -> bool:

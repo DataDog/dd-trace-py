@@ -14,7 +14,7 @@ from ddtrace.trace import Context
 _T = TypeVar("_T")
 
 
-_PROFILING_STACK_MODULE = "ddtrace.internal.datadog.profiling.stack"
+_PROFILING_STACK_MODULE = "_datadog_profiling.internal.stack"
 
 
 def _profiling_stack() -> Optional[ModuleType]:

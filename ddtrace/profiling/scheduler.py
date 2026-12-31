@@ -1,105 +1,42 @@
-import time
+"""Keep the legacy import path and constructors of :mod:`_datadog_profiling.scheduler`."""
+
 from typing import Any
 from typing import Callable
 from typing import Optional
 
+from _datadog_profiling import scheduler as _shared
+
 import ddtrace
-from ddtrace.internal import periodic
-from ddtrace.internal import service
-from ddtrace.internal.datadog.profiling import ddup
-from ddtrace.internal.datadog.profiling._types import ProfilerTracer
-from ddtrace.internal.logger import get_logger
-from ddtrace.internal.settings.profiling import config
+from ddtrace.internal.profiling.legacy_api import LegacyClassMeta
+from ddtrace.internal.profiling.legacy_api import module_getattr
+from ddtrace.internal.profiling.tracer_hooks import profiler_hooks
 
 
-LOG = get_logger(__name__)
+def _upload_hooks(tracer: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    # Without a tracer, uploads use the global tracer's agent URL and endpoint counts, as they did before.
+    hooks = profiler_hooks(tracer)
+    for name in ("agent_url", "drain_endpoint_counts"):
+        if kwargs.get(name) is None:
+            kwargs[name] = hooks[name]
+    return kwargs
 
 
-class Scheduler(periodic.PeriodicService):
+class Scheduler(_shared.Scheduler, metaclass=LegacyClassMeta):
     """Schedule export of recorded data."""
+
+    _legacy_base = _shared.Scheduler
 
     def __init__(
         self,
         before_flush: Optional[Callable[[], None]] = None,
-        tracer: Optional[ProfilerTracer] = ddtrace.tracer,
+        tracer: Any = ddtrace.tracer,
         interval: Optional[float] = None,
+        **kwargs: Any,
     ) -> None:
-        super().__init__(interval=interval if interval is not None else config.upload_interval)
-        self.before_flush: Optional[Callable[[], None]] = before_flush
-        self._configured_interval: float = self.interval
-        self._last_export: int = 0  # Overridden in _start_service
-        self._tracer: Optional[ProfilerTracer] = tracer
-        self._enable_code_provenance: bool = config.code_provenance
-
-    def _start_service(self) -> None:
-        """Start the scheduler."""
-        LOG.debug("[profiling] Starting scheduler")
-        ddup.reset(self._tracer)
-        super()._start_service()
-        self._last_export = time.time_ns()
-        LOG.debug("[profiling] Scheduler started")
-
-    def _rollback_start(self) -> None:
-        with self._service_lock:
-            self._stop_service()
-            self.status = service.ServiceStatus.STOPPED
-
-    def flush(self, emit_telemetry: bool = True) -> None:
-        """Flush profiles to exporters.
-
-        :param emit_telemetry: Whether to emit profiler telemetry metrics after the flush.
-            Set to False for signal-driven flushes to avoid deadlocking on the
-            telemetry writer's metric-registration lock.
-        """
-        LOG.debug("[profiling] Flushing profiles")
-        flush_start_ns = time.monotonic_ns()
-
-        if self.before_flush is not None:
-            try:
-                self.before_flush()
-            except Exception:
-                LOG.error("[profiling] Scheduler before_flush hook failed", exc_info=True)
-
-        snapshot_end_ns = time.monotonic_ns()
-
-        upload_start_ns = time.monotonic_ns()
-        # upload() returns the ProfilerStats JSON captured at the swap boundary,
-        # including frame truncation. No separate take step.
-        stats_json: str = ""
-        # No reason is reported when upload() raises: it raises before the native upload,
-        # which keeps the samples for the next profile, so no profile was dropped.
-        upload_failure_reason: Optional[str] = None
-        try:
-            stats_json, upload_failure_reason = ddup.upload(self._tracer, self._enable_code_provenance)
-        except Exception:
-            LOG.error("[profiling] Failed to upload profile", exc_info=True)
-        finally:
-            self._last_export = time.time_ns()
-        upload_end_ns = time.monotonic_ns()
-
-        if emit_telemetry:
-            try:
-                from ddtrace.profiling.telemetry import emit_profiler_telemetry
-
-                emit_profiler_telemetry(
-                    flush_wall_time_ns=upload_end_ns - flush_start_ns,
-                    snapshot_wall_time_ns=snapshot_end_ns - flush_start_ns,
-                    upload_wall_time_ns=upload_end_ns - upload_start_ns,
-                    stats_json=stats_json,
-                    upload_failure_reason=upload_failure_reason,
-                )
-            except Exception:
-                LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)
-
-    def periodic(self) -> None:
-        start_time = time.monotonic()
-        try:
-            self.flush()
-        finally:
-            self.interval = max(0, self._configured_interval - (time.monotonic() - start_time))
+        super().__init__(before_flush=before_flush, interval=interval, **_upload_hooks(tracer, kwargs))
 
 
-class ServerlessScheduler(Scheduler):
+class ServerlessScheduler(_shared.ServerlessScheduler, metaclass=LegacyClassMeta):
     """Serverless scheduler that works on, e.g., AWS Lambda.
 
     The idea with this scheduler is to not sleep 60s, but to sleep 1s and flush out profiles after 60 sleeping period.
@@ -108,27 +45,16 @@ class ServerlessScheduler(Scheduler):
 
     """
 
-    # We force this interval everywhere
-    FORCED_INTERVAL = 1.0
-    FLUSH_AFTER_INTERVALS = 60.0
+    _legacy_base = _shared.ServerlessScheduler
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        if kwargs.get("interval") is None:
-            kwargs["interval"] = self.FORCED_INTERVAL
+    def __init__(
+        self,
+        before_flush: Optional[Callable[[], None]] = None,
+        tracer: Any = ddtrace.tracer,
+        interval: Optional[float] = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(before_flush=before_flush, interval=interval, **_upload_hooks(tracer, kwargs))
 
-        super().__init__(*args, **kwargs)
-        self._profiled_intervals: int = 0
 
-    def periodic(self) -> None:
-        self._profiled_intervals += 1
-
-        # Check both the number of intervals and time frame to be sure we don't flush, e.g., empty profiles
-        if self._profiled_intervals >= self.FLUSH_AFTER_INTERVALS and (time.time_ns() - self._last_export) >= int(
-            self.FORCED_INTERVAL * self.FLUSH_AFTER_INTERVALS * 1e9
-        ):
-            try:
-                super().periodic()
-            finally:
-                # Override interval so it's always back to the value we need
-                self.interval = self.FORCED_INTERVAL
-                self._profiled_intervals = 0
+__getattr__ = module_getattr(__name__, _shared)
