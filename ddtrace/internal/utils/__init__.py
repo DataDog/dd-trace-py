@@ -1,3 +1,5 @@
+from functools import partial
+import sys
 from typing import Any
 from typing import Optional
 from typing import Protocol
@@ -8,6 +10,50 @@ from typing import cast
 from _ddtrace_internal.utils import ArgumentError as ArgumentError
 from _ddtrace_internal.utils import get_argument_value as get_argument_value
 from _ddtrace_internal.utils import set_argument_value as set_argument_value
+
+
+def _has_legacy_coroutine_marker(obj: Any) -> bool:
+    marker = getattr(obj, "_is_coroutine", None)
+    if marker is None:
+        return False
+    if marker is True:
+        return True
+    active_asyncio = sys.modules.get("asyncio")
+    if active_asyncio is None:
+        try:
+            import asyncio as active_asyncio
+        except ImportError:
+            return False
+    legacy_marker = getattr(getattr(active_asyncio, "coroutines", None), "_is_coroutine", None)
+    return legacy_marker is not None and marker is legacy_marker
+
+
+def iscoroutinefunction(func: Any) -> bool:
+    """Return True if func is a coroutine function or legacy-marked coroutine callable.
+
+    Non-deprecated compatibility predicate that avoids asyncio.iscoroutinefunction's
+    DeprecationWarning on Python 3.12+ while preserving recognition of legacy
+    _is_coroutine markers on Python 3.9-3.11 and resolving active stdlib modules after
+    bootstrap unloading.
+    """
+    if _has_legacy_coroutine_marker(func):
+        return True
+
+    active_inspect = sys.modules.get("inspect")
+    if active_inspect is None:
+        import inspect as active_inspect
+
+    while True:
+        if active_inspect.ismethod(func):
+            func = func.__func__
+        elif isinstance(func, partial) and not hasattr(func, "_is_coroutine"):
+            func = func.func
+        else:
+            break
+
+    if active_inspect.iscoroutinefunction(func):
+        return True
+    return _has_legacy_coroutine_marker(func)
 
 
 def _get_metas_to_propagate(context: Any) -> list[tuple[str, str]]:
