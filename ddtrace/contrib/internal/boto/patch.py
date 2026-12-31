@@ -6,10 +6,10 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import http
 from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_cloud_api_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
@@ -69,31 +69,32 @@ def unpatch():
         unwrap(boto.connection.AWSAuthConnection, "make_request")
 
 
-def _create_api_call_event(instance, endpoint_name, operation, resource, **fields):
-    return AwsApiCallEvent(
+def _api_call_context(instance, endpoint_name, operation, resource, **fields):
+    event = AwsApiCallEvent(
         component=config.boto.integration_name,
         integration_config=config.boto,
         operation_name=schematize_cloud_api_operation(
             f"{endpoint_name}.command", cloud_provider="aws", cloud_service=endpoint_name
         ),
-        service=schematize_service_name(f"aws.{endpoint_name}"),
-        service_mode=ServiceMode.RESOLVE_AFTER_START,
         resource=resource,
-        agent="boto",
         endpoint_name=endpoint_name,
         # Calls whose operation is unknown are tagged with "None".
         operation=str(operation),
         region_name=_get_instance_region_name(instance) or None,
-        tag_payloads=False,
         **fields,
     )
+    ctx = core.context_with_event(event)
+    # Not event.service: the span starts with the service it inherits, which gives it the version tag of that service.
+    ctx.set_item("service", schematize_service_name(f"aws.{endpoint_name}"))
+    return ctx
 
 
-def _make_request(event, original_func, args, kwargs):
+def _make_request(ctx, original_func, args, kwargs):
     # Original func returns a boto.connection.HTTPResponse object
     result = original_func(*args, **kwargs)
-    event.tags[http.STATUS_CODE] = result.status
-    event.tags[http.METHOD] = result._method
+    core.dispatch_event(
+        ContextUpdateEvent(context=ctx, tags={http.STATUS_CODE: result.status, http.METHOD: result._method})
+    )
     return result
 
 
@@ -111,16 +112,8 @@ def patched_query_request(original_func, instance, args, kwargs):
         params = get_argument_value(args, kwargs, 1, "params", True)
         resource = f"{endpoint_name}.{operation_name.lower()}"
 
-    event = _create_api_call_event(
-        instance,
-        endpoint_name,
-        operation_name,
-        resource,
-        params=params,
-        tag_params=not config.boto["tag_no_params"],
-    )
-    with core.context_with_event(event):
-        return _make_request(event, original_func, args, kwargs)
+    with _api_call_context(instance, endpoint_name, operation_name, resource, params=params) as ctx:
+        return _make_request(ctx, original_func, args, kwargs)
 
 
 # s3, lambda
@@ -151,9 +144,8 @@ def patched_auth_request(original_func, instance, args, kwargs):
     if args:
         resource = f"{endpoint_name}.{args[0].lower()}"
 
-    event = _create_api_call_event(instance, endpoint_name, operation_name, resource)
-    with core.context_with_event(event):
-        return _make_request(event, original_func, args, kwargs)
+    with _api_call_context(instance, endpoint_name, operation_name, resource) as ctx:
+        return _make_request(ctx, original_func, args, kwargs)
 
 
 def _get_instance_region_name(instance):
