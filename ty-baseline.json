@@ -2549,14 +2549,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/selenium/patch.py": [
-      {
-        "rule": "redundant-cast",
-        "startColumn": 15,
-        "endColumn": 51,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/snowflake/patch.py": [
       {
         "rule": "no-matching-overload",

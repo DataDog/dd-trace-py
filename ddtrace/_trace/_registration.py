@@ -48,6 +48,10 @@ AWS_DURABLE_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.aws_durable",
     subscribers=("AwsDurableExecuteSubscriber", "AwsDurableInvokeSubscriber", "AwsDurableOperationSubscriber"),
 )
+BROWSER_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace._trace.subscribers.browser",
+    subscribers=("BrowserPageLoadedSubscriber", "BrowserClosingSubscriber"),
+)
 
 
 # Ray subscribers depend on its optional SDK and are activated only once the
@@ -81,6 +85,7 @@ MANUAL_SUBSCRIBER_BUNDLES = (
     LLM_SUBSCRIBERS,
     MOLTEN_SUBSCRIBERS,
     AWS_DURABLE_SUBSCRIBERS,
+    BROWSER_SUBSCRIBERS,
 )
 
 

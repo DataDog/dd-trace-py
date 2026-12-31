@@ -1,32 +1,21 @@
 from __future__ import annotations
 
-import time
 import typing as t
 
 from wrapt.importer import when_imported
 
 from ddtrace import config
+from ddtrace.internal import core
+from ddtrace.internal.core.events.browser import BrowserClosingEvent
+from ddtrace.internal.core.events.browser import BrowserPageLoadedEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings import env
 from ddtrace.internal.wrapping.context import WrappingContext
-from ddtrace.trace import tracer
 
-
-if t.TYPE_CHECKING:
-    import selenium.webdriver.remote.webdriver
 
 log = get_logger(__name__)
 
 T = t.TypeVar("T")
-
-_RUM_STOP_SESSION_SCRIPT = """
-if (window.DD_RUM && window.DD_RUM.stopSession) {
-    window.DD_RUM.stopSession();
-    return true;
-} else {
-    return false;
-}
-"""
 
 _DEFAULT_FLUSH_SLEEP_MS = 500
 
@@ -53,102 +42,34 @@ config._add(
 )
 
 
-class SeleniumWrappingContextBase(WrappingContext):
-    def _handle_enter(self) -> None:
-        pass
-
-    def _handle_return(self) -> None:
-        pass
-
-    def _get_webdriver_instance(self) -> selenium.webdriver.remote.webdriver.WebDriver:
-        try:
-            return self.get_local("self")
-        except KeyError:
-            log.debug("Could not get Selenium WebDriver instance")
-            return None
-
-    def __enter__(self) -> SeleniumWrappingContextBase:
-        super().__enter__()
-
-        try:
-            self._handle_enter()
-        except Exception:  # noqa: E722
-            log.debug("Error handling selenium instrumentation enter", exc_info=True)
-
-        return self
-
+class SeleniumGetWrappingContext(WrappingContext):
     def __return__(self, value: T) -> T:
-        """Always return the original value no matter what our instrumentation does"""
         try:
-            self._handle_return()
-        except Exception:  # noqa: E722
-            log.debug("Error handling instrumentation return", exc_info=True)
+            core.dispatch_event(
+                BrowserPageLoadedEvent(
+                    driver=self.get_local("self"), driver_name="selenium", driver_version=get_version()
+                )
+            )
+        except Exception:
+            log.debug("Error reporting a loaded page", exc_info=True)
 
         # super(), not a bare return: the base __return__ is what pops this call's storage off
         # the context variable, and returning value directly leaks one dict per wrapped call.
-        return t.cast(T, super().__return__(value))
+        return super().__return__(value)
 
 
-class SeleniumGetWrappingContext(SeleniumWrappingContextBase):
-    def _handle_return(self) -> None:
-        root_span = tracer.current_root_span()
+class SeleniumQuitWrappingContext(WrappingContext):
+    def __enter__(self) -> SeleniumQuitWrappingContext:
+        super().__enter__()
 
-        if root_span is None or root_span.get_tag("type") != "test":
-            return
+        try:
+            core.dispatch_event(
+                BrowserClosingEvent(driver=self.get_local("self"), flush_wait_ms=config.selenium.flush_sleep_ms)
+            )
+        except Exception:
+            log.debug("Error reporting a closing browser", exc_info=True)
 
-        test_trace_id = root_span.trace_id
-
-        webdriver_instance = self._get_webdriver_instance()
-
-        if webdriver_instance is None:
-            return
-
-        # The trace IDs for Test Visibility data using the CIVisibility protocol are 64-bit
-        # TODO[ci_visibility]: properly identify whether to use 64 or 128 bit trace_ids
-        trace_id_64bit = test_trace_id % 2**64
-
-        webdriver_instance.add_cookie({"name": "datadog-ci-visibility-test-execution-id", "value": str(trace_id_64bit)})
-
-        root_span.set_tag("test.is_browser", "true")
-        root_span.set_tag("test.browser.driver", "selenium")
-        root_span.set_tag("test.browser.driver_version", get_version())
-
-        # Submit empty values for browser names or version if multiple are found
-        browser_name = webdriver_instance.capabilities.get("browserName")
-        browser_version = webdriver_instance.capabilities.get("browserVersion")
-
-        existing_browser_name = root_span.get_tag("test.browser.name")
-        if existing_browser_name is None:
-            root_span.set_tag("test.browser.name", browser_name)
-        elif existing_browser_name not in ["", browser_name]:
-            root_span.set_tag("test.browser.name", "")
-
-        existing_browser_version = root_span.get_tag("test.browser.version")
-        if existing_browser_version is None:
-            root_span.set_tag("test.browser.version", browser_version)
-        elif existing_browser_version not in ["", browser_version]:
-            root_span.set_tag("test.browser.version", "")
-
-
-class SeleniumQuitWrappingContext(SeleniumWrappingContextBase):
-    def _handle_enter(self) -> None:
-        root_span = tracer.current_root_span()
-
-        if root_span is None or root_span.get_tag("type") != "test":
-            return
-
-        webdriver_instance = self._get_webdriver_instance()
-
-        if webdriver_instance is None:
-            return
-
-        is_rum_active = webdriver_instance.execute_script(_RUM_STOP_SESSION_SCRIPT)
-        time.sleep(config.selenium.flush_sleep_ms / 1000)
-
-        if is_rum_active:
-            root_span.set_tag("test.is_rum_active", "true")
-
-        webdriver_instance.delete_cookie("datadog-ci-visibility-test-execution-id")
+        return self
 
 
 def get_version() -> str:
