@@ -458,6 +458,53 @@ class TestValkeyPatch(TracerTestCase):
         )
         assert span.service == "env-specified-valkey-svc", span.service
 
+    def test_empty_pipeline(self):
+        # valkey sets pipeline_length to 0 for an empty pipeline; redis leaves it unset.
+        self.reset()  # drop the FLUSHALL span from setUp
+        with self.r.pipeline(transaction=False) as p:
+            p.execute()
+
+        spans = [s for s in self.get_spans() if s.get_tag("component") == "valkey"]
+        assert len(spans) == 1, [(s.resource, s.get_tag("component")) for s in spans]
+        span = spans[0]
+        assert span.name == "valkey.command"
+        assert span.error == 0
+        assert span.get_metric("valkey.pipeline_length") == 0
+
+    def test_command_error(self):
+        self.r.rpush("mylist", "a")
+        with pytest.raises(valkey.exceptions.ResponseError):
+            self.r.get("mylist")
+
+        span = find_redis_span(
+            self.get_spans(), resource="GET", component="valkey", raw_command_tag="valkey.raw_command"
+        )
+        assert span.error == 1
+        assert span.get_tag("error.type") == "valkey.exceptions.ResponseError"
+        # GET returns rows, so a failed GET records zero rows.
+        assert span.get_metric("db.row_count") == 0
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+    def test_peer_service_v1(self):
+        self.r.get("cheese")
+        span = find_redis_span(
+            self.get_spans(), resource="GET", component="valkey", raw_command_tag="valkey.raw_command"
+        )
+        assert span.get_tag("peer.service") == "localhost"
+        assert span.get_tag("_dd.peer.service.source") == "out.host"
+
+    def test_string_port_and_bytes_client_name(self):
+        # Connection tags convert a str port to a number and a bytes client name to its str() form.
+        r = valkey.Valkey(port=str(self.TEST_PORT), client_name=b"bytes-client")
+        r.get("cheese")
+
+        span = find_redis_span(
+            self.get_spans(), resource="GET", component="valkey", raw_command_tag="valkey.raw_command"
+        )
+        assert span.get_metric("network.destination.port") == self.TEST_PORT
+        # A bytes client name is stored as its str() form.
+        assert span.get_tag("valkey.client_name") == "b'bytes-client'"
+
 
 class TestValkeyPatchSnapshot(TracerTestCase):
     TEST_PORT = VALKEY_CONFIG["port"]

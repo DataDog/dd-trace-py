@@ -407,6 +407,47 @@ class TestRedisPatch(TracerTestCase):
         span = find_redis_span(self.get_spans(), resource="GET")
         assert span.service == "env-specified-redis-svc", span.service
 
+    def test_empty_pipeline(self):
+        # redis leaves pipeline_length unset for an empty pipeline; valkey sets it to 0.
+        self.reset()  # drop the FLUSHALL span from setUp
+        with self.r.pipeline(transaction=False) as p:
+            p.execute()
+
+        spans = [s for s in self.get_spans() if s.get_tag("component") == "redis"]
+        assert len(spans) == 1, [(s.resource, s.get_tag("component")) for s in spans]
+        span = spans[0]
+        assert span.name == "redis.command"
+        assert span.error == 0
+        assert span.get_metric("redis.pipeline_length") is None
+
+    def test_command_error(self):
+        self.r.rpush("mylist", "a")
+        with pytest.raises(redis.exceptions.ResponseError):
+            self.r.get("mylist")
+
+        span = find_redis_span(self.get_spans(), resource="GET")
+        assert span.error == 1
+        assert span.get_tag("error.type") == "redis.exceptions.ResponseError"
+        # GET returns rows, so a failed GET records zero rows.
+        assert span.get_metric("db.row_count") == 0
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+    def test_peer_service_v1(self):
+        self.r.get("cheese")
+        span = find_redis_span(self.get_spans(), resource="GET")
+        assert span.get_tag("peer.service") == "localhost"
+        assert span.get_tag("_dd.peer.service.source") == "out.host"
+
+    def test_string_port_and_bytes_client_name(self):
+        # Connection tags convert a str port to a number and a bytes client name to its str() form.
+        r = redis.Redis(port=str(self.TEST_PORT), client_name=b"bytes-client")
+        r.get("cheese")
+
+        span = find_redis_span(self.get_spans(), resource="GET")
+        assert span.get_metric("network.destination.port") == self.TEST_PORT
+        # A bytes client name is stored as its str() form.
+        assert span.get_tag("redis.client_name") == "b'bytes-client'"
+
 
 class TestRedisPatchSnapshot(TracerTestCase):
     TEST_PORT = REDIS_CONFIG["port"]

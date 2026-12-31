@@ -220,3 +220,18 @@ class TestValkeyClusterPatch(TracerTestCase):
         assert span.service == "myvalkeycluster"
 
         self.reset()
+
+    def test_connection_tags(self):
+        # Unlike redis-py cluster spans, valkey cluster spans carry no host tags.
+        self.reset()  # drop the cluster setup spans
+        self.r.get("cheese")
+        with self.r.pipeline(transaction=False) as p:
+            p.set("blah", 32)
+            p.execute()
+
+        spans = [s for s in self.get_spans() if s.get_tag("component") == "valkey"]
+        assert len(spans) == 2, [(s.resource, s.get_tag("component")) for s in spans]
+        for span in spans:
+            assert span.get_tag("out.host") is None
+            assert span.get_tag("server.address") is None
+            assert span.get_metric("network.destination.port") is None
