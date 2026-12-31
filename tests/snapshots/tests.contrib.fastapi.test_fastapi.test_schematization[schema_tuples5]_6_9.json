@@ -10,7 +10,8 @@
     "error": 0,
     "meta": {
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69de530d00000000",
+      "_dd.p.tid": "6b367b0300000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "fastapi",
       "_dd.tags.process": "entrypoint.basedir:ddtrace_subprocess_dir,entrypoint.name:test,entrypoint.type:script,entrypoint.workdir:project,svc.user:true",
       "component": "fastapi",
@@ -21,17 +22,17 @@
       "http.useragent": "testclient",
       "http.version": "1.1",
       "language": "python",
-      "runtime-id": "9a5b777e850544b78cbe9150f890d9b4",
+      "runtime-id": "1ba9911d7d784b1db1c0fc4e8c833238",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 85272.0
+      "process_id": 420.0
     },
-    "duration": 782000,
-    "start": 1776177933562070345
+    "duration": 2062483,
+    "start": 1798732547065755245
   },
      {
        "name": "http.server.request",
@@ -52,8 +53,8 @@
          "http.version": "1.1",
          "span.kind": "server"
        },
-       "duration": 601625,
-       "start": 1776177933562259595
+       "duration": 1529836,
+       "start": 1798732547066292244
      },
         {
           "name": "fastapi.serialize_response",
@@ -65,8 +66,9 @@
           "type": "",
           "error": 0,
           "meta": {
-            "_dd.svc_src": "fastapi"
+            "_dd.svc_src": "fastapi",
+            "component": "fastapi"
           },
-          "duration": 25375,
-          "start": 1776177933562718095
+          "duration": 78047,
+          "start": 1798732547067436256
         }]]

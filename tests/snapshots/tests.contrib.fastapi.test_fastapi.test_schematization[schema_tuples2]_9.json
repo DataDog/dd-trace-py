@@ -10,8 +10,9 @@
     "error": 0,
     "meta": {
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69de533f00000000",
+      "_dd.p.tid": "6b3679bf00000000",
       "_dd.peer.service.source": "out.host",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "httpx",
       "_dd.tags.process": "entrypoint.basedir:ddtrace_subprocess_dir,entrypoint.name:test,entrypoint.type:script,entrypoint.workdir:project,svc.auto:ddtrace_subprocess_dir",
       "component": "httpx",
@@ -22,7 +23,7 @@
       "language": "python",
       "out.host": "testserver",
       "peer.service": "testserver",
-      "runtime-id": "e9255780546f419bb777188755dac4ff",
+      "runtime-id": "44a49a9a08f1447f9d9e0b352178d1ac",
       "span.kind": "client"
     },
     "metrics": {
@@ -30,10 +31,10 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 85807.0
+      "process_id": 462.0
     },
-    "duration": 2099709,
-    "start": 1776177983766086798
+    "duration": 6881585,
+    "start": 1798732223856875734
   },
      {
        "name": "http.server.request",
@@ -45,7 +46,7 @@
        "type": "web",
        "error": 0,
        "meta": {
-         "_dd.p.tid": "69de533f00000000",
+         "_dd.p.tid": "6b3679bf00000000",
          "_dd.svc_src": "fastapi",
          "component": "fastapi",
          "http.method": "GET",
@@ -56,8 +57,8 @@
          "http.version": "1.1",
          "span.kind": "server"
        },
-       "duration": 1229042,
-       "start": 1776177983766657048
+       "duration": 3284800,
+       "start": 1798732223859620800
      },
         {
           "name": "http.server.request",
@@ -69,7 +70,7 @@
           "type": "web",
           "error": 0,
           "meta": {
-            "_dd.p.tid": "69de533f00000000",
+            "_dd.p.tid": "6b3679bf00000000",
             "_dd.svc_src": "fastapi",
             "component": "fastapi",
             "http.method": "GET",
@@ -79,8 +80,8 @@
             "http.version": "1.1",
             "span.kind": "server"
           },
-          "duration": 1017500,
-          "start": 1776177983766876507
+          "duration": 2656037,
+          "start": 1798732223860254939
         },
            {
              "name": "fastapi.serialize_response",
@@ -92,9 +93,10 @@
              "type": "",
              "error": 0,
              "meta": {
-               "_dd.p.tid": "69de533f00000000",
-               "_dd.svc_src": "fastapi"
+               "_dd.p.tid": "6b3679bf00000000",
+               "_dd.svc_src": "fastapi",
+               "component": "fastapi"
              },
-             "duration": 30583,
-             "start": 1776177983767768507
+             "duration": 90157,
+             "start": 1798732223862551022
            }]]
