@@ -68,7 +68,7 @@ class AzureMessaging:
         service = ext_service(None, self.config)
         if message is None:
             event: TracingEvent = TracingEvent.create(
-                component=None,
+                component=self.config.integration_name,
                 integration_config=self.config,
                 operation_name=operation_name,
                 span_type=SpanTypes.WORKER,

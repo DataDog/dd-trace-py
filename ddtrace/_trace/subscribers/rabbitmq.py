@@ -12,6 +12,7 @@ from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.ext import net
 from ddtrace.ext import rabbitmq as rabbitmqx
 from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import tracer
@@ -47,6 +48,11 @@ def _populate_common_tags(event: RabbitMQEvent) -> None:
         tags[rabbitmqx.VHOST] = event.vhost
 
 
+def _set_tags_again(ctx: core.ExecutionContext[Any]) -> None:
+    """Report the tags at the end too, so that they replace values that user code set."""
+    core.dispatch_event(ContextUpdateEvent(context=ctx, tags={**ctx.event.tags}))
+
+
 class RabbitMQProduceSubscriber(MessagingProduceSubscriber):
     event_names = (RabbitMQProducerEvent.event_name,)
 
@@ -65,6 +71,14 @@ class RabbitMQProduceSubscriber(MessagingProduceSubscriber):
             span = find_span_on_context(ctx)
             if span is not None:
                 span._set_attribute(net.TARGET_PORT, event.port)
+
+    @classmethod
+    def on_ended(
+        cls,
+        ctx: core.ExecutionContext[Any],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+    ) -> None:
+        _set_tags_again(ctx)
 
 
 class RabbitMQConsumeSubscriber(MessagingConsumeSubscriber):
@@ -93,7 +107,7 @@ class RabbitMQConsumeSubscriber(MessagingConsumeSubscriber):
             and event.message_headers
         ):
             if event.propagation_as_span_links:
-                event.span_links.append(cls._extract_context(event.message_headers))
+                ctx.set_item("upstream_context", cls._extract_context(event.message_headers))
             else:
                 parent = cls._extract_context(event.message_headers)
                 has_ids = bool(parent.trace_id and parent.span_id)
@@ -115,6 +129,17 @@ class RabbitMQConsumeSubscriber(MessagingConsumeSubscriber):
             return
         if event.port is not None:
             span._set_attribute(net.TARGET_PORT, event.port)
+
+    @classmethod
+    def on_ended(
+        cls,
+        ctx: core.ExecutionContext[Any],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+    ) -> None:
+        _set_tags_again(ctx)
+        upstream = ctx.get_item("upstream_context")
+        if upstream is not None:
+            cls._link_upstream(ctx, [upstream])
 
     @classmethod
     def _on_context_ended(
