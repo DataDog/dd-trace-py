@@ -100,9 +100,12 @@ and audio capture are bounded. Quiet windows flush on subsequent SDK traffic or
 connection close. Closing, transport EOF, and garbage collection finalize pending
 capture without consuming additional events.
 
-Sideband attachments and browser WebRTC/SIP media are not instrumented. Hosted
-Responses delegations are not emitted as separate backend spans by this observer;
-voice usage remains cumulative seconds rather than being converted into tokens.
+For OpenAI-hosted Responses delegation, the integration emits a workflow span
+with a summary of observed tools and an LLM span for each distinct backend
+response. These spans share the Live session ID and are emitted when capture
+finalizes. Backend token usage is separate from cumulative Live audio seconds.
+Client-managed delegation, Decisions, sideband attachments, and browser
+WebRTC/SIP media are outside this capture.
 Reconnects start a new socket observation and do not imply that a provider session
 was restored. Older SDKs without the Live connection managers remain supported
 for their existing OpenAI operations.
