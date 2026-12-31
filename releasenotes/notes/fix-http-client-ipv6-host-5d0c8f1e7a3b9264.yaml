@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    requests, aiohttp, elasticsearch: Fixes ``out.host`` and ``server.address`` being empty or cut off
+    when the host is an IPv6 address. With ``split_by_domain`` enabled, the ``requests`` service name of
+    an IPv6 host now has brackets around the address, for example ``[::1]:8080``.
