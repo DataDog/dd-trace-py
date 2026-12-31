@@ -8,7 +8,7 @@ from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import set_body_response
 from ddtrace.appsec._handlers import _on_set_http_meta
 from ddtrace.appsec._http_utils import normalize_headers
-from ddtrace.appsec._http_utils import normalize_request_headers
+from ddtrace.appsec._http_utils import normalize_lambda_request_headers
 from ddtrace.appsec._http_utils import parse_cookie_header
 from ddtrace.appsec._http_utils import parse_http_body
 from ddtrace.internal import core
@@ -16,9 +16,12 @@ from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.asm import config as asm_config
 
 
+MULTI_VALUE_HEADERS_ITEM = "appsec_lambda_multi_value_headers"
+
+
 def _on_lambda_start_request(
     span: SpanData,
-    request_headers: Mapping[str, Union[str, list[str]]],
+    request_headers: dict[str, str],
     request_ip: Optional[str],
     body: Optional[str],
     is_body_base64: bool,
@@ -31,8 +34,11 @@ def _on_lambda_start_request(
     if not (asm_config._asm_enabled and span.span_type in asm_config._asm_http_span_types):
         return
 
-    headers = normalize_request_headers(request_headers)
-    # The single-value headers of Lambda events have the last value of repeated headers
+    # Set by datadog-lambda for the events that have multi-value headers
+    multi_value_headers = core.find_item(MULTI_VALUE_HEADERS_ITEM)
+    core.discard_item(MULTI_VALUE_HEADERS_ITEM)
+    headers = normalize_lambda_request_headers(request_headers, multi_value_headers)
+    # Like the single-value headers of Lambda events, keep the last value of repeated headers
     last_headers = {name: value[-1] if isinstance(value, list) else value for name, value in headers.items()}
     request_body = parse_http_body(last_headers, body, is_body_base64)
     cookies = headers.get("cookie")
