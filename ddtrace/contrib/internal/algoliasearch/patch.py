@@ -167,10 +167,14 @@ def _set_result(
     ctx: core.ExecutionContext[DatastoreOperationEvent], processing_time_ms: Any, number_of_hits: Any
 ) -> None:
     tags: dict[str, Any] = {}
-    if processing_time_ms is not None:
-        tags["processing_time_ms"] = processing_time_ms
-    if number_of_hits is not None:
-        tags["number_of_hits"] = number_of_hits
+    # Integers keep these as span metrics; a numeric string would become a string tag.
+    for tag, value in (("processing_time_ms", processing_time_ms), ("number_of_hits", number_of_hits)):
+        if value is None:
+            continue
+        try:
+            tags[tag] = int(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
     core.dispatch_event(ContextUpdateEvent(context=ctx, tags=tags))
 
 

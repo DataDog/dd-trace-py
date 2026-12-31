@@ -204,6 +204,16 @@ class AlgoliasearchTest(TracerTestCase):
         assert span.get_metric("query.args.hits_per_page") == 1
         config.algoliasearch.collect_query_text = original
 
+    @pytest.mark.skipif(algoliasearch_version >= V4, reason="the 4.x client returns a typed response")
+    def test_algoliasearch_numeric_string_result_counters(self):
+        self.patch_algoliasearch()
+        with mock.patch.dict(SEARCH_RESPONSE, {"processingTimeMS": "23", "nbHits": "1"}):
+            self.perform_search("test search")
+
+        span = self.get_spans()[0]
+        assert span.get_metric("processing_time_ms") == 23
+        assert span.get_metric("number_of_hits") == 1
+
     @pytest.mark.skipif(algoliasearch_version < V4, reason="requires the algoliasearch 4.x client")
     def test_algoliasearch_v4_search_params_models(self):
         from algoliasearch.search.models.search_params import SearchParams
