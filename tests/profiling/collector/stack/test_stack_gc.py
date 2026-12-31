@@ -140,6 +140,7 @@ def test_gc_frame_is_dropped_from_linked_parent_task() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
+    from tests.profiling.collector.stack.gc_utils import gc_sample_task_names
     from tests.profiling.collector.stack.gc_utils import gc_samples
     from tests.profiling.collector.stack.gc_utils import slow_cyclic_collection_coroutine
 
@@ -170,11 +171,10 @@ def test_gc_frame_is_dropped_from_linked_parent_task() -> None:
 
     ddup.upload()
     profile = pprof_utils.parse_newest_profile(output_filename)
-    for sample in gc_samples(profile, pprof_utils):
-        function_names = [
-            pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
-        ]
-        assert not any(name.endswith("slow_cyclic_collection_coroutine") for name in function_names)
+    # The collecting Task is on CPU, so it is not taken as the children's parent and may have its own GC samples.
+    # The suspended children never get the GC frame.
+    task_names = gc_sample_task_names(profile, pprof_utils, gc_samples(profile, pprof_utils))
+    assert task_names.isdisjoint({"suspended-child-1", "suspended-child-2"}), task_names
 
 
 @pytest.mark.subprocess(
