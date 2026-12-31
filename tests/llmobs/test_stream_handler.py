@@ -805,3 +805,22 @@ async def test_traced_async_stream_manager_pulls_through_wrap_iterator():
     async with make_traced_stream(_AsyncStreamManager(3), handler) as stream:
         assert [chunk async for chunk in stream] == [0, 1, 2]
     assert handler.pulls == 3
+
+
+@pytest.mark.subprocess()
+def test_streaming_does_not_import_asyncio():
+    import sys
+
+    import wrapt  # noqa: F401
+
+    # wrapt 2.2+ imports asyncio itself. Drop it so that only our own import is checked.
+    for name in [m for m in sys.modules if m.partition(".")[0] == "asyncio"]:
+        del sys.modules[name]
+
+    from ddtrace.internal.utils import streaming
+
+    assert not streaming._is_recorded_stream_error(None)
+    assert "asyncio" not in sys.modules
+
+    assert streaming._is_recorded_stream_error(ValueError())
+    assert streaming._is_recorded_stream_error(sys.modules["asyncio"].CancelledError())

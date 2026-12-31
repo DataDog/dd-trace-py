@@ -6,7 +6,6 @@ factory function along with the stream to wrap.
 
 from abc import ABC
 from abc import abstractmethod
-from asyncio import CancelledError
 import builtins
 import sys
 from typing import Optional
@@ -20,11 +19,17 @@ from ddtrace.internal.logger import get_logger
 
 log = get_logger(__name__)
 
+
 # Record these on the LLM span. CancelledError and DDBlockException
 # (AI Guard abort) are BaseException, so an Exception-only check misses them.
 # Do not use BaseException here: KeyboardInterrupt/SystemExit/GeneratorExit
 # should not be tagged as stream errors.
-_RECORDED_STREAM_ERRORS = (Exception, CancelledError, DDBlockException)
+def _recorded_stream_errors() -> tuple[type[BaseException], ...]:
+    # Importing asyncio slows down startup, so only do it once there is an error to check.
+    from asyncio import CancelledError
+
+    return (Exception, CancelledError, DDBlockException)
+
 
 # Python 3.11+. asyncio.TaskGroup wraps BaseException members such as
 # DDBlockException in a BaseExceptionGroup, which is not an Exception.
@@ -32,7 +37,10 @@ _BaseExceptionGroup = getattr(builtins, "BaseExceptionGroup", None)
 
 
 def _is_recorded_stream_error(exception: Optional[BaseException]) -> bool:
-    if isinstance(exception, _RECORDED_STREAM_ERRORS):
+    if exception is None:
+        return False
+    recorded_errors = _recorded_stream_errors()
+    if isinstance(exception, recorded_errors):
         return True
     # A group is a stream error if any member is; a group of only control-flow
     # exceptions (GeneratorExit, KeyboardInterrupt, SystemExit) is not. Walk the
@@ -42,7 +50,7 @@ def _is_recorded_stream_error(exception: Optional[BaseException]) -> bool:
         pending = list(exception.exceptions)
         while pending:
             member = pending.pop()
-            if isinstance(member, _RECORDED_STREAM_ERRORS):
+            if isinstance(member, recorded_errors):
                 return True
             if isinstance(member, _BaseExceptionGroup):
                 pending.extend(member.exceptions)
@@ -64,7 +72,7 @@ def _bind_entered_stream(parent, traced_stream):
         callback = parent._self_on_stream_created
         if callback is not None:
             callback(traced_stream)
-    except _RECORDED_STREAM_ERRORS as e:
+    except _recorded_stream_errors() as e:
         _safe_close_from_context_exit(
             parent._self_handler,
             e,
@@ -271,7 +279,7 @@ class TracedStream(wrapt.ObjectProxy):
                 self._self_handler.process_chunk(chunk, self._self_stream_iter)
                 if self._self_handler.should_yield_chunk(chunk):
                     yield chunk
-        except _RECORDED_STREAM_ERRORS as e:
+        except _recorded_stream_errors() as e:
             exc = e
             self._self_handler.handle_exception(e)
             raise
@@ -287,7 +295,7 @@ class TracedStream(wrapt.ObjectProxy):
             except StopIteration:
                 self._self_handler.close_stream()
                 raise
-            except _RECORDED_STREAM_ERRORS as e:
+            except _recorded_stream_errors() as e:
                 self._self_handler.handle_exception(e)
                 self._self_handler.close_stream(e)
                 raise
@@ -390,7 +398,7 @@ class TracedAsyncStream(wrapt.ObjectProxy):
                 await self._self_handler.process_chunk(chunk, self._self_async_stream_iter)
                 if self._self_handler.should_yield_chunk(chunk):
                     yield chunk
-        except _RECORDED_STREAM_ERRORS as e:
+        except _recorded_stream_errors() as e:
             exc = e
             self._self_handler.handle_exception(e)
             raise
@@ -406,7 +414,7 @@ class TracedAsyncStream(wrapt.ObjectProxy):
             except StopAsyncIteration:
                 self._self_handler.close_stream()
                 raise
-            except _RECORDED_STREAM_ERRORS as e:
+            except _recorded_stream_errors() as e:
                 self._self_handler.handle_exception(e)
                 self._self_handler.close_stream(e)
                 raise

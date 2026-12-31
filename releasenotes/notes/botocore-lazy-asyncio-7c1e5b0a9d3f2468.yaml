@@ -1,0 +1,4 @@
+---
+other:
+  - |
+    botocore: Reduces startup time by no longer importing ``asyncio`` when ``botocore`` is instrumented.
