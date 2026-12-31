@@ -17,11 +17,11 @@ from ddtrace.internal.runtime.runtime_metrics import RuntimeWorker
 from ddtrace.internal.service import ServiceStatus
 
 
-def emitted_runtime_ids(worker):
-    if worker._dogstatsd_client.socket is not None:
-        worker._dogstatsd_client.socket.send.reset_mock()
+def emitted_runtime_ids(worker, send):
+    # Every socket is the same mock, including the one a forked child opens, so drop earlier packets here.
+    send.reset_mock()
     worker.flush()
-    sent = [c.args[0].decode("utf-8") for c in worker._dogstatsd_client.socket.send.mock_calls]
+    sent = [c.args[0].decode("utf-8") for c in send.mock_calls]
     gauges = [line for packet in sent for line in packet.split("\n") if line]
     assert gauges, "expected at least one metric line to be sent"
     return set(
@@ -41,7 +41,7 @@ with mock.patch("ddtrace.vendor.dogstatsd.base.socket.socket") as sock:
     worker = RuntimeWorker._instance
     assert worker is not None and worker.status == ServiceStatus.RUNNING
     parent_runtime_id = get_runtime_id()
-    assert emitted_runtime_ids(worker) == {parent_runtime_id}
+    assert emitted_runtime_ids(worker, sock.return_value.send) == {parent_runtime_id}
 
     child_pid = os.fork()
     if child_pid == 0:
@@ -49,11 +49,11 @@ with mock.patch("ddtrace.vendor.dogstatsd.base.socket.socket") as sock:
         assert RuntimeWorker._instance is worker and worker.status == ServiceStatus.RUNNING
         child_runtime_id = get_runtime_id()
         assert child_runtime_id != parent_runtime_id, "fork should have issued a new runtime-id"
-        assert emitted_runtime_ids(worker) == {child_runtime_id}
+        assert emitted_runtime_ids(worker, sock.return_value.send) == {child_runtime_id}
         os._exit(0)
 
     _, status = os.waitpid(child_pid, 0)
     # The parent keeps reporting under its own runtime-id; summing per-runtime-id across the
     # 1 + N series is what makes the total match the sum of per-process RSS.
-    assert emitted_runtime_ids(worker) == {parent_runtime_id}
+    assert emitted_runtime_ids(worker, sock.return_value.send) == {parent_runtime_id}
     sys.exit(os.WEXITSTATUS(status))
