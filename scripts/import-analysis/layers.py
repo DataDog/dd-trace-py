@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "betsy @ git+https://github.com/p403n1x87/betsy.git",
+#   "betsy @ git+https://github.com/p403n1x87/betsy.git@25e83044768ac2487362e384f9b855ec869f2109",
 # ]
 # ///
 import argparse
