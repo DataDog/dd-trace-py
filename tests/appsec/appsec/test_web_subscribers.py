@@ -1,3 +1,7 @@
+from unittest import mock
+
+import pytest
+
 from ddtrace import config
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace.appsec import _asm_request_context
@@ -41,3 +45,14 @@ def test_late_blocking_exception_does_not_block_the_request_around_it():
         )
         assert (status, headers["location"]) == (303, "https://blocked.example")
         assert _asm_request_context.get_blocked() is None
+
+
+@pytest.mark.parametrize("exception", [None, BlockingException(Block_config())])
+def test_request_stays_blocked_if_the_block_page_fails(exception):
+    AppSecRequestBlockedSubscriber.register()
+    with override_global_config({"_asm_enabled": True, "_raise": False}), _request() as ctx:
+        _asm_request_context.start_context(None, span_from_context(ctx), "")
+        _asm_request_context.set_blocked(Block_config())
+        with mock.patch("ddtrace.appsec._utils._get_blocked_template", side_effect=ValueError):
+            response = blocked_response(ctx, exception, method="GET", get_url=lambda: None, query=None)
+        assert response == (403, {}, b"")

@@ -63,6 +63,8 @@ class AppSecRequestBlockedSubscriber(Subscriber):
                 return
             block_config = Block_config()
 
+        # The request stays blocked if the page cannot be built, for example from an unreadable custom template.
+        event_instance.response_override = 403, {}, b""
         block_headers, content = build_blocked_response(block_config)
         headers = {**dict(block_headers), "Content-Length": str(len(content))}
         status = block_config.status_code
