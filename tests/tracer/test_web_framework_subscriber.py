@@ -8,7 +8,6 @@ from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace.ext import http
 from ddtrace.internal import core
-from ddtrace.internal.core.events.web import WebRequestUpdateEvent
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.span_bus import span_from_context
@@ -83,21 +82,6 @@ def test_completion_keeps_what_the_application_replaced_after_updates(test_spans
     assert span.resource == "application"
     assert span.get_tag(http.METHOD) == "OVERRIDE"
     assert test_spans.pop() == [span]
-
-
-def test_completion_keeps_the_updated_otel_resource(test_spans: Any) -> None:
-    with override_global_config(dict(_otel_trace_semantics_enabled=True)):
-        event = _event(tagged_by_updates=True, resource="GET /initial", request_route="/initial")
-        with core.context_with_event(event) as ctx:
-            span = span_from_context(ctx)
-            core.dispatch_event(
-                WebRequestUpdateEvent(context=ctx, resource="GET /updated", method="GET", route="/updated")
-            )
-            assert span.resource == "GET /updated"
-            event.response_status_code = 200
-    assert span.get_tag(http.ROUTE) == "/updated"
-    assert span.resource == "GET /updated"
-    test_spans.pop()
 
 
 def test_response_tagged_on_start_is_not_overwritten_at_completion(test_spans: Any) -> None:

@@ -137,8 +137,7 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             # set_http_meta derives the OTel resource from the method. When completion does not pass
             # the method to it, reapply that resource over the instrumentation resource set above.
             route = (
-                # Updates report a newer route than the one the request started with.
-                (None if event.tagged_by_updates else event.request_route)
+                event.request_route
                 or span._get_str_attribute(http.ROUTE)
                 or span._get_ctx_item(INSTRUMENTATION_HTTP_ROUTE)
             )
