@@ -13,9 +13,6 @@ from ddtrace.internal.settings import env
 from ddtrace.internal.wrapping.context import WrappingContext
 
 
-if t.TYPE_CHECKING:
-    import selenium.webdriver.remote.webdriver
-
 log = get_logger(__name__)
 
 T = t.TypeVar("T")
@@ -45,56 +42,34 @@ config._add(
 )
 
 
-class SeleniumWrappingContextBase(WrappingContext):
-    def _handle_enter(self) -> None:
-        pass
-
-    def _handle_return(self) -> None:
-        pass
-
-    def _get_webdriver_instance(self) -> selenium.webdriver.remote.webdriver.WebDriver:
-        try:
-            return self.get_local("self")
-        except KeyError:
-            log.debug("Could not get Selenium WebDriver instance")
-            return None
-
-    def __enter__(self) -> SeleniumWrappingContextBase:
-        super().__enter__()
-
-        try:
-            self._handle_enter()
-        except Exception:  # noqa: E722
-            log.debug("Error handling selenium instrumentation enter", exc_info=True)
-
-        return self
-
+class SeleniumGetWrappingContext(WrappingContext):
     def __return__(self, value: T) -> T:
-        """Always return the original value no matter what our instrumentation does"""
         try:
-            self._handle_return()
-        except Exception:  # noqa: E722
-            log.debug("Error handling instrumentation return", exc_info=True)
+            core.dispatch_event(
+                BrowserPageLoadedEvent(
+                    driver=self.get_local("self"), driver_name="selenium", driver_version=get_version()
+                )
+            )
+        except Exception:
+            log.debug("Error reporting a loaded page", exc_info=True)
 
         # super(), not a bare return: the base __return__ is what pops this call's storage off
         # the context variable, and returning value directly leaks one dict per wrapped call.
-        return t.cast(T, super().__return__(value))
+        return super().__return__(value)
 
 
-class SeleniumGetWrappingContext(SeleniumWrappingContextBase):
-    def _handle_return(self) -> None:
-        driver = self._get_webdriver_instance()
-        if driver is not None:
+class SeleniumQuitWrappingContext(WrappingContext):
+    def __enter__(self) -> SeleniumQuitWrappingContext:
+        super().__enter__()
+
+        try:
             core.dispatch_event(
-                BrowserPageLoadedEvent(driver=driver, driver_name="selenium", driver_version=get_version())
+                BrowserClosingEvent(driver=self.get_local("self"), flush_wait_ms=config.selenium.flush_sleep_ms)
             )
+        except Exception:
+            log.debug("Error reporting a closing browser", exc_info=True)
 
-
-class SeleniumQuitWrappingContext(SeleniumWrappingContextBase):
-    def _handle_enter(self) -> None:
-        driver = self._get_webdriver_instance()
-        if driver is not None:
-            core.dispatch_event(BrowserClosingEvent(driver=driver, flush_wait_ms=config.selenium.flush_sleep_ms))
+        return self
 
 
 def get_version() -> str:

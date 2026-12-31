@@ -67,7 +67,7 @@ def enable_selenium_integration() -> None:
     """
     Patch Selenium so browser tests get test visibility tags (test.is_browser, test.browser.*).
 
-    The browser subscribers look for the root span with type=test that `trace_context()` creates.
+    The Selenium integration looks for the root span with type=test that `trace_context()` creates.
     """
     try:
         from ddtrace.contrib.internal.selenium.patch import patch as patch_selenium
@@ -129,7 +129,7 @@ def _ddtrace_context() -> t.Generator[DDTraceTestContext, None, None]:
     ddtrace.tracer.context_provider.activate(None)
 
     with ddtrace.tracer.trace(DDTESTOPT_ROOT_SPAN_RESOURCE) as root_span:
-        root_span.set_tag("type", "test")  # The browser subscribers check the span type.
+        root_span.set_tag("type", "test")  # Selenium integration checks the span type.
         root_span.set_tag("span.kind", "test")
         yield DDTraceTestContext(root_span)
 

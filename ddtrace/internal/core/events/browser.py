@@ -1,22 +1,7 @@
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from typing import Protocol
 
 from ddtrace.internal.core.events import Event
-
-
-class WebDriver(Protocol):
-    """The part of a W3C WebDriver client that products use to act on the browser."""
-
-    @property
-    def capabilities(self) -> Mapping[str, Any]: ...
-
-    def add_cookie(self, cookie_dict: dict[str, Any]) -> None: ...
-
-    def delete_cookie(self, name: str) -> None: ...
-
-    def execute_script(self, script: str) -> Any: ...
 
 
 @dataclass
@@ -25,7 +10,8 @@ class BrowserPageLoadedEvent(Event):
 
     event_name = "browser.page.loaded"
 
-    driver: WebDriver
+    # A W3C WebDriver client
+    driver: Any
     driver_name: str
     driver_version: str
 
@@ -36,6 +22,7 @@ class BrowserClosingEvent(Event):
 
     event_name = "browser.closing"
 
-    driver: WebDriver
+    # A W3C WebDriver client
+    driver: Any
     # How long the library waits for the browser to send its data before it closes
-    flush_wait_ms: int = 0
+    flush_wait_ms: int

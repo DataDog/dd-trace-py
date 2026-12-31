@@ -19,7 +19,7 @@ def _driver() -> mock.Mock:
 
 def _visit(driver: mock.Mock) -> None:
     core.dispatch_event(BrowserPageLoadedEvent(driver=driver, driver_name="other", driver_version="1.2"))
-    core.dispatch_event(BrowserClosingEvent(driver=driver))
+    core.dispatch_event(BrowserClosingEvent(driver=driver, flush_wait_ms=0))
 
 
 def test_browser_test_of_another_library() -> None:
