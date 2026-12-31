@@ -295,3 +295,13 @@ class PynamodbTest(TracerTestCase):
         assert span.service == "env-pynamodb", span.service
         assert len(list_result["TableNames"]) == 1
         assert list_result["TableNames"][0] == "Test"
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="web", DD_VERSION="1.2"))
+    @mock_aws
+    def test_span_keeps_the_version_of_its_trace(self):
+        with self.tracer.trace("web.request"):
+            self.conn.list_tables()
+
+        request, span = self.get_spans()
+        assert (request.service, request.get_tag("version")) == ("web", "1.2")
+        assert (span.service, span.get_tag("version")) == ("pynamodb", "1.2")

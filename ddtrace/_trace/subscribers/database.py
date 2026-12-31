@@ -28,4 +28,3 @@ class DatabaseTracingSubscriber(TracingSubscriber[DatabaseOperationEvent]):
                 span._set_attribute(db.ROWCOUNT, result.row_count)
             if result.row_number is not None:
                 span._set_attribute("db.rownumber", result.row_number)
-            span.set_tags(result.tags)

@@ -6,12 +6,11 @@ from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
 from ddtrace._trace.events import DatastoreOperationEvent
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
-from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_cloud_api_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils import get_argument_value
@@ -139,7 +138,7 @@ QUERY_ARGS_DD_TAG_MAP = {
 }
 
 
-def _search_event(query_text: Any, query_args: Any) -> DatastoreOperationEvent:
+def _search_context(query_text: Any, query_args: Any) -> core.ExecutionContext[DatastoreOperationEvent]:
     tags: dict[str, Any] = {}
     if config.algoliasearch.collect_query_text and query_text is not None:
         tags["query.text"] = query_text
@@ -151,17 +150,20 @@ def _search_event(query_text: Any, query_args: Any) -> DatastoreOperationEvent:
                 # Booleans are string tags here, not metrics.
                 tags[f"query.args.{tag_name}"] = str(value) if isinstance(value, (bool, bytes)) else value
 
-    return DatastoreOperationEvent(
+    event = DatastoreOperationEvent(
         component=config.algoliasearch.integration_name,
         integration_config=config.algoliasearch,
         operation_name=schematize_cloud_api_operation(
             "algoliasearch.search", cloud_provider="algoliasearch", cloud_service="search"
         ),
         span_type=SpanTypes.HTTP,
-        service=ext_service(None, config.algoliasearch),
-        service_mode=ServiceMode.RESOLVE_AFTER_START,
         tags=tags,
     )
+    event.resolve_service_on_end = False
+    ctx = core.context_with_event(event)
+    # Set after the span starts, so the span keeps the version of its trace.
+    ctx.set_item("service", ext_service(None, config.algoliasearch))
+    return ctx
 
 
 def _set_result(
@@ -169,7 +171,7 @@ def _set_result(
 ) -> None:
     counters = {"processing_time_ms": processing_time_ms, "number_of_hits": number_of_hits}
     tags = {name: value for name, value in counters.items() if value is not None}
-    ctx.event.result = DatabaseResultEvent(context=ctx, tags=tags)
+    core.dispatch_event(ContextUpdateEvent(context=ctx, tags=tags))
 
 
 def _patched_search(
@@ -193,7 +195,7 @@ def _patched_search(
     query_text = get_argument_value(wrapt_args, wrapt_kwargs, 0, "query", optional=True)
     query_args = get_argument_value(wrapt_args, wrapt_kwargs, 1, function_query_arg_name, optional=True)
 
-    with core.context_with_event(_search_event(query_text, query_args)) as ctx:
+    with _search_context(query_text, query_args) as ctx:
         # Result would look like this
         # {
         #   'hits': [
@@ -238,9 +240,11 @@ def _v4_search_params(wrapt_args: tuple[Any, ...], wrapt_kwargs: dict[str, Any])
     return params if isinstance(params, dict) else {}
 
 
-def _v4_search_event(wrapt_args: tuple[Any, ...], wrapt_kwargs: dict[str, Any]) -> DatastoreOperationEvent:
+def _v4_search_context(
+    wrapt_args: tuple[Any, ...], wrapt_kwargs: dict[str, Any]
+) -> core.ExecutionContext[DatastoreOperationEvent]:
     params = _v4_search_params(wrapt_args, wrapt_kwargs)
-    return _search_event(params.get("query"), params)
+    return _search_context(params.get("query"), params)
 
 
 def _set_v4_result(ctx: core.ExecutionContext[DatastoreOperationEvent], result: Any) -> None:
@@ -254,7 +258,7 @@ def _patched_search_single_index(
     if not is_tracing_enabled():
         return func(*wrapt_args, **wrapt_kwargs)
 
-    with core.context_with_event(_v4_search_event(wrapt_args, wrapt_kwargs)) as ctx:
+    with _v4_search_context(wrapt_args, wrapt_kwargs) as ctx:
         result = func(*wrapt_args, **wrapt_kwargs)
         _set_v4_result(ctx, result)
         return result
@@ -266,7 +270,7 @@ async def _patched_search_single_index_async(
     if not is_tracing_enabled():
         return await func(*wrapt_args, **wrapt_kwargs)
 
-    with core.context_with_event(_v4_search_event(wrapt_args, wrapt_kwargs)) as ctx:
+    with _v4_search_context(wrapt_args, wrapt_kwargs) as ctx:
         result = await func(*wrapt_args, **wrapt_kwargs)
         _set_v4_result(ctx, result)
         return result

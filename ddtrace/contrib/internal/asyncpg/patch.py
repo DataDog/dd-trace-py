@@ -20,8 +20,8 @@ from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
-from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.core.events.database import DbQueryEvent
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
@@ -88,8 +88,8 @@ async def _traced_connect(
         tags[db.SYSTEM] = DBMS_NAME
         conn._protocol._datadog_db_tags = tags
         if ctx is not None:
-            # Connection metadata is only known once connected, so it is published as the result.
-            event.result = DatabaseResultEvent(context=ctx, tags=tags)
+            # Connection metadata is only known once connected.
+            core.dispatch_event(ContextUpdateEvent(context=ctx, tags={**tags}))
         return conn
 
 

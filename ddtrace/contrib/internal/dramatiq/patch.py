@@ -4,7 +4,6 @@ from typing import Callable
 import dramatiq
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
@@ -60,18 +59,20 @@ def _traced_send_with_options(
     if not is_tracing_enabled():
         return func(*args, **kwargs)
 
-    with core.context_with_event(
+    ctx = core.context_with_event(
         TracingEvent.create(
-            # dramatiq spans have no component tag and are not measured.
-            component=None,
+            component=config.dramatiq.integration_name,
+            # dramatiq spans are not measured.
             measured=False,
             integration_config=config.dramatiq,
             operation_name="dramatiq.Actor.send_with_options",
             span_type=SpanTypes.WORKER,
             span_kind=SpanKind.PRODUCER,
-            service=ext_service(None, config.dramatiq),
-            service_mode=ServiceMode.RESOLVE_AFTER_START,
+            resolve_service_on_end=False,
             tags={"actor.name": instance.actor_name, "actor.options": instance.options},
         )
-    ):
+    )
+    # Set after the span starts, so the span keeps the version of its trace.
+    ctx.set_item("service", ext_service(None, config.dramatiq))
+    with ctx:
         return func(*args, **kwargs)

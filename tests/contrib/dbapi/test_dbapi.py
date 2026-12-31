@@ -804,13 +804,12 @@ def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
             args = ("SELECT 1",)
             prepare = DatabaseQueryPrepareEvent(context=context, args=args, kwargs={}, integration_config=cfg)
             handle_query_prepare_event(prepare)
-            operation.result = DatabaseResultEvent(context=context, row_count=99, tags={"wrong.target": "yes"})
+            operation.result = DatabaseResultEvent(context=context, row_count=99)
             DatabaseTracingSubscriber.on_ended(context, (None, None, None))
             assert find_span_on_context(context) is None
             assert prepare.args is args
             assert tracer.current_span() is parent
         assert parent.get_metric("db.row_count") is None
-        assert parent.get_tag("wrong.target") is None
 
     propagator.inject.assert_not_called()
     assert len(test_spans.spans) == 1
