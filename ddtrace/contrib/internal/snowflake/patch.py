@@ -8,7 +8,7 @@ from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal.core.events.update import ContextUpdateEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.formats import asbool
@@ -50,9 +50,10 @@ class _SFTracedCursor(TracedCursor):
     def executemany(self, command: str, *args: object, **kwargs: object) -> object:
         return super().executemany(command, *args, **kwargs)
 
-    def _report_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> None:
-        super()._report_result(context)
-        core.dispatch_event(ContextUpdateEvent(context=context, tags={"sfqid": self.__wrapped__.sfqid}))
+    def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
+        result = super()._get_post_execute_result(context)
+        result.tags["sfqid"] = self.__wrapped__.sfqid
+        return result
 
 
 def patch():

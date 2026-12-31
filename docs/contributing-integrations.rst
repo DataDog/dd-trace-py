@@ -114,9 +114,10 @@ Check out existing database integrations for examples of using the `dbapi`:
 Database integrations emit ``DatabaseOperationEvent`` through
 ``core.context_with_event()``. ``DatabaseTracingSubscriber`` extends the shared
 ``TracingSubscriber`` lifecycle and applies connection and result metadata.
-Non-SQL datastores emit ``DatastoreOperationEvent``, which takes their span
-type and shares that subscriber. DB-API cursor subclasses override
-``_report_result(context)`` to add their own tags, such as a driver query ID.
+DB-API cursor subclasses override ``_get_post_execute_result(context)`` to add
+result metadata such as driver query IDs. Non-SQL datastores emit
+``DatastoreOperationEvent``, which takes their span type and shares that
+subscriber.
 
 Emit ``DbQueryEvent`` for security subscribers before checking whether tracing
 is enabled. ``DatabaseQueryPrepareEvent`` exposes mutable query arguments after

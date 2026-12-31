@@ -162,7 +162,7 @@ class TracedCursor(wrapt.ObjectProxy):
                 yield args, kwargs
             finally:
                 try:
-                    self._report_result(ctx)
+                    ctx.event.result = self._get_post_execute_result(ctx)
                 except Exception:
                     log.debug("Error publishing database result metadata", exc_info=True)
 
@@ -227,10 +227,6 @@ class TracedCursor(wrapt.ObjectProxy):
         """Wraps the cursor.callproc method"""
         self._self_last_execute_operation = proc
         return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, None, proc, *args)
-
-    def _report_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> None:
-        """Report what the driver knows after the call. Subclasses send their own tags, such as a query id."""
-        context.event.result = self._get_post_execute_result(context)
 
     def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
         return DatabaseResultEvent(context=context, row_count=getattr(self.__wrapped__, "rowcount", None))

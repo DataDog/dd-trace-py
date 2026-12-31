@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 from typing import Optional
 from typing import Union
@@ -29,6 +30,7 @@ class DatabaseResultEvent(Event):
     context: core.ExecutionContext[DatabaseOperationBaseEvent]
     row_count: Any = None
     row_number: Any = None
+    tags: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
