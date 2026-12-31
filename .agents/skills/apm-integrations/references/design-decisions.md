@@ -116,8 +116,16 @@ Direct-span integrations moved onto events keep the spans they emit today:
   `ctx.set_item("service", service)` on the context before entering it.
 - If the integration did not set the service again at the end, set `resolve_service_on_end=False`. A service that the
   application sets during the operation then stays.
-- A `span_type` of `None`, or an empty `span_kind`, leaves that value off the span. `measured=False` leaves it
-  unmeasured. `start_ns`, set after creating the event, backdates a span.
+- `measured=False` leaves the span unmeasured. `start_ns`, set after creating the event, backdates it.
+
+Every event span has a component, a type and a kind:
+
+- If the span had no type, use `SpanTypes.CUSTOM`. Never give an internal span the type `web`: products treat those
+  spans as requests.
+- If it had no kind, use the role of the operation, and `SpanKind.INTERNAL` only when it neither serves nor calls
+  another process.
+- The one exception is `LlmRequestEvent`, whose type stays optional: LLM Observability uses the `llm` type to decide
+  what to submit, so a request that it does not submit has no type.
 
 New integrations use the defaults.
 

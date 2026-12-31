@@ -14,9 +14,10 @@
       "_dd.base_service": "",
       "_dd.origin": "appsec",
       "_dd.p.dm": "-5",
-      "_dd.p.tid": "69dd2d5b00000000",
+      "_dd.p.tid": "6b36c19600000000",
       "_dd.p.ts": "02",
       "_dd.runtime_family": "python",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "flask",
       "_dd.tags.process": "entrypoint.name:flask,entrypoint.type:script,entrypoint.workdir:project,svc.auto:flask",
       "actor.ip": "8.8.4.4",
@@ -28,29 +29,29 @@
       "http.request.headers.accept": "text/html",
       "http.request.headers.accept-encoding": "gzip, deflate",
       "http.request.headers.host": "0.0.0.0:8000",
-      "http.request.headers.user-agent": "python-requests/2.32.3",
+      "http.request.headers.user-agent": "python-requests/2.32.5",
       "http.request.headers.x-real-ip": "8.8.4.4",
       "http.response.headers.content-length": "1666",
       "http.response.headers.content-type": "text/html",
       "http.status_code": "403",
       "http.url": "http://0.0.0.0:8000/",
-      "http.useragent": "python-requests/2.32.3",
+      "http.useragent": "python-requests/2.32.5",
       "language": "python",
-      "runtime-id": "be1bd364c22840beb527acdb812ab827",
+      "runtime-id": "f50676a5b1944a9096accd60a30b98f2",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.appsec.enabled": 1.0,
       "_dd.appsec.event_rules.error_count": 0.0,
       "_dd.appsec.event_rules.loaded": 8.0,
-      "_dd.appsec.waf.duration": 23.083,
-      "_dd.appsec.waf.duration_ext": 81.45799995418201,
+      "_dd.appsec.waf.duration": 44.964,
+      "_dd.appsec.waf.duration_ext": 297.8541888296604,
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 2.0,
-      "process_id": 87498.0
+      "process_id": 445.0
     },
-    "duration": 723084,
+    "duration": 1838927,
     "meta_struct": {
       "appsec": {
         "triggers": [
@@ -58,13 +59,13 @@
             "rule": {
               "id": "blk-001-001",
               "name": "Block IP addresses",
+              "on_match": [
+                "block"
+              ],
               "tags": {
                 "type": "ip_addresses",
                 "category": "blocking"
-              },
-              "on_match": [
-                "block"
-              ]
+              }
             },
             "rule_matches": [
               {
@@ -73,8 +74,8 @@
                 "parameters": [
                   {
                     "address": "http.client_ip",
-                    "key_path": [],
                     "value": "8.8.4.4",
+                    "key_path": [],
                     "highlight": [
                       "8.8.4.4"
                     ]
@@ -82,13 +83,13 @@
                 ]
               }
             ],
-            "security_response_id": "225ec6e0-0010-402f-1b91-0f2c61eab1bf",
-            "span_id": 5674766294084452706
+            "security_response_id": "ed7f4eea-6a49-4adc-1bea-b3377b0b9d47",
+            "span_id": 4966459845887793345
           }
         ]
       }
     },
-    "start": 1776102747064911720
+    "start": 1798750614369906503
   },
      {
        "name": "flask.response",
@@ -97,11 +98,13 @@
        "trace_id": 0,
        "span_id": 2,
        "parent_id": 1,
+       "type": "custom",
        "meta": {
          "_dd.base_service": "",
          "_dd.svc_src": "flask",
-         "component": "flask"
+         "component": "flask",
+         "span.kind": "internal"
        },
-       "duration": 203750,
-       "start": 1776102747065418970
+       "duration": 666237,
+       "start": 1798750614371027656
      }]]

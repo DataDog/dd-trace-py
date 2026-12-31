@@ -101,8 +101,7 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
     if event.start_ns is not None:
         span.start_ns = event.start_ns
     span._set_attribute(COMPONENT, event.component)
-    if event.span_kind:
-        span._set_attribute(SPAN_KIND, event.span_kind)
+    span._set_attribute(SPAN_KIND, event.span_kind)
     for _k, _v in event.tags.items():
         span._set_attribute(_k, _v)
 
