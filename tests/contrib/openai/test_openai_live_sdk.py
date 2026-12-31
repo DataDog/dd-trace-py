@@ -114,6 +114,28 @@ def sdk_live():
     return pytest.importorskip("openai.resources.live.live")
 
 
+def freeze_live_clock(monkeypatch):
+    """Replace the Live observer's clocks with a manual millisecond clock that starts at zero.
+
+    The observer positions audio by send and receive time, while the fake server's
+    transcripts carry fixed windows. With the real clock, a slow worker shifts the audio
+    away from those windows and the captions are dropped as late.
+    """
+    clock = [0]
+    monkeypatch.setattr(
+        openai_live,
+        "time",
+        SimpleNamespace(time_ns=lambda: 1_000_000_000, monotonic=lambda: Fraction(clock[0], 1000)),
+    )
+    return clock
+
+
+@pytest.fixture
+def frozen_live_clock(monkeypatch):
+    return freeze_live_clock(monkeypatch)
+
+
+@pytest.mark.usefixtures("frozen_live_clock")
 @pytest.mark.parametrize("queued", [False, True])
 @pytest.mark.parametrize("rate", [16000, 24000])
 def test_live_sdk_sync_auto_observes_queued_and_raw_events(
@@ -148,6 +170,7 @@ def test_live_sdk_sync_auto_observes_queued_and_raw_events(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("frozen_live_clock")
 async def test_live_sdk_async_auto_observes(openai, openai_llmobs, test_spans, sdk_live, monkeypatch):
     pytest.importorskip("websockets")
     socket = AsyncSocket(events())
@@ -229,6 +252,7 @@ async def test_live_cancelled_send_is_not_captured():
     assert observed == []
 
 
+@pytest.mark.usefixtures("frozen_live_clock")
 def test_live_observer_malformed_frame_does_not_drop_later_audio(openai_llmobs, test_spans):
     from ddtrace import config
     from ddtrace.llmobs._integrations.openai import OpenAIIntegration
@@ -268,6 +292,7 @@ def test_live_reconnect_observes_fresh_socket_before_queue_flush(
     assert len(spans(test_spans)) == 8
 
 
+@pytest.mark.usefixtures("frozen_live_clock")
 def test_live_fork_manager_is_observed(openai, openai_llmobs, test_spans, sdk_live, monkeypatch):
     socket = Socket(events())
     mock_sync_connect(monkeypatch, lambda *args, **kwargs: socket)
@@ -279,6 +304,7 @@ def test_live_fork_manager_is_observed(openai, openai_llmobs, test_spans, sdk_li
     assert_turn(spans(test_spans))
 
 
+@pytest.mark.usefixtures("frozen_live_clock")
 def test_live_inflight_observer_survives_unpatch(openai, openai_llmobs, test_spans, sdk_live, monkeypatch):
     from ddtrace.contrib.internal.openai.patch import unpatch
 
@@ -385,6 +411,7 @@ def test_live_dropped_socket_finalizes_once(openai, openai_llmobs, test_spans, s
     assert spans(test_spans) == []
 
 
+@pytest.mark.usefixtures("frozen_live_clock")
 @pytest.mark.parametrize("rate,mime,raw", [(8000, "audio/pcmu", b"\x00" * 800), (8000, "audio/pcma", b"\x00" * 800)])
 def test_live_telephony_formats_are_decoded(openai, openai_llmobs, test_spans, sdk_live, monkeypatch, rate, mime, raw):
     messages = events(rate)
@@ -401,12 +428,7 @@ def test_live_telephony_formats_are_decoded(openai, openai_llmobs, test_spans, s
 
 
 def observer_with_clock(monkeypatch, rate=24000):
-    clock = [0]
-    monkeypatch.setattr(
-        openai_live,
-        "time",
-        SimpleNamespace(time_ns=lambda: 1_000_000_000, monotonic=lambda: Fraction(clock[0], 1000)),
-    )
+    clock = freeze_live_clock(monkeypatch)
     observer = openai_live.OpenAILiveObserver(SimpleNamespace())
     emitted = []
     monkeypatch.setattr(observer, "_emit", lambda turn, metadata: emitted.append((turn, metadata)))
@@ -804,14 +826,8 @@ def test_live_input_send_stall_is_recorded_as_a_pause(monkeypatch):
 
 @pytest.mark.parametrize("finalization", ["traffic", "close", "gc"])
 def test_live_disabled_mid_session_does_not_create_apm_payload_spans(
-    openai, openai_llmobs, test_spans, sdk_live, monkeypatch, finalization
+    openai, openai_llmobs, test_spans, sdk_live, monkeypatch, frozen_live_clock, finalization
 ):
-    clock = [0]
-    monkeypatch.setattr(
-        openai_live,
-        "time",
-        SimpleNamespace(time_ns=lambda: 1_000_000_000, monotonic=lambda: Fraction(clock[0], 1000)),
-    )
     socket = Socket(events())
     mock_sync_connect(monkeypatch, lambda *args, **kwargs: socket)
     connection = openai.OpenAI().live.connect().enter()
@@ -822,7 +838,7 @@ def test_live_disabled_mid_session_does_not_create_apm_payload_spans(
     writer = openai_llmobs._instance._llmobs_span_writer
     openai_llmobs.disable()
     writer.enqueue.reset_mock()
-    clock[0] = 5000
+    frozen_live_clock[0] = 5000
     if finalization == "traffic":
         connection.recv()
         connection.close()
