@@ -876,6 +876,23 @@ def _eventbridge_produce():
     return _mutate(botocore_dsm.handle_eventbridge_produce, carrier, None, None, "events", carrier, {}, entry)
 
 
+def _eventbridgev2_produce():
+    carrier = {}
+    params = {"EventBusArn": "arn:aws:events:us-east-1:123456789012:event-busv2/rc-bus/abc123"}
+    entry = {"DetailType": "rc-detail", "Detail": "{}"}
+    return _mutate(
+        botocore_dsm.handle_eventbridgev2_produce,
+        carrier,
+        None,
+        "PutEvents",
+        params,
+        entry,
+        carrier,
+        2,
+        "rc-detail",
+    )
+
+
 def _sqs_produce():
     carrier = {}
     params = {"QueueUrl": SQS_QUEUE_URL, "MessageBody": "payload"}
@@ -963,6 +980,7 @@ def _recorded_anything(processor):
 HOOK_CASES = {
     "botocore-kinesis-produce": (_kinesis_produce, True),
     "botocore-eventbridge-produce": (_eventbridge_produce, True),
+    "botocore-eventbridgev2-produce": (_eventbridgev2_produce, True),
     "botocore-sqs-produce": (_sqs_produce, True),
     "botocore-sqs-prepare": (_sqs_prepare, False),
     "botocore-sqs-receive": (_sqs_receive, True),

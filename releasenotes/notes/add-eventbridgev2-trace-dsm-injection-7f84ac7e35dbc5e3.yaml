@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    botocore: Adds AWS EventBridgeV2 (``eventsv2``) client span tagging, distributed trace context
+    injection, and Data Streams Monitoring produce checkpoints for ``PutEvents`` and ``PutRawEvents``.
+    Set ``DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED=false`` (default ``true``) to
+    disable injecting the ``datadog`` trace context attribute while preserving client spans and Data
+    Streams Monitoring checkpoints.
