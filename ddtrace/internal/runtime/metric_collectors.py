@@ -11,6 +11,7 @@ from .constants import CPU_TIME_SYS
 from .constants import CPU_TIME_USER
 from .constants import CTX_SWITCH_INVOLUNTARY
 from .constants import CTX_SWITCH_VOLUNTARY
+from .constants import GC_COLLECTED_GENS
 from .constants import GC_COLLECTIONS_GENS
 from .constants import GC_COUNT_GENS
 from .constants import GC_PAUSE_MAX
@@ -31,18 +32,18 @@ class RuntimeMetricCollector(ValueCollector[tuple[str, MetricValue]]):
     periodic = True
 
 
-def _read_gc_collections(gc_mod: ModuleType) -> list[int]:
-    """Return per-generation collections counts from gc.get_stats()."""
+def _read_gc_stat(gc_mod: ModuleType, key: str) -> list[int]:
+    """Return per-generation values for a gc.get_stats() key."""
     get_stats = getattr(gc_mod, "get_stats", None)
     if get_stats is None:
         return [0] * GEN_COUNT
     stats: list[dict[str, int]] = get_stats()
-    collections: list[int] = []
+    values: list[int] = []
     i: int
     for i in range(GEN_COUNT):
         row: dict[str, int] = stats[i] if i < len(stats) else {}
-        collections.append(int(row.get("collections", 0)))
-    return collections
+        values.append(int(row.get(key, 0)))
+    return values
 
 
 def _delta(current: list[int], previous: list[int]) -> list[int]:
@@ -50,23 +51,25 @@ def _delta(current: list[int], previous: list[int]) -> list[int]:
 
 
 class GCRuntimeMetricCollector(RuntimeMetricCollector):
-    """Collector for CPython GC counts, collection stats, and STW pause time.
+    """Collector for CPython GC counts, collection/collected stats, and STW pause time.
 
     gc.count.genN remains the gc.get_count() allocation counters.
-    Collection/pause metrics are interval deltas, matching CPU time.
+    Collection/collected/pause metrics are interval deltas, matching CPU time.
     """
 
     required_modules = ["gc"]
     _monitor: Optional[GCPauseMonitor] = None
     _prev_collections: list[int] = []
+    _prev_collected: list[int] = []
 
     def _on_modules_load(self) -> None:
         monitor: Optional[GCPauseMonitor] = None
         try:
             gc_mod: ModuleType = self.modules["gc"]
-            # Seed collections before gc.callbacks is installed so an enable-time
-            # collection is not a pause without a matching collections delta.
-            self._prev_collections: list[int] = _read_gc_collections(gc_mod)
+            # Seed baselines before gc.callbacks is installed so an enable-time
+            # collection is not a pause without matching collections/collected deltas.
+            self._prev_collections: list[int] = _read_gc_stat(gc_mod, "collections")
+            self._prev_collected: list[int] = _read_gc_stat(gc_mod, "collected")
             monitor = gc_pause_monitor()
             monitor.acquire()
             forksafe.register(self._reset_state)
@@ -81,7 +84,8 @@ class GCRuntimeMetricCollector(RuntimeMetricCollector):
         gc_mod: Optional[ModuleType] = self.modules.get("gc")
         if gc_mod is None:
             return
-        self._prev_collections: list[int] = _read_gc_collections(gc_mod)
+        self._prev_collections: list[int] = _read_gc_stat(gc_mod, "collections")
+        self._prev_collected: list[int] = _read_gc_stat(gc_mod, "collected")
 
     def stop(self) -> None:
         monitor: Optional[GCPauseMonitor] = self._monitor
@@ -101,16 +105,21 @@ class GCRuntimeMetricCollector(RuntimeMetricCollector):
             pause = None
 
         gc_mod: ModuleType = self.modules["gc"]
-        collections: list[int] = _read_gc_collections(gc_mod)
-        prev: list[int] = self._prev_collections
+        collections: list[int] = _read_gc_stat(gc_mod, "collections")
+        collected: list[int] = _read_gc_stat(gc_mod, "collected")
+        prev_collections: list[int] = self._prev_collections
+        prev_collected: list[int] = self._prev_collected
         self._prev_collections: list[int] = collections
+        self._prev_collected: list[int] = collected
 
         metrics: list[tuple[str, MetricValue]] = []
         name: str
         n: int
         for name, n in zip(GC_COUNT_GENS, gc_mod.get_count()):
             metrics.append((name, n))
-        for name, n in zip(GC_COLLECTIONS_GENS, _delta(collections, prev)):
+        for name, n in zip(GC_COLLECTIONS_GENS, _delta(collections, prev_collections)):
+            metrics.append((name, n))
+        for name, n in zip(GC_COLLECTED_GENS, _delta(collected, prev_collected)):
             metrics.append((name, n))
         metrics.append((GC_PAUSE_TIME, 0 if pause is None else pause.total_ns))
         metrics.append((GC_PAUSE_MAX, 0 if pause is None else pause.max_ns))

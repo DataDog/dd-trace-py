@@ -7,11 +7,21 @@ GC_COLLECTIONS_GEN0: str = "runtime.python.gc.collections.gen0"
 GC_COLLECTIONS_GEN1: str = "runtime.python.gc.collections.gen1"
 GC_COLLECTIONS_GEN2: str = "runtime.python.gc.collections.gen2"
 
+# Deltas of gc.get_stats() collected (objects reclaimed) over the flush interval.
+GC_COLLECTED_GEN0: str = "runtime.python.gc.collected.gen0"
+GC_COLLECTED_GEN1: str = "runtime.python.gc.collected.gen1"
+GC_COLLECTED_GEN2: str = "runtime.python.gc.collected.gen2"
+
 GC_COUNT_GENS: tuple[str, str, str] = (GC_COUNT_GEN0, GC_COUNT_GEN1, GC_COUNT_GEN2)
 GC_COLLECTIONS_GENS: tuple[str, str, str] = (
     GC_COLLECTIONS_GEN0,
     GC_COLLECTIONS_GEN1,
     GC_COLLECTIONS_GEN2,
+)
+GC_COLLECTED_GENS: tuple[str, str, str] = (
+    GC_COLLECTED_GEN0,
+    GC_COLLECTED_GEN1,
+    GC_COLLECTED_GEN2,
 )
 
 # Stop-the-world pause over the flush interval, nanoseconds.
@@ -35,6 +45,9 @@ GC_RUNTIME_METRICS: set[str] = set(
         GC_COLLECTIONS_GEN0,
         GC_COLLECTIONS_GEN1,
         GC_COLLECTIONS_GEN2,
+        GC_COLLECTED_GEN0,
+        GC_COLLECTED_GEN1,
+        GC_COLLECTED_GEN2,
         GC_PAUSE_TIME,
         GC_PAUSE_MAX,
     ]
