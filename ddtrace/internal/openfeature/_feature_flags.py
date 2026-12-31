@@ -12,9 +12,6 @@ def enable_remote_config() -> None:
 
 def set_domain_provider(domain: str) -> None:
     # The OpenFeature SDK is optional, so it is imported only when a provider is requested.
-    from openfeature import api
+    from ddtrace.internal.openfeature._provider import set_domain_provider as _set_domain_provider
 
-    from ddtrace.internal.openfeature._provider import DataDogProvider
-
-    # Non-blocking: registers for configuration callbacks without waiting for delivery.
-    api.set_provider(DataDogProvider(initialization_timeout=0), domain)
+    _set_domain_provider(domain, initialization_timeout=0)
