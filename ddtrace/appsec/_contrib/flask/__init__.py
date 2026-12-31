@@ -216,13 +216,6 @@ def _on_pre_tracedrequest(ctx: ExecutionContext[Event]) -> None:
             block_request()
 
 
-def _on_block_decided(callback: Callable[[], Any]) -> None:
-    if not asm_config._asm_enabled:
-        return
-
-    core.on("flask.block.request.content", callback, "block_requested")
-
-
 def _wsgi_make_block_content(
     ctx: ExecutionContext[Event], construct_url: Callable[[MutableMapping[str, str]], str]
 ) -> tuple[int, list[tuple[str, str]], bytes]:
@@ -273,7 +266,6 @@ def listen() -> None:
     core.on("flask.finalize_request.post", _set_headers_and_response)
     core.on("flask.wrapped_view", _on_wrapped_view, "callbacks")
     core.on("flask._patched_request", _on_pre_tracedrequest)
-    core.on("wsgi.block_decided", _on_block_decided)
     core.on("flask.start_response", _call_waf_first)
 
     core.on("wsgi.application.returned", _on_context_ended)
