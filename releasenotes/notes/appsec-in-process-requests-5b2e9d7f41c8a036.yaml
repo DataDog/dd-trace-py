@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes a regression introduced in v4.14.0 where a request sent by an ASGI or Flask
+    application to an ASGI or Flask application in the same process, for example with ``httpx.ASGITransport``, was not
+    fully analyzed and could replace the security tags of the first request, when both requests have the same service
+    name. A request between an ASGI application and a Flask application is recognized if its method, host, path or query
+    differs from those of the first request.
