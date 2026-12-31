@@ -67,6 +67,15 @@ class TestAzureServiceBusAioPatch(PatchTestCase.Base):
         self.assert_not_double_wrapped(azure_servicebus.ServiceBusSender.schedule_messages)
 
 
+def test_send_without_a_message_has_a_component(test_spans: TracerSpanContainer) -> None:
+    sender = SimpleNamespace(entity_name="queue1", fully_qualified_namespace="namespace")
+
+    _patched_send_messages(lambda message: None, sender, (None,), {})
+
+    (span,) = test_spans.pop()
+    assert span.get_tag("component") == "azure_servicebus"
+
+
 @pytest.mark.parametrize("propagation", (True, False))
 def test_list_messages_get_the_same_headers(test_spans: TracerSpanContainer, propagation: bool) -> None:
     sender = SimpleNamespace(entity_name="queue1", fully_qualified_namespace="namespace")

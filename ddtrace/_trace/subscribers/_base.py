@@ -84,7 +84,7 @@ def _finish_span(
         span.set_exc_info(exc_type, exc_value, exc_traceback)
     elif ctx.get_item("should_set_traceback", False):
         span.set_traceback()
-    if event.failed:
+    if ctx.event.failed:
         span.error = 1
     span.finish()
 

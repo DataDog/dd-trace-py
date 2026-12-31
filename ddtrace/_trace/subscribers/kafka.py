@@ -76,7 +76,7 @@ class KafkaProduceSubscriber(MessagingProduceSubscriber):
     def on_ended(
         cls,
         ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: KafkaProducerEvent = ctx.event
         set_kafka_meta(
@@ -98,7 +98,7 @@ class KafkaConsumeSubscriber(MessagingConsumeSubscriber):
     def on_ended(
         cls,
         ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: KafkaConsumeEvent = ctx.event
         span = span_from_context(ctx)

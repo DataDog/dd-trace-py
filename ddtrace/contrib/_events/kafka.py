@@ -25,14 +25,10 @@ class KafkaEvent(TracingEvent):
 class KafkaProducerEvent(MessagingProducerEvent, KafkaEvent):
     event_name = "kafka.produce"
 
-    overwrite_user_tags: bool = event_field(default=True)
-
 
 @dataclass
 class KafkaConsumeEvent(MessagingConsumeEvent, KafkaEvent):
     event_name = "kafka.consume"
-
-    overwrite_user_tags: bool = event_field(default=True)
 
     group_id: Optional[str] = event_field(default=None)
     received_message: Optional[bool] = event_field(default=None)
