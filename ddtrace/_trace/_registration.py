@@ -43,7 +43,7 @@ RABBITMQ_SUBSCRIBERS = SubscriberBundle(
 )
 AWS_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.aws",
-    subscribers=("AwsApiCallSubscriber", "AwsMessagingSubscriber"),
+    subscribers=("AwsApiCallSubscriber",),
 )
 LLM_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.llm",

@@ -65,7 +65,7 @@ def set_aws_request_tags(span: Span, event: AwsApiCallEvent) -> None:
     params = event.params
     region_name = event.region_name
 
-    span._set_attribute(aws.AGENT, event.agent)
+    span._set_attribute(aws.AGENT, event.integration_config.integration_name)
     if event.operation is not None:
         span._set_attribute(aws.OPERATION, event.operation)
     if region_name is not None:
@@ -80,13 +80,11 @@ def set_aws_request_tags(span: Span, event: AwsApiCallEvent) -> None:
             if hostname:
                 span._set_attribute("peer.service", hostname)
 
-    if params and event.tag_params:
+    if params and not event.integration_config.get("tag_no_params"):
         aws._add_api_param_span_tags(span, endpoint_name, params)
 
-    if (
-        event.tag_payloads
-        and config.botocore.get("payload_tagging_request")
-        and endpoint_name in config.botocore.get("payload_tagging_services")
+    if event.integration_config.get("payload_tagging_request") and endpoint_name in event.integration_config.get(
+        "payload_tagging_services", ()
     ):
         _PAYLOAD_TAGGER.expand_payload_as_tags(span, params, "aws.request.body")
 
@@ -97,10 +95,8 @@ def set_aws_response_tags(span: Span, event: AwsApiCallEvent, response: dict[str
         return None
     response_meta = response["ResponseMetadata"]
 
-    if (
-        event.tag_payloads
-        and config.botocore.get("payload_tagging_response")
-        and event.endpoint_name in config.botocore.get("payload_tagging_services")
+    if event.integration_config.get("payload_tagging_response") and event.endpoint_name in event.integration_config.get(
+        "payload_tagging_services", ()
     ):
         _PAYLOAD_TAGGER.expand_payload_as_tags(span, response_meta, "aws.response.body")
 

@@ -3,7 +3,6 @@ from typing import Any
 from typing import Optional
 
 from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.aws import AwsMessagingEvent
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.internal import core
 from ddtrace.internal.span_bus import span_from_context
@@ -16,6 +15,17 @@ from ddtrace.propagation.http import HTTPPropagator
 
 class AwsApiCallSubscriber(TracingSubscriber[AwsApiCallEvent]):
     event_names = (AwsApiCallEvent.event_name,)
+
+    @classmethod
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
+        event: AwsApiCallEvent = ctx.event
+        if event.message_headers is not None:
+            # HTTPPropagator.extract has no return annotation in the legacy propagation API.
+            parent = HTTPPropagator.extract(event.message_headers)  # type: ignore[no-untyped-call]
+            if parent.trace_id is not None:
+                event.distributed_context = parent
+                event.use_active_context = False
+        super()._on_context_started(ctx)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[Any]) -> None:
@@ -52,7 +62,7 @@ class AwsApiCallSubscriber(TracingSubscriber[AwsApiCallEvent]):
 
         if event.response is not None:
             set_aws_response_tags(span, event, event.response)
-            if event.add_span_pointers and event.operation is not None:
+            if event.integration_config.get("add_span_pointers") and event.operation is not None:
                 cls._add_span_pointers(span, event, event.operation)
 
     @staticmethod
@@ -73,17 +83,3 @@ class AwsApiCallSubscriber(TracingSubscriber[AwsApiCallEvent]):
                 pointer_hash=pointer.pointer_hash,
                 extra_attributes=pointer.extra_attributes,
             )
-
-
-class AwsMessagingSubscriber(AwsApiCallSubscriber):
-    event_names = (AwsMessagingEvent.event_name,)
-
-    @classmethod
-    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
-        event: AwsMessagingEvent = ctx.event
-        if event.message_headers is not None:
-            # HTTPPropagator.extract has no return annotation in the legacy propagation API.
-            parent = HTTPPropagator.extract(event.message_headers)  # type: ignore[no-untyped-call]
-            if parent.trace_id is not None:
-                event.parent = parent
-        super()._on_context_started(ctx)
