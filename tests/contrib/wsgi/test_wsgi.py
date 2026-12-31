@@ -2111,6 +2111,25 @@ def test_application_failure_reports_return_once(tracer: Any, test_spans: Any) -
     assert request_span.error == 1
 
 
+def test_interrupted_return_ends_the_request_span(tracer: Any, test_spans: Any) -> None:
+    request_spans: list[Any] = []
+
+    def returned(event: WebRequestReturnedEvent) -> None:
+        request_spans.append(span_from_context(event.context))
+        raise KeyboardInterrupt
+
+    core.on(WebRequestReturnedEvent.event_name, returned)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            DDWSGIMiddleware(application)(_environ(), lambda *args: None)
+    finally:
+        core.reset_listeners(WebRequestReturnedEvent.event_name, returned)
+
+    (request_span,) = request_spans
+    assert request_span.finished
+    assert request_span.get_tag("error.type") == "builtins.KeyboardInterrupt"
+
+
 def test_success_inside_handled_exception_reports_no_application_error(tracer: Any, test_spans: Any) -> None:
     returns: list[ExcInfoType] = []
 

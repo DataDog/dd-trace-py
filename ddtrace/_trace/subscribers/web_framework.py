@@ -18,7 +18,6 @@ from ddtrace._trace.subscribers._base import update_span
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace._trace.wsgi import WSGIRequestEvent
-from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal.core.events.web import WebRequestUpdateEvent
@@ -193,8 +192,6 @@ class WebRequestUpdateSubscriber(Subscriber):
             return
         if event.resource_route is not None:
             span._set_ctx_item(INSTRUMENTATION_HTTP_ROUTE, event.resource_route)
-        if event.measured:
-            span._set_attribute(_SPAN_MEASURED_KEY, 1)
         set_http_meta(
             span=span,
             integration_config=event.config,

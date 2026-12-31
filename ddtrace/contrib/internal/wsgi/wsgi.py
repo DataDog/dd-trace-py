@@ -290,7 +290,7 @@ class _DDWSGIMiddlewareBase:
             **self._request_event_fields(environ),
             measured=False,
         )
-        ctx = core.context_with_event(event)
+        ctx = core.context_with_event(event, dispatch_end_event=False)
         # Span processors consume these values synchronously during subscriber span creation.
         ctx.set_items(
             {
@@ -351,29 +351,32 @@ class _DDWSGIMiddlewareBase:
                         operation_name=self._response_span_name,
                         span_type="",
                         span_kind="",
-                        parent=ctx,
+                        use_active_context=False,
+                        distributed_context=span_from_context(ctx),
                         service=span_from_context(ctx).service,
                         measured=False,
                         resolve_service_on_end=False,
                         # A server closing the response early raises GeneratorExit; that is not an error.
                         ignored_exceptions=(GeneratorExit,),
-                    )
+                    ),
+                    dispatch_end_event=False,
                 ) as response_ctx:
-                    # After a disconnect there is no response to modify, and the span ends here.
+                    # After a disconnect there is no response to modify; the spans end below.
                     if stop_iteration_exception is None:
-                        self._response_span_modifier(span_from_context(response_ctx), closing_iterable)
-                        response = _wrap_response(
-                            environ,
-                            closing_iterable,
-                            functools.partial(_complete_response, ctx, response_ctx),
-                            self.app_is_iterator,
-                        )
-                        response_ctx.keep_open()
-                if stop_iteration_exception is None:
-                    ctx.keep_open()
-                else:
-                    # Close the request span without treating socket closure as an error.
-                    ctx.dispatch_ended_event()
+                        try:
+                            self._response_span_modifier(span_from_context(response_ctx), closing_iterable)
+                            response = _wrap_response(
+                                environ,
+                                closing_iterable,
+                                functools.partial(_complete_response, ctx, response_ctx),
+                                self.app_is_iterator,
+                            )
+                        except BaseException:
+                            response_ctx.dispatch_ended_event(*sys.exc_info())
+                            raise
+                if stop_iteration_exception is not None:
+                    # Close the spans without treating socket closure as an error.
+                    _complete_response(ctx, response_ctx, (None, None, None))
             except BaseException:
                 application_exc_info = sys.exc_info()
                 # End the request span here: security analysis still reads its final tags, and stops below.
@@ -392,6 +395,10 @@ class _DDWSGIMiddlewareBase:
                 try:
                     if core.has_listeners(WebRequestReturnedEvent.event_name):
                         core.dispatch_event(WebRequestReturnedEvent(context=ctx, exc_info=application_exc_info))
+                except BaseException:
+                    # The server never receives the response that would end the request span.
+                    ctx.dispatch_ended_event(*sys.exc_info())
+                    raise
                 finally:
                     application_exc_info = (None, None, None)
             if stop_iteration_exception is not None:
@@ -649,7 +656,8 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
                 span_type=SpanTypes.WEB,
                 span_kind=SpanKind.SERVER,
                 service=trace_utils.int_service(None, self._config),
-                parent=app_span,
+                use_active_context=False,
+                distributed_context=app_span,
                 measured=False,
                 resolve_service_on_end=False,
             )

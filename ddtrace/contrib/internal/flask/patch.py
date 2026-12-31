@@ -7,6 +7,7 @@ from werkzeug.exceptions import NotFound
 
 from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.template import TemplateRenderEvent
+from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.contrib import trace_utils
 from ddtrace.ext import http
 from ddtrace.internal import core
@@ -187,8 +188,8 @@ def _request_metadata(ctx, request, environ):
         # The route replaces it once Flask matched the request.
         # OTel span names never use the raw path; the span is named from the method and route later.
         resource=None if config._otel_trace_semantics_enabled else f"{request.method} {request.path}",
-        measured=True,
-        tags={FLASK_VERSION: flask_version_str},
+        # Requests that a product blocks before this point are not measured.
+        tags={FLASK_VERSION: flask_version_str, _SPAN_MEASURED_KEY: 1},
         method=request.method,
         url=url,
         raw_uri=raw_uri,

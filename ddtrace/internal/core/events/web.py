@@ -70,7 +70,6 @@ class WebRequestUpdateEvent(ContextUpdateEvent):
     integration_config: Any = event_field(default=None)
     # The route in resource. OTel semantics name the span from it, also when the span does not report http.route.
     resource_route: Optional[str] = event_field(default=None)
-    measured: bool = event_field(default=False)
     method: Optional[str] = event_field(default=None)
     url: Optional[str] = event_field(default=None)
     raw_uri: Optional[str] = event_field(default=None)
