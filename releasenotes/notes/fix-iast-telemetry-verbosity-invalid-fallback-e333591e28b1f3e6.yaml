@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where an unrecognized ``DD_IAST_TELEMETRY_VERBOSITY`` value enabled
+    debug-level telemetry metrics instead of falling back to the default ``INFORMATION`` verbosity.

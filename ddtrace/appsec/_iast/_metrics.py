@@ -39,11 +39,11 @@ _IAST_SPAN_METRICS: dict[str, int] = {}
 
 def get_iast_metrics_report_lvl(*args: object, **kwargs: object) -> int:
     report_lvl_name = asm_config._iast_telemetry_report_lvl.upper()
-    report_lvl = 3
     for lvl, lvl_name in IAST.METRICS_REPORT_LVLS:
         if report_lvl_name == lvl_name:
             return lvl
-    return report_lvl
+    # An unrecognized value falls back to the INFORMATION default of DD_IAST_TELEMETRY_VERBOSITY.
+    return TELEMETRY_INFORMATION_VERBOSITY
 
 
 def metric_verbosity(lvl: int) -> _MetricVerbosityDecorator:

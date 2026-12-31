@@ -143,6 +143,10 @@ def _assert_instrumented_sink(test_agent_session, telemetry_writer, vuln_type):
         (TELEMETRY_DEBUG_VERBOSITY, "MANDATORY", None),
         (TELEMETRY_INFORMATION_VERBOSITY, "MANDATORY", None),
         (TELEMETRY_MANDATORY_VERBOSITY, "MANDATORY", 1),
+        # An unrecognized value falls back to the INFORMATION default.
+        (TELEMETRY_DEBUG_VERBOSITY, "VERBOSE", None),
+        (TELEMETRY_INFORMATION_VERBOSITY, "VERBOSE", 1),
+        (TELEMETRY_MANDATORY_VERBOSITY, "VERBOSE", 1),
     ],
 )
 def test_metric_verbosity(lvl, env_lvl, expected_result):
