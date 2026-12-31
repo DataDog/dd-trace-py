@@ -12,6 +12,7 @@ from ddtrace.contrib.internal.trace_utils import extract_netloc_and_query_info_f
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import SpanKind
+from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings import env
@@ -50,7 +51,7 @@ class _WrappedConnectorClass(wrapt.ObjectProxy):
                 component=config.aiohttp.integration_name,
                 integration_config=config.aiohttp,
                 operation_name="%s.connect" % self.__class__.__name__,
-                span_type="",  # no SpanType matches
+                span_type=SpanTypes.CUSTOM,
                 span_kind=SpanKind.CLIENT,
                 measured=False,
             )
@@ -64,7 +65,7 @@ class _WrappedConnectorClass(wrapt.ObjectProxy):
                 component=config.aiohttp.integration_name,
                 integration_config=config.aiohttp,
                 operation_name="%s._create_connection" % self.__class__.__name__,
-                span_type="",  # no SpanType matches
+                span_type=SpanTypes.CUSTOM,
                 span_kind=SpanKind.CLIENT,
                 measured=False,
             )

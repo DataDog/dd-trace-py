@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 import threading
 from time import sleep
 from typing import Any
@@ -9,7 +8,6 @@ import pytest
 
 from ddtrace import config
 from ddtrace.internal import core
-from ddtrace.internal.core.events import Event
 
 
 def with_config_raise_value(raise_value: bool):
@@ -607,41 +605,6 @@ def clean_event_hub():
     core.reset_listeners()
     yield
     core.reset_listeners()
-
-
-@dataclass
-class DeferredEvent(Event):
-    event_name = "test.deferred"
-
-
-@pytest.fixture
-def ended(clean_event_hub):
-    """The exception type of every context.ended event, and whether the context was current at that time."""
-    calls = []
-    core.on("context.ended.test.deferred", lambda ctx, exc_info: calls.append((exc_info[0], core.current is ctx)))
-    return calls
-
-
-def test_keep_open(ended):
-    with core.context_with_event(DeferredEvent()) as ctx:
-        ctx.keep_open()
-    assert ended == []
-    assert core.current is not ctx
-    assert not ctx.ended
-    ctx.dispatch_ended_event()
-    ctx.dispatch_ended_event()
-    assert ctx.ended
-    assert ended == [(None, False)]
-
-
-@pytest.mark.parametrize("keep_open_first", (True, False))
-def test_keep_open_ends_on_exception(ended, keep_open_first):
-    with pytest.raises(KeyboardInterrupt):
-        with core.context_with_event(DeferredEvent()) as ctx:
-            if keep_open_first:
-                ctx.keep_open()
-            raise KeyboardInterrupt
-    assert ended == [(KeyboardInterrupt, True)]
 
 
 def test_event_result_bool(clean_event_hub):

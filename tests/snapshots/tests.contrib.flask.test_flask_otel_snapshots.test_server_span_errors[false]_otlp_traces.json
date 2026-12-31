@@ -18,7 +18,7 @@
           {
             "key": "runtime-id",
             "value": {
-              "stringValue": "6c458b96cb264558baae62022001cca4"
+              "stringValue": "fb6b48fa69b64d258503d5a77f2fdf3b"
             }
           },
           {
@@ -54,11 +54,11 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000001",
-              "traceState": "dd=p:d0628aab108617aa;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:767ecd56a685e3d1;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "name": "GET /redirect",
               "kind": 2,
-              "startTimeUnixNano": "1798737777889892695",
-              "endTimeUnixNano": "1798737777891858670",
+              "startTimeUnixNano": "1798753982653775426",
+              "endTimeUnixNano": "1798753982655469836",
               "attributes": [
                 {
                   "key": "_dd.measured",
@@ -75,7 +75,7 @@
                 {
                   "key": "_dd.p.tid",
                   "value": {
-                    "stringValue": "6b368f7100000000"
+                    "stringValue": "6b36cebe00000000"
                   }
                 },
                 {
@@ -177,7 +177,7 @@
                 {
                   "key": "process_id",
                   "value": {
-                    "intValue": "65"
+                    "intValue": "51"
                   }
                 },
                 {
@@ -201,7 +201,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:d0628aab108617aa;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:767ecd56a685e3d1;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -211,17 +211,17 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000002",
-              "traceState": "dd=p:652ee2dabd4d4da0;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:e812ad02373fca61;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000001",
               "name": "GET /redirect",
               "kind": 1,
-              "startTimeUnixNano": "1798737777890316636",
-              "endTimeUnixNano": "1798737777891360021",
+              "startTimeUnixNano": "1798753982654096967",
+              "endTimeUnixNano": "1798753982655004016",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
                   "value": {
-                    "stringValue": "flask"
+                    "stringValue": "m"
                   }
                 },
                 {
@@ -263,7 +263,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:652ee2dabd4d4da0;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:e812ad02373fca61;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -273,12 +273,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000003",
-              "traceState": "dd=p:6e7ead22dfaa0381;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:db3e892cb8bebf51;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000001",
               "name": "flask.response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777891396690",
-              "endTimeUnixNano": "1798737777891817743",
+              "startTimeUnixNano": "1798753982655042876",
+              "endTimeUnixNano": "1798753982655431075",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -311,9 +311,21 @@
                   }
                 },
                 {
+                  "key": "span.kind",
+                  "value": {
+                    "stringValue": "internal"
+                  }
+                },
+                {
+                  "key": "span.type",
+                  "value": {
+                    "stringValue": "custom"
+                  }
+                },
+                {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:6e7ead22dfaa0381;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:db3e892cb8bebf51;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -323,12 +335,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000004",
-              "traceState": "dd=p:2dc23bf8c0aeed86;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:08a01b00ef409c43;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.preprocess_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777890663195",
-              "endTimeUnixNano": "1798737777890709981",
+              "startTimeUnixNano": "1798753982654358685",
+              "endTimeUnixNano": "1798753982654404158",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -363,7 +375,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:2dc23bf8c0aeed86;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:08a01b00ef409c43;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -373,12 +385,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000005",
-              "traceState": "dd=p:307828f913f0f993;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:03a16d16cb5e734d;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.dispatch_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777890778559",
-              "endTimeUnixNano": "1798737777890898755",
+              "startTimeUnixNano": "1798753982654465032",
+              "endTimeUnixNano": "1798753982654593187",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -413,7 +425,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:307828f913f0f993;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:03a16d16cb5e734d;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -423,12 +435,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000006",
-              "traceState": "dd=p:f770954b3b0ebc2b;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:14f8dc0e863a53b4;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.process_response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777890999063",
-              "endTimeUnixNano": "1798737777891032671",
+              "startTimeUnixNano": "1798753982654688571",
+              "endTimeUnixNano": "1798753982654719037",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -463,7 +475,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:f770954b3b0ebc2b;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:14f8dc0e863a53b4;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -473,12 +485,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000007",
-              "traceState": "dd=p:b26fa06e066edd1a;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:c81f5edd6037416e;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.do_teardown_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777891187878",
-              "endTimeUnixNano": "1798737777891224449",
+              "startTimeUnixNano": "1798753982654864546",
+              "endTimeUnixNano": "1798753982654897719",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -513,7 +525,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:b26fa06e066edd1a;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:c81f5edd6037416e;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -523,12 +535,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000008",
-              "traceState": "dd=p:ab8db496ffdec773;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:c7ec88e33a9769a9;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000002",
               "name": "flask.do_teardown_appcontext",
               "kind": 1,
-              "startTimeUnixNano": "1798737777891275591",
-              "endTimeUnixNano": "1798737777891305810",
+              "startTimeUnixNano": "1798753982654945284",
+              "endTimeUnixNano": "1798753982654971688",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -563,7 +575,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:ab8db496ffdec773;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:c7ec88e33a9769a9;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -573,12 +585,12 @@
             {
               "traceId": "00000000000000000000000000000001",
               "spanId": "0000000000000009",
-              "traceState": "dd=p:ff31bf259ee37b5f;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0",
+              "traceState": "dd=p:a9907b950bace104;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0",
               "parentSpanId": "0000000000000005",
               "name": "/redirect",
               "kind": 1,
-              "startTimeUnixNano": "1798737777890856105",
-              "endTimeUnixNano": "1798737777890881205",
+              "startTimeUnixNano": "1798753982654538196",
+              "endTimeUnixNano": "1798753982654577564",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -613,7 +625,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:ff31bf259ee37b5f;s:1;t.dm:-0,ot=rv:3aa2493ef3f768;th:0"
+                    "stringValue": "dd=p:a9907b950bace104;s:1;t.dm:-0,ot=rv:7e46aa391392bf;th:0"
                   }
                 }
               ],
@@ -623,11 +635,11 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000a",
-              "traceState": "dd=p:0e0a6229848ea645;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:485b8147d870a171;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "name": "GET /missing",
               "kind": 2,
-              "startTimeUnixNano": "1798737777893628863",
-              "endTimeUnixNano": "1798737777895233592",
+              "startTimeUnixNano": "1798753982657136144",
+              "endTimeUnixNano": "1798753982658647252",
               "attributes": [
                 {
                   "key": "_dd.measured",
@@ -644,7 +656,7 @@
                 {
                   "key": "_dd.p.tid",
                   "value": {
-                    "stringValue": "6b368f7100000000"
+                    "stringValue": "6b36cebe00000000"
                   }
                 },
                 {
@@ -746,7 +758,7 @@
                 {
                   "key": "process_id",
                   "value": {
-                    "intValue": "65"
+                    "intValue": "51"
                   }
                 },
                 {
@@ -770,7 +782,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:0e0a6229848ea645;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:485b8147d870a171;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -780,17 +792,17 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000b",
-              "traceState": "dd=p:0bcd910ed842fa27;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:b1c308c4420278b7;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000a",
               "name": "GET /missing",
               "kind": 1,
-              "startTimeUnixNano": "1798737777893935496",
-              "endTimeUnixNano": "1798737777894801011",
+              "startTimeUnixNano": "1798753982657452885",
+              "endTimeUnixNano": "1798753982658222967",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
                   "value": {
-                    "stringValue": "flask"
+                    "stringValue": "m"
                   }
                 },
                 {
@@ -832,7 +844,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:0bcd910ed842fa27;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:b1c308c4420278b7;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -842,12 +854,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000c",
-              "traceState": "dd=p:96f9db58dd87947d;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:6e6e939798c1fe51;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000a",
               "name": "flask.response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777894827891",
-              "endTimeUnixNano": "1798737777895194413",
+              "startTimeUnixNano": "1798753982658255319",
+              "endTimeUnixNano": "1798753982658612660",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -880,9 +892,21 @@
                   }
                 },
                 {
+                  "key": "span.kind",
+                  "value": {
+                    "stringValue": "internal"
+                  }
+                },
+                {
+                  "key": "span.type",
+                  "value": {
+                    "stringValue": "custom"
+                  }
+                },
+                {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:96f9db58dd87947d;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:6e6e939798c1fe51;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -892,12 +916,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000d",
-              "traceState": "dd=p:d30ff114b5ac1351;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:16ffbc27d2e1f231;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.preprocess_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777894170572",
-              "endTimeUnixNano": "1798737777894209325",
+              "startTimeUnixNano": "1798753982657669590",
+              "endTimeUnixNano": "1798753982657705512",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -932,7 +956,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:d30ff114b5ac1351;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:16ffbc27d2e1f231;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -942,12 +966,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000e",
-              "traceState": "dd=p:ba45a1fc26246174;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:fb77c5f256bcc3e2;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.dispatch_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777894270330",
-              "endTimeUnixNano": "1798737777894409267",
+              "startTimeUnixNano": "1798753982657757065",
+              "endTimeUnixNano": "1798753982657872773",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -982,7 +1006,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:ba45a1fc26246174;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:fb77c5f256bcc3e2;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -992,12 +1016,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "000000000000000f",
-              "traceState": "dd=p:fda6cff513c6d160;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:053cc023f4af8d04;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.process_response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777894496897",
-              "endTimeUnixNano": "1798737777894527502",
+              "startTimeUnixNano": "1798753982657952822",
+              "endTimeUnixNano": "1798753982657978479",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1032,7 +1056,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:fda6cff513c6d160;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:053cc023f4af8d04;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -1042,12 +1066,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "0000000000000010",
-              "traceState": "dd=p:8d60e7783e1dbf04;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:386db4cbf4e8603b;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.do_teardown_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777894660974",
-              "endTimeUnixNano": "1798737777894697011",
+              "startTimeUnixNano": "1798753982658098348",
+              "endTimeUnixNano": "1798753982658128575",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1082,7 +1106,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:8d60e7783e1dbf04;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:386db4cbf4e8603b;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -1092,12 +1116,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "0000000000000011",
-              "traceState": "dd=p:e2465a1bb9fb58d0;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:8c474867fb55eef5;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000b",
               "name": "flask.do_teardown_appcontext",
               "kind": 1,
-              "startTimeUnixNano": "1798737777894745126",
-              "endTimeUnixNano": "1798737777894773015",
+              "startTimeUnixNano": "1798753982658171775",
+              "endTimeUnixNano": "1798753982658195677",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1132,7 +1156,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:e2465a1bb9fb58d0;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:8c474867fb55eef5;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -1142,12 +1166,12 @@
             {
               "traceId": "00000000000000000000000000000002",
               "spanId": "0000000000000012",
-              "traceState": "dd=p:debc53c4ff3b9583;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0",
+              "traceState": "dd=p:537115eb9e801db9;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0",
               "parentSpanId": "000000000000000e",
               "name": "/missing",
               "kind": 1,
-              "startTimeUnixNano": "1798737777894362973",
-              "endTimeUnixNano": "1798737777894391371",
+              "startTimeUnixNano": "1798753982657831625",
+              "endTimeUnixNano": "1798753982657858184",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1182,7 +1206,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:debc53c4ff3b9583;s:1;t.dm:-0,ot=rv:f3d8d967c36580;th:0"
+                    "stringValue": "dd=p:537115eb9e801db9;s:1;t.dm:-0,ot=rv:64e8cf6297597a;th:0"
                   }
                 }
               ],
@@ -1192,11 +1216,11 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000013",
-              "traceState": "dd=p:584ab8204dc24f61;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:5ed1007d765fb3fa;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "name": "GET /broken",
               "kind": 2,
-              "startTimeUnixNano": "1798737777896977734",
-              "endTimeUnixNano": "1798737777898523969",
+              "startTimeUnixNano": "1798753982660159641",
+              "endTimeUnixNano": "1798753982661583184",
               "attributes": [
                 {
                   "key": "_dd.measured",
@@ -1213,7 +1237,7 @@
                 {
                   "key": "_dd.p.tid",
                   "value": {
-                    "stringValue": "6b368f7100000000"
+                    "stringValue": "6b36cebe00000000"
                   }
                 },
                 {
@@ -1315,7 +1339,7 @@
                 {
                   "key": "process_id",
                   "value": {
-                    "intValue": "65"
+                    "intValue": "51"
                   }
                 },
                 {
@@ -1339,7 +1363,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:584ab8204dc24f61;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:5ed1007d765fb3fa;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1351,17 +1375,17 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000014",
-              "traceState": "dd=p:ed0f06f86de23c13;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:86c9f7a98b2b8758;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000013",
               "name": "GET /broken",
               "kind": 1,
-              "startTimeUnixNano": "1798737777897270549",
-              "endTimeUnixNano": "1798737777898110752",
+              "startTimeUnixNano": "1798753982660454754",
+              "endTimeUnixNano": "1798753982661188732",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
                   "value": {
-                    "stringValue": "flask"
+                    "stringValue": "m"
                   }
                 },
                 {
@@ -1403,7 +1427,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:ed0f06f86de23c13;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:86c9f7a98b2b8758;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1413,12 +1437,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000015",
-              "traceState": "dd=p:7242801c5ba07156;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:549cc0d0d24729a8;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000013",
               "name": "flask.response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777898137804",
-              "endTimeUnixNano": "1798737777898488391",
+              "startTimeUnixNano": "1798753982661218197",
+              "endTimeUnixNano": "1798753982661549888",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1451,9 +1475,21 @@
                   }
                 },
                 {
+                  "key": "span.kind",
+                  "value": {
+                    "stringValue": "internal"
+                  }
+                },
+                {
+                  "key": "span.type",
+                  "value": {
+                    "stringValue": "custom"
+                  }
+                },
+                {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:7242801c5ba07156;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:549cc0d0d24729a8;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1463,12 +1499,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000016",
-              "traceState": "dd=p:bceccda0e4d3683d;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:501dbd6a81a084b5;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000014",
               "name": "flask.preprocess_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777897524801",
-              "endTimeUnixNano": "1798737777897563217",
+              "startTimeUnixNano": "1798753982660670400",
+              "endTimeUnixNano": "1798753982660705288",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1503,7 +1539,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:bceccda0e4d3683d;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:501dbd6a81a084b5;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1513,12 +1549,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000017",
-              "traceState": "dd=p:8fb5187cabb96e42;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:062dbbaad0000e88;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000014",
               "name": "flask.dispatch_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777897624632",
-              "endTimeUnixNano": "1798737777897727811",
+              "startTimeUnixNano": "1798753982660755077",
+              "endTimeUnixNano": "1798753982660854358",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1553,7 +1589,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:8fb5187cabb96e42;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:062dbbaad0000e88;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1563,12 +1599,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000018",
-              "traceState": "dd=p:fb3dba931e2d0a1c;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:f0ad8053d60f9360;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000014",
               "name": "flask.process_response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777897807286",
-              "endTimeUnixNano": "1798737777897836357",
+              "startTimeUnixNano": "1798753982660925997",
+              "endTimeUnixNano": "1798753982660949956",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1603,7 +1639,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:fb3dba931e2d0a1c;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:f0ad8053d60f9360;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1613,12 +1649,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "0000000000000019",
-              "traceState": "dd=p:731e1cae273ba7e4;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:9e2f38ba14b7ec10;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000014",
               "name": "flask.do_teardown_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777897963897",
-              "endTimeUnixNano": "1798737777897996816",
+              "startTimeUnixNano": "1798753982661068405",
+              "endTimeUnixNano": "1798753982661098099",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1653,7 +1689,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:731e1cae273ba7e4;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:9e2f38ba14b7ec10;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1663,12 +1699,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "000000000000001a",
-              "traceState": "dd=p:3d22c4aa54ad73a1;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:c469fb4d79c6cdf5;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000014",
               "name": "flask.do_teardown_appcontext",
               "kind": 1,
-              "startTimeUnixNano": "1798737777898042223",
-              "endTimeUnixNano": "1798737777898081829",
+              "startTimeUnixNano": "1798753982661139165",
+              "endTimeUnixNano": "1798753982661162451",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1703,7 +1739,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:3d22c4aa54ad73a1;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:c469fb4d79c6cdf5;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1713,12 +1749,12 @@
             {
               "traceId": "00000000000000000000000000000003",
               "spanId": "000000000000001b",
-              "traceState": "dd=p:b95aca4ea768b1fd;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0",
+              "traceState": "dd=p:91f658e4abf0e2d3;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0",
               "parentSpanId": "0000000000000017",
               "name": "/broken",
               "kind": 1,
-              "startTimeUnixNano": "1798737777897689813",
-              "endTimeUnixNano": "1798737777897711967",
+              "startTimeUnixNano": "1798753982660815753",
+              "endTimeUnixNano": "1798753982660840713",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -1753,7 +1789,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:b95aca4ea768b1fd;s:1;t.dm:-0,ot=rv:3b0e967cfc145a;th:0"
+                    "stringValue": "dd=p:91f658e4abf0e2d3;s:1;t.dm:-0,ot=rv:e05383a2f83b08;th:0"
                   }
                 }
               ],
@@ -1763,11 +1799,11 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "000000000000001c",
-              "traceState": "dd=p:aa7e0d5e072b61ce;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:22181024abd43d6c;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "name": "GET /boom",
               "kind": 2,
-              "startTimeUnixNano": "1798737777900143623",
-              "endTimeUnixNano": "1798737777906985019",
+              "startTimeUnixNano": "1798753982663013243",
+              "endTimeUnixNano": "1798753982669740480",
               "attributes": [
                 {
                   "key": "_dd.measured",
@@ -1784,7 +1820,7 @@
                 {
                   "key": "_dd.p.tid",
                   "value": {
-                    "stringValue": "6b368f7100000000"
+                    "stringValue": "6b36cebe00000000"
                   }
                 },
                 {
@@ -1886,7 +1922,7 @@
                 {
                   "key": "process_id",
                   "value": {
-                    "intValue": "65"
+                    "intValue": "51"
                   }
                 },
                 {
@@ -1910,7 +1946,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:aa7e0d5e072b61ce;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:22181024abd43d6c;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -1922,17 +1958,17 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "000000000000001d",
-              "traceState": "dd=p:b9075b19ce908cbc;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:177f568fd5eae140;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001c",
               "name": "GET /boom",
               "kind": 1,
-              "startTimeUnixNano": "1798737777900485710",
-              "endTimeUnixNano": "1798737777905943382",
+              "startTimeUnixNano": "1798753982663258403",
+              "endTimeUnixNano": "1798753982669281552",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
                   "value": {
-                    "stringValue": "flask"
+                    "stringValue": "m"
                   }
                 },
                 {
@@ -1974,7 +2010,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:b9075b19ce908cbc;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:177f568fd5eae140;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -1984,12 +2020,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "000000000000001e",
-              "traceState": "dd=p:9c4e2ec02ec463cf;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:fa0035df15badc11;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001c",
               "name": "flask.response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777905976350",
-              "endTimeUnixNano": "1798737777906930964",
+              "startTimeUnixNano": "1798753982669314865",
+              "endTimeUnixNano": "1798753982669706929",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2022,9 +2058,21 @@
                   }
                 },
                 {
+                  "key": "span.kind",
+                  "value": {
+                    "stringValue": "internal"
+                  }
+                },
+                {
+                  "key": "span.type",
+                  "value": {
+                    "stringValue": "custom"
+                  }
+                },
+                {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:9c4e2ec02ec463cf;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:fa0035df15badc11;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2034,12 +2082,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "000000000000001f",
-              "traceState": "dd=p:df44f26b7b40bc6e;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:15a458e670ac2557;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001d",
               "name": "flask.preprocess_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777900730657",
-              "endTimeUnixNano": "1798737777900769926",
+              "startTimeUnixNano": "1798753982663475239",
+              "endTimeUnixNano": "1798753982663510127",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2074,7 +2122,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:df44f26b7b40bc6e;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:15a458e670ac2557;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2084,12 +2132,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "0000000000000020",
-              "traceState": "dd=p:b282b667a8c75e76;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:04bbd76d168453a8;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001d",
               "name": "flask.dispatch_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777900832154",
-              "endTimeUnixNano": "1798737777902966456",
+              "startTimeUnixNano": "1798753982663559054",
+              "endTimeUnixNano": "1798753982666688052",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2118,7 +2166,7 @@
                 {
                   "key": "error.stack",
                   "value": {
-                    "stringValue": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/patch.py\", line 770, in _patched_request\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/39ed9d2482b8/lib/python3.12/site-packages/flask/app.py\", line 902, in dispatch_request\n    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)  # type: ignore[no-any-return]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 64, in patch_func\n    return _wrap_call(wrapped, name, resource=resource, signal=signal, is_view=is_view, args=args, kwargs=kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 56, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 123, in boom\n    raise ValueError(\"request failed\")\nValueError: request failed\n"
+                    "stringValue": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/patch.py\", line 612, in _patched_request\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/39ed9d2482b8/lib/python3.12/site-packages/flask/app.py\", line 902, in dispatch_request\n    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)  # type: ignore[no-any-return]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 65, in patch_func\n    return _wrap_call(\n           ^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 123, in boom\n    raise ValueError(\"request failed\")\nValueError: request failed\n"
                   }
                 },
                 {
@@ -2142,7 +2190,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:b282b667a8c75e76;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:04bbd76d168453a8;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2155,12 +2203,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "0000000000000021",
-              "traceState": "dd=p:6cdd4713b25286df;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:665b03d88a289b99;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001d",
               "name": "flask.handle_user_exception",
               "kind": 1,
-              "startTimeUnixNano": "1798737777903058641",
-              "endTimeUnixNano": "1798737777903874252",
+              "startTimeUnixNano": "1798753982666766337",
+              "endTimeUnixNano": "1798753982667499019",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2189,7 +2237,7 @@
                 {
                   "key": "error.stack",
                   "value": {
-                    "stringValue": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 56, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/39ed9d2482b8/lib/python3.12/site-packages/flask/app.py\", line 917, in full_dispatch_request\n    rv = self.dispatch_request()\n         ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 87, in wrapper\n    return func(wrapped, instance, args, kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/patch.py\", line 770, in _patched_request\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/39ed9d2482b8/lib/python3.12/site-packages/flask/app.py\", line 902, in dispatch_request\n    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)  # type: ignore[no-any-return]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 64, in patch_func\n    return _wrap_call(wrapped, name, resource=resource, signal=signal, is_view=is_view, args=args, kwargs=kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 56, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 123, in boom\n    raise ValueError(\"request failed\")\nValueError: request failed\n"
+                    "stringValue": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/39ed9d2482b8/lib/python3.12/site-packages/flask/app.py\", line 917, in full_dispatch_request\n    rv = self.dispatch_request()\n         ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 90, in wrapper\n    return func(wrapped, instance, args, kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/patch.py\", line 612, in _patched_request\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/.cache/test-environments/39ed9d2482b8/lib/python3.12/site-packages/flask/app.py\", line 902, in dispatch_request\n    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)  # type: ignore[no-any-return]\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 65, in patch_func\n    return _wrap_call(\n           ^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 123, in boom\n    raise ValueError(\"request failed\")\nValueError: request failed\n"
                   }
                 },
                 {
@@ -2213,7 +2261,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:6cdd4713b25286df;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:665b03d88a289b99;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2226,12 +2274,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "0000000000000022",
-              "traceState": "dd=p:4408df5ab87fce24;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:7def12aea5badd67;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001d",
               "name": "flask.handle_exception",
               "kind": 1,
-              "startTimeUnixNano": "1798737777903962006",
-              "endTimeUnixNano": "1798737777905647686",
+              "startTimeUnixNano": "1798753982667567228",
+              "endTimeUnixNano": "1798753982669042005",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2266,7 +2314,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:4408df5ab87fce24;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:7def12aea5badd67;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2276,12 +2324,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "0000000000000023",
-              "traceState": "dd=p:58f5e9384e717ae2;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:4e06ebfab1c69446;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001d",
               "name": "flask.do_teardown_request",
               "kind": 1,
-              "startTimeUnixNano": "1798737777905784531",
-              "endTimeUnixNano": "1798737777905822980",
+              "startTimeUnixNano": "1798753982669152101",
+              "endTimeUnixNano": "1798753982669184749",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2316,7 +2364,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:58f5e9384e717ae2;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:4e06ebfab1c69446;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2326,12 +2374,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "0000000000000024",
-              "traceState": "dd=p:d78d7b3e63e1d4e2;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:b1c790049c67ccc8;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "000000000000001d",
               "name": "flask.do_teardown_appcontext",
               "kind": 1,
-              "startTimeUnixNano": "1798737777905874393",
-              "endTimeUnixNano": "1798737777905904768",
+              "startTimeUnixNano": "1798753982669230320",
+              "endTimeUnixNano": "1798753982669255395",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2366,7 +2414,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:d78d7b3e63e1d4e2;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:b1c790049c67ccc8;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2376,12 +2424,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "0000000000000025",
-              "traceState": "dd=p:5f78e6f8cfa3b867;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:e54e85a2eb82e33b;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "0000000000000020",
               "name": "/boom",
               "kind": 1,
-              "startTimeUnixNano": "1798737777900899821",
-              "endTimeUnixNano": "1798737777901700598",
+              "startTimeUnixNano": "1798753982663617154",
+              "endTimeUnixNano": "1798753982664488519",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2410,7 +2458,7 @@
                 {
                   "key": "error.stack",
                   "value": {
-                    "stringValue": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 56, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 123, in boom\n    raise ValueError(\"request failed\")\nValueError: request failed\n"
+                    "stringValue": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/flask/wrappers.py\", line 57, in _wrap_call\n    return wrapped(*args, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/flask/app.py\", line 123, in boom\n    raise ValueError(\"request failed\")\nValueError: request failed\n"
                   }
                 },
                 {
@@ -2434,7 +2482,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:5f78e6f8cfa3b867;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:e54e85a2eb82e33b;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],
@@ -2447,12 +2495,12 @@
             {
               "traceId": "00000000000000000000000000000004",
               "spanId": "0000000000000026",
-              "traceState": "dd=p:33f2bbeaa2f6b438;s:1;t.dm:-0,ot=rv:21997234272e91;th:0",
+              "traceState": "dd=p:bca60422cd7e273c;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0",
               "parentSpanId": "0000000000000022",
               "name": "flask.process_response",
               "kind": 1,
-              "startTimeUnixNano": "1798737777905546181",
-              "endTimeUnixNano": "1798737777905607982",
+              "startTimeUnixNano": "1798753982668968807",
+              "endTimeUnixNano": "1798753982669011178",
               "attributes": [
                 {
                   "key": "_dd.svc_src",
@@ -2487,7 +2535,7 @@
                 {
                   "key": "tracestate",
                   "value": {
-                    "stringValue": "dd=p:33f2bbeaa2f6b438;s:1;t.dm:-0,ot=rv:21997234272e91;th:0"
+                    "stringValue": "dd=p:bca60422cd7e273c;s:1;t.dm:-0,ot=rv:aedf7edf532a40;th:0"
                   }
                 }
               ],

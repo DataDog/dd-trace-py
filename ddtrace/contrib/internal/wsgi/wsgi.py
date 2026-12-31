@@ -350,17 +350,17 @@ class _DDWSGIMiddlewareBase:
                         """
                         stop_iteration_exception = e
 
-                # The response span keeps the request span as its parent, has no type or kind,
-                # and is not measured. Passing the request span's service keeps the service and
-                # service source the response span would inherit from it. Completion does not
-                # resolve it again, so changes made while the response streams survive.
+                # The response span keeps the request span as its parent and is not measured.
+                # Passing the request span's service keeps the service and service source the
+                # response span would inherit from it. Completion does not resolve it again, so
+                # changes made while the response streams survive.
                 with core.context_with_event(
                     TracingEvent.create(
                         component=self._config.integration_name,
                         integration_config=self._config,
                         operation_name=self._response_span_name,
-                        span_type="",
-                        span_kind="",
+                        span_type=SpanTypes.CUSTOM,
+                        span_kind=SpanKind.INTERNAL,
                         use_active_context=False,
                         distributed_context=span_from_context(ctx),
                         service=span_from_context(ctx).service,

@@ -2,6 +2,7 @@ class SpanTypes:
     CACHE = "cache"
     CASSANDRA = "cassandra"
     COSMOS = "cosmosdb"
+    CUSTOM = "custom"
     ELASTICSEARCH = "elasticsearch"
     GRPC = "grpc"
     GRAPHQL = "graphql"

@@ -1,4 +1,3 @@
-from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar
@@ -19,7 +18,6 @@ from ddtrace.internal.schema import schematize_url_operation
 class WebFrameworkEvents(str, Enum):
     WEB_REQUEST = "web.request"
     WEB_REQUEST_STARTING = WEB_REQUEST_STARTING_EVENT
-    WEB_REQUEST_INSPECT = "web.request.inspect"
     WEB_RESPONSE_STARTED = "web.response.started"
 
 
@@ -76,9 +74,6 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
     # The integration reports the resource and HTTP metadata with WebRequestUpdateEvent. Completion then leaves them
     # alone, since span modifiers and applications may have replaced them.
     tagged_by_updates: bool = event_field(default=False)
-
-    # Set by a web.request.inspect listener to replace callback execution with a status, headers, and byte body.
-    response_override: Optional[tuple[int, Mapping[str, str], bytes]] = event_field(default=None)
 
     def __post_init__(self) -> None:
         self.operation_name = schematize_url_operation(

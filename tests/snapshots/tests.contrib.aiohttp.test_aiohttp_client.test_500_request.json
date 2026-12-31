@@ -10,7 +10,8 @@
     "error": 1,
     "meta": {
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69faf94700000000",
+      "_dd.p.tid": "6b36bbba00000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "aiohttp_client",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.aiohttp",
       "component": "aiohttp_client",
@@ -20,17 +21,17 @@
       "http.url": "http://localhost:8001/status/500",
       "language": "python",
       "out.host": "localhost",
-      "runtime-id": "b2faa730ca7d41f09373b83a43921e3c",
+      "runtime-id": "875ee69a36f141f68e0a660b9483364b",
       "span.kind": "client"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 634.0
+      "process_id": 1.0
     },
-    "duration": 3830166,
-    "start": 1778055495203141429
+    "duration": 24978324,
+    "start": 1798749114272631745
   },
      {
        "name": "TCPConnector.connect",
@@ -39,14 +40,14 @@
        "trace_id": 0,
        "span_id": 2,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 0,
        "meta": {
-         "_dd.p.tid": "69faf94700000000",
+         "_dd.p.tid": "6b36bbba00000000",
          "_dd.svc_src": "aiohttp",
          "component": "aiohttp",
          "span.kind": "client"
        },
-       "duration": 1786583,
-       "start": 1778055495203520929
+       "duration": 2973036,
+       "start": 1798749114273512562
      }]]
