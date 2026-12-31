@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from ddtrace._trace.events import TracingEvent
+from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.core.events import event_field
 
@@ -13,8 +14,7 @@ class TemplateRenderEvent(TracingEvent):
     """
 
     span_type = SpanTypes.TEMPLATE
-    # Template spans have no span.kind.
-    span_kind = ""
+    span_kind = SpanKind.INTERNAL
     # Most template spans belong to the service of the request that renders them.
     resolve_service_on_end = False
 
