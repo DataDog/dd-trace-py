@@ -729,26 +729,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_iast/taint_sinks/code_injection.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 28,
-        "endColumn": 39,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 16,
-        "endColumn": 33,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 36,
-        "endColumn": 52,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/taint_sinks/unvalidated_redirect.py": [
       {
         "rule": "invalid-assignment",
