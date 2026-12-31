@@ -12,6 +12,7 @@ from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.contrib.internal.trace_utils import wrap as _w
 from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils.importlib import func_name
 
@@ -59,6 +60,7 @@ def _wrap_render(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ..
         template_name = func_name(instance.callable_)
     else:
         template_name = getattr(instance, "filename", None)
+    template_name = template_name or DEFAULT_TEMPLATE_NAME
 
     with core.context_with_event(
         TemplateRenderEvent(
@@ -66,8 +68,12 @@ def _wrap_render(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ..
             integration_config=config.mako,
             operation_name=func_name(wrapped),
             service=int_service(None, config.mako, schematize_service_name("mako")),
-            template_name=template_name or DEFAULT_TEMPLATE_NAME,
             measured=True,
         )
-    ):
-        return wrapped(*args, **kwargs)
+    ) as ctx:
+        try:
+            return wrapped(*args, **kwargs)
+        finally:
+            core.dispatch_event(
+                ContextUpdateEvent(context=ctx, resource=template_name, tags={"mako.template_name": template_name})
+            )

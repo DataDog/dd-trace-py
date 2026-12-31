@@ -9,6 +9,7 @@ from ddtrace._trace.template import TemplateRenderEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
@@ -54,15 +55,22 @@ def unpatch() -> None:
     _u(jinja2.Environment, "_load_template")
 
 
-def _template_event(operation_name: str, template_name: Any, measured: bool = False) -> TemplateRenderEvent:
+def _template_event(operation_name: str, measured: bool = False) -> TemplateRenderEvent:
     return TemplateRenderEvent(
         component=config.jinja2.integration_name,
         integration_config=config.jinja2,
         operation_name=operation_name,
         service=config.jinja2.service_name,
-        template_name=template_name,
         measured=measured,
     )
+
+
+def _report_template(ctx: core.ExecutionContext[Any], name: Any, path: Any = None) -> None:
+    """Report the template when the operation ends, over what user code set. Unnamed ones get the tag "None"."""
+    tags = {"jinja2.template_name": "None" if name is None else name}
+    if path is not None:
+        tags["jinja2.template_path"] = path
+    core.dispatch_event(ContextUpdateEvent(context=ctx, resource=name, tags=tags))
 
 
 def _wrap_render(
@@ -73,8 +81,11 @@ def _wrap_render(
         return wrapped(*args, **kwargs)
 
     template_name = str(instance.name or DEFAULT_TEMPLATE_NAME)
-    with core.context_with_event(_template_event("jinja2.render", template_name, measured=True)):
-        return wrapped(*args, **kwargs)
+    with core.context_with_event(_template_event("jinja2.render", measured=True)) as ctx:
+        try:
+            return wrapped(*args, **kwargs)
+        finally:
+            _report_template(ctx, template_name)
 
 
 def _wrap_compile(
@@ -88,12 +99,11 @@ def _wrap_compile(
     except ArgumentError:
         template_name = DEFAULT_TEMPLATE_NAME
 
-    event = _template_event("jinja2.compile", template_name)
-    if template_name is None:
-        # Templates compiled with an explicit name of None are tagged with it.
-        event.tags["jinja2.template_name"] = "None"
-    with core.context_with_event(event):
-        return wrapped(*args, **kwargs)
+    with core.context_with_event(_template_event("jinja2.compile")) as ctx:
+        try:
+            return wrapped(*args, **kwargs)
+        finally:
+            _report_template(ctx, template_name)
 
 
 def _wrap_load_template(
@@ -102,8 +112,11 @@ def _wrap_load_template(
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
-    event = _template_event("jinja2.load", get_argument_value(args, kwargs, 0, "name"))
-    with core.context_with_event(event):
-        template = wrapped(*args, **kwargs)
-        event.template_path = getattr(template, "filename", None)
-        return template
+    template_name: Any = get_argument_value(args, kwargs, 0, "name")
+    with core.context_with_event(_template_event("jinja2.load")) as ctx:
+        template = None
+        try:
+            template = wrapped(*args, **kwargs)
+            return template
+        finally:
+            _report_template(ctx, template_name, getattr(template, "filename", None))
