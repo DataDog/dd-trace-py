@@ -3,7 +3,8 @@
 A product registers a module under the ddtrace.integration_hooks entry-point group, keyed
 by integration name, that provides listen() and unlisten(). Integrations call on_patch and
 on_unpatch so the hooks run however the integration was patched, including a direct patch()
-call where no product lifecycle runs.
+call where no product lifecycle runs. botocore calls on_patch on the first Bedrock call instead,
+so its hooks do not see earlier calls to other AWS services.
 """
 
 from collections import defaultdict

@@ -80,8 +80,6 @@ ENDPOINTS_TO_PATCH_FUNCTIONS = {
     "states": {PATCHING_FN_KEY: patched_stepfunction_api_call, SUPPORTED_OPS_KEY: None},
 }
 
-BEDROCK_ENDPOINTS = ("bedrock-runtime", "bedrock-agent-runtime")
-
 log = get_logger(__name__)
 
 
@@ -288,8 +286,10 @@ def _supported_versions() -> dict[str, str]:
 
 
 def patch():
+    global _bedrock_hooks_attached
     if getattr(botocore.client, "_datadog_patch", False):
         return
+    _bedrock_hooks_attached = False
     botocore.client._datadog_patch = True
 
     wrapt.wrap_function_wrapper("botocore.client", "BaseClient._make_api_call", patched_api_call(botocore))
@@ -305,7 +305,11 @@ def _attach_bedrock_hooks() -> None:
     """
     global _bedrock_hooks_attached
     if not _bedrock_hooks_attached:
-        integration_hooks.on_patch(BEDROCK_COMPONENT)
+        try:
+            integration_hooks.on_patch(BEDROCK_COMPONENT)
+        except Exception:
+            # Do not fail the application's Bedrock call.
+            log.error("Failed to attach the Bedrock integration hooks", exc_info=True)
         # Set this last, so that a concurrent first call does not go ahead without the subscribers.
         _bedrock_hooks_attached = True
 
@@ -404,7 +408,7 @@ def patched_api_call(botocore, original_func, instance, args, kwargs):
         supported_operations = patched_endpoint.get(SUPPORTED_OPS_KEY)
         if supported_operations is None or operation in supported_operations:
             patching_fn = patched_endpoint[PATCHING_FN_KEY]
-            if endpoint_name in BEDROCK_ENDPOINTS:
+            if patching_fn in (patched_bedrock_api_call, patched_bedrock_agents_api_call):
                 _attach_bedrock_hooks()
 
     # Suppress the urllib3-layer injection for this AWS call so trace headers are

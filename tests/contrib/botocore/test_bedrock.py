@@ -318,3 +318,13 @@ def test_unpatch_without_bedrock_call_does_not_load_llmobs():
     patch()
     unpatch()
     assert "ddtrace.llmobs" not in sys.modules
+
+
+def test_failed_hooks_do_not_break_the_bedrock_call(bedrock_client, request_vcr):
+    body, model = json.dumps(_REQUEST_BODIES["amazon"]), _MODELS["amazon"]
+    with mock.patch("ddtrace.internal.integration_hooks.on_patch", side_effect=ValueError) as on_patch:
+        for _ in range(2):
+            with request_vcr.use_cassette("amazon_invoke.yaml"):
+                response = bedrock_client.invoke_model(body=body, modelId=model)
+                assert json.loads(response.get("body").read())
+    on_patch.assert_called_once()

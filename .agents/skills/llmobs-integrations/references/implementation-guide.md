@@ -140,11 +140,11 @@ Declare the subscriber module in `pyproject.toml`, substituting the integration'
 
 The contrib's `patch()` calls `integration_hooks.on_patch("<name>")` after wrapping;
 `unpatch()` calls `integration_hooks.on_unpatch("<name>")` before unwrapping.
-`botocore` is the exception: it calls `on_patch()` on the first Bedrock call, because most
-botocore users never call Bedrock.
 The helper in `ddtrace/internal/integration_hooks.py` loads the registered module only when
 that integration is patched. This supports `ddtrace-run`, `import ddtrace.auto`, and direct
 patch calls; do not add registration to `ddtrace.patch()` or `ddtrace/_monkey.py`.
+`botocore` is the exception: it calls `on_patch()` on the first Bedrock call, because most
+botocore users never call Bedrock.
 Rebuild the selected test environment with `scripts/run-tests -r --venv <hash>` after adding
 an entry point, since discovery uses installed package metadata.
 
