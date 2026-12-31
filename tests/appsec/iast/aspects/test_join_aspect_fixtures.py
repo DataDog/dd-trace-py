@@ -608,3 +608,53 @@ def test_join_list_shrunk_while_propagating() -> None:
 
     assert result == "tainted-abc-def"
     assert get_tainted_ranges(result) == [TaintRange(0, 7, Source("joined", "tainted", OriginType.PARAMETER))]
+
+
+def test_join_list_cleared_by_element_hash() -> None:
+    items: list[str] = []
+
+    class ClearingStr(str):
+        armed = False
+
+        def __hash__(self) -> int:
+            if ClearingStr.armed:
+                items.clear()
+                return 0
+            return str.__hash__(self)
+
+    tainted = ClearingStr("tainted")
+    ranges = [TaintRange(0, 7, Source("joined", "tainted", OriginType.PARAMETER))]
+    assert taint_pyobject_with_ranges(tainted, tuple(ranges))
+    items.extend([tainted, *(f"item{i}" for i in range(50))])
+    expected = "-".join(items)
+    ClearingStr.armed = True
+
+    result = join_aspect("-".join, 1, "-", items)
+
+    assert result == expected
+    assert get_tainted_ranges(result) == ranges
+
+
+def test_join_keeps_ranges_of_element_removed_by_hash() -> None:
+    items: list[str] = []
+
+    class PoppingStr(str):
+        armed = False
+
+        def __hash__(self) -> int:
+            if PoppingStr.armed and len(items) > 1:
+                items.pop()
+            return str.__hash__(self)
+
+    first = PoppingStr("first")
+    last = PoppingStr("last")
+    source = Source("joined", "tainted", OriginType.PARAMETER)
+    assert taint_pyobject_with_ranges(first, (TaintRange(0, 5, source),))
+    assert taint_pyobject_with_ranges(last, (TaintRange(0, 4, source),))
+    items.extend([first, last])
+    PoppingStr.armed = True
+
+    result = join_aspect("-".join, 1, "-", items)
+
+    assert result == "first-last"
+    assert get_tainted_ranges(result) == [TaintRange(0, 5, source), TaintRange(6, 4, source)]

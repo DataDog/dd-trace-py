@@ -195,12 +195,13 @@ api_is_unicode_and_not_fast_tainted(const py::handle& str)
 TaintedObjectPtr
 get_tainted_object(PyObject* str, const TaintedObjectMapTypePtr& tx_taint_map);
 
-// Both return nullopt when the object cannot be hashed. The taint map hashes objects to detect
-// address reuse, which is an internal identity probe rather than a hash the application asked
-// for: a failure must leave no Python error set for the caller to trip over.
-std::optional<Py_hash_t>
+// The taint map hashes objects only to detect address reuse, so these hashes are internal and need
+// not match hash(obj). They never call an application-defined __hash__: it could raise, or mutate
+// the containers and taint maps being read by the caller.
+Py_hash_t
 bytearray_hash(PyObject* bytearray);
 
+// Returns nullopt, with no Python error set, when the object cannot be hashed.
 std::optional<Py_hash_t>
 get_internal_hash(PyObject* obj);
 

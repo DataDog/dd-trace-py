@@ -315,31 +315,70 @@ def test_set_get_ranges_str():
     assert not get_ranges(s2)
 
 
-@pytest.mark.parametrize("lookup", ["ranges", "tainted"])
-def test_reentrant_hash_removes_taint_during_lookup(lookup):
-    context_id = _get_iast_context_id()
+@pytest.mark.parametrize("base, content", [(str, "non-interned input"), (bytes, b"non-interned input")])
+def test_taint_lookup_does_not_call_custom_hash(base, content):
+    calls = []
 
-    class ReentrantHash(str):
-        mode = 0
-
+    class CustomHash(base):
         def __hash__(self):
-            if self.mode == 1:
-                self.mode = 2
-                assert get_ranges(self, context_id) == []
-                self.mode = 0
-            return 12346 if self.mode == 2 else 12345
+            calls.append(self)
+            raise ValueError("application error")
 
-    value = ReentrantHash("non-interned input")
+    context_id = _get_iast_context_id()
+    value = CustomHash(content)
     source = Source(name="parameter", value="input", origin=OriginType.PARAMETER)
-    assert set_ranges(value, [TaintRange(0, len(value), source)], context_id)
-    assert len(get_ranges(value, context_id)) == 1
+    ranges = [TaintRange(0, len(value), source)]
 
-    value.mode = 1
-    if lookup == "ranges":
-        assert get_ranges(value, context_id) == []
-    else:
-        assert not is_pyobject_tainted(value)
-    assert value.mode == 0
+    assert set_ranges(value, ranges, context_id)
+    assert get_ranges(value, context_id) == ranges
+    assert is_pyobject_tainted(value)
+    assert calls == []
+
+
+def test_unhashable_str_subclass_is_tracked():
+    class Unhashable(str):
+        __hash__ = None
+
+    context_id = _get_iast_context_id()
+    value = Unhashable("non-interned input")
+    ranges = [TaintRange(0, len(value), Source(name="parameter", value="input", origin=OriginType.PARAMETER))]
+
+    assert set_ranges(value, ranges, context_id)
+    assert get_ranges(value, context_id) == ranges
+
+
+def test_fast_taint_marker_does_not_call_custom_hash():
+    class CustomHash(str):
+        def __hash__(self):
+            raise ValueError("application error")
+
+    value = CustomHash("non-interned input")
+    assert is_notinterned_notfasttainted_unicode(value)
+    set_fast_tainted_if_notinterned_unicode(value)
+    assert not is_notinterned_notfasttainted_unicode(value)
+
+
+def test_bytearray_taint_lookup_does_not_call_custom_str():
+    class CustomStr(bytearray):
+        def __str__(self):
+            raise ValueError("application error")
+
+    context_id = _get_iast_context_id()
+    value = CustomStr(b"tainted")
+    ranges = [TaintRange(0, len(value), Source(name="parameter", value="input", origin=OriginType.PARAMETER))]
+
+    assert set_ranges(value, ranges, context_id)
+    assert get_ranges(value, context_id) == ranges
+
+
+def test_bytearray_taint_is_dropped_when_content_changes():
+    context_id = _get_iast_context_id()
+    value = bytearray(b"tainted")
+    ranges = [TaintRange(0, len(value), Source(name="parameter", value="input", origin=OriginType.PARAMETER))]
+
+    assert set_ranges(value, ranges, context_id)
+    assert get_ranges(value, context_id) == ranges
+    value[0:1] = b"T"
     assert get_ranges(value, context_id) == []
 
 

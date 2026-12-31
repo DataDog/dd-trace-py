@@ -356,24 +356,20 @@ TEST_F(ApplicationContextTest, ResetDoesNotReuseAnExpiredIdentifier)
     EXPECT_EQ(safe_get_tainted_object_map_by_ctx_id(*after_clear), nullptr);
 }
 
-TEST_F(ApplicationContextTest, ObjectScanRetainsItsMapAcrossReentrantRetirement)
+TEST_F(ApplicationContextTest, ObjectScanDoesNotCallCustomHash)
 {
     const auto first = taint_engine_context->start_request_context();
     ASSERT_TRUE(first.has_value());
-    std::optional<std::uint64_t> replacement;
+    bool retired = false;
     py::dict scope;
-    scope["armed"] = py::bool_(false);
     scope["retire"] = py::cpp_function([&]() {
         taint_engine_context->finish_request_context(*first);
-        replacement = taint_engine_context->start_request_context();
+        retired = true;
     });
     py::exec(R"(
 class RetiringString(str):
     def __hash__(self):
-        global armed
-        if armed:
-            armed = False
-            retire()
+        retire()
         return str.__hash__(self)
 value = RetiringString('retired request')
 )",
@@ -381,15 +377,86 @@ value = RetiringString('retired request')
     const auto value = scope["value"].cast<py::object>();
     auto map = safe_get_tainted_object_map_by_ctx_id(*first);
     set_tainted_object(value.ptr(), make_tainted_with_one_range(15), map);
+
+    EXPECT_EQ(safe_get_tainted_object_map(value.ptr()), map);
+    EXPECT_NE(get_tainted_object(value.ptr(), map), nullptr);
+    EXPECT_FALSE(retired) << "a taint lookup must not run application code";
+}
+
+// Lookups never call __hash__, but isinstance() reads __class__ on non-text objects, which can still
+// run application code in the middle of a lookup.
+static py::object
+make_stream_with_class_callback(const py::cpp_function& callback)
+{
+    py::dict scope;
+    scope["callback"] = callback;
+    py::exec(R"(
+import io
+class FakeStream:
+    @property
+    def __class__(self):
+        callback()
+        return io.StringIO
+value = FakeStream()
+)",
+             scope);
+    return scope["value"].cast<py::object>();
+}
+
+TEST_F(ApplicationContextTest, ObjectScanRetainsItsMapAcrossReentrantRetirement)
+{
+    const auto first = taint_engine_context->start_request_context();
+    ASSERT_TRUE(first.has_value());
+    bool armed = false;
+    std::optional<std::uint64_t> replacement;
+    const auto value = make_stream_with_class_callback(py::cpp_function([&]() {
+        if (armed) {
+            armed = false;
+            taint_engine_context->finish_request_context(*first);
+            replacement = taint_engine_context->start_request_context();
+        }
+    }));
+    auto map = safe_get_tainted_object_map_by_ctx_id(*first);
+    set_tainted_object(value.ptr(), make_tainted_with_one_range(1), map);
     map.reset();
 
-    scope["armed"] = py::bool_(true);
+    armed = true;
     const auto retained = safe_get_tainted_object_map(value.ptr());
     ASSERT_TRUE(replacement.has_value());
     ASSERT_NE(retained, nullptr);
     EXPECT_NE(get_tainted_object(value.ptr(), retained), nullptr);
     EXPECT_TRUE(safe_get_tainted_object_map_by_ctx_id(*replacement)->empty());
-    EXPECT_EQ(safe_get_tainted_object_map(value.ptr()), nullptr);
+}
+
+TEST_F(ApplicationContextTest, LookupToleratesReentrantErasure)
+{
+    const auto ctx_id = taint_engine_context->start_request_context();
+    ASSERT_TRUE(ctx_id.has_value());
+    const auto map = safe_get_tainted_object_map_by_ctx_id(*ctx_id);
+    int countdown = 0;
+    std::uintptr_t obj_id = 0;
+    const auto value = make_stream_with_class_callback(py::cpp_function([&]() {
+        if (countdown > 0 && --countdown == 0) {
+            map->erase(obj_id);
+        }
+    }));
+    obj_id = get_unique_id(value.ptr());
+
+    // __class__ is read twice to check that the object is taintable, then once to hash it.
+    for (int erase_at = 1; erase_at <= 3; ++erase_at) {
+        SCOPED_TRACE(erase_at);
+        set_tainted_object(value.ptr(), make_tainted_with_one_range(1), map);
+        ASSERT_EQ(map->count(obj_id), 1u);
+        countdown = erase_at;
+        EXPECT_EQ(get_tainted_object(value.ptr(), map), nullptr);
+        EXPECT_EQ(countdown, 0);
+
+        set_tainted_object(value.ptr(), make_tainted_with_one_range(1), map);
+        ASSERT_EQ(map->count(obj_id), 1u);
+        countdown = erase_at;
+        EXPECT_TRUE(get_ranges(value.ptr(), map).first.empty());
+        EXPECT_EQ(countdown, 0);
+    }
 }
 
 TEST_F(ApplicationContextTest, ClearContextsArrayFreesTaintRangeMap)
@@ -487,14 +554,14 @@ TEST_F(ApplicationContextTest, ClearAllIsIdempotent)
     ASSERT_EQ(safe_get_tainted_object_map_by_ctx_id(id), nullptr);
 }
 
-TEST_F(ApplicationContextTest, SetRangesOnUnhashableObjectErasesTheStaleEntry)
+TEST_F(ApplicationContextTest, SetRangesOnUnhashableTextReplacesTheStaleEntry)
 {
     auto idx_opt = taint_engine_context->start_request_context();
     ASSERT_TRUE(idx_opt.has_value());
     auto tx_map = safe_get_tainted_object_map_by_ctx_id(*idx_opt);
     ASSERT_NE(tx_map, nullptr);
 
-    // Taintable but unhashable, the one input that reaches the NotIndexable path.
+    // Unhashable in Python, but still text whose content can be hashed internally.
     py::exec("class NoHash(str):\n    __hash__ = None\n");
     py::object unhashable = py::eval("NoHash('abc')");
     ASSERT_TRUE(is_tainteable(unhashable.ptr()));
@@ -505,7 +572,9 @@ TEST_F(ApplicationContextTest, SetRangesOnUnhashableObjectErasesTheStaleEntry)
 
     const auto result = set_ranges(unhashable.ptr(), make_tainted_with_one_range(3)->get_ranges(), tx_map);
 
-    EXPECT_EQ(result, SetRangesResult::NotIndexable);
-    EXPECT_EQ(tx_map->count(obj_id), 0u) << "a stale entry must not outlive the object that replaced it";
+    EXPECT_EQ(result, SetRangesResult::Stored);
+    ASSERT_EQ(tx_map->count(obj_id), 1u);
+    EXPECT_NE(tx_map->at(obj_id).first, Py_hash_t{ 1234 }) << "the stale entry must be replaced";
+    EXPECT_NE(get_tainted_object(unhashable.ptr(), tx_map), nullptr);
     EXPECT_EQ(PyErr_Occurred(), nullptr);
 }

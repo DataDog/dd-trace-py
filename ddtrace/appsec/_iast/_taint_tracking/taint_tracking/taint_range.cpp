@@ -3,7 +3,9 @@
 #include "api/safe_initializer.h"
 #include "utils/generic_utils.h"
 
+#include <functional>
 #include <limits>
+#include <string_view>
 
 namespace py = pybind11;
 
@@ -223,9 +225,9 @@ get_ranges(PyObject* string_input, const TaintedObjectMapTypePtr& tx_map)
         return std::make_pair(result, false);
     }
 
-    // No hash means a reused address or an unhashable object: either way, not this object's taint.
     const auto hash = get_internal_hash(string_input);
-    // Hashing can call Python and re-enter the taint map, invalidating any prior iterator.
+    // Hashing never calls __hash__, but checking the type of a non-text object can still run Python
+    // code that re-enters the taint map, so do not reuse an iterator from before the call.
     const auto it = tx_map->find(obj_id);
     if (it == tx_map->end()) {
         return std::make_pair(result, false);
@@ -408,16 +410,15 @@ get_tainted_object(PyObject* str, const TaintedObjectMapTypePtr& tx_map)
 
     // Only taintable objects can hold an entry, because set_ranges and set_tainted_object both
     // refuse anything else. Callers reach here with arbitrary objects (dict values, for one), so a
-    // match on one of those is a reused address rather than taint: drop it without hashing, which
-    // an unhashable object such as a dict subclass cannot survive. Checked after the lookup to
-    // leave the common miss path untouched.
+    // match on one of those is a reused address rather than taint: drop it. Checked after the lookup
+    // to leave the common miss path untouched.
     if (not is_tainteable(str)) {
         tx_map->erase(obj_id);
         return nullptr;
     }
 
     const auto hash = get_internal_hash(str);
-    // Hashing can call Python and re-enter the taint map, invalidating any prior iterator.
+    // As in get_ranges: do not reuse an iterator from before the call.
     const auto it = tx_map->find(obj_id);
     if (it == tx_map->end()) {
         return nullptr;
@@ -431,17 +432,16 @@ get_tainted_object(PyObject* str, const TaintedObjectMapTypePtr& tx_map)
 
 namespace {
 /**
- * @brief Hash obj, reporting failure instead of leaving a Python error set.
+ * @brief Hash obj as an instance of a builtin type, ignoring any __hash__ defined by its class.
  *
- * An unhashable object reaching here means its address collided with a stale map entry, which
- * is our own bookkeeping problem: raising TypeError into the caller turns it into
- * "SystemError: returned a result with an error set" at the next aspect boundary.
+ * Subclasses share the memory layout of their base, so the builtin slot is valid for them too.
+ * It can still fail on allocation, and that error must not reach the application.
  */
 std::optional<Py_hash_t>
-checked_hash(PyObject* obj)
+builtin_hash(const PyTypeObject& builtin_type, PyObject* obj)
 {
-    const Py_hash_t hash = PyObject_Hash(obj);
-    if (hash == -1 and PyErr_Occurred()) {
+    const Py_hash_t hash = builtin_type.tp_hash(obj);
+    if (hash == -1) {
         PyErr_Clear();
         return std::nullopt;
     }
@@ -449,27 +449,24 @@ checked_hash(PyObject* obj)
 }
 } // namespace
 
-std::optional<Py_hash_t>
+Py_hash_t
 bytearray_hash(PyObject* bytearray)
 {
-    // Bytearrays don't have hash by default so we will generate one by getting the internal str hash
-    try {
-        auto str = py::str(bytearray);
-        return checked_hash(str.ptr());
-    } catch (const py::error_already_set&) {
-        // Constructing error_already_set fetched the error, so nothing is left set for the caller.
-        return std::nullopt;
-    }
+    // Bytearrays are not hashable in Python, so hash their current content.
+    const std::string_view content{ PyByteArray_AS_STRING(bytearray),
+                                    static_cast<size_t>(PyByteArray_GET_SIZE(bytearray)) };
+    return static_cast<Py_hash_t>(std::hash<std::string_view>{}(content));
 }
 
 std::optional<Py_hash_t>
 get_internal_hash(PyObject* obj)
 {
-    // Shortcut check to avoid the slower checks for bytearray and re.match objects
-    if (PyUnicode_Check(obj) || PyBytes_Check(obj)) {
-        return checked_hash(obj);
+    if (PyUnicode_Check(obj)) {
+        return builtin_hash(PyUnicode_Type, obj);
     }
-
+    if (PyBytes_Check(obj)) {
+        return builtin_hash(PyBytes_Type, obj);
+    }
     if (PyByteArray_Check(obj)) {
         return bytearray_hash(obj);
     }
@@ -482,12 +479,11 @@ get_internal_hash(PyObject* obj)
             PyErr_Clear();
             return std::nullopt;
         }
-        // Recurse: match.string is a bytearray when the subject was one, and only
-        // bytearray_hash() can hash those.
         return get_internal_hash(string_obj.ptr());
     }
 
-    return checked_hash(obj);
+    // IO and template objects have no content to hash cheaply. Their default hash is their identity.
+    return static_cast<Py_hash_t>(std::hash<PyObject*>{}(obj));
 }
 
 void
