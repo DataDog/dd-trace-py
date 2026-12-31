@@ -33,7 +33,9 @@ def test_provider_keeps_span_in_contextvar(provider: Any, expected: bool) -> Non
     assert tracer_hooks._provider_keeps_span_in_contextvar(provider) is expected
 
 
-@pytest.mark.parametrize("provider,expected", [(DefaultContextProvider(), [True, False]), (_OwnStorageProvider(), [False])])
+@pytest.mark.parametrize(
+    "provider,expected", [(DefaultContextProvider(), [True, False]), (_OwnStorageProvider(), [False])]
+)
 def test_link_spans_sets_span_from_context(monkeypatch: pytest.MonkeyPatch, provider: Any, expected: list) -> None:
     calls: list = []
     monkeypatch.setattr(tracer_hooks.stack, "set_span_from_context", calls.append)
@@ -44,6 +46,26 @@ def test_link_spans_sets_span_from_context(monkeypatch: pytest.MonkeyPatch, prov
     unlink()
 
     assert calls == expected
+
+
+def test_link_spans_checks_a_provider_configured_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+    monkeypatch.setattr(tracer_hooks.stack, "set_span_from_context", calls.append)
+    tracer = Tracer()
+    monkeypatch.setattr(tracer, "context_provider", DefaultContextProvider())
+    unlink = tracer_hooks.link_spans(tracer)()
+    try:
+        own_storage = _OwnStorageProvider()
+        monkeypatch.setattr(tracer, "context_provider", own_storage)
+        own_storage.activate(None)
+        own_storage.activate(None)
+        default = DefaultContextProvider()
+        monkeypatch.setattr(tracer, "context_provider", default)
+        default.activate(None)
+    finally:
+        unlink()
+
+    assert calls == [True, False, True, False]
 
 
 @pytest.mark.subprocess(

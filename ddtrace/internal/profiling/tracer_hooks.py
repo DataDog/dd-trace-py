@@ -54,9 +54,16 @@ def link_spans(tracer: t.Any) -> t.Callable[[], t.Callable[[], None]]:
     """
 
     def link() -> t.Callable[[], None]:
+        # The provider last checked for the span storage the sampler reads. The app can configure another one later.
+        checked_provider = tracer.context_provider
+
         def _link_span(provider: BaseContextProvider, span: _SpanOrContext) -> None:
+            nonlocal checked_provider
             if provider is not tracer.context_provider:
                 return
+            if provider is not checked_provider:
+                checked_provider = provider
+                stack.set_span_from_context(_provider_keeps_span_in_contextvar(provider))
             if isinstance(span, SpanData):
                 span_id = span.span_id
                 local_root = t.cast(t.Any, span)._local_root
