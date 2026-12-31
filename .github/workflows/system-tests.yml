@@ -78,6 +78,8 @@ jobs:
         with:
           persist-credentials: false
           repository: "DataDog/datadog-lambda-python"
+          # Temporary until datadog-lambda-python#950 is merged.
+          ref: 791e1bd49c1f41274feb603dddd06a1f35f2cc75
 
       - name: Download wheel to binaries directory
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -86,17 +88,9 @@ jobs:
           path: artifacts/
 
       - name: Build datadog_lambda layer
+        env:
+          PIP_FIND_LINKS: /build/artifacts
         run: |
-          # The layer build copies these wheels into /build/artifacts inside Docker.
-          python3 - <<'PYTHON'
-          from pathlib import Path
-
-          dockerfile = Path("Dockerfile")
-          source = dockerfile.read_text()
-          copy = "COPY . ."
-          assert copy in source, "Lambda Dockerfile copy step changed"
-          dockerfile.write_text(source.replace(copy, copy + "\nENV PIP_FIND_LINKS=/build/artifacts", 1))
-          PYTHON
           wheel_path=$(find ./artifacts -name "ddtrace-*cp313*manylinux*.whl" | head -n 1)
           ARCH=amd64 PYTHON_VERSION=3.13 DD_TRACE_WHEEL=$wheel_path ./scripts/build_layers.sh
 

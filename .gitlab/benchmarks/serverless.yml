@@ -1,6 +1,7 @@
 variables:
   SLS_CI_IMAGE: registry.ddbuild.io/ci/serverless-tools:1
-  SLS_CI_BRANCH: v1.3.0
+  # Temporary prerequisite installer branches; restore a release tag after review.
+  SLS_CI_BRANCH: codex/prerequisite-wheel-links
 
 benchmark-serverless:
   stage: benchmarks
@@ -16,6 +17,7 @@ benchmark-serverless:
     - allow_failure: false
   variables:
     DD_TAGS: "SLS_CI_BRANCH:$SLS_CI_BRANCH"
+    LAMBDA_LIBRARY_BRANCH: codex/prerequisite-wheel-links
     UPSTREAM_PIPELINE_ID: $CI_PIPELINE_ID
     UPSTREAM_PROJECT_URL: $CI_PROJECT_URL
     UPSTREAM_COMMIT_BRANCH: $CI_COMMIT_BRANCH

@@ -249,7 +249,8 @@ serverless lambda tests:
   trigger:
     project: DataDog/datadog-lambda-python
     strategy: depend
-    branch: main
+    # Temporary until datadog-lambda-python#950 is merged.
+    branch: codex/prerequisite-wheel-links
   needs:
     - job: "upload serverless"
   variables:
