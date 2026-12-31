@@ -85,20 +85,6 @@
         "lineCount": 5
       }
     ],
-    "ddtrace/_trace/subscribers/messaging.py": [
-      {
-        "rule": "lost-keyword-for-regular-parameter",
-        "startColumn": 8,
-        "endColumn": 13,
-        "lineCount": 5
-      },
-      {
-        "rule": "lost-keyword-for-regular-parameter",
-        "startColumn": 8,
-        "endColumn": 13,
-        "lineCount": 5
-      }
-    ],
     "ddtrace/_trace/subscribers/molten.py": [
       {
         "rule": "lost-keyword-for-regular-parameter",

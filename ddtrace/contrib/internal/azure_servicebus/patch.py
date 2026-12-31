@@ -1,17 +1,17 @@
 import azure.servicebus as azure_servicebus
 import azure.servicebus.aio as azure_servicebus_aio
+from azure.servicebus.amqp import AmqpAnnotatedMessage
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
+from ddtrace.contrib.internal.azure_messaging import AzureMessaging
+from ddtrace.contrib.internal.azure_messaging import create_batch_wrapper
+from ddtrace.contrib.internal.azure_messaging import create_batch_wrapper_async
 from ddtrace.contrib.internal.trace_utils import unwrap as _u
 from ddtrace.ext import azure_servicebus as azure_servicebusx
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.utils.formats import asbool
-
-from .utils import create_context
-from .utils import dispatch_message_modifier
 
 
 config._add(
@@ -21,6 +21,17 @@ config._add(
         distributed_tracing=asbool(_get_config("DD_AZURE_SERVICEBUS_DISTRIBUTED_TRACING", default=True)),
         batch_links=asbool(_get_config("DD_TRACE_AZURE_SERVICEBUS_BATCH_LINKS_ENABLED", default=True)),
     ),
+)
+
+
+_SERVICEBUS = AzureMessaging(
+    config=config.azure_servicebus,
+    ext=azure_servicebusx,
+    message=azure_servicebus.ServiceBusMessage,
+    amqp_message=AmqpAnnotatedMessage,
+    batch=azure_servicebus.ServiceBusMessageBatch,
+    batch_messages="_messages",
+    properties_attr=lambda message: "application_properties",
 )
 
 
@@ -57,113 +68,29 @@ def _patch(azure_servicebus_module):
         _w("azure.servicebus", "ServiceBusSender.schedule_messages", _patched_schedule_messages)
 
 
-def _patched_create_message_batch(wrapped, instance, args, kwargs):
-    if not is_tracing_enabled() or not config.azure_servicebus.batch_links:
-        return wrapped(*args, **kwargs)
-
-    batch = wrapped(*args, **kwargs)
-
-    batch._dd_entity_name = instance.entity_name
-    batch._dd_fully_qualified_namespace = instance.fully_qualified_namespace
-
-    return batch
+def _sender_target(sender):
+    return sender.entity_name, sender.fully_qualified_namespace
 
 
-async def _patched_create_message_batch_async(wrapped, instance, args, kwargs):
-    if not is_tracing_enabled() or not config.azure_servicebus.batch_links:
-        return await wrapped(*args, **kwargs)
-
-    batch = await wrapped(*args, **kwargs)
-
-    batch._dd_entity_name = instance.entity_name
-    batch._dd_fully_qualified_namespace = instance.fully_qualified_namespace
-
-    return batch
+def _batch_target(batch):
+    if not config.azure_servicebus.batch_links:
+        return None
+    return batch._dd_entity_name, batch._dd_fully_qualified_namespace
 
 
-def _patched_add_message(wrapped, instance, args, kwargs):
-    if not is_tracing_enabled() or not config.azure_servicebus.batch_links:
-        return wrapped(*args, **kwargs)
-
-    resource_name = instance._dd_entity_name
-    fully_qualified_namespace = instance._dd_fully_qualified_namespace
-    operation_name = f"{azure_servicebusx.CLOUD}.{azure_servicebusx.SERVICE}.{azure_servicebusx.CREATE}"
-
-    with create_context(
-        "azure.servicebus.patched_producer_batch", operation_name, resource_name, config.azure_servicebus
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_servicebusx.CREATE, resource_name, fully_qualified_namespace, "message"
-        )
-        return wrapped(*args, **kwargs)
+def _annotate_batch(batch, sender):
+    batch._dd_entity_name, batch._dd_fully_qualified_namespace = _sender_target(sender)
 
 
-def _patched_send_messages(wrapped, instance, args, kwargs):
-    if not is_tracing_enabled():
-        return wrapped(*args, **kwargs)
-
-    resource_name = instance.entity_name
-    fully_qualified_namespace = instance.fully_qualified_namespace
-    operation_name = f"{azure_servicebusx.CLOUD}.{azure_servicebusx.SERVICE}.{azure_servicebusx.SEND}"
-
-    with create_context(
-        "azure.servicebus.patched_producer_send", operation_name, resource_name, config.azure_servicebus
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_servicebusx.SEND, resource_name, fully_qualified_namespace, "message"
-        )
-        return wrapped(*args, **kwargs)
-
-
-async def _patched_send_messages_async(wrapped, instance, args, kwargs):
-    if not is_tracing_enabled():
-        return await wrapped(*args, **kwargs)
-
-    resource_name = instance.entity_name
-    fully_qualified_namespace = instance.fully_qualified_namespace
-    operation_name = f"{azure_servicebusx.CLOUD}.{azure_servicebusx.SERVICE}.{azure_servicebusx.SEND}"
-
-    with create_context(
-        "azure.servicebus.patched_producer_send", operation_name, resource_name, config.azure_servicebus
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_servicebusx.SEND, resource_name, fully_qualified_namespace, "message"
-        )
-        return await wrapped(*args, **kwargs)
-
-
-def _patched_schedule_messages(wrapped, instance, args, kwargs):
-    if not is_tracing_enabled():
-        return wrapped(*args, **kwargs)
-
-    resource_name = instance.entity_name
-    fully_qualified_namespace = instance.fully_qualified_namespace
-    operation_name = f"{azure_servicebusx.CLOUD}.{azure_servicebusx.SERVICE}.{azure_servicebusx.SEND}"
-
-    with create_context(
-        "azure.servicebus.patched_producer_schedule", operation_name, resource_name, config.azure_servicebus
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_servicebusx.SEND, resource_name, fully_qualified_namespace, "messages"
-        )
-        return wrapped(*args, **kwargs)
-
-
-async def _patched_schedule_messages_async(wrapped, instance, args, kwargs):
-    if not is_tracing_enabled():
-        return await wrapped(*args, **kwargs)
-
-    resource_name = instance.entity_name
-    fully_qualified_namespace = instance.fully_qualified_namespace
-    operation_name = f"{azure_servicebusx.CLOUD}.{azure_servicebusx.SERVICE}.{azure_servicebusx.SEND}"
-
-    with create_context(
-        "azure.servicebus.patched_producer_schedule", operation_name, resource_name, config.azure_servicebus
-    ) as ctx:
-        dispatch_message_modifier(
-            ctx, args, kwargs, azure_servicebusx.SEND, resource_name, fully_qualified_namespace, "messages"
-        )
-        return await wrapped(*args, **kwargs)
+_patched_create_message_batch = create_batch_wrapper(config.azure_servicebus, _annotate_batch)
+_patched_create_message_batch_async = create_batch_wrapper_async(config.azure_servicebus, _annotate_batch)
+_patched_add_message = _SERVICEBUS.producer_wrapper(azure_servicebusx.CREATE, "message", _batch_target)
+_patched_send_messages = _SERVICEBUS.producer_wrapper(azure_servicebusx.SEND, "message", _sender_target)
+_patched_send_messages_async = _SERVICEBUS.producer_wrapper_async(azure_servicebusx.SEND, "message", _sender_target)
+_patched_schedule_messages = _SERVICEBUS.producer_wrapper(azure_servicebusx.SEND, "messages", _sender_target)
+_patched_schedule_messages_async = _SERVICEBUS.producer_wrapper_async(
+    azure_servicebusx.SEND, "messages", _sender_target
+)
 
 
 def unpatch():

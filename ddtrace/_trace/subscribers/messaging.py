@@ -1,18 +1,62 @@
-from types import TracebackType
+from collections.abc import Iterable
 from typing import Any
-from typing import Optional
 from typing import cast
 
+from ddtrace._trace.context import Context
+from ddtrace._trace.messaging import MessagingEvent
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
+from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal.constants import MESSAGING_BATCH_COUNT
+from ddtrace.internal.constants import MESSAGING_DESTINATION_NAME
+from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
+from ddtrace.internal.constants import MESSAGING_OPERATION
+from ddtrace.internal.constants import MESSAGING_SYSTEM
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.propagation.http import HTTPPropagator
 
 
-class MessagingProduceSubscriber(TracingSubscriber[MessagingProducerEvent]):
+def _populate_messaging_tags(event: MessagingEvent) -> None:
+    tags = event.tags
+    if event.messaging_system is not None:
+        tags[MESSAGING_SYSTEM] = event.messaging_system
+    if event.destination is not None:
+        tags[MESSAGING_DESTINATION_NAME] = event.destination
+    if event.messaging_op is not None:
+        tags[MESSAGING_OPERATION] = event.messaging_op
+    if event.message_id is not None:
+        tags[MESSAGING_MESSAGE_ID] = event.message_id
+    if event.batch_count is not None:
+        tags[MESSAGING_BATCH_COUNT] = event.batch_count
+    if event.target_name is not None:
+        tags[net.TARGET_NAME] = event.target_name
+
+
+def link_message_carriers(ctx: core.ExecutionContext[Any]) -> None:
+    """Link the span to every message carrier of the event that holds a trace and span id."""
+    event: MessagingEvent = ctx.event
+    if event.link_carriers and trace_utils.distributed_tracing_enabled(event.integration_config):
+        span = span_from_context(ctx)
+        for carrier in event.link_carriers:
+            parent_context = HTTPPropagator.extract(carrier)  # type: ignore[no-untyped-call]
+            if parent_context.trace_id is not None and parent_context.span_id is not None:
+                span.link_span(parent_context)
+
+
+class MessagingSubscriber(TracingSubscriber[Any]):
+    """Tags the message data that producers and consumers share."""
+
+    @classmethod
+    def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
+        # Tags must be on the span before on_started injects headers, which triggers sampling.
+        _populate_messaging_tags(ctx.event)
+        super()._on_context_started(ctx)
+
+
+class MessagingProduceSubscriber(MessagingSubscriber):
     event_names = (MessagingProducerEvent.event_name,)
 
     @classmethod
@@ -24,33 +68,16 @@ class MessagingProduceSubscriber(TracingSubscriber[MessagingProducerEvent]):
                 span_from_context(ctx).context,
                 cast(dict[str, str], event.distributed_headers),
             )
-
-    @classmethod
-    def on_ended(
-        cls,
-        ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    ) -> None:
-        span = span_from_context(ctx)
-        for key, value in ctx.event.tags.items():
-            span._set_attribute(key, value)
+        link_message_carriers(ctx)
 
 
-class MessagingConsumeSubscriber(TracingSubscriber[MessagingConsumeEvent]):
+class MessagingConsumeSubscriber(MessagingSubscriber):
     event_names = (MessagingConsumeEvent.event_name,)
 
-    @classmethod
-    def on_ended(
-        cls,
-        ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    ) -> None:
-        event: MessagingConsumeEvent = ctx.event
+    @staticmethod
+    def _link_upstream(ctx: core.ExecutionContext[Any], contexts: Iterable[Context]) -> None:
         span = span_from_context(ctx)
-        for key, value in event.tags.items():
-            span._set_attribute(key, value)
-
-        for link_ctx in event.span_links:
+        for link_ctx in contexts:
             if link_ctx.trace_id and link_ctx.span_id:
                 span.link_span(link_ctx)
             for extracted_link in link_ctx._span_links:

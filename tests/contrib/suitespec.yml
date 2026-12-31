@@ -39,11 +39,13 @@ components:
     - ddtrace/contrib/internal/azure_functions/shared.py
   azure_eventhubs:
     - ddtrace/contrib/internal/azure_eventhubs/*
+    - ddtrace/contrib/internal/azure_messaging.py
     - ddtrace/ext/azure_eventhubs.py
   azure_functions:
     - ddtrace/contrib/internal/azure_functions/*
   azure_servicebus:
     - ddtrace/contrib/internal/azure_servicebus/*
+    - ddtrace/contrib/internal/azure_messaging.py
     - ddtrace/ext/azure_servicebus.py
   botocore:
     - ddtrace/_trace/utils_botocore/*
@@ -65,6 +67,7 @@ components:
     - ddtrace/contrib/internal/consul/*
     - ddtrace/ext/consul.py
   contrib:
+    - ddtrace/_trace/messaging.py
     # Shared package infrastructure (not covered by any specific component)
     - ddtrace/contrib/__init__.py
     - ddtrace/contrib/trace_utils.py
