@@ -30,7 +30,7 @@ def _on_set_http_meta(
     raw_uri: Optional[str],
     route: Optional[str],
     method: Optional[str],
-    request_headers: Optional[Mapping[str, Optional[str]]],
+    request_headers: Optional[Mapping[str, Union[str, list[str], None]]],
     request_cookies: Optional[Mapping[str, Union[str, list[str]]]],
     parsed_query: Optional[Mapping[str, Any]],
     request_path_params: Optional[Union[Mapping[str, Any], Sequence[Any]]],

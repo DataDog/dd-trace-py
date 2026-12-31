@@ -57,6 +57,20 @@ def normalize_headers(
     return headers
 
 
+def normalize_request_headers(raw_headers: Mapping[str, object]) -> dict[str, Union[str, list[str]]]:
+    """Normalize request headers like normalize_headers, but keep all the values of repeated headers.
+
+    They are kept in a list, so the WAF inspects each value like the application receives it.
+    """
+    headers: dict[str, list[str]] = {}
+    for key, value in raw_headers.items():
+        name = http_utils.normalize_header_name(key)
+        values = value if isinstance(value, list) else [value]
+        if name is not None and values:
+            headers.setdefault(name, []).extend(str(v).strip() for v in values)
+    return single_or_list(headers)
+
+
 def parse_http_body(
     normalized_headers: dict[str, str],
     body: Optional[str],

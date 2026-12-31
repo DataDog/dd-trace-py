@@ -8,6 +8,7 @@ from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import set_body_response
 from ddtrace.appsec._handlers import _on_set_http_meta
 from ddtrace.appsec._http_utils import normalize_headers
+from ddtrace.appsec._http_utils import normalize_request_headers
 from ddtrace.appsec._http_utils import parse_cookie_header
 from ddtrace.appsec._http_utils import parse_http_body
 from ddtrace.internal import core
@@ -17,7 +18,7 @@ from ddtrace.internal.settings.asm import config as asm_config
 
 def _on_lambda_start_request(
     span: SpanData,
-    request_headers: dict[str, str],
+    request_headers: Mapping[str, Union[str, list[str]]],
     request_ip: Optional[str],
     body: Optional[str],
     is_body_base64: bool,
@@ -30,9 +31,14 @@ def _on_lambda_start_request(
     if not (asm_config._asm_enabled and span.span_type in asm_config._asm_http_span_types):
         return
 
-    headers = normalize_headers(request_headers)
-    request_body = parse_http_body(headers, body, is_body_base64)
-    request_cookies = parse_cookie_header(headers["cookie"]) if "cookie" in headers else None
+    headers = normalize_request_headers(request_headers)
+    # The single-value headers of Lambda events have the last value of repeated headers
+    last_headers = {name: value[-1] if isinstance(value, list) else value for name, value in headers.items()}
+    request_body = parse_http_body(last_headers, body, is_body_base64)
+    cookies = headers.get("cookie")
+    if isinstance(cookies, list):
+        cookies = "; ".join(cookies)
+    request_cookies = parse_cookie_header(cookies) if cookies is not None else None
 
     _on_set_http_meta(
         span,

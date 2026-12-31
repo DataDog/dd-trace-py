@@ -137,6 +137,22 @@ def test_parse_cookie_header(header, expected):
 
 
 @pytest.mark.parametrize(
+    "headers, expected",
+    [
+        ({"X-One": " 1 ", "X-Two": ["1", " 2 "]}, {"x-one": "1", "x-two": ["1", "2"]}),
+        ({"X-One": ["1"], "X-Empty": []}, {"x-one": "1"}),
+        ({"Cookie": "a=1", "cookie": "b=2"}, {"cookie": ["a=1", "b=2"]}),
+        (
+            {"X-None": None, "X-Mixed": ["1", None], "X-Int": 1},
+            {"x-none": "None", "x-mixed": ["1", "None"], "x-int": "1"},
+        ),
+    ],
+)
+def test_normalize_request_headers(headers, expected):
+    assert _http_utils.normalize_request_headers(headers) == expected
+
+
+@pytest.mark.parametrize(
     ("headers", "expected"),
     [
         ({"CONTENT-TYPE": "application/json; charset=utf-8"}, "application/json; charset=utf-8"),
@@ -186,6 +202,25 @@ def test_lambda_request_with_invalid_cookie_name_is_inspected(tracer, lambda_lis
         )
         assert get_waf_address(SPAN_DATA_NAMES.REQUEST_COOKIES) == {"session": "abc", "a@b": "1"}
         assert get_waf_address(SPAN_DATA_NAMES.REQUEST_METHOD) == "GET"
+
+
+def test_lambda_repeated_request_headers_are_inspected_separately(tracer, lambda_listeners):
+    headers = {
+        "Content-Type": ["text/plain", "application/json"],
+        "Cookie": ["session=1; a=1", "session=2"],
+        "User-Agent": ["first", "second"],
+        "Accept": "*/*",
+    }
+    with asm_context(tracer=tracer, span_type=SpanTypes.SERVERLESS, config=LAMBDA_CONFIG) as span:
+        core.dispatch(
+            "aws_lambda.start_request",
+            (span, headers, "1.2.3.4", '{"key": "value"}', False, "/", "/", "POST", {}, None),
+        )
+        waf_headers = get_waf_address(SPAN_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES)
+        assert waf_headers["user-agent"] == ["first", "second"]
+        assert waf_headers["accept"] == "*/*"
+        assert get_waf_address(SPAN_DATA_NAMES.REQUEST_COOKIES) == {"session": ["1", "2"], "a": "1"}
+        assert get_waf_address(SPAN_DATA_NAMES.REQUEST_BODY) == {"key": "value"}
 
 
 def test_lambda_response_with_invalid_cookie_name_is_inspected(tracer, lambda_listeners):
