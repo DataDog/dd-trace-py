@@ -7,6 +7,7 @@ import anthropic
 
 from ddtrace import config
 from ddtrace.contrib._events.llm import LlmRequestEvent
+from ddtrace.contrib._events.llm import LlmRequestSendEvent
 from ddtrace.contrib.internal._sdk_streams import ANTHROPIC_STREAM_CREATED
 from ddtrace.contrib.internal._sdk_streams import traced_stream_events
 from ddtrace.contrib.internal.anthropic._constants import COMPONENT
@@ -20,6 +21,7 @@ from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
 from ddtrace.internal._exceptions import DDBlockException
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.version import parse_version
 
 
@@ -130,6 +132,42 @@ def _request_event(func: Callable[..., Any], instance: Any, kwargs: Any) -> LlmR
     )
 
 
+def _send(span: Any, func: Callable[..., Any], args: Any, kwargs: dict[str, Any]) -> Any:
+    """Issue one attempt of the provider call, recording the model it actually sends.
+
+    The request event recorded the model before any product changed the request, and LLMObs reads
+    model_name from that tag.
+    """
+    if kwargs.get("model") is not None:
+        span._set_attribute(TAG_MODEL, str(kwargs["model"]))
+    return func(*args, **kwargs)
+
+
+def _send_request(
+    ctx: core.ExecutionContext[Any], func: Callable[..., Any], instance: Any, args: Any, kwargs: Any, is_async: bool
+) -> Any:
+    """Send the request, letting a product that takes part in sending (model A/B) wrap the attempt.
+
+    Only create() takes part: it raises HTTP errors before returning, even when streaming. stream() returns a
+    manager that sends on enter, after this wrapper has returned, so it is sent as is.
+    """
+    operation_id = getattr(func, "__name__", None)
+    if operation_id != "create" or not core.has_listeners(LlmRequestSendEvent.event_name):
+        return func(*args, **kwargs)
+    span = span_from_context(ctx)
+    send = lambda: _send(span, func, args, kwargs)  # noqa: E731
+    event = LlmRequestSendEvent(
+        component=COMPONENT,
+        request_kwargs=kwargs,
+        span=span,
+        instance=instance,
+        operation_id=operation_id,
+        is_async=is_async,
+    )
+    core.dispatch_event(event)
+    return event.invoke(send) if event.invoke is not None else send()
+
+
 def traced_chat_model_generate(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> Any:
     event = _request_event(func, instance, kwargs)
 
@@ -139,7 +177,7 @@ def traced_chat_model_generate(func: Callable[..., Any], instance: Any, args: An
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
             core.dispatch("anthropic.messages.create.before", (kwargs,), allow_raise=True)
-            resp = func(*args, **kwargs)
+            resp = _send_request(ctx, func, instance, args, kwargs, is_async=False)
         except (DDBlockException, Exception):
             ctx.dispatch_ended_event(*sys.exc_info())
             raise
@@ -169,7 +207,7 @@ async def traced_async_chat_model_generate(func: Callable[..., Any], instance: A
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
             core.dispatch("anthropic.messages.create.before", (kwargs,), allow_raise=True)
-            resp = await func(*args, **kwargs)
+            resp = await _send_request(ctx, func, instance, args, kwargs, is_async=True)
         except (DDBlockException, Exception):
             ctx.dispatch_ended_event(*sys.exc_info())
             raise

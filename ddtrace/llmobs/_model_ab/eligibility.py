@@ -9,7 +9,6 @@ from collections.abc import Mapping
 from typing import Any
 from typing import NamedTuple
 from typing import Optional
-from urllib.parse import urlparse
 
 from ddtrace import config
 from ddtrace.contrib.internal.openai._constants import BASE_URL as OPENAI_BASE_URL
@@ -17,6 +16,8 @@ from ddtrace.llmobs._constants import CACHED_LLMOBS_ROUTING_CTX_KEY
 from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
 from ddtrace.llmobs._constants import REQUEST_BASE_URL
 from ddtrace.llmobs._model_ab import resolve
+from ddtrace.llmobs._model_ab.providers import OPENAI
+from ddtrace.llmobs._model_ab.providers import get_provider
 from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import IN_OFFLINE_EXPERIMENT_EVALUATION
@@ -31,16 +32,6 @@ OFFLINE_EXPERIMENT = "offline_experiment"
 NO_ENV = "no_env"
 FLAGS_UNAVAILABLE = "flags_unavailable"
 ROUTED = "routed"
-
-# OpenAI's API host; its regional data residency hosts (e.g. eu.api.openai.com) are subdomains of it.
-# An OpenAI-compatible endpoint is not enough: we cannot know which models a proxy actually serves,
-# so swapping one in could break the call. Azure is excluded for v1: its "model" is a deployment name,
-# and a swapped-in deployment may not exist. Anthropic's OpenAI-compatible endpoint is excluded too:
-# the fallback reads OpenAI's error responses.
-OPENAI_API_HOST = "api.openai.com"
-
-# Providers a call may come from; only these can be eligible.
-OPENAI = "openai"
 
 
 class Eligibility(NamedTuple):
@@ -78,16 +69,15 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) 
 
 
 def _is_eligible_provider(span: _LLMObsSpan, provider: str) -> bool:
-    if provider == OPENAI:
-        # The openai integration records the base URL of the requests it traces under its own key; spans
-        # LLMObs starts itself carry REQUEST_BASE_URL.
-        base_url = span._get_ctx_item(OPENAI_BASE_URL) or span._get_ctx_item(REQUEST_BASE_URL)
-        return bool(base_url) and _is_openai_host(urlparse(str(base_url)).hostname)
-    return False
-
-
-def _is_openai_host(host: Optional[str]) -> bool:
-    return host is not None and (host == OPENAI_API_HOST or host.endswith("." + OPENAI_API_HOST))
+    rules = get_provider(provider)
+    if rules is None:
+        return False
+    # Integrations record the base URL of the request on the span under REQUEST_BASE_URL; the openai integration
+    # records it under its own key.
+    base_url = span._get_ctx_item(REQUEST_BASE_URL)
+    if not base_url and provider == OPENAI:
+        base_url = span._get_ctx_item(OPENAI_BASE_URL)
+    return bool(base_url) and rules.is_official_base_url(str(base_url))
 
 
 def _in_offline_experiment(span: _LLMObsSpan) -> bool:

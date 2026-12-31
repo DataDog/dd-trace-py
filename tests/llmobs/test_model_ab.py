@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 
+from ddtrace.internal.settings._core import ValueSource
 import ddtrace.internal.settings.openfeature as ffe_settings
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._model_ab import flag_key_for_ml_app
@@ -109,11 +110,25 @@ def reset_feature_flag_state():
         pass
 
 
+@contextmanager
+def remote_config_flag_source():
+    """Flags load as if DD_FEATURE_FLAGS_CONFIGURATION_SOURCE=remote_config were set.
+
+    Tests deliver flags locally; the default agentless source would poll Datadog's CDN from a background thread.
+    """
+    config = ffe_settings.config
+    with (
+        mock.patch.object(config, "configuration_source", ffe_settings.REMOTE_CONFIG),
+        mock.patch.dict(config._value_source, {ffe_settings._SOURCE_ENV: ValueSource.ENV_VAR}),
+    ):
+        assert ffe_settings.resolve_configuration_source(config) == ffe_settings.REMOTE_CONFIG
+        yield
+
+
 @pytest.fixture
 def model_ab_enabled():
-    with override_global_config({"_llmobs_model_ab_enabled": True}):
-        with mock.patch.object(ffe_settings.config, "experimental_flagging_provider_enabled", True):
-            yield
+    with override_global_config({"_llmobs_model_ab_enabled": True}), remote_config_flag_source():
+        yield
 
 
 @pytest.fixture

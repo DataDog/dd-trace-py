@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    LLM Observability: Model A/B Online Experiments now apply to Anthropic ``messages.create`` calls,
+    streamed or not, sent to ``api.anthropic.com``. The ``messages.stream()`` helper is not swapped.
+    Set ``DD_LLMOBS_MODEL_AB_ENABLED=false`` to turn it off.
