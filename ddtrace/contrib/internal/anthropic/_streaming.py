@@ -77,7 +77,7 @@ class BaseAnthropicStreamHandler:
     chunks: list[Any]
 
     def handle_exception(self, exception: Optional[BaseException]) -> None:
-        # Shared callers only pass _RECORDED_STREAM_ERRORS here, always before finalize_stream,
+        # Shared callers only pass _recorded_stream_errors() here, always before finalize_stream,
         # so GeneratorExit, KeyboardInterrupt and SystemExit do not mark the span as an error.
         exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
         core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))

@@ -16,6 +16,7 @@ from ddtrace.contrib.internal.stream_handler import BaseStreamHandler
 from ddtrace.contrib.internal.stream_handler import StreamHandler
 from ddtrace.contrib.internal.stream_handler import make_traced_stream
 from ddtrace.internal._exceptions import DDBlockException
+from ddtrace.internal.utils import streaming
 
 
 class _RecordingMixin:
@@ -805,3 +806,59 @@ async def test_traced_async_stream_manager_pulls_through_wrap_iterator():
     async with make_traced_stream(_AsyncStreamManager(3), handler) as stream:
         assert [chunk async for chunk in stream] == [0, 1, 2]
     assert handler.pulls == 3
+
+
+@pytest.mark.subprocess()
+def test_streaming_does_not_import_asyncio():
+    import sys
+
+    import wrapt  # noqa: F401
+
+    # wrapt 2.2+ imports asyncio itself. Drop it so that only our own import is checked.
+    for name in [m for m in sys.modules if m.partition(".")[0] == "asyncio"]:
+        del sys.modules[name]
+
+    from ddtrace.internal.utils import streaming
+
+    assert not streaming._is_recorded_stream_error(None)
+    assert "asyncio" not in sys.modules
+
+    assert streaming._is_recorded_stream_error(ValueError())
+    assert streaming._is_recorded_stream_error(sys.modules["asyncio"].CancelledError())
+
+
+@pytest.mark.subprocess(out="finalized\n", err="")
+def test_stream_left_open_at_interpreter_exit():
+    import sys
+
+    from ddtrace.internal.utils.streaming import StreamHandler
+    from ddtrace.internal.utils.streaming import make_traced_stream
+
+    class Handler(StreamHandler):
+        def process_chunk(self, chunk, iterator=None):
+            pass
+
+        def finalize_stream(self, exception=None):
+            print("finalized", flush=True)
+
+    # wrapt 2.2+ imports asyncio itself. Drop it so that closing the stream has to import it.
+    for name in [m for m in sys.modules if m.partition(".")[0] == "asyncio"]:
+        del sys.modules[name]
+
+    chunks = iter(make_traced_stream(iter(range(3)), Handler(None, None, (), {})))
+    next(chunks)
+
+
+@pytest.mark.parametrize("import_error", [ImportError, RecursionError])
+def test_failed_asyncio_import_does_not_replace_the_stream_error(import_error):
+    """The import fails at interpreter exit and close to the recursion limit."""
+    real_import = __import__
+
+    def fail_asyncio_import(name, *args, **kwargs):
+        if name == "asyncio":
+            raise import_error()
+        return real_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", side_effect=fail_asyncio_import):
+        assert streaming._is_recorded_stream_error(ValueError())
+        assert not streaming._is_recorded_stream_error(GeneratorExit())
