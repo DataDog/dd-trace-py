@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where creating a Strands Agents agent with ``AIGuardStrandsPlugin`` raises an
+    ``AttributeError`` on ``strands-agents`` 1.28. The plugin requires ``strands-agents`` 1.29.0 or later; on 1.28 it
+    now logs a warning and evaluates nothing.
