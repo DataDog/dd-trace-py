@@ -1013,14 +1013,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/aiohttp_jinja2/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 33,
-        "endColumn": 44,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/aiokafka/patch.py": [
       {
         "rule": "no-matching-overload",
