@@ -696,9 +696,10 @@ def _taint_structure_lazy(
 ) -> object:
     if isinstance(main_obj, abc.Mapping):
         return LazyTaintDict(main_obj, (origin_key, origin_value), override_pyobject_tainted)
-    if isinstance(main_obj, abc.Sequence):
+    if isinstance(main_obj, abc.Sequence) and not isinstance(main_obj, TEXT_TYPES):
         return LazyTaintList(main_obj, (origin_key, origin_value), override_pyobject_tainted)
-    return None
+    # Text and scalars are not containers: taint text and return everything else unchanged, as the eager path does.
+    return _taint_structure_eager(main_obj, origin_key, origin_value, override_pyobject_tainted)
 
 
 taint_structure = _taint_structure_lazy if asm_config._iast_lazy_taint else _taint_structure_eager
