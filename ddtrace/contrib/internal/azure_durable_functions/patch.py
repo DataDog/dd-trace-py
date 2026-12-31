@@ -76,7 +76,7 @@ def _supported_versions() -> dict[str, str]:
     return {"azure.durable_functions": ">=1.2.1", "azure.functions": "*"}
 
 
-def patch():
+def patch() -> None:
     """
     Patch `azure.durable_functions` module for tracing.
     """
@@ -105,7 +105,7 @@ def patch():
         )
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(durable_functions, "_datadog_patch", False):
         return
     durable_functions._datadog_patch = False
