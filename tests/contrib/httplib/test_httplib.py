@@ -509,15 +509,15 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
 
     def test_changes_to_the_open_span_are_kept(self):
         replaced = ("http.url", "http.method", "out.host", "http.request.headers.my-header")
-        with self.override_config("httplib", {}):
-            config.httplib.http.trace_headers(["my-header"])
-            conn = self.get_http_connection(SOCKET)
-            with contextlib.closing(conn):
-                conn.request("GET", "/status/200", headers={"my-header": "my_value"})
-                for tag in replaced:
-                    assert self.tracer.current_span().get_tag(tag)
-                    self.tracer.current_span().set_tag(tag, "redacted")
-                conn.getresponse()
+        self.addCleanup(config.httplib.http._reset)
+        config.httplib.http.trace_headers(["my-header"])
+        conn = self.get_http_connection(SOCKET)
+        with contextlib.closing(conn):
+            conn.request("GET", "/status/200", headers={"my-header": "my_value"})
+            for tag in replaced:
+                assert self.tracer.current_span().get_tag(tag)
+                self.tracer.current_span().set_tag(tag, "redacted")
+            conn.getresponse()
 
         (span,) = self.pop_spans()
         assert {span.get_tag(tag) for tag in replaced} == {"redacted"}
