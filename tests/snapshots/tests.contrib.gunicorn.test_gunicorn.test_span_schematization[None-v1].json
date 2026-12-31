@@ -11,7 +11,7 @@
     "meta": {
       "_dd.base_service": "ddtrace_subprocess_dir",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "6b36c77a00000000",
+      "_dd.p.tid": "6b36db0200000000",
       "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "wsgi",
       "_dd.tags.process": "entrypoint.name:gunicorn,entrypoint.type:script,entrypoint.workdir:project,svc.auto:ddtrace_subprocess_dir",
@@ -22,17 +22,17 @@
       "http.url": "http://0.0.0.0:8080/",
       "http.useragent": "python-requests/2.32.3",
       "language": "python",
-      "runtime-id": "fd1cfd5e3baf49afb60d31145370425d",
+      "runtime-id": "8a617e3b3aa446d69a05f0cb2771a7c1",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 307.0
+      "process_id": 327.0
     },
-    "duration": 921548,
-    "start": 1798752122668204955
+    "duration": 912669,
+    "start": 1798757122522208784
   },
      {
        "name": "wsgi.application",
@@ -41,15 +41,16 @@
        "trace_id": 0,
        "span_id": 2,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 0,
        "meta": {
          "_dd.base_service": "ddtrace_subprocess_dir",
          "_dd.svc_src": "wsgi",
-         "component": "wsgi"
+         "component": "wsgi",
+         "span.kind": "internal"
        },
-       "duration": 288483,
-       "start": 1798752122668449574
+       "duration": 286095,
+       "start": 1798757122522449784
      },
         {
           "name": "wsgi.start_response",
@@ -66,8 +67,8 @@
             "component": "wsgi",
             "span.kind": "server"
           },
-          "duration": 103433,
-          "start": 1798752122668585705
+          "duration": 97427,
+          "start": 1798757122522592282
         },
      {
        "name": "wsgi.response",
@@ -85,6 +86,6 @@
          "result_class": "list_iterator",
          "span.kind": "internal"
        },
-       "duration": 282813,
-       "start": 1798752122668785770
+       "duration": 286867,
+       "start": 1798757122522776798
      }]]

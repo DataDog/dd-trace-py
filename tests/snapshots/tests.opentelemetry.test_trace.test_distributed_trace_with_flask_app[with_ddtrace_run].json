@@ -10,21 +10,21 @@
     "error": 0,
     "meta": {
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "6b36bd4200000000",
+      "_dd.p.tid": "6b36d99600000000",
       "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "otel",
       "_dd.tags.process": "entrypoint.basedir:project,entrypoint.name:-c,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.opentelemetry",
       "language": "python",
-      "runtime-id": "5a6a372b7a0044a98f9afe5e0885fe7c"
+      "runtime-id": "422a30a1ca194d96b18cbfbb9f67152c"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 61.0
+      "process_id": 22.0
     },
-    "duration": 25767453,
-    "start": 1798749506776923118
+    "duration": 29237216,
+    "start": 1798756758061611369
   },
      {
        "name": "flask.request",
@@ -38,8 +38,8 @@
        "meta": {
          "_dd.base_service": "",
          "_dd.p.dm": "-0",
-         "_dd.p.tid": "6b36bd4200000000",
-         "_dd.parent_id": "7d94f02cf7dbf03d",
+         "_dd.p.tid": "6b36d99600000000",
+         "_dd.parent_id": "731c3ab236edc5b3",
          "_dd.sdk.otlp_export": "false",
          "_dd.svc_src": "flask",
          "_dd.tags.process": "entrypoint.name:flask,entrypoint.type:script,entrypoint.workdir:project,svc.auto:flask",
@@ -50,10 +50,10 @@
          "http.method": "GET",
          "http.route": "/otel",
          "http.status_code": "200",
-         "http.url": "http://0.0.0.0:9110/otel",
+         "http.url": "http://0.0.0.0:8210/otel",
          "http.useragent": "python-requests/2.28.1",
          "language": "python",
-         "runtime-id": "c2a43e621bc14506bf290bd0280c11e6",
+         "runtime-id": "0f33ca4382084906924a06152fcbf32b",
          "span.kind": "server"
        },
        "metrics": {
@@ -61,10 +61,10 @@
          "_dd.top_level": 1.0,
          "_dd.tracer_kr": 1.0,
          "_sampling_priority_v1": 1.0,
-         "process_id": 909.0
+         "process_id": 191.0
        },
-       "duration": 15352899,
-       "start": 1798749506786303181
+       "duration": 17888709,
+       "start": 1798756758071856635
      },
         {
           "name": "flask.application",
@@ -73,17 +73,18 @@
           "trace_id": 0,
           "span_id": 3,
           "parent_id": 2,
-          "type": "",
+          "type": "custom",
           "error": 0,
           "meta": {
             "_dd.base_service": "",
             "_dd.svc_src": "flask",
             "component": "flask",
             "flask.endpoint": "otel",
-            "flask.url_rule": "/otel"
+            "flask.url_rule": "/otel",
+            "span.kind": "internal"
           },
-          "duration": 11217028,
-          "start": 1798749506786759885
+          "duration": 13526977,
+          "start": 1798756758072413761
         },
            {
              "name": "flask.try_trigger_before_first_request_functions",
@@ -92,15 +93,16 @@
              "trace_id": 0,
              "span_id": 5,
              "parent_id": 3,
-             "type": "",
+             "type": "custom",
              "error": 0,
              "meta": {
                "_dd.base_service": "",
                "_dd.svc_src": "flask",
-               "component": "flask"
+               "component": "flask",
+               "span.kind": "internal"
              },
-             "duration": 37662,
-             "start": 1798749506786990325
+             "duration": 42100,
+             "start": 1798756758072665313
            },
            {
              "name": "flask.preprocess_request",
@@ -109,15 +111,16 @@
              "trace_id": 0,
              "span_id": 6,
              "parent_id": 3,
-             "type": "",
+             "type": "custom",
              "error": 0,
              "meta": {
                "_dd.base_service": "",
                "_dd.svc_src": "flask",
-               "component": "flask"
+               "component": "flask",
+               "span.kind": "internal"
              },
-             "duration": 33493,
-             "start": 1798749506787137287
+             "duration": 67602,
+             "start": 1798756758072893324
            },
            {
              "name": "flask.dispatch_request",
@@ -126,15 +129,16 @@
              "trace_id": 0,
              "span_id": 7,
              "parent_id": 3,
-             "type": "",
+             "type": "custom",
              "error": 0,
              "meta": {
                "_dd.base_service": "",
                "_dd.svc_src": "flask",
-               "component": "flask"
+               "component": "flask",
+               "span.kind": "internal"
              },
-             "duration": 1052985,
-             "start": 1798749506787219986
+             "duration": 1208816,
+             "start": 1798756758073039958
            },
               {
                 "name": "tests.opentelemetry.flask_app.otel",
@@ -143,15 +147,16 @@
                 "trace_id": 0,
                 "span_id": 11,
                 "parent_id": 7,
-                "type": "",
+                "type": "custom",
                 "error": 0,
                 "meta": {
                   "_dd.base_service": "",
                   "_dd.svc_src": "flask",
-                  "component": "flask"
+                  "component": "flask",
+                  "span.kind": "internal"
                 },
-                "duration": 965404,
-                "start": 1798749506787290123
+                "duration": 1101969,
+                "start": 1798756758073123297
               },
                  {
                    "name": "internal",
@@ -166,8 +171,8 @@
                      "_dd.base_service": "",
                      "_dd.svc_src": "flask"
                    },
-                   "duration": 135581,
-                   "start": 1798749506788065702
+                   "duration": 158752,
+                   "start": 1798756758073985136
                  },
            {
              "name": "flask.process_response",
@@ -176,15 +181,16 @@
              "trace_id": 0,
              "span_id": 8,
              "parent_id": 3,
-             "type": "",
+             "type": "custom",
              "error": 0,
              "meta": {
                "_dd.base_service": "",
                "_dd.svc_src": "flask",
-               "component": "flask"
+               "component": "flask",
+               "span.kind": "internal"
              },
-             "duration": 96607,
-             "start": 1798749506797514810
+             "duration": 125489,
+             "start": 1798756758080496441
            },
            {
              "name": "flask.do_teardown_request",
@@ -193,15 +199,16 @@
              "trace_id": 0,
              "span_id": 9,
              "parent_id": 3,
-             "type": "",
+             "type": "custom",
              "error": 0,
              "meta": {
                "_dd.base_service": "",
                "_dd.svc_src": "flask",
-               "component": "flask"
+               "component": "flask",
+               "span.kind": "internal"
              },
-             "duration": 37645,
-             "start": 1798749506797821665
+             "duration": 46679,
+             "start": 1798756758080870232
            },
            {
              "name": "flask.do_teardown_appcontext",
@@ -210,15 +217,16 @@
              "trace_id": 0,
              "span_id": 10,
              "parent_id": 3,
-             "type": "",
+             "type": "custom",
              "error": 0,
              "meta": {
                "_dd.base_service": "",
                "_dd.svc_src": "flask",
-               "component": "flask"
+               "component": "flask",
+               "span.kind": "internal"
              },
-             "duration": 26559,
-             "start": 1798749506797917156
+             "duration": 33879,
+             "start": 1798756758080986827
            },
         {
           "name": "flask.response",
@@ -235,6 +243,6 @@
             "component": "flask",
             "span.kind": "internal"
           },
-          "duration": 3566963,
-          "start": 1798749506798021007
+          "duration": 3652754,
+          "start": 1798756758086024832
         }]]

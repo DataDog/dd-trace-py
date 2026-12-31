@@ -11,27 +11,28 @@
     "meta": {
       "_dd.base_service": "tests.contrib.wsgi",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69eba80800000000",
+      "_dd.p.tid": "6b36d97200000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "wsgi",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.wsgi",
       "component": "wsgi",
       "error.message": "Oops!",
-      "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/wsgi/wsgi.py\", line 146, in __call__\n    closing_iterable = self.app(environ, ctx.find_item(\"intercept_start_response\"))\n                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/wsgi/test_wsgi.py\", line 46, in application\n    raise Exception(\"Oops!\")\nException: Oops!\n",
+      "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/wsgi/wsgi.py\", line 340, in __call__\n    closing_iterable = self._call_application(ctx, environ, start_response)\n                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/ddtrace/contrib/internal/wsgi/wsgi.py\", line 432, in _call_application\n    response = self.app(\n               ^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/wsgi/test_wsgi.py\", line 74, in application\n    raise Exception(\"Oops!\")\nException: Oops!\n",
       "error.type": "builtins.Exception",
       "language": "python",
       "request_tag": "req test tag set",
-      "runtime-id": "6c579551b9914a8990c622aa75091a00",
+      "runtime-id": "1a50859310cf4c99a535a881542cba49",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 42467.0,
+      "process_id": 1.0,
       "request_metric": 1.0
     },
-    "duration": 439291,
-    "start": 1777051656422835592
+    "duration": 860715,
+    "start": 1798756722260703261
   },
      {
        "name": "test_wsgi.application",
@@ -40,16 +41,17 @@
        "trace_id": 0,
        "span_id": 2,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 1,
        "meta": {
          "_dd.base_service": "tests.contrib.wsgi",
          "_dd.svc_src": "wsgi",
          "component": "wsgi",
          "error.message": "Oops!",
-         "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/wsgi/wsgi.py\", line 146, in __call__\n    closing_iterable = self.app(environ, ctx.find_item(\"intercept_start_response\"))\n                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/wsgi/test_wsgi.py\", line 46, in application\n    raise Exception(\"Oops!\")\nException: Oops!\n",
-         "error.type": "builtins.Exception"
+         "error.stack": "Traceback (most recent call last):\n  File \"/home/bits/project/ddtrace/contrib/internal/wsgi/wsgi.py\", line 432, in _call_application\n    response = self.app(\n               ^^^^^^^^^\n  File \"/home/bits/project/tests/contrib/wsgi/test_wsgi.py\", line 74, in application\n    raise Exception(\"Oops!\")\nException: Oops!\n",
+         "error.type": "builtins.Exception",
+         "span.kind": "internal"
        },
-       "duration": 355500,
-       "start": 1777051656422903258
+       "duration": 362600,
+       "start": 1798756722260796077
      }]]
