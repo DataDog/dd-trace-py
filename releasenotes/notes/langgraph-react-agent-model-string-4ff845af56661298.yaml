@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where agents created with langgraph's ``create_react_agent`` had no
+    agent manifest when the model was passed as a string without a provider prefix, such as ``"gpt-4o"``.
