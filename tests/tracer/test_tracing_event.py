@@ -1,5 +1,7 @@
 from dataclasses import InitVar
 from dataclasses import dataclass
+import importlib
+import pkgutil
 from types import TracebackType
 from typing import Optional
 
@@ -96,3 +98,27 @@ def test_tracing_event_create_can_dispatch_without_subclass(test_spans):
     assert span._get_str_attribute(COMPONENT) == "comp"
     assert span._get_str_attribute("span.kind") == "client"
     assert span._get_str_attribute("my-tag") == "my-value"
+
+
+def test_event_classes_have_no_blank_type_or_kind():
+    """A class can leave them to its subclasses, but not set a blank value.
+
+    LlmRequestEvent sets its type per request, and is the only event whose spans can have no type.
+    """
+    from ddtrace.contrib import _events
+
+    importlib.import_module("ddtrace._trace.wsgi")
+    for module in pkgutil.iter_modules(_events.__path__, f"{_events.__name__}."):
+        importlib.import_module(module.name)
+
+    classes = [TracingEvent]
+    for cls in classes:
+        classes.extend(cls.__subclasses__())
+    blank = [
+        (cls.__name__, name)
+        for cls in classes
+        for name in ("span_type", "span_kind")
+        if not getattr(cls, name, "unset")
+    ]
+    assert len(classes) > 1
+    assert blank == []

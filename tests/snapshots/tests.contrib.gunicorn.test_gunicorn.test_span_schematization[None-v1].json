@@ -11,7 +11,8 @@
     "meta": {
       "_dd.base_service": "ddtrace_subprocess_dir",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69eb92b100000000",
+      "_dd.p.tid": "6b36c77a00000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "wsgi",
       "_dd.tags.process": "entrypoint.name:gunicorn,entrypoint.type:script,entrypoint.workdir:project,svc.auto:ddtrace_subprocess_dir",
       "component": "wsgi",
@@ -19,18 +20,19 @@
       "http.status_code": "200",
       "http.status_msg": "OK",
       "http.url": "http://0.0.0.0:8080/",
+      "http.useragent": "python-requests/2.32.3",
       "language": "python",
-      "runtime-id": "909871d496df4025935849c7f56e4b14",
+      "runtime-id": "fd1cfd5e3baf49afb60d31145370425d",
       "span.kind": "server"
     },
     "metrics": {
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 17031.0
+      "process_id": 307.0
     },
-    "duration": 395541,
-    "start": 1777046193477265712
+    "duration": 921548,
+    "start": 1798752122668204955
   },
      {
        "name": "wsgi.application",
@@ -46,8 +48,8 @@
          "_dd.svc_src": "wsgi",
          "component": "wsgi"
        },
-       "duration": 135333,
-       "start": 1777046193477372920
+       "duration": 288483,
+       "start": 1798752122668449574
      },
         {
           "name": "wsgi.start_response",
@@ -64,8 +66,8 @@
             "component": "wsgi",
             "span.kind": "server"
           },
-          "duration": 31875,
-          "start": 1777046193477454587
+          "duration": 103433,
+          "start": 1798752122668585705
         },
      {
        "name": "wsgi.response",
@@ -74,14 +76,15 @@
        "trace_id": 0,
        "span_id": 3,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 0,
        "meta": {
          "_dd.base_service": "ddtrace_subprocess_dir",
          "_dd.svc_src": "wsgi",
          "component": "wsgi",
-         "result_class": "list_iterator"
+         "result_class": "list_iterator",
+         "span.kind": "internal"
        },
-       "duration": 125792,
-       "start": 1777046193477522003
+       "duration": 282813,
+       "start": 1798752122668785770
      }]]

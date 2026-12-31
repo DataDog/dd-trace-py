@@ -5,11 +5,8 @@ import sys
 import pytest
 
 from ddtrace import config
-from ddtrace._trace import trace_handlers
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers._base import ContextUpdateSubscriber
-from ddtrace._trace.subscribers._base import SpanLifecycleSubscriber
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
@@ -30,8 +27,10 @@ called: list[str] = []
 
 @pytest.fixture(autouse=True)
 def reset_event_hub():
-    """Reset event hub after each test to prevent listener leakage between tests."""
+    """Reset event hub before and after each test to prevent listener leakage between tests."""
     core._reset_context()
+    # ddtrace registers its own subscribers at startup, which the first test of a process would otherwise have.
+    event_hub.reset()
     yield
     event_hub.reset()
     called.clear()
@@ -452,8 +451,8 @@ def test_start_ns_is_set_after_the_event_is_created(test_spans):
         operation_name="worker.run",
         span_type="worker",
         span_kind="internal",
-        start_ns=1,
     )
+    event.start_ns = 1
     with core.context_with_event(event) as ctx:
         assert span_from_context(ctx).start_ns == 1
 
@@ -606,31 +605,36 @@ def test_context_exception_does_not_create_or_borrow_span(test_spans):
 
 
 @pytest.mark.parametrize(
-    "service_mode,service,at_start,at_end",
+    "service,item,resolve_on_end,at_start,at_end",
     (
-        (ServiceMode.RESOLVE, "worker-default", ("worker-default", "worker", None), "worker-default"),
-        (ServiceMode.RESOLVE_AFTER_START, "worker-default", ("worker-default", "worker", "1.2"), "application"),
-        (ServiceMode.KEEP, None, ("web", "m", "1.2"), "application"),
+        ("worker-default", None, True, ("worker-default", None), "worker-default"),
+        (None, "worker-default", False, ("worker-default", "1.2"), "application"),
+        (None, None, False, ("web", "1.2"), "application"),
     ),
 )
-def test_service_mode(test_spans, monkeypatch, service_mode, service, at_start, at_end):
-    """What differs is the source, the version, and who wins if the application replaces the service."""
+def test_service_and_version(test_spans, monkeypatch, service, item, resolve_on_end, at_start, at_end):
+    """A service given through the context keeps the version that the span inherits. One on the event does not."""
     TracingSubscriber.register()
     monkeypatch.setattr(config, "service", "web")
     monkeypatch.setattr(config, "version", "1.2")
     with tracer.trace("web.request", service="web"):
-        event = TracingEvent.create(
-            component="worker",
-            integration_config={"_default_service": "worker-default", "integration_name": "worker"},
-            operation_name="worker.run",
-            span_type="worker",
-            span_kind="internal",
-            service=service,
-            service_mode=service_mode,
+        ctx = core.context_with_event(
+            TracingEvent.create(
+                component="worker",
+                integration_config={"_default_service": "worker-default", "integration_name": "worker"},
+                operation_name="worker.run",
+                span_type="worker",
+                span_kind="internal",
+                service=service,
+                resolve_service_on_end=resolve_on_end,
+            )
         )
-        with core.context_with_event(event) as ctx:
+        if item is not None:
+            ctx.set_item("service", item)
+        with ctx:
             span = span_from_context(ctx)
-            assert (span.service, span.get_tag("_dd.svc_src"), span.get_tag("version")) == at_start
+            assert (span.service, span.get_tag("version")) == at_start
+            assert span.get_tag("_dd.svc_src") == "worker"
             span.service = "application"
     assert span.service == at_end
 
@@ -668,55 +672,9 @@ def _worker_event(**kwargs):
         span_type="worker",
         span_kind="internal",
         component="test",
-        integration_config=None,
+        integration_config={},
         **kwargs,
     )
-
-
-def _open_context(event):
-    with core.context_with_event(event, dispatch_end_event=False) as ctx:
-        pass
-    return ctx
-
-
-@pytest.mark.parametrize("kind", ("open_context", "ended_context", "span", "trace_context"))
-def test_explicit_parent(test_spans, kind):
-    TracingSubscriber.register()
-    parent_ctx = _open_context(_worker_event(activate=False))
-    parent_span = span_from_context(parent_ctx)
-    if kind == "ended_context":
-        parent_ctx.dispatch_ended_event()
-    parent = {"span": parent_span, "trace_context": parent_span.context}.get(kind, parent_ctx)
-    with tracer.trace("active") as active:
-        with core.context_with_event(_worker_event(parent=parent)) as ctx:
-            span = span_from_context(ctx)
-            assert tracer.current_span() is span
-        assert tracer.current_span() is not active
-    parent_ctx.dispatch_ended_event()
-    assert (span.parent_id, span.trace_id) == (parent_span.span_id, parent_span.trace_id)
-    assert (span._local_root is span) is (kind == "trace_context")
-
-
-def test_event_changes_are_reported_at_the_end(test_spans):
-    TracingSubscriber.register()
-    event = _worker_event(resource="start", tags={"same": "start", "changed": "start"})
-    with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
-        span.set_tag("same", "user")
-        event.tags["changed"] = "end"
-        event.tags["added"] = 1
-        event.resource = "end"
-        assert (span.resource, span.get_tag("changed")) == ("start", "start")
-    assert span.resource == "end"
-    assert (span.get_tag("same"), span.get_tag("changed"), span.get_metric("added")) == ("user", "end", 1)
-
-
-def test_unchanged_event_keeps_user_resource(test_spans):
-    TracingSubscriber.register()
-    with core.context_with_event(_worker_event(resource="start")) as ctx:
-        span = span_from_context(ctx)
-        span.resource = "user"
-    assert span.resource == "user"
 
 
 @pytest.mark.parametrize("active_span", (False, True))
@@ -737,25 +695,14 @@ def test_context_update(test_spans, active_span):
     assert span.resource == "updated"
 
 
-@pytest.mark.parametrize("base", (TracingSubscriber, SpanLifecycleSubscriber))
-def test_signal_to_stop_in_a_started_handler_ends_the_span(test_spans, base):
-    """The with block is not entered, so nothing else ends the span."""
-
-    class StoppedSubscriber(base):
-        event_names = ("span.lifecycle",)
-
-        @classmethod
-        def on_started(cls, ctx):
-            raise KeyboardInterrupt("stop")
-
-    StoppedSubscriber.register()
-    with tracer.trace("enclosing") as enclosing:
-        with pytest.raises(KeyboardInterrupt):
-            core.context_with_event(_worker_event()).__enter__()
-        assert tracer.current_span() is enclosing
-    span = next(span for span in test_spans.pop() if span is not enclosing)
-    assert (span.error, span.get_tag("error.message")) == (1, "stop")
-    assert (enclosing.error, enclosing.get_tag("error.type")) == (0, None)
+def test_context_update_replaces_the_start_resource_with_otel_semantics(test_spans, monkeypatch):
+    monkeypatch.setattr(config, "_otel_trace_semantics_enabled", True)
+    TracingSubscriber.register()
+    ContextUpdateSubscriber.register()
+    with core.context_with_event(_worker_event(resource="start")) as ctx:
+        core.dispatch_event(ContextUpdateEvent(context=ctx, resource="updated"))
+        span = span_from_context(ctx)
+    assert span.resource == "updated"
 
 
 def test_error_in_a_started_handler_does_not_end_the_span(test_spans, monkeypatch):
@@ -777,37 +724,3 @@ def test_error_in_a_started_handler_does_not_end_the_span(test_spans, monkeypatc
         assert not span.finished
     assert test_spans.pop() == [span]
     assert span.error == 0
-
-
-def test_signal_to_stop_before_the_span_exists_leaves_the_enclosing_span_alone(test_spans, monkeypatch):
-    """A context of trace_handlers.py that is interrupted before it has a span does not end the active one."""
-
-    def stop(ctx):
-        raise SystemExit(1)
-
-    monkeypatch.setattr(trace_handlers, "_get_parameters_for_new_span_directly_from_context", stop)
-    core.on("context.started.django.middleware.__call__", trace_handlers._start_span)
-    core.on("context.ended.django.middleware.__call__", trace_handlers._finish_span)
-    with tracer.trace("web.request", service="web") as request:
-        with pytest.raises(SystemExit):
-            with core.context_with_data(
-                "django.middleware.__call__",
-                span_name="django.middleware",
-                service="django",
-                integration_config=config.django,
-            ):
-                pass
-        assert (request.finished, request.error, request.service) == (False, 0, "web")
-        assert tracer.current_span() is request
-    assert test_spans.pop() == [request]
-
-
-@pytest.mark.parametrize("service_mode", list(ServiceMode))
-def test_service_without_integration_config(test_spans, service_mode):
-    """The service and its source are those of a span created with an explicit service."""
-    TracingSubscriber.register()
-    with core.context_with_event(_worker_event(service="worker-service", service_mode=service_mode)) as ctx:
-        span = span_from_context(ctx)
-        assert span.service == "worker-service"
-    assert span.service == "worker-service"
-    assert span.get_tag("_dd.svc_src") == "m"

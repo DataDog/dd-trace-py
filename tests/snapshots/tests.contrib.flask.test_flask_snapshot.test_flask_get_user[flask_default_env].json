@@ -11,7 +11,8 @@
     "meta": {
       "_dd.base_service": "",
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "69dd2d3d00000000",
+      "_dd.p.tid": "6b36c19700000000",
+      "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "flask",
       "_dd.tags.process": "entrypoint.name:flask,entrypoint.type:script,entrypoint.workdir:project,svc.auto:flask",
       "component": "flask",
@@ -22,9 +23,9 @@
       "http.route": "/identify",
       "http.status_code": "200",
       "http.url": "http://0.0.0.0:8000/identify",
-      "http.useragent": "python-requests/2.32.3",
+      "http.useragent": "python-requests/2.32.5",
       "language": "python",
-      "runtime-id": "49637f5e00124824928c0812e4bb0c56",
+      "runtime-id": "cd6eab151a314ce9ac87b6f37865711b",
       "span.kind": "server",
       "usr.email": "usr.email",
       "usr.id": "usr.id",
@@ -38,10 +39,10 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
-      "process_id": 86894.0
+      "process_id": 470.0
     },
-    "duration": 840333,
-    "start": 1776102717195471762
+    "duration": 2225667,
+    "start": 1798750615917721734
   },
      {
        "name": "flask.application",
@@ -59,8 +60,8 @@
          "flask.endpoint": "identify",
          "flask.url_rule": "/identify"
        },
-       "duration": 444250,
-       "start": 1776102717195628470
+       "duration": 1146129,
+       "start": 1798750615918148359
      },
         {
           "name": "flask.try_trigger_before_first_request_functions",
@@ -76,8 +77,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 20625,
-          "start": 1776102717195714970
+          "duration": 43840,
+          "start": 1798750615918403184
         },
         {
           "name": "flask.preprocess_request",
@@ -93,8 +94,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 16416,
-          "start": 1776102717195785804
+          "duration": 34166,
+          "start": 1798750615918616008
         },
         {
           "name": "flask.dispatch_request",
@@ -110,8 +111,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 57209,
-          "start": 1776102717195828595
+          "duration": 124922,
+          "start": 1798750615918709604
         },
            {
              "name": "tests.contrib.flask.app.identify",
@@ -127,8 +128,8 @@
                "_dd.svc_src": "flask",
                "component": "flask"
              },
-             "duration": 21250,
-             "start": 1776102717195857095
+             "duration": 46983,
+             "start": 1798750615918770428
            },
         {
           "name": "flask.process_response",
@@ -144,8 +145,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 14375,
-          "start": 1776102717195918970
+          "duration": 39868,
+          "start": 1798750615918926662
         },
         {
           "name": "flask.do_teardown_request",
@@ -161,8 +162,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 16458,
-          "start": 1776102717196004637
+          "duration": 45021,
+          "start": 1798750615919122337
         },
         {
           "name": "flask.do_teardown_appcontext",
@@ -178,8 +179,8 @@
             "_dd.svc_src": "flask",
             "component": "flask"
           },
-          "duration": 13833,
-          "start": 1776102717196045137
+          "duration": 30301,
+          "start": 1798750615919230587
         },
      {
        "name": "flask.response",
@@ -188,13 +189,14 @@
        "trace_id": 0,
        "span_id": 3,
        "parent_id": 1,
-       "type": "",
+       "type": "custom",
        "error": 0,
        "meta": {
          "_dd.base_service": "",
          "_dd.svc_src": "flask",
-         "component": "flask"
+         "component": "flask",
+         "span.kind": "internal"
        },
-       "duration": 216375,
-       "start": 1776102717196082012
+       "duration": 544442,
+       "start": 1798750615919353072
      }]]

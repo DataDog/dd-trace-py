@@ -32,9 +32,9 @@ and `ddtrace/_trace/subscribers/`. Read concrete contrib examples such as
 `ddtrace/contrib/internal/httpx/patch.py` and `ddtrace/contrib/internal/aiohttp/patch.py`.
 See `ddtrace/internal/core/__init__.py` for the API. An event is available through
 its synchronous `context.ended` subscriber dispatch and is released immediately
-afterward. Deferred integrations must set `dispatch_end_event=False`, or call `ctx.keep_open()` once the operation has
-started, and call `ctx.dispatch_ended_event()` only after they have attached all final event data. After `keep_open`, an
-exception that leaves the `with` block still ends the context.
+afterward. Deferred integrations must set `dispatch_end_event=False` and call
+`ctx.dispatch_ended_event()` only after they have attached all final event data. They also call it when an exception
+leaves the `with` block, `BaseException` included.
 Report deferred exceptions synchronously through ContextExceptionEvent from
 ddtrace.internal.core.events.exception rather than retaining exceptions or tracebacks on a deferred context.
 The previous ddtrace.contrib._events.exception import remains a compatibility alias. Use span_bus.find_span_on_context
@@ -110,15 +110,28 @@ headers are known, so completion does not overwrite later changes. Event subclas
 `tag_http_meta_on_end = False` to skip completion tagging entirely, and
 `resolve_service_on_end = False` to keep a service changed during the request.
 
-Direct-span integrations moved onto events keep the spans they emit today. `ServiceMode` in
-`ddtrace/_trace/events.py` covers their service and version tags: `KEEP` for spans that never called
-`set_service_and_source`, `RESOLVE_AFTER_START` for spans that called it after `tracer.trace()`. A `component` or
-`span_type` of `None`, or an empty `span_kind`, leaves that value off the span, and `measured=False` leaves it
-unmeasured. `start_ns`, set after creating the event, backdates a span.
+Direct-span integrations moved onto events keep the spans they emit today:
+
+- A span that starts with a service other than the one of its trace gets no `version` tag. If the integration set the
+  service after `tracer.trace()`, the span has the inherited version. To keep it, leave `event.service` empty and call
+  `ctx.set_item("service", service)` on the context before entering it.
+- If the integration did not set the service again at the end, set `resolve_service_on_end=False`. A service that the
+  application sets during the operation then stays.
+- `measured=False` leaves the span unmeasured. `start_ns`, set after creating the event, backdates it.
+
+Every event span has a component, a type and a kind:
+
+- If the span had no type, use `SpanTypes.CUSTOM`. Never give an internal span the type `web`: products treat those
+  spans as requests.
+- If it had no kind, use the role of the operation, and `SpanKind.INTERNAL` only when it neither serves nor calls
+  another process.
+- The one exception is `LlmRequestEvent`, whose type stays optional: LLM Observability uses the `llm` type to decide
+  what to submit, so a request that it does not submit has no type.
+
 New integrations use the defaults.
 
-Change `event.tags` and `event.resource` for what the integration learns during the operation: the span gets the changes
-when it finishes, before `on_ended` handlers run. Dispatch `ContextUpdateEvent` if they must be on the span earlier.
+The span gets `event.tags` and `event.resource` when it starts. Dispatch `ContextUpdateEvent` for what the integration
+learns later. To set the parent of a span, pass it as `distributed_context` with `use_active_context=False`.
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
