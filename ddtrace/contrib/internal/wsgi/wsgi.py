@@ -335,7 +335,6 @@ class _DDWSGIMiddlewareBase:
                     closing_iterable = [content]
                     not_blocked = False
 
-                core.dispatch("wsgi.block_decided", (blocked_view,))
                 stop_iteration_exception = None
 
                 if not_blocked:
