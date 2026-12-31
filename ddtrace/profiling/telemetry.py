@@ -31,6 +31,14 @@ _NS = TELEMETRY_NAMESPACE.PROFILER
 # "gauge" metrics are point-in-time snapshots (last value wins).
 _COUNTER_METRICS: list[tuple[str, str]] = [
     ("copy_memory_error_count", "stack.copy_memory_error_count"),
+    ("gc_gc_stats_time_us", "gc.gc_stats_time_us"),
+    ("gc_get_objects_time_us", "gc.get_objects_time_us"),
+    ("gc_name_resolve_time_us", "gc.name_resolve_time_us"),
+    ("gc_serialize_time_us", "gc.serialize_time_us"),
+    ("gc_snapshot_count", "gc.snapshot_count"),
+    ("gc_snapshot_truncated_count", "gc.snapshot_truncated_count"),
+    ("gc_snapshot_wall_time_us", "gc.snapshot_wall_time_us"),
+    ("gc_type_scan_time_us", "gc.type_scan_time_us"),
     ("intern_failed_count", "stack.intern_failed_count"),
     ("interpreter_walk_cycle_count", "stack.interpreter_walk_cycle_count"),
     ("interpreter_walk_limit_count", "stack.interpreter_walk_limit_count"),
@@ -42,6 +50,8 @@ _COUNTER_METRICS: list[tuple[str, str]] = [
 
 _GAUGE_METRICS: list[tuple[str, str]] = [
     ("asyncio_task_count", "stack.asyncio_task_count"),
+    ("gc_edge_count", "gc.edge_count"),
+    ("gc_object_count", "gc.object_count"),
     ("greenlet_count", "stack.greenlet_count"),
     ("heap_tracker_cap_drops", "memalloc.heap.cap_drops"),
     ("heap_tracker_count", "memalloc.heap.tracker_size"),
