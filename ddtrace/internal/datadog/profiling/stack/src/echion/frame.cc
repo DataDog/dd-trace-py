@@ -177,6 +177,15 @@ Frame::read(EchionSampler& echion, PyObject* frame_addr, PyObject** prev_addr)
     // DataDog::get_code_from_frame() handles both Python 3.13 (untagged
     // f_executable) and 3.14+ (tagged _PyStackRef f_executable) transparently.
     PyCodeObject* code_obj = DataDog::get_code_from_frame(frame_addr);
+#if PY_VERSION_HEX >= 0x030e0000
+    if (code_obj == nullptr) {
+        // On Python 3.14+, CPython clears f_executable to PyStackRef_NULL when it
+        // pops a frame (clear_thread_frame), but leaves previous intact.
+        // Skip the cleared frame and continue up the call chain.
+        *prev_addr = frame_addr->previous;
+        return std::ref(C_FRAME);
+    }
+#endif
     if (code_obj == nullptr || frame_addr->instr_ptr == nullptr) {
         return ErrorKind::FrameError;
     }
