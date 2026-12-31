@@ -1,4 +1,7 @@
+from typing import Any
+
 from ddtrace.contrib._events.llm import LlmRequestEvent
+from ddtrace.contrib.internal.claude_agent_sdk.utils import CLI_SESSION_EVENT
 from ddtrace.contrib.internal.claude_agent_sdk.utils import LLMOBS_ENABLED_QUERY_EVENT
 from ddtrace.internal import core
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleEvents
@@ -52,9 +55,15 @@ def _on_llmobs_enabled_query(state: dict[str, bool]) -> None:
     state["enabled"] = bool(LLMObs.enabled)
 
 
+def _on_cli_session(span: Any, cli_session_id: str) -> None:
+    if LLMObs.enabled:
+        ClaudeAgentSdkIntegration.adopt_cli_session(span, cli_session_id)
+
+
 def listen() -> None:
     register(COMPONENT, ClaudeAgentSdkIntegration)
     core.on(LLMOBS_ENABLED_QUERY_EVENT, _on_llmobs_enabled_query)
+    core.on(CLI_SESSION_EVENT, _on_cli_session)
     _ClaudeAgentSdkInactiveSpanStartingSubscriber.register()
     _ClaudeAgentSdkInactiveSpanStartedSubscriber.register()
 
@@ -62,3 +71,4 @@ def listen() -> None:
 def unlisten() -> None:
     unregister(COMPONENT)
     core.reset_listeners(LLMOBS_ENABLED_QUERY_EVENT, _on_llmobs_enabled_query)
+    core.reset_listeners(CLI_SESSION_EVENT, _on_cli_session)

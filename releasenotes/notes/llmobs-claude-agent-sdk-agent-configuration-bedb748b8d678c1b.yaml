@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    LLM Observability: The Claude Agent SDK integration now reports the agent's configuration (system
+    prompt, model settings, tool permissions and subagents) in the agent manifest, and each run's cost,
+    duration and outcome on its spans. Runs without a session ID of their own now use the Claude CLI's
+    session ID, so the runs of one conversation are grouped into a session.
+fixes:
+  - |
+    LLM Observability: Fixes an issue where agent runs started with ``ClaudeSDKClient`` were missing the
+    options set on the client, such as ``max_turns``.

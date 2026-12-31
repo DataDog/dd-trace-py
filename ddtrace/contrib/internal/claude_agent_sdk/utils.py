@@ -20,6 +20,10 @@ COMPONENT = "claude_agent_sdk"
 # module does not import the product. Nothing listens unless the LLMObs hooks are loaded.
 LLMOBS_ENABLED_QUERY_EVENT = "claude_agent_sdk.llmobs_enabled"
 
+# Dispatched with (agent span, CLI session id) once the stream first reports the CLI's session, so
+# LLMObs can put spans started during the rest of the run in that session.
+CLI_SESSION_EVENT = "claude_agent_sdk.cli_session"
+
 
 def llmobs_enabled() -> bool:
     state = {"enabled": False}
@@ -131,6 +135,10 @@ _PARTIAL_INPUT_USAGE_KEYS = (
     "cache_creation_input_tokens",
     "cache_read_input_tokens",
     "cache_creation",
+    # Not token counts: where the turn was served. Kept so SDKs without AssistantMessage.usage still report them.
+    "service_tier",
+    "inference_geo",
+    "speed",
 )
 _PARTIAL_OUTPUT_USAGE_KEYS = ("output_tokens", "output_tokens_details")
 

@@ -83,14 +83,17 @@ def traced_client_init(func, instance, args, kwargs):
         instance._dd_forced_partial = False
 
 
-def _agent_request_kwargs(args, kwargs, prompt_wrapper):
+def _agent_request_kwargs(args, kwargs, prompt_wrapper, options=None):
     """Build the agent span's request kwargs.
 
-    The prompt is folded into the kwargs because lifecycle subscribers only receive kwargs.
+    The prompt is folded into the kwargs because lifecycle subscribers only receive kwargs. A client's options live
+    on the client rather than in query()'s arguments, so they are passed in to be folded in too.
     """
     request_kwargs = dict(kwargs)
     if args:
         request_kwargs["prompt"] = args[0]
+    if options is not None and request_kwargs.get("options") is None:
+        request_kwargs["options"] = options
     if prompt_wrapper is not None:
         request_kwargs["prompt_wrapper"] = prompt_wrapper
     return request_kwargs
@@ -142,7 +145,7 @@ async def traced_client_query(func, instance, args, kwargs):
         "claude_agent_sdk.ClaudeSDKClient.query",
         "claude_agent_sdk.ClaudeSDKClient.query",
         "request",
-        request_kwargs=_agent_request_kwargs(args, kwargs, prompt_wrapper),
+        request_kwargs=_agent_request_kwargs(args, kwargs, prompt_wrapper, getattr(instance, "options", None)),
         instance=instance,
     )
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
