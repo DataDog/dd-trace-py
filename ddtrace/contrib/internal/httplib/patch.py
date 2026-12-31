@@ -7,7 +7,6 @@ from urllib import parse
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.otel.http.tags import otel_client_url
 from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
@@ -87,10 +86,9 @@ def _argument(args, kwargs, position, name):
 
 
 def _request_event(instance, method, headers=None):
-    return HttpClientRequestEvent(
+    event = HttpClientRequestEvent(
         http_operation="http.client.request",
         measured=False,
-        service_mode=ServiceMode.KEEP,
         component=config.httplib.integration_name,
         integration_config=config.httplib,
         request_method=method,
@@ -100,6 +98,8 @@ def _request_event(instance, method, headers=None):
         # The library above has its own span. The parent of the server span is this one, which sends the request.
         inject_if_suppressed=True,
     )
+    event.resolve_service_on_end = False
+    return event
 
 
 def _request_url(instance, path):

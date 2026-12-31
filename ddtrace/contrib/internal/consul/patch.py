@@ -5,7 +5,6 @@ import consul
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
@@ -68,12 +67,14 @@ def wrap_function(name: str) -> Callable[..., Any]:
             operation_name=schematize_url_operation(consulx.CMD, protocol="http", direction=SpanDirection.OUTBOUND),
             span_type=SpanTypes.HTTP,
             span_kind=SpanKind.CLIENT,
-            service=ext_service(None, config.consul, default=schematize_service_name(consulx.SERVICE)),
             resource=resource,
-            service_mode=ServiceMode.RESOLVE_AFTER_START,
+            resolve_service_on_end=False,
             tags={net.TARGET_HOST: instance.agent.http.host, consulx.KEY: path, consulx.CMD: resource},
         )
-        with core.context_with_event(event):
+        ctx = core.context_with_event(event)
+        # Not on the event: the span starts with the inherited service, which decides its version tag.
+        ctx.set_item("service", ext_service(None, config.consul, default=schematize_service_name(consulx.SERVICE)))
+        with ctx:
             return wrapped(*args, **kwargs)
 
     return trace_func
