@@ -3,7 +3,6 @@ from types import TracebackType
 from typing import Optional
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace.internal import core
 
@@ -43,15 +42,17 @@ def wrap_executor(tracer, fn, args, kwargs, span_name, service=None, resource=No
         component=config.tornado.integration_name,
         integration_config=config.tornado,
         operation_name=span_name,
-        service=service,
         resource=resource,
         span_type=span_type,
         span_kind="",
         measured=False,
-        service_mode=ServiceMode.RESOLVE_AFTER_START,
+        resolve_service_on_end=False,
     )
 
-    with core.context_with_event(event, dispatch_end_event=False) as ctx:
+    ctx = core.context_with_event(event, dispatch_end_event=False)
+    # Not on the event: the span starts with the inherited service, which decides its version tag.
+    ctx.set_item("service", service)
+    with ctx:
         try:
             result = fn(*args, **kwargs)
             # duck-typing: if it has `add_done_callback` it's a Future

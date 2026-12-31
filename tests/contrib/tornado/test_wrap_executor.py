@@ -4,6 +4,7 @@ from functools import partial
 
 import pytest
 
+from ddtrace import config
 from ddtrace.contrib.internal.tornado.decorators import wrap_executor
 from ddtrace.trace import tracer
 
@@ -67,6 +68,22 @@ def test_function_without_a_future(test_spans, error):
         expected = (1, f"builtins.{type(error).__name__}")
     (span,) = test_spans.pop()
     assert (span.error, span.get_tag("error.type")) == expected
+
+
+@pytest.mark.parametrize("changed_service", (None, "changed"))
+def test_service_and_version(test_spans, monkeypatch, changed_service):
+    monkeypatch.setattr(config, "service", "app")
+    monkeypatch.setattr(config, "version", "1.2")
+
+    def function():
+        if changed_service:
+            tracer.current_span().service = changed_service
+
+    with tracer.trace("parent"):
+        wrap_executor(tracer, function, (), {}, "tornado.executor", service="executor")
+    _, span = test_spans.pop()
+    # The span starts in the service of its parent, which gives it the version tag.
+    assert (span.service, span.get_tag("version")) == (changed_service or "executor", "1.2")
 
 
 def test_future_with_only_a_callback(test_spans):
