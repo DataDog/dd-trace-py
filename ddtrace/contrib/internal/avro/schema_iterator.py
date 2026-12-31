@@ -1,4 +1,7 @@
-import avro
+from typing import Optional
+from typing import Protocol
+
+from avro.schema import Field
 from avro.schema import Schema as AvroSchema
 
 from ddtrace.ext import schema as SCHEMA_TAGS
@@ -8,18 +11,27 @@ from ddtrace.internal.datastreams.schemas.schema_builder import SchemaIterator
 from ddtrace.trace import Span
 
 
+class _ExtractedSchema(Protocol):
+    definition: str
+    id: str
+
+
+class _SchemaProcessor(Protocol):
+    def get_schema(self, schema_name: str, iterator: SchemaIterator) -> _ExtractedSchema: ...
+
+
 class SchemaExtractor(SchemaIterator):
     SERIALIZATION = "serialization"
     DESERIALIZATION = "deserialization"
     AVRO = "avro"
 
-    def __init__(self, schema: AvroSchema):
+    def __init__(self, schema: AvroSchema) -> None:
         self.schema = schema
 
     @staticmethod
-    def extract_property(field: avro, schema_name: str, field_name: str, builder: SchemaBuilder, depth: int) -> int:
+    def extract_property(field: Field, schema_name: str, field_name: str, builder: SchemaBuilder, depth: int) -> bool:
         array = False
-        type_ = None
+        type_: Optional[str] = None
         format_ = None
         description = None
         ref = None
@@ -33,12 +45,7 @@ class SchemaExtractor(SchemaIterator):
             # Union Type
             schemas = getattr(field_type, "schemas", [])
             if len(schemas) > 0:
-                for i in range(len(schemas)):
-                    if i == 0:
-                        type_ = "union[" + SchemaExtractor.get_type(schemas[0])
-                    else:
-                        type_ += "," + SchemaExtractor.get_type(schemas[i])
-                type_ += "]"
+                type_ = "union[" + ",".join(SchemaExtractor.get_type(schema) for schema in schemas) + "]"
         elif getattr(field_type, "type", "") == "record":
             # Nested Record Type
             type_ = "object"
@@ -75,14 +82,14 @@ class SchemaExtractor(SchemaIterator):
         return True
 
     @staticmethod
-    def extract_schemas(schema: AvroSchema, processor):
+    def extract_schemas(schema: AvroSchema, processor: _SchemaProcessor) -> _ExtractedSchema:
         return processor.get_schema(schema.fullname, SchemaExtractor(schema))
 
-    def iterate_over_schema(self, builder: SchemaBuilder):
+    def iterate_over_schema(self, builder: SchemaBuilder) -> None:
         self.extract_schema(self.schema, builder, 0)
 
     @staticmethod
-    def attach_schema_on_span(schema: AvroSchema, span: Span, operation: str):
+    def attach_schema_on_span(schema: Optional[AvroSchema], span: Optional[Span], operation: str) -> None:
         if schema is None or span is None:
             return
 
@@ -113,7 +120,7 @@ class SchemaExtractor(SchemaIterator):
         span.set_tag(SCHEMA_TAGS.SCHEMA_ID, schema_data.id)
 
     @staticmethod
-    def get_type(type_: str) -> str:
+    def get_type(type_: AvroSchema) -> str:
         return {
             "string": "string",
             "int": "integer",

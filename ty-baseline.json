@@ -1149,26 +1149,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/avro/schema_iterator.py": [
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 24,
-        "endColumn": 75,
-        "lineCount": 1
-      },
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 16,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 14,
-        "endColumn": 24,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/aws_durable_execution_sdk_python/patch.py": [
       {
         "rule": "missing-union-attribute",
