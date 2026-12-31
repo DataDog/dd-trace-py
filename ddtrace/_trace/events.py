@@ -118,3 +118,14 @@ class DatabaseOperationEvent(DatabaseOperationBaseEvent, TracingEvent):
 
     # TracingEvent derives operation_name in __post_init__; database callers pass the schematized name.
     operation_name: str = event_field()
+
+
+@dataclass
+class DatastoreOperationEvent(DatabaseOperationEvent):
+    """A traced operation of a non-SQL datastore, handled as a DatabaseOperationEvent.
+
+    Each datastore has its own span type. Its operation name can be schematized or literal.
+    """
+
+    # Override ClassVar from TracingEvent with an instance field, since datastores differ only by this value.
+    span_type: str = event_field()  # type: ignore[misc]  # ty: ignore[incompatible-attribute-override]

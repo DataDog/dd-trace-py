@@ -6,6 +6,7 @@ import pytest
 
 from ddtrace import config
 from ddtrace._trace.events import TracingEvent
+from ddtrace._trace.late_service import context_with_late_service
 from ddtrace._trace.subscribers._base import ContextUpdateSubscriber
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.constants import SPAN_KIND
@@ -19,6 +20,7 @@ from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.span_bus import store_span_on_context
+from ddtrace.internal.utils.service import set_service_and_source
 from ddtrace.trace import tracer
 
 
@@ -455,6 +457,39 @@ def test_start_ns_is_set_after_the_event_is_created(test_spans):
     event.start_ns = 1
     with core.context_with_event(event) as ctx:
         assert span_from_context(ctx).start_ns == 1
+
+
+@pytest.mark.parametrize(("mapping", "service"), [({}, "queue"), ({"queue": "jobs"}, "jobs")])
+def test_late_service_keeps_the_version_of_the_parent(test_spans, monkeypatch, mapping, service):
+    TracingSubscriber.register()
+    monkeypatch.setattr(config, "service", "web")
+    monkeypatch.setattr(config, "version", "1.2")
+    monkeypatch.setattr(config, "service_mapping", mapping)
+    integration_config = {"integration_name": "worker"}
+
+    def start_event():
+        return TracingEvent.create(
+            component="worker",
+            integration_config=integration_config,
+            operation_name="worker.run",
+            span_type="worker",
+            span_kind="internal",
+        )
+
+    with tracer.trace("web.request"):
+        # What integrations do without events.
+        with tracer.trace("worker.run") as reference:
+            set_service_and_source(reference, "queue", integration_config)
+        with context_with_late_service(start_event(), "queue") as ctx:
+            span = span_from_context(ctx)
+        with context_with_late_service(start_event(), "queue") as ctx:
+            replaced = span_from_context(ctx)
+            replaced.service = "application"
+
+    assert (reference.service, reference.get_tag("version")) == (service, "1.2")
+    assert (span.service, span.get_tag("version")) == (service, "1.2")
+    assert span.get_tag("_dd.svc_src") == reference.get_tag("_dd.svc_src")
+    assert replaced.service == "application"
 
 
 def test_span_parent_child_default(test_spans):

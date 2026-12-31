@@ -11,14 +11,14 @@ All patch modules live in `ddtrace/contrib/internal/{name}/`.
 |----------|-----------|-----------|-------|
 | cache | `redis/patch.py` | `pymemcache/patch.py` | Key-value stores, `cache.*` span tags, uses `context_with_data` via redis_utils |
 | cloud-provider | `botocore/patch.py` | `google_genai/patch.py` | AWS services via botocore (`context_with_data`), GCP via google libs (LLM pattern) |
-| database | `asyncpg/patch.py` | `mysql/patch.py`, `aiomysql/patch.py` | Shared `DatabaseOperationEvent` and tracing-owned database subscriber; sync/async DB-API wrappers share the lifecycle and optional query preparation |
+| database | `asyncpg/patch.py` | `mysql/patch.py`, `aiomysql/patch.py` | Shared `DatabaseOperationEvent` and tracing-owned database subscriber; sync/async DB-API wrappers share the lifecycle and optional query preparation. Non-SQL: `pynamodb/patch.py`, `algoliasearch/patch.py` with `DatastoreOperationEvent` |
 | faas | `aws_lambda/patch.py` | `azure_functions/patch.py` | Serverless function wrappers, uses `ddtrace.internal.wrapping` |
 | generative-ai | `anthropic/patch.py` | `litellm/patch.py` | LLM/AI integrations; use `llmobs-integrations` for LLMObs lifecycle, extraction, streaming, and tests |
 | graphql | `graphql/patch.py` | -- | GraphQL resolvers and operations, shared tracing gate + `tracer.trace` |
 | http-client | `httpx/patch.py` | `requests/connection.py` | Outbound HTTP, `http.*` span tags. httpx and requests use `context_with_event` |
 | http-server | `flask/patch.py` | `django/patch.py` | Web frameworks, request/response spans, `context_with_data` |
 | logging | `logging/patch.py` | `loguru/patch.py` | Log correlation injection (trace ID, span ID) -- no spans created |
-| messaging | `kafka/patch.py`, `aiokafka/patch.py`, `kombu/patch.py` | `rq/patch.py` | Kafka, aiokafka, and Kombu use shared messaging events; RQ uses direct spans |
+| messaging | `kafka/patch.py`, `aiokafka/patch.py`, `kombu/patch.py` | `rq/patch.py` | Kafka, aiokafka, and Kombu use shared messaging events; Dramatiq uses a plain `TracingEvent`, RQ `context_with_data` |
 | object-store | `botocore/patch.py` (S3) | -- | S3 via botocore service-specific handlers |
 | orchestration | `celery/patch.py` | -- | Task orchestration, distributed tracing, `tracer.trace` via signals |
 | rpc | `grpc/patch.py` | -- | RPC frameworks, client + server spans, `tracer.trace` |

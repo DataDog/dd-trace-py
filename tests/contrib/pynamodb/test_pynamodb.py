@@ -1,3 +1,5 @@
+from unittest import mock
+
 from moto import mock_aws
 import pynamodb.connection.base
 from pynamodb.connection.base import Connection
@@ -145,6 +147,19 @@ class PynamodbTest(TracerTestCase):
         assert span.error == 1
         assert span.get_tag("error.type") != ""
 
+    def test_client_that_cannot_be_created(self) -> None:
+        failure = ValueError("no client")
+        with mock.patch.object(Connection, "client", new_callable=mock.PropertyMock, side_effect=failure):
+            with pytest.raises(ValueError, match="no client"):
+                self.conn.list_tables()
+
+        (span,) = self.get_spans()
+        assert span.name == "pynamodb.command"
+        assert span.resource == "ListTables"
+        assert span.error == 1
+        assert span.get_tag("error.type") == "builtins.ValueError"
+        assert span.get_tag("aws.region") is None
+
     @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc"))
     @mock_aws
     def test_schematized_service_default(self):
@@ -280,3 +295,13 @@ class PynamodbTest(TracerTestCase):
         assert span.service == "env-pynamodb", span.service
         assert len(list_result["TableNames"]) == 1
         assert list_result["TableNames"][0] == "Test"
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="web", DD_VERSION="1.2"))
+    @mock_aws
+    def test_span_keeps_the_version_of_its_trace(self):
+        with self.tracer.trace("web.request"):
+            self.conn.list_tables()
+
+        request, span = self.get_spans()
+        assert (request.service, request.get_tag("version")) == ("web", "1.2")
+        assert (span.service, span.get_tag("version")) == ("pynamodb", "1.2")

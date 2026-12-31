@@ -1613,26 +1613,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/dramatiq/patch.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 56,
-        "endColumn": 85,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 88,
-        "endColumn": 106,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 36,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/falcon/patch.py": [
       {
         "rule": "no-matching-overload",
@@ -2392,20 +2372,6 @@
         "rule": "no-matching-overload",
         "startColumn": 35,
         "endColumn": 91,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/pynamodb/patch.py": [
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 26,
         "lineCount": 1
       }
     ],

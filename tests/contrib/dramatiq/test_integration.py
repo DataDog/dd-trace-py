@@ -1,10 +1,13 @@
 import unittest
 
 import dramatiq
+from dramatiq.brokers.stub import StubBroker
 import pytest
 
 from ddtrace.contrib.internal.dramatiq.patch import patch
 from ddtrace.contrib.internal.dramatiq.patch import unpatch
+from ddtrace.trace import tracer
+from tests.utils import TracerSpanContainer
 from tests.utils import snapshot
 
 
@@ -118,3 +121,26 @@ def test_fn_retry_exception(stub_broker, stub_worker):
     assert len(successes) == 1
     assert len(failures) == 1
     unpatch()
+
+
+def test_tag_changed_by_a_middleware_is_kept(stub_broker: StubBroker, test_spans: TracerSpanContainer) -> None:
+    class RenameActor(dramatiq.Middleware):
+        def before_enqueue(self, broker: dramatiq.Broker, message: dramatiq.Message, delay: int) -> None:
+            span = tracer.current_span()
+            assert span is not None
+            span.set_tag("actor.name", "renamed")
+
+    stub_broker.add_middleware(RenameActor())
+    patch()
+    try:
+
+        @dramatiq.actor
+        def fn_task() -> None:
+            pass
+
+        fn_task.send()
+    finally:
+        unpatch()
+
+    (span,) = test_spans.pop()
+    assert span.get_tag("actor.name") == "renamed"

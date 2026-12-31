@@ -4,13 +4,14 @@ from typing import Callable
 import dramatiq
 
 from ddtrace import config
-from ddtrace.constants import SPAN_KIND
-from ddtrace.contrib import trace_utils
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
+from ddtrace._trace.events import TracingEvent
+from ddtrace._trace.late_service import context_with_late_service
+from ddtrace.contrib.internal.trace_utils import ext_service
+from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
+from ddtrace.contrib.internal.trace_utils import unwrap
+from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
-from ddtrace.internal.settings._config import Config
-from ddtrace.trace import tracer
 
 
 def get_version() -> str:
@@ -29,7 +30,7 @@ def patch() -> None:
         return
     dramatiq.__datadog_patch = True
 
-    trace_utils.wrap("dramatiq", "Actor.send_with_options", _traced_send_with_options_function(config.dramatiq))
+    wrap("dramatiq", "Actor.send_with_options", _traced_send_with_options)
 
 
 def unpatch() -> None:
@@ -40,10 +41,12 @@ def unpatch() -> None:
         return
     dramatiq.__datadog_patch = False
 
-    trace_utils.unwrap(dramatiq.Actor, "send_with_options")
+    unwrap(dramatiq.Actor, "send_with_options")
 
 
-def _traced_send_with_options_function(integration_config: Config) -> Callable[[Any], Any]:
+def _traced_send_with_options(
+    func: Callable[..., Any], instance: dramatiq.Actor, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     """
     NOTE: This accounts for both the send() and send_with_options() methods,
     since send() just wraps around send_with_options() with empty options.
@@ -53,25 +56,17 @@ def _traced_send_with_options_function(integration_config: Config) -> Callable[[
     itself. The duration of this span is the duration of the send_with_options()
     call itself.
     """
+    if not is_tracing_enabled():
+        return func(*args, **kwargs)
 
-    def _traced_send_with_options(
-        func: Callable[[Any], Any], instance: dramatiq.Actor, args: tuple[Any], kwargs: dict[Any, Any]
-    ) -> Callable[[Any], Any]:
-        with tracer.trace(
-            "dramatiq.Actor.send_with_options",
-            span_type=SpanTypes.WORKER,
-        ) as span:
-            set_service_and_source(
-                span, trace_utils.ext_service(pin=None, int_config=integration_config), integration_config
-            )
-            span.set_tags(
-                {
-                    SPAN_KIND: SpanKind.PRODUCER,
-                    "actor.name": instance.actor_name,
-                    "actor.options": instance.options,
-                }
-            )
-
-            return func(*args, **kwargs)
-
-    return _traced_send_with_options
+    event = TracingEvent.create(
+        component=config.dramatiq.integration_name,
+        integration_config=config.dramatiq,
+        operation_name="dramatiq.Actor.send_with_options",
+        span_type=SpanTypes.WORKER,
+        span_kind=SpanKind.PRODUCER,
+        measured=False,
+        tags={"actor.name": instance.actor_name, "actor.options": instance.options},
+    )
+    with context_with_late_service(event, ext_service(None, config.dramatiq)):
+        return func(*args, **kwargs)
