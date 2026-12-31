@@ -447,7 +447,8 @@ variables:
 
 "upload all":
   extends: .upload_wheels_base
-  needs: [ "ddtrace package", "package version" ]
+  # Reuse staged dependencies so the general installer also works before package releases.
+  needs: [ "ddtrace package", "package version", "upload manylinux2014_x86_64" ]
   script:
     - !reference [.upload_wheels_base, script]
     - |

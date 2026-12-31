@@ -74,8 +74,9 @@ For uv commands outside the checkout, use ``UV_CONFIG_FILE`` with a TOML file
 containing the indexes. ``UV_FIND_LINKS`` accepts one location.
 
 The dependency-wheel staging script copies matching pinned platform wheels and universal
-Python wheels from these indexes into downstream test artifacts. Development pins can
-also use the private prerelease index. Remove the branch's index overrides after the
+Python wheels from these indexes into downstream test artifacts. The combined S3 upload
+also includes these Linux dependency wheels for its standalone installer. Development
+pins can also use the private prerelease index. Remove the branch's index overrides after the
 pinned versions are published.
 
 How do I run only the tests I care about?
