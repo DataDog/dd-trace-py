@@ -2161,7 +2161,7 @@ def _compute_prompt_tokens(prompts: Any = None, messages: Any = None) -> int:
     num_prompt_tokens = 0
     if messages:
         for m in messages:
-            prompt_tokens = _est_tokens(m.get("content", ""))
+            prompt_tokens = _est_tokens(_get_attr(m, "content", ""))
             num_prompt_tokens += prompt_tokens
     elif prompts:
         if isinstance(prompts, str) or isinstance(prompts, list) and isinstance(prompts[0], int):
