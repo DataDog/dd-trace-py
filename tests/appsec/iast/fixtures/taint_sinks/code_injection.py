@@ -17,6 +17,11 @@ def pt_eval_globals(origin_string):
     return r
 
 
+def pt_eval_globals_with_shadowing_local(origin_string):
+    x = 1  # noqa: F841
+    return eval(origin_string, {"x": 5, "y": 10})
+
+
 def pt_eval_globals_locals(origin_string):
     z = 15  # noqa: F841
     globals_dict = {"x": 10}

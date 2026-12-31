@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where, with IAST enabled, ``eval()`` called with a globals
+    dictionary but no locals looked up names in the calling function's local variables first,
+    so it could return a different result than without IAST.

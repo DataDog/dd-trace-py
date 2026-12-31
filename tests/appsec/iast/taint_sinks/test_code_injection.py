@@ -59,6 +59,20 @@ def test_code_injection_eval_globals(iast_context_defaults):
     assert vulnerability["evidence"].get("redacted") is None
 
 
+def test_code_injection_eval_globals_ignores_caller_locals(iast_context_defaults):
+    code_string = "x + y"
+
+    tainted_string = taint_pyobject(
+        code_string, source_name="path", source_value=code_string, source_origin=OriginType.PATH
+    )
+
+    assert mod.pt_eval_globals_with_shadowing_local(tainted_string) == 15
+
+    data = _get_iast_data()
+    assert len(data["vulnerabilities"]) == 1
+    assert data["vulnerabilities"][0]["type"] == VULN_CODE_INJECTION
+
+
 def test_code_injection_eval_globals_locals(iast_context_defaults):
     """Validate globals and locals of the function"""
 

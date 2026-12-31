@@ -82,39 +82,21 @@ def _iast_coi(wrapped, instance, args, kwargs):
         # See ddtrace/internal/iast/product.py for detailed explanation.
         import inspect
 
-        func_globals = None
-        func_locals = None
+        func_globals = args[1] if len(args) > 1 else kwargs.get("globals")
+        func_locals = args[2] if len(args) > 2 else kwargs.get("locals")
         func_locals_copy_to_check = None
 
-        # Check if inspect.currentframe is available (not available in some Python implementations)
-        if not hasattr(inspect, "currentframe"):
-            # Use provided globals/locals or None defaults
-            func_globals = args[1] if len(args) > 1 else kwargs.get("globals")
-            func_locals = args[2] if len(args) > 2 else kwargs.get("locals")
-        else:
-            caller_frame = None
-            if len(args) > 1:
-                func_globals = args[1]
-            elif kwargs.get("globals"):
-                func_globals = kwargs.get("globals")
-            else:
-                frames = inspect.currentframe()
-                if frames is not None:
-                    caller_frame = _resolve_caller_frame(frames.f_back)
-                    # Left unguarded on purpose: AttributeError here routes to the except below,
-                    # which re-dispatches the caller's original args instead of forcing None.
-                    func_globals = caller_frame.f_globals
-
-            if len(args) > 2:
-                func_locals = args[2]
-            elif kwargs.get("locals"):
-                func_locals = kwargs.get("locals")
-            else:
-                if caller_frame is None:
-                    frames = inspect.currentframe()
-                    if frames is not None:
-                        caller_frame = _resolve_caller_frame(frames.f_back)
-                if caller_frame is not None:
+        # Like eval, take the caller's locals only along with its globals: when globals are given,
+        # missing locals default to them. inspect.currentframe is not available in some Python
+        # implementations.
+        if func_globals is None and hasattr(inspect, "currentframe"):
+            frames = inspect.currentframe()
+            if frames is not None:
+                caller_frame = _resolve_caller_frame(frames.f_back)
+                # Left unguarded on purpose: AttributeError here routes to the except below,
+                # which re-dispatches the caller's original args instead of forcing None.
+                func_globals = caller_frame.f_globals
+                if func_locals is None:
                     func_locals = caller_frame.f_locals
                     func_locals_copy_to_check = func_locals.copy() if func_locals else None
     except Exception as e:
