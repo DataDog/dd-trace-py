@@ -19,12 +19,12 @@ HEADER_POS = 4
 def extract_conn_tags(connection: Any) -> dict[str, Any]:
     """Transform kombu conn info into dogtrace metas"""
     try:
-        host, port = connection.host.split(":")
+        host = connection.hostname
         # _set_attribute preserves value types; normalize the port to keep it a metric.
-        port_value: Any = port
+        port_value: Any = connection.port
         try:
-            port_value = int(port)
-        except ValueError:
+            port_value = int(port_value)
+        except (TypeError, ValueError):
             pass
         return {
             net.TARGET_HOST: host,
@@ -32,7 +32,7 @@ def extract_conn_tags(connection: Any) -> dict[str, Any]:
             kombux.VHOST: connection.virtual_host,
         }
     except AttributeError:
-        # Unlikely that we don't have .host or .virtual_host but let's not die over it
+        # Unlikely that we don't have .hostname, .port or .virtual_host but let's not die over it
         return {}
 
 
