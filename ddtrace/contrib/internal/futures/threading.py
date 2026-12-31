@@ -1,11 +1,17 @@
 import sys
 from types import ModuleType
+from typing import Any
+from typing import Callable
 from typing import Optional
+from typing import TypeVar
 
 import ddtrace
 from ddtrace.internal import core
 from ddtrace.internal.datadog.profiling import context_meta
 from ddtrace.trace import Context
+
+
+_T = TypeVar("_T")
 
 
 _PROFILING_STACK_MODULE = "_datadog_profiling.internal.stack"
@@ -59,7 +65,7 @@ def _current_origin_task() -> tuple[Optional[int], Optional[str]]:
     return id(task), task.get_name()
 
 
-def _wrap_submit(func, args, kwargs):
+def _wrap_submit(func: Callable[..., _T], args: tuple[Any, ...], kwargs: dict[str, Any]) -> _T:
     """
     Wrap `Executor` method used to submit a work executed in another
     thread. This wrapper ensures that a new `Context` is created and
@@ -99,10 +105,10 @@ def _wrap_submit(func, args, kwargs):
 
 def _wrap_execution(
     ctx: tuple[Optional[Context], Optional[Context], Optional[int], Optional[str]],
-    fn,
-    args,
-    kwargs,
-):
+    fn: Callable[..., _T],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> _T:
     """
     Intermediate target function that is executed in a new thread;
     it receives the original function with arguments and keyword

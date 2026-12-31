@@ -1,11 +1,17 @@
+import asyncio
 import importlib
 import json
+import threading
 
 from flask.testing import FlaskClient
+import httpx
 import pytest
 
+from ddtrace.ext import http
+from ddtrace.internal import core
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.packages import get_version_for_package
+from tests.appsec import rules
 from tests.appsec.contrib_appsec import utils
 from tests.utils import TracerTestCase
 from tests.utils import override_global_config
@@ -171,6 +177,51 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
 
         response = app.test_client().get("/rasp/sql_injection/?user_id_1=1%20OR%201%3D1")
         assert response.status_code == (403 if rasp_enabled else 200)
+
+    def test_blocked_response_is_reported_on_its_own_request(self, interface, test_spans):
+        responses = {}
+
+        def send_other_request():
+            client = interface.framework.test_client()
+            responses["other"] = client.get("/asm/1/a", headers={"user-agent": "other"})
+
+        @interface.framework.route("/overlapped")
+        def overlapped():
+            thread = threading.Thread(target=send_other_request, daemon=True)
+            thread.start()
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+            return "", 404
+
+        with override_global_config({"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}):
+            self.update_tracer(interface)
+            responses["blocked"] = interface.client.get("/overlapped", headers={"user-agent": "blocked"})
+
+        assert {name: self.status(response) for name, response in responses.items()} == {"blocked": 403, "other": 200}
+        lengths = {name: self.headers(response)["content-length"] for name, response in responses.items()}
+        assert lengths["blocked"] != lengths["other"]
+        reported = {
+            span.get_tag(http.USER_AGENT): (
+                span.get_tag(http.URL).rpartition(":8000")[2],
+                span.get_tag(http.STATUS_CODE),
+                span.get_tag("http.response.headers.content-length"),
+            )
+            for span in test_spans.spans
+            if span.name == "flask.request"
+        }
+        assert reported == {
+            "blocked": ("/overlapped", "403", lengths["blocked"]),
+            "other": ("/asm/1/a", "200", lengths["other"]),
+        }
+
+    def test_request_does_not_register_a_listener(self, interface, monkeypatch):
+        with override_global_config({"_asm_enabled": True}):
+            self.update_tracer(interface)
+            interface.client.get("/asm/1/a")
+            registered = []
+            monkeypatch.setattr(core, "on", lambda *args: registered.append(args))
+            assert self.status(interface.client.get("/asm/1/a")) == 200
+        assert registered == []
 
     # Helper unit tests live on Test_Flask so the suite's class selector picks them up.
 
@@ -381,6 +432,58 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
             assert span.get_tag(FLASK_URL_RULE) == "/asm/<int:param_int>/<string:param_str>"
             assert span.resource == "GET /asm/<int:param_int>/<string:param_str>"
             assert get_tag(FLASK_RESOURCE_FULL) is None
+
+    @pytest.mark.parametrize("interface", [_FLAT_APP], indirect=True, ids=["flat"])
+    @pytest.mark.parametrize(("outer", "service"), [("flask", "outer"), ("asgi", "outer"), ("asgi", "inner")])
+    def test_in_process_request_is_analyzed(self, interface, test_spans, service, outer):
+        """An application sends a request to a Flask application without using the network."""
+        import flask
+
+        from ddtrace.contrib.asgi import TraceMiddleware
+        from tests.utils import override_config
+
+        inner_application = flask.Flask("inner")
+        inner_application.route("/inner/<item>", methods=["POST"])(lambda item: "ok")
+        inner_application.test_client_class = DDFlaskTestClient
+
+        def send_inner_request():
+            response = inner_application.test_client().post(
+                "/inner/x", json={"attack": "yqrweytqwreasldhkuqwgervflnmlnli"}, headers={"User-Agent": "inner"}
+            )
+            return str(response.status_code)
+
+        def send_to_flask():
+            application = flask.Flask("outer")
+            application.test_client_class = DDFlaskTestClient
+            application.route("/outer", methods=["POST"])(send_inner_request)
+            return application.test_client().post("/outer", json={"key": "value"}, headers={"User-Agent": "outer"}).data
+
+        def send_to_asgi():
+            async def application(scope, receive, send):
+                body = send_inner_request().encode()
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                await send({"type": "http.response.body", "body": body})
+
+            async def run():
+                transport = httpx.ASGITransport(app=TraceMiddleware(application))
+                async with httpx.AsyncClient(transport=transport, base_url="http://outer") as client:
+                    return await client.post("/outer", json={"key": "value"}, headers={"User-Agent": "outer"})
+
+            return asyncio.run(run()).content
+
+        with (
+            override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=utils.rules.RULES_SRB)),
+            override_config("flask", {"service": service}),
+            override_config("asgi", {"service": "outer"}),
+        ):
+            self.update_tracer(interface)
+            assert (send_to_flask() if outer == "flask" else send_to_asgi()) == b"403"
+            matches = [(span.service, triggers) for span in test_spans.spans if (triggers := utils.get_triggers(span))]
+            assert [(name, [trigger["rule"]["id"] for trigger in triggers]) for name, triggers in matches] == [
+                (service, ["tst-037-003"])
+            ]
+            outer_span = next(span for span in test_spans.spans if span.name in ("flask.request", "asgi.request"))
+            assert outer_span.get_tag("http.request.headers.user-agent") == "outer"
 
     def test_api10_redirect_urllib3(self, interface, api10_server, test_spans, entry_span):
         # Direct urllib3 (PoolManager) redirect analysis. The downstream call follows a 3xx

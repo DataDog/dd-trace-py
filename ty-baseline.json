@@ -495,14 +495,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_contrib/fastapi/__init__.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 66,
-        "endColumn": 105,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_contrib/grpc/__init__.py": [
       {
         "rule": "truthiness-test-of-iterable",
@@ -734,26 +726,6 @@
         "rule": "invalid-assignment",
         "startColumn": 39,
         "endColumn": 88,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/appsec/_iast/taint_sinks/code_injection.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 28,
-        "endColumn": 39,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 16,
-        "endColumn": 33,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 36,
-        "endColumn": 52,
         "lineCount": 1
       }
     ],
@@ -1041,14 +1013,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/aiohttp_jinja2/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 33,
-        "endColumn": 44,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/aiokafka/patch.py": [
       {
         "rule": "no-matching-overload",
@@ -1177,45 +1141,11 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/asyncio/patch.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/asyncpg/patch.py": [
       {
         "rule": "missing-attribute",
         "startColumn": 37,
         "endColumn": 52,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/avro/schema_iterator.py": [
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 24,
-        "endColumn": 75,
-        "lineCount": 1
-      },
-      {
-        "rule": "unsupported-operator",
-        "startColumn": 16,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 14,
-        "endColumn": 24,
         "lineCount": 1
       }
     ],
@@ -1230,20 +1160,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 8,
         "endColumn": 81,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/azure_cosmos/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 7,
-        "endColumn": 35,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 7,
-        "endColumn": 35,
         "lineCount": 1
       }
     ],
@@ -1519,14 +1435,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/consul/patch.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 45,
-        "endColumn": 49,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/crewai/utils.py": [
       {
         "rule": "invalid-argument-type",
@@ -1710,20 +1618,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 46,
         "endColumn": 66,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/futures/patch.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
         "lineCount": 1
       }
     ],
@@ -2204,14 +2098,6 @@
         "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/logbook/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 8,
-        "endColumn": 20,
         "lineCount": 1
       }
     ],

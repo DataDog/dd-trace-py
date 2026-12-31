@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes Stripe ``payment_intent.payment_failed`` webhook events being dropped when
+    ``last_payment_error`` omits ``decline_code`` or ``payment_method``, as Stripe does for errors that are not
+    card declines.

@@ -17,6 +17,7 @@ import sys
 
 
 _FILES = [
+    "scripts/check_dependency_versions.py",
     "scripts/check_libdatadog_pins.py",
     "scripts/get-target-milestone.py",
     "scripts/needs_testrun.py",

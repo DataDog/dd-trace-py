@@ -259,6 +259,15 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  appsec_asgi_request_body:
+    paths:
+      - '@bootstrap'
+      - '@core'
+      - '@appsec'
+      - benchmarks/appsec_asgi_request_body/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
   appsec_iast_aspects:
     paths:
       - '@bootstrap'

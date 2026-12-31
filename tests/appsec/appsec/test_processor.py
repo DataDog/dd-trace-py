@@ -1,4 +1,6 @@
+import contextlib
 import ctypes
+import io
 import json
 import logging
 import os.path
@@ -7,6 +9,7 @@ from unittest import mock
 import pytest
 
 from ddtrace.appsec import _asm_request_context
+from ddtrace.appsec import track_user_sdk
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
 from ddtrace.appsec._constants import FINGERPRINTING
@@ -188,6 +191,316 @@ def test_nested_different_service_web_span_uses_separate_asm_context(tracer):
                 assert child_env.entry_span is child_span
 
         assert _asm_request_context.get_active_asm_context() is parent_env
+
+
+@pytest.mark.parametrize(
+    ("mounted_service", "nested_context", "nested_service", "shared"),
+    [
+        ("svc-child", lambda: core.context_with_data("nested.framework"), "svc-child", True),
+        ("svc-child", lambda: core.context_with_data("nested.framework"), "svc-nested", False),
+        ("svc-child", contextlib.nullcontext, "svc-nested", False),
+        ("svc-parent", contextlib.nullcontext, "svc-nested", False),
+        (
+            "svc-child",
+            lambda: core.context_with_data("mounted.application", environ={}, is_subapp=True),
+            "svc-nested",
+            True,
+        ),
+        ("svc-child", lambda: core.context_with_data("separate.asgi", environ={}, is_subapp=False), "svc-child", False),
+        (
+            "svc-child",
+            lambda: core.context_with_data("separate.wsgi", environ={"REQUEST_METHOD": "GET"}),
+            "svc-child",
+            False,
+        ),
+    ],
+    ids=[
+        "same_service",
+        "other_service",
+        "other_service_same_context",
+        "other_service_same_context_in_shared_service",
+        "mounted_application",
+        "separate_asgi_request",
+        "separate_wsgi_request",
+    ],
+)
+def test_mounted_application_shares_asm_context(tracer, mounted_service, nested_context, nested_service, shared):
+    with asm_context(tracer=tracer, service="svc-parent", config=config_asm):
+        parent_env = _asm_request_context.get_active_asm_context()
+        assert parent_env is not None
+
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service=mounted_service, span_type=SpanTypes.WEB) as child_span:
+                assert _asm_request_context.get_active_asm_context() is parent_env
+                with nested_context():
+                    with tracer.trace("nested", service=nested_service, span_type=SpanTypes.WEB):
+                        nested_env = _asm_request_context.get_active_asm_context()
+                        assert nested_env is not None
+                        assert (nested_env is parent_env) is shared
+                assert _asm_request_context.get_active_asm_context() is parent_env
+
+        assert child_span._service_entry_span.get_metric(APPSEC.ENABLED) == 1.0
+
+
+_ASGI_SCOPE = {
+    "type": "http",
+    "method": "POST",
+    "path": "/app/\u00e9t\u00e9",
+    "root_path": "",
+    "query_string": b"q=1",
+    "headers": [(b"host", b"example.com")],
+}
+_WSGI_ENVIRON = {
+    "REQUEST_METHOD": "POST",
+    "SCRIPT_NAME": "/app",
+    "PATH_INFO": "/\u00e9t\u00e9".encode().decode("latin-1"),
+    "QUERY_STRING": "q=1",
+    "HTTP_HOST": "example.com",
+    "wsgi.input": io.BytesIO(),
+}
+
+
+@pytest.mark.parametrize(
+    ("outer", "inner", "is_subapp", "separate"),
+    [
+        (_ASGI_SCOPE, dict(_ASGI_SCOPE), False, True),
+        (_ASGI_SCOPE, dict(_ASGI_SCOPE), True, False),
+        (_ASGI_SCOPE, _WSGI_ENVIRON, False, False),
+        ({**_ASGI_SCOPE, "path": "/\u00e9t\u00e9", "root_path": "/app"}, _WSGI_ENVIRON, False, False),
+        ({**_ASGI_SCOPE, "query_string": "q=1"}, _WSGI_ENVIRON, False, False),
+        ({**_ASGI_SCOPE, "headers": [(b"Host", b"example.com")]}, _WSGI_ENVIRON, False, False),
+        (
+            {**_ASGI_SCOPE, "headers": [(b"host", b"a.com"), (b"host", b"b.com")]},
+            {**_WSGI_ENVIRON, "HTTP_HOST": "a.com,b.com"},
+            False,
+            False,
+        ),
+        (_ASGI_SCOPE, {**_WSGI_ENVIRON, "REQUEST_METHOD": "GET"}, False, True),
+        (_ASGI_SCOPE, {**_WSGI_ENVIRON, "PATH_INFO": "/other"}, False, True),
+        (_ASGI_SCOPE, {**_WSGI_ENVIRON, "QUERY_STRING": ""}, False, True),
+        (_ASGI_SCOPE, {**_WSGI_ENVIRON, "HTTP_HOST": "localhost"}, False, True),
+        (_WSGI_ENVIRON, _ASGI_SCOPE, False, False),
+        (_WSGI_ENVIRON, {**_ASGI_SCOPE, "path": "/other"}, False, True),
+        (_WSGI_ENVIRON, {**_WSGI_ENVIRON, "PATH_INFO": "/changed"}, False, False),
+        (_WSGI_ENVIRON, {**_WSGI_ENVIRON, "wsgi.input": io.BytesIO()}, False, True),
+        (_WSGI_ENVIRON, None, False, False),
+        (_WSGI_ENVIRON, [("Content-Type", "text/html")], False, False),
+    ],
+    ids=[
+        "asgi_in_asgi",
+        "mounted_asgi",
+        "same_wsgi_in_asgi",
+        "same_wsgi_in_asgi_with_root_path",
+        "same_wsgi_in_asgi_with_text_query",
+        "same_wsgi_in_asgi_with_header_case",
+        "same_wsgi_in_asgi_with_two_hosts",
+        "other_method",
+        "other_path",
+        "other_query",
+        "other_host",
+        "same_asgi_in_wsgi",
+        "other_asgi_in_wsgi",
+        "same_wsgi_in_wsgi",
+        "other_wsgi_in_wsgi",
+        "unknown_request",
+        "response_headers",
+    ],
+)
+def test_in_process_request_uses_separate_asm_context(tracer, outer, inner, is_subapp, separate):
+    with asm_context(tracer=tracer, service="svc", config=config_asm):
+        outer_env = _asm_request_context.get_active_asm_context()
+        assert outer_env is not None
+
+        with core.context_with_data("outer.request", environ=outer):
+            with tracer.trace("outer", service="svc", span_type=SpanTypes.WEB):
+                assert _asm_request_context.get_active_asm_context() is outer_env
+
+                with core.context_with_data("inner.request", environ=inner, is_subapp=is_subapp):
+                    with tracer.trace("inner", service="svc", span_type=SpanTypes.WEB):
+                        inner_env = _asm_request_context.get_active_asm_context()
+                        assert inner_env is not None
+                        assert (inner_env is not outer_env) is separate
+                        with tracer.trace("nested", service="svc", span_type=SpanTypes.WEB):
+                            assert _asm_request_context.get_active_asm_context() is inner_env
+
+                assert _asm_request_context.get_active_asm_context() is outer_env
+
+
+@pytest.mark.parametrize("outer_attack", [False, True])
+def test_in_process_request_is_reported_with_the_outer_request(tracer, outer_attack):
+    attack = "dd-test-scanner-log-block"
+
+    def request(environ, headers, ip):
+        return core.context_with_data("request", environ=environ, headers=headers, remote_addr=ip)
+
+    with override_global_config(config_asm):
+        tracer._recreate()
+        with request(
+            _ASGI_SCOPE, {"user-agent": attack if outer_attack else "outer", "accept": "text/html"}, "1.1.1.1"
+        ):
+            with tracer.trace("outer", service="svc", span_type=SpanTypes.WEB) as outer_span:
+                _asm_request_context.call_waf_callback()
+                outer_fingerprint = outer_span.get_tag(FINGERPRINTING.HEADER)
+                assert outer_fingerprint
+
+                with request(dict(_ASGI_SCOPE), {"user-agent": attack, "accept": "*/*", "x-other": "1"}, "8.8.8.8"):
+                    with tracer.trace("inner", service="svc", span_type=SpanTypes.WEB) as inner_span:
+                        _asm_request_context.call_waf_callback()
+
+    assert [trigger["rule"]["id"] for trigger in get_triggers(outer_span)] == ["ua0-600-56x"] * (1 + outer_attack)
+    assert get_triggers(inner_span) is None
+    assert outer_span.get_tag(FINGERPRINTING.HEADER) == outer_fingerprint
+    assert outer_span.get_tag("actor.ip") == "1.1.1.1"
+    assert outer_span.get_tag("http.request.headers.accept") == "text/html"
+
+
+@pytest.mark.parametrize(
+    ("models", "reported"),
+    [
+        (("outer", None, None), "outer"),
+        ((None, "inner", None), "inner"),
+        (("outer", "inner", None), "outer"),
+        ((None, "inner", "outer"), "inner"),
+    ],
+    ids=["outer_only", "inner_only", "outer_first", "inner_first"],
+)
+def test_first_llm_call_of_requests_with_the_same_entry_span_is_reported(tracer, models, reported):
+    def call_model(model):
+        if model is not None:
+            _asm_request_context.call_waf_callback({"LLM_EVENT": {"provider": "openai", "model": model}})
+
+    with override_global_config(config_asm):
+        tracer._recreate()
+        with core.context_with_data("outer.request", environ=_ASGI_SCOPE):
+            with tracer.trace("outer", service="svc", span_type=SpanTypes.WEB) as outer_span:
+                call_model(models[0])
+                with core.context_with_data("inner.request", environ=dict(_ASGI_SCOPE)):
+                    with tracer.trace("inner", service="svc", span_type=SpanTypes.WEB) as inner_span:
+                        call_model(models[1])
+                call_model(models[2])
+
+    assert outer_span.get_tag("appsec.events.llm.call.model") == reported
+    assert inner_span.get_tag("appsec.events.llm.call.model") is None
+
+
+def test_in_process_request_does_not_change_the_session_fingerprint(tracer):
+    def get_session_fingerprint(users):
+        with core.context_with_data("outer.request", environ=_ASGI_SCOPE):
+            with tracer.trace("outer", service="svc", span_type=SpanTypes.WEB) as outer_span:
+                for user in users:
+                    if user == "outer":
+                        track_user_sdk.track_user_id("outer", session_id="outer-session")
+                        continue
+                    with core.context_with_data("inner.request", environ=dict(_ASGI_SCOPE)):
+                        with tracer.trace("inner", service="svc", span_type=SpanTypes.WEB):
+                            track_user_sdk.track_user_id("inner", session_id="inner-session")
+        return outer_span.get_tag(FINGERPRINTING.SESSION)
+
+    with override_global_config(config_asm):
+        tracer._recreate()
+        outer_fingerprint = get_session_fingerprint(["outer"])
+        assert outer_fingerprint
+        assert get_session_fingerprint(["outer", "inner"]) == outer_fingerprint
+        assert get_session_fingerprint(["inner", "outer"]) == outer_fingerprint
+
+
+@pytest.mark.parametrize("first", ["outer", "inner"])
+def test_payments_of_requests_with_the_same_entry_span_are_not_mixed(tracer, first):
+    payments = {
+        "outer": {"integration": "stripe", "id": "cs_1", "amount_total": 100, "client_reference_id": "ref"},
+        "inner": {"integration": "stripe", "id": "pi_1", "amount": 5, "payment_method": "pm_1"},
+    }
+
+    with override_global_config(config_asm):
+        tracer._recreate()
+        with core.context_with_data("outer.request", environ=_ASGI_SCOPE):
+            with tracer.trace("outer", service="svc", span_type=SpanTypes.WEB) as outer_span:
+                if first == "outer":
+                    _asm_request_context.call_waf_callback({"PAYMENT_CREATION": payments["outer"]})
+                with core.context_with_data("inner.request", environ=dict(_ASGI_SCOPE)):
+                    with tracer.trace("inner", service="svc", span_type=SpanTypes.WEB):
+                        _asm_request_context.call_waf_callback({"PAYMENT_CREATION": payments["inner"]})
+                        _asm_request_context.call_waf_callback(
+                            {"PAYMENT_SUCCESS": {"integration": "stripe", "id": "pi_2", "amount": 7}}
+                        )
+                if first == "inner":
+                    _asm_request_context.call_waf_callback({"PAYMENT_CREATION": payments["outer"]})
+
+    prefix = "appsec.events.payments.creation."
+    attributes = {**outer_span.get_tags(), **outer_span.get_metrics()}
+    creation = {name[len(prefix) :]: value for name, value in attributes.items() if name.startswith(prefix)}
+    assert creation == {name: value for name, value in payments[first].items() if name != "integration"}
+    assert outer_span.get_tag("appsec.events.payments.success.id") == "pi_2"
+
+
+def test_in_process_request_of_a_mounted_application_is_reported_on_its_service(tracer):
+    with override_global_config(config_asm):
+        tracer._recreate()
+        with core.context_with_data("outer.request", environ=_ASGI_SCOPE, headers={"accept": "text/html"}):
+            with tracer.trace("outer", service="svc-parent", span_type=SpanTypes.WEB) as outer_span:
+                with core.context_with_data("mounted.application", environ=_ASGI_SCOPE, is_subapp=True):
+                    with tracer.trace("mounted", service="svc-child", span_type=SpanTypes.WEB) as mounted_span:
+                        assert mounted_span._get_ctx_item(_asm_request_context._ENTRY_SPAN_REPORT).triggers == []
+                        for ip in ("1.1.1.1", "8.8.8.8"):
+                            headers = {"user-agent": "dd-test-scanner-log-block", "accept": ip}
+                            with core.context_with_data(
+                                "inner.request", environ=dict(_ASGI_SCOPE), headers=headers, remote_addr=ip
+                            ):
+                                with tracer.trace("inner", service="svc-child", span_type=SpanTypes.WEB):
+                                    _asm_request_context.call_waf_callback()
+
+    assert get_triggers(outer_span) is None
+    assert outer_span.get_tag("http.request.headers.accept") == "text/html"
+    assert [trigger["rule"]["id"] for trigger in get_triggers(mounted_span)] == ["ua0-600-56x"] * 2
+    assert mounted_span.get_tag("actor.ip") == "8.8.8.8"
+    assert mounted_span.get_tag("http.request.headers.accept") == "8.8.8.8"
+
+
+@pytest.mark.parametrize(
+    ("path", "sent"), [("/changed", True), ("/original", False)], ids=["changed_uri", "unchanged_uri"]
+)
+@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
+def test_mounted_application_changed_address_is_sent_again(mock_run, tracer, path, sent):
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
+
+    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+
+    def sent_uris():
+        return [data[address] for _, data in (c.args for c in mock_run.call_args_list) if address in data]
+
+    address = "server.request.uri.raw"
+    with asm_context(tracer=tracer, service="svc-parent", config=config_asm) as span:
+        set_http_meta(span, rules.Config(), raw_uri="http://example.com/original")
+        _asm_request_context.call_waf_callback()
+        assert sent_uris() == ["/original"]
+
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service="svc-child", span_type=SpanTypes.WEB) as child_span:
+                set_http_meta(child_span, rules.Config(), raw_uri="http://example.com" + path)
+                _asm_request_context.call_waf_callback()
+                assert sent_uris() == (["/original", path] if sent else ["/original"])
+
+
+@pytest.mark.parametrize(("value", "sent"), [("original", False), ("changed", True)])
+@mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
+def test_mounted_application_response_headers_are_sent_again_if_changed(mock_run, tracer, value, sent):
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import _observator
+
+    mock_run.return_value = DDWaf_result(0, [], {}, 0.0, 0.0, False, _observator(), {})
+    config = {"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}
+
+    with asm_context(tracer=tracer, service="svc-parent", config=config):
+        with core.context_with_data("mounted.application", environ={}, is_subapp=True):
+            with tracer.trace("child", service="svc-child", span_type=SpanTypes.WEB):
+                _asm_request_context.set_headers_response({"X-Test": "original"})
+                _asm_request_context.call_waf_callback()
+        _asm_request_context.set_headers_response([("x-test", value)])
+        _asm_request_context.call_waf_callback()
+
+        headers = [c.args[1].get("server.response.headers.no_cookies") for c in mock_run.call_args_list]
+        assert [h for h in headers if h] == [{"x-test": "original"}] + ([{"x-test": "changed"}] if sent else [])
 
 
 @mock.patch("ddtrace.appsec._ddwaf.waf.DDWaf.run")
@@ -965,6 +1278,22 @@ CUSTOM_RULE_METHOD = [
                     "tags": {"category": "attack_attempt", "custom": "2", "type": "custom"},
                     "transformers": [],
                 },
+                {
+                    "conditions": [
+                        {
+                            "operator": "greater_than",
+                            "parameters": {
+                                "inputs": [{"address": "server.request.body.byte_length"}],
+                                "type": "unsigned",
+                                "value": 1048576,
+                            },
+                        }
+                    ],
+                    "id": "body-byte-length",
+                    "name": "required to test the request body size address",
+                    "tags": {"category": "attack_attempt", "custom": "3", "type": "custom"},
+                    "transformers": [],
+                },
             ]
         },
     )
@@ -994,6 +1323,7 @@ def test_required_addresses():
         "grpc.server.request.message",
         "http.client_ip",
         "server.request.body",
+        "server.request.body.byte_length",
         "server.request.cookies",
         "server.request.headers.no_cookies",
         "server.request.method",  # New required address

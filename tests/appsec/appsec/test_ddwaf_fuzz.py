@@ -93,6 +93,8 @@ def test_mappings_and_sequences(obj, res):
         (None, None, (None, None, None)),
         (_AnyObject(), _AnyObject.cst[:2], (14, None, None)),
         ([[[1, 2], 3], 4], [[]], (None, 2, 20)),
+        ([[1]], [[]], (None, None, 20)),  # emptied by the depth limit only: the size was not exceeded
+        ([{"a": 1}], [{}], (None, None, 20)),
     ],
 )
 def test_limits(obj, res, trunc):
@@ -112,6 +114,20 @@ def test_str_subclass_is_a_string():
     dd_obj = ddwaf_object({"k": _Text("toast")}, observator=obs, max_string_length=2)
     assert dd_obj.struct == {"k": "to"}
     assert obs.string_length == 5
+
+
+def test_str_subclass_key_is_kept():
+    assert ddwaf_object({_Text("toast"): {_Text("nested"): "touch"}}).struct == {"toast": {"nested": "touch"}}
+
+
+def test_str_subclass_key_is_truncated():
+    obs = _observator()
+    assert ddwaf_object({_Text("toast"): 1}, observator=obs, max_string_length=2).struct == {"to": 1}
+    assert obs.string_length == 5
+
+
+def test_non_text_keys_are_dropped():
+    assert ddwaf_object({1: "toast", None: "touch", "a": 1}).struct == {"a": 1}
 
 
 class _StrProxy:

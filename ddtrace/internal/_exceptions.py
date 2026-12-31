@@ -1,5 +1,9 @@
+from typing import Any
 from typing import Optional
 from typing import TypeVar
+
+from ddtrace.internal.core import Event
+from ddtrace.internal.core import ExecutionContext
 
 
 class DDBlockException(BaseException):
@@ -15,7 +19,14 @@ class BlockingException(DDBlockException):
     """
     Exception raised when a request is blocked by ASM
     It derives from BaseException (via DDBlockException) to avoid being caught by the general Exception handler
+
+    request_context is the execution context of the blocked request. It is only needed if the exception can be raised
+    while another request is handled.
     """
+
+    def __init__(self, *args: Any, request_context: Optional[ExecutionContext[Event]] = None) -> None:
+        super().__init__(*args)
+        self.request_context = request_context
 
 
 E = TypeVar("E", bound=BaseException)

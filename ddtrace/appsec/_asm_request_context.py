@@ -28,8 +28,10 @@ from ddtrace.appsec._metrics import set_waf_request_metrics
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import Telemetry_result
 from ddtrace.appsec._utils import is_parsable_response
+from ddtrace.appsec._waf_headers import normalize_waf_headers
 from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
 from ddtrace.internal import span_bus
 from ddtrace.internal import telemetry
 from ddtrace.internal._exceptions import BlockingException
@@ -86,6 +88,13 @@ log_extra = {"product": "appsec", "stack_limit": 4, "exec_limit": 4}
 
 
 _WAF_ADDRESSES: Literal["waf_addresses"] = "waf_addresses"
+_ADDRESS_KEYS: dict[str, str] = {address: key for key, address in SPAN_DATA_NAMES}
+_HEADER_ADDRESSES: tuple[str, ...] = (
+    SPAN_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES,
+    SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES,
+)
+_ENTRY_SPAN_REPORT: Literal["_dd.appsec.entry_span_report"] = "_dd.appsec.entry_span_report"
+_entry_span_report_lock = forksafe.Lock()
 _TELEMETRY: Literal["telemetry"] = "telemetry"
 API_SEC_CALLBACK: Optional[Callable[["ASM_Environment"], None]] = None
 API_SEC_MAY_COLLECT: Optional[Callable[["ASM_Environment"], Optional[bool]]] = None
@@ -135,6 +144,27 @@ class _TimeBudget:
                 self._elapsed_ms += elapsed_ms
 
 
+class EntrySpanReport:
+    """What all the requests with the same entry span report on it."""
+
+    __slots__ = ("triggers", "event_owners")
+
+    def __init__(self) -> None:
+        self.triggers: list[WafEvent] = []
+        self.event_owners: dict[str, int] = {}
+
+
+def get_entry_span_report(entry_span: SpanData) -> EntrySpanReport:
+    report: Optional[EntrySpanReport] = entry_span._get_ctx_item(_ENTRY_SPAN_REPORT)
+    if report is None:
+        with _entry_span_report_lock:
+            report = entry_span._get_ctx_item(_ENTRY_SPAN_REPORT)
+            if report is None:
+                report = EntrySpanReport()
+                entry_span._set_ctx_item(_ENTRY_SPAN_REPORT, report)
+    return report
+
+
 class ASM_Environment:
     """
     an object of this class contains all asm data (waf and telemetry)
@@ -147,6 +177,8 @@ class ASM_Environment:
         waf_callable: Optional[WafCallable],
         span: Optional[SpanData] = None,
         rc_products: str = "",
+        request: Optional[dict[str, Any]] = None,
+        outer: Optional["ASM_Environment"] = None,
     ) -> None:
         self.root = not in_asm_context()
         if self.root:
@@ -169,7 +201,11 @@ class ASM_Environment:
         self.block_callable: Optional[Callable[[], None]] = None
         self.telemetry: Telemetry_result = Telemetry_result()
         self.addresses_sent: set[str] = set()
+        self.has_mounted_application: bool = False
+        self.request: Optional[dict[str, Any]] = request
+        self.outer: Optional[ASM_Environment] = outer
         self.waf_triggers: list[WafEvent] = []
+        self.report: EntrySpanReport = get_entry_span_report(self.entry_span)
         self.blocked: Optional[Block_config] = None
         self.finalized: bool = False
         self.api_security_reported: int = 0
@@ -191,6 +227,11 @@ class ASM_Environment:
             [] if waf_callable is not None and asm_config._ep_enabled else None
         )
         self.sqli_skips: int = 0
+
+    def claim_event(self, event: str) -> bool:
+        """Make this request report this kind of event, unless another one with the same entry span already does."""
+        span_id = self.span.span_id
+        return self.report.event_owners.setdefault(event, span_id) == span_id
 
 
 def _get_asm_context() -> Optional[ASM_Environment]:
@@ -462,7 +503,8 @@ def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> 
 def flush_waf_triggers(env: ASM_Environment) -> None:
     entry_span = env.entry_span
     if env.waf_triggers:
-        report_list = env.waf_triggers
+        report_list = env.report.triggers
+        report_list.extend(env.waf_triggers)
         if asm_config._use_metastruct_for_triggers:
             entry_span._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
         else:
@@ -523,7 +565,7 @@ def finalize_asm_env(env: ASM_Environment) -> None:
     if env.finalized:
         return
     env.finalized = True
-    if API_SEC_CALLBACK is not None:
+    if API_SEC_CALLBACK is not None and env.outer is None:
         API_SEC_CALLBACK(env)
     if env.response_body_chunks is not None:
         env.waf_addresses.pop(SPAN_DATA_NAMES.RESPONSE_BODY, None)
@@ -552,7 +594,7 @@ def finalize_asm_env(env: ASM_Environment) -> None:
                 logger.debug("asm_context::finalize_asm_env::exception", extra=log_extra, exc_info=True)
         if asm_config._rc_client_id is not None:
             entry_span._set_attribute(APPSEC.RC_CLIENT_ID, asm_config._rc_client_id)
-        waf_adresses = env.waf_addresses
+        waf_adresses = env.waf_addresses if env.outer is None else {}
         req_headers = waf_adresses.get(SPAN_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES, {})
         if req_headers:
             _set_headers(entry_span, req_headers, kind="request")
@@ -565,6 +607,8 @@ def finalize_asm_env(env: ASM_Environment) -> None:
     # Manually clear reference cycles to simplify the work for the GC
     env.block_callable = None
     env.waf_callable = None
+    env.request = None
+    env.outer = None
     core.discard_local_item(_ASM_CONTEXT)
 
 
@@ -592,20 +636,45 @@ def set_body_response(body_response: Any) -> None:
     )
 
 
+def _clear_sent_if_changed(env: ASM_Environment, address: str, previous: Any) -> None:
+    """Forget that the WAF received an address if its value changed, so that the next call sends it again."""
+    key = _ADDRESS_KEYS.get(address, "")
+    if previous is None or key not in env.addresses_sent:
+        return
+    with iast_disabled_taint_sources():
+        current = env.waf_addresses[address]
+        if address in _HEADER_ADDRESSES:
+            previous, current = normalize_waf_headers(previous), normalize_waf_headers(current)
+        if previous != current:
+            env.addresses_sent.discard(key)
+
+
 def set_waf_address(address: str, value: Any) -> None:
     env = _get_asm_context()
     if env is None:
         extra = {"product": "appsec", "more_info": f"::{address}", "stack_limit": 4}
         logger.debug("asm_context::set_waf_address::no_active_context", extra=extra, stack_info=True)
         return
+    previous = env.waf_addresses.get(address)
     if address == SPAN_DATA_NAMES.REQUEST_URI_RAW:
         parse_address = parse.urlparse(value)
         no_scheme = parse.ParseResult("", "", *parse_address[2:])
         env.waf_addresses[address] = parse.urlunparse(no_scheme)
     else:
         env.waf_addresses[address] = value
+    if env.has_mounted_application:
+        _clear_sent_if_changed(env, address, previous)
     if address in (SPAN_DATA_NAMES.REQUEST_HTTP_IP, SPAN_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES_CASE):
         core.set_item(address, value)
+
+
+def report_truncated_request_body(size: int, limit: int) -> None:
+    """Record that a request body was not analyzed: the bytes received or announced so far are over the limit."""
+    env = get_active_asm_context()
+    if env is None or env.outer is not None:
+        return
+    env.entry_span._set_attribute(APPSEC.TRUNCATED_REQUEST_BODY, size)
+    env.entry_span._set_attribute(APPSEC.TRUNCATED_LIMIT, limit)
 
 
 def get_waf_address(address: str, default: Any = None) -> Any:
@@ -794,7 +863,13 @@ def store_waf_results_data(data: "list[WafEvent]") -> None:
     env.waf_triggers.extend(data)
 
 
-def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_products: str) -> None:
+def start_context(
+    waf_callable: Optional[WafCallable],
+    span: SpanData,
+    rc_products: str,
+    request: Optional[dict[str, Any]] = None,
+    outer: Optional[ASM_Environment] = None,
+) -> None:
     if asm_config._asm_enabled:
         core.set_item(
             _ASM_CONTEXT,
@@ -802,6 +877,8 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
                 waf_callable=waf_callable,
                 span=span,
                 rc_products=rc_products,
+                request=request,
+                outer=outer,
             ),
         )
         headers_case_sensitive = core.get_item("headers_case_sensitive")
@@ -862,7 +939,7 @@ def _set_headers_and_response_chunk(body_chunk: Optional[bytes], headers: Any, i
     if not body_chunk or not asm_config._api_security_parse_response_body:
         return
     env = _get_asm_context()
-    if env is None or env.blocked or env.response_body_size < 0:
+    if env is None or env.outer is not None or env.blocked or env.response_body_size < 0:
         return
     if env.response_body_chunks is None:
         if not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)):

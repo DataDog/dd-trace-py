@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 import aiohttp_jinja2
 
 from ddtrace import config
@@ -24,14 +27,16 @@ def _supported_versions() -> dict[str, str]:
     return {"aiohttp_jinja2": ">=1.5.0"}
 
 
-def traced_render_template(func, instance, args, kwargs):
+def traced_render_template(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     if not is_tracing_enabled():
         return func(*args, **kwargs)
 
     # original signature:
     # render_template(template_name, request, context, *, app_key=APP_KEY, encoding='utf-8')
     template_name = get_argument_value(args, kwargs, 0, "template_name")
-    request = get_argument_value(args, kwargs, 1, "request")
+    request: Any = get_argument_value(args, kwargs, 1, "request")
     get_env_kwargs = {}
     if "app_key" in kwargs:
         get_env_kwargs["app_key"] = kwargs["app_key"]
@@ -48,11 +53,11 @@ def traced_render_template(func, instance, args, kwargs):
         return func(*args, **kwargs)
 
 
-def _patch(aiohttp_jinja2):
+def _patch(aiohttp_jinja2: Any) -> None:
     wrap("aiohttp_jinja2", "render_template", traced_render_template)
 
 
-def patch():
+def patch() -> None:
     import aiohttp_jinja2
 
     if getattr(aiohttp_jinja2, "_datadog_patch", False):
@@ -63,11 +68,11 @@ def patch():
     aiohttp_jinja2._datadog_patch = True
 
 
-def _unpatch(aiohttp_jinja2):
+def _unpatch(aiohttp_jinja2: Any) -> None:
     unwrap(aiohttp_jinja2, "render_template")
 
 
-def unpatch():
+def unpatch() -> None:
     import aiohttp_jinja2
 
     if not getattr(aiohttp_jinja2, "_datadog_patch", False):

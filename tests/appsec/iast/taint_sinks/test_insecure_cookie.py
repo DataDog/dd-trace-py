@@ -184,3 +184,31 @@ def test_all_cookies_three_different_sinks_deduplication(iast_context_deduplicat
             assert VULN_NO_HTTPONLY_COOKIE in vulnerability_types
             assert VULN_INSECURE_COOKIE in vulnerability_types
         _end_iast_context_and_oce()
+
+
+def test_cookie_flags_passed_positionally(iast_context_deduplication_enabled):
+    # Django, Flask (Werkzeug) and Starlette share the set_cookie signature
+    # (key, value, max_age, expires, path, domain, secure, httponly, samesite).
+    _end_iast_context_and_oce()
+    _start_iast_context_and_oce()
+    _iast_response_cookies(
+        lambda *args, **kwargs: None,
+        None,
+        ("secure_cookie", "value", None, None, "/", None, True, True, "Strict"),
+        {},
+    )
+    assert get_iast_reporter() is None
+    _end_iast_context_and_oce()
+
+    _start_iast_context_and_oce()
+    _iast_response_cookies(
+        lambda *args, **kwargs: None,
+        None,
+        ("insecure_cookie", "value", None, None, "/", None, False, False, "None"),
+        {},
+    )
+    span_report = get_iast_reporter()
+    assert span_report
+    vulnerability_types = sorted(vulnerability.type for vulnerability in span_report.vulnerabilities)
+    assert vulnerability_types == sorted([VULN_INSECURE_COOKIE, VULN_NO_HTTPONLY_COOKIE, VULN_NO_SAMESITE_COOKIE])
+    _end_iast_context_and_oce()
