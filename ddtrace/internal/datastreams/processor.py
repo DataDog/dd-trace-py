@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 from collections import defaultdict
 from contextvars import ContextVar
 import copy
@@ -375,7 +376,10 @@ class DataStreamsProcessor(PeriodicService):
         else:
             binary_pathway = data
 
-        encoded_pathway = base64.b64decode(binary_pathway)
+        try:
+            encoded_pathway = base64.b64decode(binary_pathway)
+        except binascii.Error:
+            return self.new_pathway()
         data_streams_context = self.decode_pathway(encoded_pathway)
         return data_streams_context
 
