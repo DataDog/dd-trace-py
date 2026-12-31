@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes missing or repeated frames in asyncio eager task samples on Python 3.12+ when the task's first
+    step ends while the sample is taken.
