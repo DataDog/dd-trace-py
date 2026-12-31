@@ -5,13 +5,13 @@ import dramatiq
 
 from ddtrace import config
 from ddtrace._trace.events import TracingEvent
+from ddtrace._trace.late_service import context_with_late_service
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
-from ddtrace.internal import core
 
 
 def get_version() -> str:
@@ -59,20 +59,14 @@ def _traced_send_with_options(
     if not is_tracing_enabled():
         return func(*args, **kwargs)
 
-    ctx = core.context_with_event(
-        TracingEvent.create(
-            component=config.dramatiq.integration_name,
-            # dramatiq spans are not measured.
-            measured=False,
-            integration_config=config.dramatiq,
-            operation_name="dramatiq.Actor.send_with_options",
-            span_type=SpanTypes.WORKER,
-            span_kind=SpanKind.PRODUCER,
-            resolve_service_on_end=False,
-            tags={"actor.name": instance.actor_name, "actor.options": instance.options},
-        )
+    event = TracingEvent.create(
+        component=config.dramatiq.integration_name,
+        integration_config=config.dramatiq,
+        operation_name="dramatiq.Actor.send_with_options",
+        span_type=SpanTypes.WORKER,
+        span_kind=SpanKind.PRODUCER,
+        measured=False,
+        tags={"actor.name": instance.actor_name, "actor.options": instance.options},
     )
-    # Set after the span starts, so the span keeps the version of its trace.
-    ctx.set_item("service", ext_service(None, config.dramatiq))
-    with ctx:
+    with context_with_late_service(event, ext_service(None, config.dramatiq)):
         return func(*args, **kwargs)

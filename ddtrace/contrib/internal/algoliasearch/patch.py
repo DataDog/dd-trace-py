@@ -6,6 +6,7 @@ from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
 from ddtrace._trace.events import DatastoreOperationEvent
+from ddtrace._trace.late_service import context_with_late_service
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import SpanTypes
@@ -159,18 +160,17 @@ def _search_context(query_text: Any, query_args: Any) -> core.ExecutionContext[D
         span_type=SpanTypes.HTTP,
         tags=tags,
     )
-    event.resolve_service_on_end = False
-    ctx = core.context_with_event(event)
-    # Set after the span starts, so the span keeps the version of its trace.
-    ctx.set_item("service", ext_service(None, config.algoliasearch))
-    return ctx
+    return context_with_late_service(event, ext_service(None, config.algoliasearch))
 
 
 def _set_result(
     ctx: core.ExecutionContext[DatastoreOperationEvent], processing_time_ms: Any, number_of_hits: Any
 ) -> None:
-    counters = {"processing_time_ms": processing_time_ms, "number_of_hits": number_of_hits}
-    tags = {name: value for name, value in counters.items() if value is not None}
+    tags: dict[str, Any] = {}
+    if processing_time_ms is not None:
+        tags["processing_time_ms"] = processing_time_ms
+    if number_of_hits is not None:
+        tags["number_of_hits"] = number_of_hits
     core.dispatch_event(ContextUpdateEvent(context=ctx, tags=tags))
 
 
@@ -240,13 +240,6 @@ def _v4_search_params(wrapt_args: tuple[Any, ...], wrapt_kwargs: dict[str, Any])
     return params if isinstance(params, dict) else {}
 
 
-def _v4_search_context(
-    wrapt_args: tuple[Any, ...], wrapt_kwargs: dict[str, Any]
-) -> core.ExecutionContext[DatastoreOperationEvent]:
-    params = _v4_search_params(wrapt_args, wrapt_kwargs)
-    return _search_context(params.get("query"), params)
-
-
 def _set_v4_result(ctx: core.ExecutionContext[DatastoreOperationEvent], result: Any) -> None:
     # result is a SearchResponse model, whose counters are optional.
     _set_result(ctx, getattr(result, "processing_time_ms", None), getattr(result, "nb_hits", None))
@@ -258,7 +251,8 @@ def _patched_search_single_index(
     if not is_tracing_enabled():
         return func(*wrapt_args, **wrapt_kwargs)
 
-    with _v4_search_context(wrapt_args, wrapt_kwargs) as ctx:
+    params = _v4_search_params(wrapt_args, wrapt_kwargs)
+    with _search_context(params.get("query"), params) as ctx:
         result = func(*wrapt_args, **wrapt_kwargs)
         _set_v4_result(ctx, result)
         return result
@@ -270,7 +264,8 @@ async def _patched_search_single_index_async(
     if not is_tracing_enabled():
         return await func(*wrapt_args, **wrapt_kwargs)
 
-    with _v4_search_context(wrapt_args, wrapt_kwargs) as ctx:
+    params = _v4_search_params(wrapt_args, wrapt_kwargs)
+    with _search_context(params.get("query"), params) as ctx:
         result = await func(*wrapt_args, **wrapt_kwargs)
         _set_v4_result(ctx, result)
         return result

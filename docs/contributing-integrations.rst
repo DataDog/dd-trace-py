@@ -116,8 +116,7 @@ Database integrations emit ``DatabaseOperationEvent`` through
 ``TracingSubscriber`` lifecycle and applies connection and result metadata.
 Non-SQL datastores emit ``DatastoreOperationEvent``, which takes their span
 type and shares that subscriber. DB-API cursor subclasses override
-``_get_post_execute_result(context)`` to add result metadata such as driver
-query IDs.
+``_report_result(context)`` to add their own tags, such as a driver query ID.
 
 Emit ``DbQueryEvent`` for security subscribers before checking whether tracing
 is enabled. ``DatabaseQueryPrepareEvent`` exposes mutable query arguments after

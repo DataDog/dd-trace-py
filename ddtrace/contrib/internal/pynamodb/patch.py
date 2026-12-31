@@ -11,6 +11,7 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import DatastoreOperationEvent
+from ddtrace._trace.late_service import context_with_late_service
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap
@@ -83,11 +84,7 @@ def patched_api_call(
         resource=resource,
         tags=tags,
     )
-    event.resolve_service_on_end = False
-    ctx = core.context_with_event(event)
-    # Set after the span starts, so the span keeps the version of its trace.
-    ctx.set_item("service", ext_service(None, config.pynamodb, "pynamodb"))
-    with ctx:
+    with context_with_late_service(event, ext_service(None, config.pynamodb, "pynamodb")) as ctx:
         # The first access to the client creates it, which is part of the operation: it takes time and can fail.
         region_name = deep_getattr(instance, "client.meta.region_name")
         request_tags: dict[str, Any] = {
