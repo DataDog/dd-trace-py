@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where ``LLMObs.flush()`` could return while a batch of spans or
+    evaluation metrics was still being sent in the background.
