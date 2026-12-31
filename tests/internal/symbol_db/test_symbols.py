@@ -59,6 +59,83 @@ def test_get_fields_from_init():
     assert get_fields(Foo) == {"a", "b"}
 
 
+@pytest.mark.parametrize(
+    "slots,expected",
+    [
+        ("value", {"value"}),
+        (("a", "b"), {"a", "b"}),
+        (["a", "b"], {"a", "b"}),
+        ({"a": "doc", "b": "doc"}, {"a", "b"}),
+        ({"a", "b"}, {"a", "b"}),
+        (frozenset({"a", "b"}), {"a", "b"}),
+        (iter(("a", "b")), set()),
+    ],
+)
+def test_get_fields_from_slots(slots, expected):
+    Foo = type("Foo", (), {"__slots__": slots})
+
+    assert get_fields(Foo) == expected
+
+
+def test_is_from_user_code_follows_module_rebinding():
+    from ddtrace.internal.symbol_db.symbols import is_from_user_code
+
+    name = "symdb_rebound_module"
+    cls = type("C", (), {"__module__": name})
+    first, second = ModuleType(name), ModuleType(name)
+    first.__file__, second.__file__ = "first.py", "second.py"
+
+    with (
+        mock.patch.dict(sys.modules, {name: first}),
+        mock.patch("ddtrace.internal.packages.is_user_code", side_effect=lambda p: p.name == "second.py"),
+    ):
+        assert is_from_user_code(cls) is False
+        sys.modules[name] = second
+        assert is_from_user_code(cls) is True
+
+
+def test_is_from_user_code_does_not_retain_unloaded_modules():
+    import gc
+    import weakref
+
+    from ddtrace.internal.symbol_db.symbols import is_from_user_code
+
+    name = "symdb_transient_module"
+    module = ModuleType(name)
+    module.__file__ = "transient.py"
+    ref = weakref.ref(module)
+
+    with mock.patch.dict(sys.modules, {name: module}):
+        is_from_user_code(type("C", (), {"__module__": name}))
+    del module
+    gc.collect()
+
+    assert ref() is None
+
+
+def test_get_fields_does_not_compare_slots_type():
+    class Meta(type):
+        def __eq__(cls, other):
+            raise AssertionError("__eq__ called")
+
+        __hash__ = type.__hash__
+
+    Slots = Meta("Slots", (tuple,), {})
+    Foo = type("Foo", (), {"__slots__": ("a",)})
+    Foo.__slots__ = Slots(("a",))
+
+    assert get_fields(Foo) == set()
+
+
+def test_get_fields_skips_non_str_slots():
+    class Foo:
+        __slots__ = ("a",)
+
+    Foo.__slots__ = ("a", 1)
+
+    assert get_fields(Foo) == {"a"}
+
+
 def test_get_fields_skips_obfuscated_init():
     class Foo:
         def __init__(self):
@@ -385,6 +462,35 @@ def test_symbols_class_attribute_with_hostile_getattribute():
     (class_scope,) = Scope.from_module(module).scopes
 
     assert Symbol(symbol_type=SymbolType.STATIC_FIELD, name="guarded", line=0) in class_scope.symbols
+
+
+def test_symbols_class_does_not_call_metaclass_methods():
+    def fail(*args):
+        raise AssertionError("metaclass method called")
+
+    class Meta(type):
+        __hash__ = __eq__ = fail
+        __dict__ = __mro__ = property(fail)
+
+    class Sym(metaclass=Meta):
+        attr = 1
+
+        def __init__(self):
+            self.field = 1
+
+        def method(self):
+            pass
+
+    module = ModuleType("test")
+    module.Sym = Sym
+    module.__spec__ = ModuleSpec("test", None)
+    module.__spec__.origin = __file__
+
+    (class_scope,) = Scope.from_module(module).scopes
+
+    assert class_scope.name.endswith("<locals>.Sym")
+    assert {"attr", "field"} <= {s.name for s in class_scope.symbols}
+    assert [s.name for s in class_scope.scopes] == ["__init__", "method"]
 
 
 def test_symbols_decorators():
