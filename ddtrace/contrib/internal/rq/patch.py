@@ -8,6 +8,7 @@ from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_messaging_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
@@ -134,7 +135,8 @@ def traced_perform_job(func: Callable[..., Any], instance: Any, args: tuple[Any,
                 if job.is_failed:
                     ctx.event.failed = True
             # get_status() returns None when ttl=0
-            ctx.event.tags.update({"job.status": status or "None", "job.origin": job.origin})
+            tags = {"job.status": status or "None", "job.origin": job.origin}
+            core.dispatch_event(ContextUpdateEvent(context=ctx, tags=tags))
 
 
 def traced_job_perform(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
