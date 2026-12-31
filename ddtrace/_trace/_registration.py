@@ -2,7 +2,11 @@
 
 import sys
 
+from ddtrace.internal import core
 from ddtrace.internal.core.subscriber import SubscriberBundle
+from ddtrace.internal.settings._database_monitoring import DBM_INJECTION_MODES
+from ddtrace.internal.settings._database_monitoring import dbm_config
+from ddtrace.internal.settings._database_monitoring import warn_if_mode_set_after_startup
 
 
 WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
@@ -64,6 +68,15 @@ RAY_SUBSCRIBERS = SubscriberBundle(
 )
 
 
+# Database Monitoring comments every database integration's queries, so tracing activates it once, from DBM's own
+# config, rather than each integration doing so. Like the other tracing bundles, DBM stays activated for the life of
+# the process; unpatching does not remove it.
+DATABASE_MONITORING_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace.propagation._database_monitoring",
+    subscribers=("DatabaseMonitoringSubscriber",),
+)
+
+
 SPAN_EXCEPTION_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
     subscribers=("SpanExceptionSubscriber",),
@@ -87,10 +100,19 @@ MANUAL_SUBSCRIBER_BUNDLES = (
 subscriber_bundles = (WEB_FRAMEWORK_SUBSCRIBERS, *MANUAL_SUBSCRIBER_BUNDLES)
 
 
+def _on_integration_patched(integration_name: str) -> None:
+    warn_if_mode_set_after_startup()
+
+
 def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bundles) -> None:
     """Activate tracing listeners for manual initialization and product startup."""
     for bundle in bundles:
         bundle.register()
+
+    if dbm_config.propagation_mode in DBM_INJECTION_MODES:
+        DATABASE_MONITORING_SUBSCRIBERS.register()
+    # DBM's settings are read once, at startup; a later patch only reports a mode set in code since then.
+    core.on("integration.patched", _on_integration_patched)
 
     # Restore SDK-dependent listeners only after the patch module finishes loading.
     # Modules appear in sys.modules before their SDK imports and configuration complete.

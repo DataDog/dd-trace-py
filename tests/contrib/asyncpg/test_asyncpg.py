@@ -726,7 +726,9 @@ async def test_dbm_skips_prepared_executemany_and_preserves_query_resource(trace
     query = "SELECT $1::int"
     statement = await patched_conn.prepare(query)
     test_spans.reset()
-    propagator = config.asyncpg._dbm_propagator
+    from ddtrace.propagation._database_monitoring import _propagator_for
+
+    propagator = _propagator_for(config.asyncpg._query_adapter)
     with override_dbm_config({"propagation_mode": "full"}):
         with mock.patch.object(propagator, "inject", wraps=propagator.inject) as inject:
             assert await statement.executemany([(1,), (2,)]) is None
