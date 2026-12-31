@@ -72,7 +72,6 @@ from ddtrace.internal.constants import FLASK_RESOURCE_FULL
 from ddtrace.internal.constants import FLASK_URL_RULE
 from ddtrace.internal.constants import FLASK_VIEW_ARGS
 from ddtrace.internal.constants import HTTP_REQUEST_UPGRADED
-from ddtrace.internal.constants import MESSAGING_BATCH_COUNT
 from ddtrace.internal.constants import MESSAGING_DESTINATION_NAME
 from ddtrace.internal.constants import MESSAGING_MESSAGE_ID
 from ddtrace.internal.constants import MESSAGING_OPERATION
@@ -868,87 +867,6 @@ def _set_span_pointer(span: "Span", span_pointer_description: _SpanPointerDescri
     )
 
 
-def _set_azure_function_tags(span, azure_functions_config, function_name, trigger, span_kind):
-    span._set_attribute(COMPONENT, azure_functions_config.integration_name)
-    span._set_attribute(SPAN_KIND, span_kind)
-    span._set_attribute("aas.function.name", function_name)  # codespell:ignore
-    span._set_attribute("aas.function.trigger", trigger)  # codespell:ignore
-
-
-def _set_azure_messaging_tags(ctx, entity_name, operation, system, fully_qualified_namespace, message_id, batch_count):
-    span = span_from_context(ctx)
-    span._set_attribute(MESSAGING_DESTINATION_NAME, entity_name)
-    span._set_attribute(MESSAGING_OPERATION, operation)
-    span._set_attribute(MESSAGING_SYSTEM, system)
-
-    if fully_qualified_namespace is not None:
-        span._set_attribute(net.TARGET_NAME, fully_qualified_namespace)
-
-    if batch_count is not None:
-        span._set_attribute(MESSAGING_BATCH_COUNT, batch_count)
-
-    if message_id is not None:
-        span._set_attribute(MESSAGING_MESSAGE_ID, message_id)
-
-
-def _on_azure_functions_request_span_modifier(ctx, azure_functions_config, req):
-    span = span_from_context(ctx)
-    parsed_url = parse.urlparse(req.url)
-    path = parsed_url.path
-    set_instrumentation_resource(span, f"{req.method} {path}")
-    trace_utils.set_http_meta(
-        span,
-        azure_functions_config,
-        method=req.method,
-        url=req.url,
-        request_headers=req.headers,
-        request_body=req.get_body(),
-        route=path,
-    )
-
-
-def _on_azure_functions_start_response(ctx, azure_functions_config, res, function_name, trigger):
-    span = span_from_context(ctx)
-    _set_azure_function_tags(span, azure_functions_config, function_name, trigger, SpanKind.SERVER)
-    trace_utils.set_http_meta(
-        span,
-        azure_functions_config,
-        status_code=res.status_code if res else None,
-        response_headers=res.headers if res else None,
-    )
-
-
-def _on_azure_functions_trigger_span_modifier(ctx, azure_functions_config, function_name, trigger, span_kind):
-    span = span_from_context(ctx)
-    _set_azure_function_tags(span, azure_functions_config, function_name, trigger, span_kind)
-
-
-def _on_azure_functions_message_trigger_span_modifier(
-    ctx,
-    azure_functions_config,
-    function_name,
-    trigger,
-    span_kind,
-    operation,
-    system,
-    entity_name,
-    fully_qualified_namespace,
-    message_id,
-    batch_count,
-):
-    span = span_from_context(ctx)
-    _set_azure_function_tags(span, azure_functions_config, function_name, trigger, span_kind)
-    _set_azure_messaging_tags(
-        ctx,
-        entity_name,
-        operation,
-        system,
-        fully_qualified_namespace,
-        message_id,
-        batch_count,
-    )
-
-
 def _set_websocket_message_tags_on_span(websocket_span: Span, message: Mapping[str, Any]):
     if "text" in message:
         websocket_span._set_attribute(websocket.MESSAGE_TYPE, "text")
@@ -1689,12 +1607,6 @@ def listen():
     core.on("valkey.async_command.post", _on_valkey_command_post)
     core.on("valkey.command.post", _on_valkey_command_post)
     core.on("context.started.azure_cosmos.request", _on_azure_cosmos_request_start)
-    core.on("azure.durable_functions.trigger_call_modifier", _on_azure_functions_trigger_span_modifier)
-    core.on("azure.functions.event_hubs_trigger_modifier", _on_azure_functions_message_trigger_span_modifier)
-    core.on("azure.functions.request_call_modifier", _on_azure_functions_request_span_modifier)
-    core.on("azure.functions.start_response", _on_azure_functions_start_response)
-    core.on("azure.functions.trigger_call_modifier", _on_azure_functions_trigger_span_modifier)
-    core.on("azure.functions.service_bus_trigger_modifier", _on_azure_functions_message_trigger_span_modifier)
     core.on("asgi.websocket.receive.message", _on_asgi_websocket_receive_message)
     core.on("asgi.websocket.send.message", _on_asgi_websocket_send_message)
     core.on("asgi.websocket.disconnect.message", _on_asgi_websocket_disconnect_message)
@@ -1771,14 +1683,6 @@ def listen():
         "rq.traced_queue_fetch_job",
         "rq.worker.perform_job",
         "rq.job.perform",
-        "azure.durable_functions.patched_activity",
-        "azure.durable_functions.patched_entity",
-        "azure.durable_functions.patched_orchestration",
-        "azure.functions.patched_cosmosdb",
-        "azure.functions.patched_event_hubs",
-        "azure.functions.patched_route_request",
-        "azure.functions.patched_service_bus",
-        "azure.functions.patched_timer",
         "psycopg.patched_connect",
         "mlflow.run",
         "ray.proxy.request",
@@ -1804,14 +1708,6 @@ def listen():
         "django.contrib.auth.login",
         "redis.execute_pipeline",
         "redis.command",
-        "azure.durable_functions.patched_activity",
-        "azure.durable_functions.patched_entity",
-        "azure.durable_functions.patched_orchestration",
-        "azure.functions.patched_cosmosdb",
-        "azure.functions.patched_event_hubs",
-        "azure.functions.patched_route_request",
-        "azure.functions.patched_service_bus",
-        "azure.functions.patched_timer",
         "psycopg.patched_connect",
         "google_cloud_pubsub.receive",
         "google_cloud_pubsub.request",

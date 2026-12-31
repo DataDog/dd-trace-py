@@ -11,21 +11,13 @@ from typing import Union
 import azure.functions as azure_functions
 
 from ddtrace import config
-from ddtrace._trace.context import Context
-from ddtrace.constants import AUTO_KEEP
+from ddtrace._trace.function import FunctionInvocationEvent
 from ddtrace.contrib.internal.trace_utils import int_service
 from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
 from ddtrace.ext import azure_eventhubs as azure_eventhubsx
 from ddtrace.ext import azure_servicebus as azure_servicebusx
 from ddtrace.internal import core
-from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_IGNORE
-from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
-from ddtrace.internal.constants import _PROPAGATION_STYLE_W3C_TRACECONTEXT
 from ddtrace.internal.schema import schematize_cloud_faas_operation
-from ddtrace.internal.span_bus import span_from_context
-from ddtrace.propagation.http import HTTPPropagator
-from ddtrace.propagation.http import _TraceContext
 
 from ._worker import get_current_invocation_carrier
 
@@ -36,67 +28,49 @@ _ORCHESTRATOR_COMPLETED_EVENT_TYPE = 13
 _DD_FUNCTION_WRAPPED_ATTR = "__datadog_azure_functions_wrapped__"
 
 
-def create_context(
-    context_name: str,
-    resource: Optional[str] = None,
-    headers: Optional[dict] = None,
-    parent_context: Optional[Context] = None,
-) -> core.ExecutionContext:
-    operation_name = schematize_cloud_faas_operation(
-        "azure.functions.invoke", cloud_provider="azure", cloud_service="functions"
-    )
-    return core.context_with_data(
-        context_name,
-        span_name=operation_name,
-        resource=resource,
-        service=int_service(None, config.azure_functions),
-        span_type=SpanTypes.SERVERLESS,
-        distributed_headers=headers,
-        child_of=parent_context,
-        call_trace=parent_context is None,
-        activate=parent_context is not None,
+def _invocation_event(function_name: str, trigger: str, span_kind: str = SpanKind.INTERNAL, **fields: Any) -> Any:
+    return FunctionInvocationEvent(
+        component=config.azure_functions.integration_name,
         integration_config=config.azure_functions,
-        activate_distributed_headers=True,
+        operation_name=schematize_cloud_faas_operation(
+            "azure.functions.invoke", cloud_provider="azure", cloud_service="functions"
+        ),
+        service=int_service(None, config.azure_functions),
+        trigger=trigger,
+        function_name=function_name,
+        span_kind=span_kind,
+        **fields,
     )
 
 
-def _context_from_carrier(carrier: dict[str, str]) -> Optional[Context]:
-    if config._propagation_behavior_extract == _PROPAGATION_BEHAVIOR_IGNORE:
-        return None
-
-    context = _TraceContext._extract(carrier)
-    if context is None or not context.trace_id:
-        return None
-
-    if config._propagation_behavior_extract == _PROPAGATION_BEHAVIOR_RESTART:
-        link = HTTPPropagator._context_to_span_link(
-            context, _PROPAGATION_STYLE_W3C_TRACECONTEXT, "propagation_behavior_extract"
-        )
-        return Context(span_links=[link] if link is not None else [])
-
-    tracestate = carrier.get("tracestate")
-    if context.sampling_priority is not None and context.sampling_priority < AUTO_KEEP and tracestate:
-        try:
-            propagated_priority, _, _, _ = _TraceContext._get_tracestate_values(
-                [member.strip() for member in tracestate.split(",")]
-            )
-        except (TypeError, ValueError):
-            pass
-        else:
-            # The Durable host can clear the W3C sampled flag while retaining a
-            # Datadog keep decision in tracestate. Preserve that decision, as the
-            # JavaScript tracer does, so the reconnected trace is not dropped.
-            if propagated_priority is not None and propagated_priority >= AUTO_KEEP:
-                context.sampling_priority = propagated_priority
-
-    return context
+def _message_trigger_event(
+    function_name: str,
+    trigger: str,
+    ext: Any,
+    destination: Optional[str],
+    namespace: Optional[str],
+    message_id: Optional[str],
+    batch_count: Optional[str],
+    link_carriers: Any,
+) -> Any:
+    return _invocation_event(
+        function_name,
+        trigger,
+        SpanKind.CONSUMER,
+        messaging_system=ext.SERVICE,
+        messaging_op=ext.RECEIVE,
+        destination=destination,
+        target_name=namespace,
+        message_id=message_id,
+        batch_count=batch_count,
+        link_carriers=link_carriers,
+    )
 
 
-def _get_azure_invocation_context() -> Optional[Context]:
+def _get_invocation_carrier() -> Optional[dict[str, str]]:
     if not config.azure_functions.get("distributed_tracing", True):
         return None
-    carrier = get_current_invocation_carrier()
-    return _context_from_carrier(carrier) if carrier is not None else None
+    return get_current_invocation_carrier()
 
 
 def _get_orchestration_data(
@@ -114,24 +88,23 @@ def _get_orchestration_data(
     return orchestration_data if isinstance(orchestration_data, dict) else None
 
 
-def _get_orchestration_parent_context(
+def _get_orchestration_carriers(
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
     trigger_arg_name: str,
     orchestration_data: Optional[dict[str, Any]] = None,
-) -> Optional[Context]:
+) -> list[dict[str, str]]:
+    """The W3C carriers that can hold the parent of an orchestration, in order of preference."""
     if not config.azure_functions.get("distributed_tracing", True):
-        return None
-
-    invocation_context = _get_azure_invocation_context()
-    if invocation_context is not None:
-        return invocation_context
+        return []
+    invocation_carrier = get_current_invocation_carrier()
+    carriers = [invocation_carrier] if invocation_carrier is not None else []
 
     if orchestration_data is None:
         orchestration_data = _get_orchestration_data(args, kwargs, trigger_arg_name)
     history = orchestration_data.get("history") if orchestration_data is not None else None
     if not isinstance(history, list):
-        return None
+        return carriers
 
     # AIDEV-NOTE: The Azure Python worker can omit trace_context for an
     # orchestration invocation. Durable persists the same W3C parent on the
@@ -141,71 +114,58 @@ def _get_orchestration_parent_context(
             continue
         parent = event.get("ParentTraceContext") or event.get("parentTraceContext")
         if not isinstance(parent, dict):
-            return None
+            return carriers
         traceparent = parent.get("TraceParent") or parent.get("traceParent")
         if not isinstance(traceparent, str) or not traceparent:
-            return None
+            return carriers
         carrier = {"traceparent": traceparent}
         tracestate = parent.get("TraceState") or parent.get("traceState")
         if isinstance(tracestate, str) and tracestate:
             carrier["tracestate"] = tracestate
-        return _context_from_carrier(carrier)
-    return None
+        return [*carriers, carrier]
+    return carriers
 
 
 def wrap_function_with_tracing(
     func: Callable[..., Any],
-    context_factory: Callable[[Any], core.ExecutionContext],
-    pre_dispatch: Optional[Callable[[core.ExecutionContext, Any], tuple[str, tuple[Any, ...]]]] = None,
-    post_dispatch: Optional[Callable[[core.ExecutionContext, Any], tuple[str, tuple[Any, ...]]]] = None,
+    make_event: Callable[[Any], Any],
+    on_return: Optional[Callable[[Any, Any], None]] = None,
 ) -> Union[Callable[..., Any], Callable[..., Coroutine[Any, Any, Any]]]:
     if inspect.iscoroutinefunction(func):
 
         @functools.wraps(func)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            with context_factory(kwargs) as ctx:
-                if pre_dispatch:
-                    core.dispatch(*pre_dispatch(ctx, kwargs))
-
+            with core.context_with_event(make_event(kwargs)) as ctx:
                 res = None
                 try:
                     res = await func(*args, **kwargs)
                     return res
                 finally:
-                    if post_dispatch:
-                        core.dispatch(*post_dispatch(ctx, res))
+                    if on_return:
+                        on_return(ctx.event, res)
 
         return async_wrapper
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        with context_factory(kwargs) as ctx:
-            if pre_dispatch:
-                core.dispatch(*pre_dispatch(ctx, kwargs))
-
+        with core.context_with_event(make_event(kwargs)) as ctx:
             res = None
             try:
                 res = func(*args, **kwargs)
                 return res
             finally:
-                if post_dispatch:
-                    core.dispatch(*post_dispatch(ctx, res))
+                if on_return:
+                    on_return(ctx.event, res)
 
     return wrapper
 
 
-def wrap_durable_trigger(func, function_name, trigger_type, context_name):
-    def context_factory(kwargs):
-        resource_name = f"{trigger_type} {function_name}"
-        return create_context(context_name, resource_name, parent_context=_get_azure_invocation_context())
+def wrap_durable_trigger(func, function_name, trigger_type):
+    def make_event(kwargs):
+        carrier = _get_invocation_carrier()
+        return _invocation_event(function_name, trigger_type, parent_carriers=[] if carrier is None else [carrier])
 
-    def pre_dispatch(ctx, kwargs):
-        return (
-            "azure.durable_functions.trigger_call_modifier",
-            (ctx, config.azure_functions, function_name, trigger_type, SpanKind.INTERNAL),
-        )
-
-    return wrap_function_with_tracing(func, context_factory, pre_dispatch=pre_dispatch)
+    return wrap_function_with_tracing(func, make_event)
 
 
 def _has_previous_orchestration_activation(
@@ -230,221 +190,118 @@ def _has_previous_orchestration_activation(
 def wrap_orchestration_trigger(
     func: Callable[..., Any], function_name: str, trigger_arg_name: str
 ) -> Callable[..., Any]:
-    trigger_type = "Orchestration"
-    context_name = "azure.durable_functions.patched_orchestration"
-
-    def invoke_with_tracing(
+    def orchestration_event(
         args: tuple[Any, ...], kwargs: dict[str, Any], orchestration_data: Optional[dict[str, Any]]
     ) -> Any:
-        resource_name = f"{trigger_type} {function_name}"
-        parent_context = _get_orchestration_parent_context(args, kwargs, trigger_arg_name, orchestration_data)
-        with create_context(context_name, resource_name, parent_context=parent_context) as ctx:
-            core.dispatch(
-                "azure.durable_functions.trigger_call_modifier",
-                (ctx, config.azure_functions, function_name, trigger_type, SpanKind.SERVER),
-            )
-            return func(*args, **kwargs)
+        carriers = _get_orchestration_carriers(args, kwargs, trigger_arg_name, orchestration_data)
+        return _invocation_event(function_name, "Orchestration", SpanKind.SERVER, parent_carriers=carriers)
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         orchestration_data = _get_orchestration_data(args, kwargs, trigger_arg_name)
         if not _has_previous_orchestration_activation(args, kwargs, trigger_arg_name, orchestration_data):
-            return invoke_with_tracing(args, kwargs, orchestration_data)
+            with core.context_with_event(orchestration_event(args, kwargs, orchestration_data)):
+                return func(*args, **kwargs)
 
         start_ns = time.time_ns()
         try:
             return func(*args, **kwargs)
         except BaseException:
-            resource_name = f"{trigger_type} {function_name}"
-            parent_context = _get_orchestration_parent_context(args, kwargs, trigger_arg_name, orchestration_data)
-            with create_context(context_name, resource_name, parent_context=parent_context) as ctx:
-                span_from_context(ctx).start_ns = start_ns
-                core.dispatch(
-                    "azure.durable_functions.trigger_call_modifier",
-                    (ctx, config.azure_functions, function_name, trigger_type, SpanKind.SERVER),
-                )
+            event = orchestration_event(args, kwargs, orchestration_data)
+            event.start_ns = start_ns
+            with core.context_with_event(event):
                 raise
 
     return wrapper
 
 
 def wrap_http_trigger(func, function_name, trigger_arg_name):
-    trigger_type = "Http"
-
-    def context_factory(kwargs):
+    def make_event(kwargs):
         req = kwargs.get(trigger_arg_name)
-        return create_context("azure.functions.patched_route_request", headers=req.headers)
+        return _invocation_event(
+            function_name,
+            "Http",
+            SpanKind.SERVER,
+            request_headers=req.headers,
+            http_request=req,
+        )
 
-    def pre_dispatch(ctx, kwargs):
-        req = kwargs.get(trigger_arg_name)
-        return ("azure.functions.request_call_modifier", (ctx, config.azure_functions, req))
+    def on_return(event, res):
+        event.http_response = res
 
-    def post_dispatch(ctx, res):
-        return ("azure.functions.start_response", (ctx, config.azure_functions, res, function_name, trigger_type))
-
-    return wrap_function_with_tracing(func, context_factory, pre_dispatch=pre_dispatch, post_dispatch=post_dispatch)
+    return wrap_function_with_tracing(func, make_event, on_return)
 
 
 def wrap_timer_trigger(func, function_name):
-    trigger_type = "Timer"
-
-    def context_factory(kwargs):
-        resource_name = f"{trigger_type} {function_name}"
-        return create_context("azure.functions.patched_timer", resource_name)
-
-    def pre_dispatch(ctx, kwargs):
-        return (
-            "azure.functions.trigger_call_modifier",
-            (ctx, config.azure_functions, function_name, trigger_type, SpanKind.INTERNAL),
-        )
-
-    return wrap_function_with_tracing(func, context_factory, pre_dispatch=pre_dispatch)
+    return wrap_function_with_tracing(func, lambda kwargs: _invocation_event(function_name, "Timer"))
 
 
 def wrap_service_bus_trigger(func, function_name, trigger_arg_name, trigger_details):
-    trigger_type = "ServiceBus"
-
-    def context_factory(kwargs):
-        resource_name = f"{trigger_type} {function_name}"
-        return create_context("azure.functions.patched_service_bus", resource_name)
-
-    def pre_dispatch(ctx, kwargs):
+    def make_event(kwargs):
         entity_name = trigger_details.get("topicName") or trigger_details.get("queueName")
         cardinality = trigger_details.get("cardinality")
         msg_arg_value = kwargs.get(trigger_arg_name)
+        namespace = message_id = batch_count = None
+        messages = []
 
         if (
             cardinality == azure_functions.Cardinality.MANY
             and isinstance(msg_arg_value, list)
+            and msg_arg_value
             and isinstance(msg_arg_value[0], azure_functions.ServiceBusMessage)
         ):
             batch_count = str(len(msg_arg_value))
-            fully_qualified_namespace = (
-                getattr(msg_arg_value[0], "metadata", {}).get("Client", {}).get("FullyQualifiedNamespace")
-            )
-            message_id = None
-
-            if config.azure_functions.distributed_tracing:
-                for message in msg_arg_value:
-                    parent_context = HTTPPropagator.extract(message.application_properties)
-                    if parent_context.trace_id is not None and parent_context.span_id is not None:
-                        span_from_context(ctx).link_span(parent_context)
+            namespace = getattr(msg_arg_value[0], "metadata", {}).get("Client", {}).get("FullyQualifiedNamespace")
+            messages = msg_arg_value
         elif isinstance(msg_arg_value, azure_functions.ServiceBusMessage):
-            batch_count = None
-            fully_qualified_namespace = (
-                getattr(msg_arg_value, "metadata", {}).get("Client", {}).get("FullyQualifiedNamespace")
-            )
+            namespace = getattr(msg_arg_value, "metadata", {}).get("Client", {}).get("FullyQualifiedNamespace")
             message_id = msg_arg_value.message_id
+            messages = [msg_arg_value]
 
-            if config.azure_functions.distributed_tracing:
-                parent_context = HTTPPropagator.extract(msg_arg_value.application_properties)
-                if parent_context.trace_id is not None and parent_context.span_id is not None:
-                    span_from_context(ctx).link_span(parent_context)
-        else:
-            batch_count = None
-            fully_qualified_namespace = None
-            message_id = None
+        # Old versions of azure.functions have no application_properties, so read them for propagation only.
+        distributed_tracing = config.azure_functions.distributed_tracing
+        carriers = [message.application_properties for message in messages] if distributed_tracing else []
 
-        return (
-            "azure.functions.service_bus_trigger_modifier",
-            (
-                ctx,
-                config.azure_functions,
-                function_name,
-                trigger_type,
-                SpanKind.CONSUMER,
-                azure_servicebusx.RECEIVE,
-                azure_servicebusx.SERVICE,
-                entity_name,
-                fully_qualified_namespace,
-                message_id,
-                batch_count,
-            ),
+        return _message_trigger_event(
+            function_name, "ServiceBus", azure_servicebusx, entity_name, namespace, message_id, batch_count, carriers
         )
 
-    return wrap_function_with_tracing(func, context_factory, pre_dispatch=pre_dispatch)
+    return wrap_function_with_tracing(func, make_event)
 
 
 def wrap_event_hubs_trigger(func, function_name, trigger_arg_name, trigger_details):
-    trigger_type = "EventHubs"
-
-    def context_factory(kwargs):
-        resource_name = f"{trigger_type} {function_name}"
-        return create_context("azure.functions.patched_event_hubs", resource_name)
-
-    def pre_dispatch(ctx, kwargs):
+    def make_event(kwargs):
         entity_name = trigger_details.get("eventHubName")
         cardinality = trigger_details.get("cardinality")
         msg_arg_value = kwargs.get(trigger_arg_name)
+        namespace = message_id = batch_count = None
+        carriers = []
 
         if (
             cardinality == azure_functions.Cardinality.MANY
             and isinstance(msg_arg_value, list)
+            and msg_arg_value
             and isinstance(msg_arg_value[0], azure_functions.EventHubEvent)
         ):
             batch_count = str(len(msg_arg_value))
             metadata = getattr(msg_arg_value[0], "metadata", {})
-            fully_qualified_namespace = metadata.get("PartitionContext", {}).get("FullyQualifiedNamespace")
-            message_id = None
-
-            if config.azure_functions.distributed_tracing:
-                for properties in metadata.get("PropertiesArray", []):
-                    parent_context = HTTPPropagator.extract(properties)
-                    if parent_context.trace_id is not None and parent_context.span_id is not None:
-                        span_from_context(ctx).link_span(parent_context)
+            namespace = metadata.get("PartitionContext", {}).get("FullyQualifiedNamespace")
+            carriers = metadata.get("PropertiesArray", [])
         elif isinstance(msg_arg_value, azure_functions.EventHubEvent):
-            batch_count = None
             metadata = getattr(msg_arg_value, "metadata", {})
-            fully_qualified_namespace = metadata.get("PartitionContext", {}).get("FullyQualifiedNamespace")
+            namespace = metadata.get("PartitionContext", {}).get("FullyQualifiedNamespace")
             message_id = metadata.get("SystemProperties", {}).get("message-id")
+            carriers = [metadata.get("Properties", {})]
 
-            if config.azure_functions.distributed_tracing:
-                parent_context = HTTPPropagator.extract(metadata.get("Properties", {}))
-                if (
-                    parent_context is not None
-                    and parent_context.trace_id is not None
-                    and parent_context.span_id is not None
-                ):
-                    span_from_context(ctx).link_span(parent_context)
-        else:
-            batch_count = None
-            fully_qualified_namespace = None
-            message_id = None
-
-        return (
-            "azure.functions.event_hubs_trigger_modifier",
-            (
-                ctx,
-                config.azure_functions,
-                function_name,
-                trigger_type,
-                SpanKind.CONSUMER,
-                azure_eventhubsx.RECEIVE,
-                azure_eventhubsx.SERVICE,
-                entity_name,
-                fully_qualified_namespace,
-                message_id,
-                batch_count,
-            ),
+        return _message_trigger_event(
+            function_name, "EventHubs", azure_eventhubsx, entity_name, namespace, message_id, batch_count, carriers
         )
 
-    return wrap_function_with_tracing(func, context_factory, pre_dispatch=pre_dispatch)
+    return wrap_function_with_tracing(func, make_event)
 
 
 def wrap_cosmos_trigger(func, function_name):
-    trigger_type = "CosmosDB"
-
-    def context_factory(kwargs):
-        resource_name = f"{trigger_type} {function_name}"
-        return create_context("azure.functions.patched_cosmosdb", resource_name)
-
-    def pre_dispatch(ctx, kwargs):
-        return (
-            "azure.functions.trigger_call_modifier",
-            (ctx, config.azure_functions, function_name, trigger_type, SpanKind.INTERNAL),
-        )
-
-    return wrap_function_with_tracing(func, context_factory, pre_dispatch=pre_dispatch)
+    return wrap_function_with_tracing(func, lambda kwargs: _invocation_event(function_name, "CosmosDB"))
 
 
 def patched_get_functions(wrapped, instance, args, kwargs):
@@ -478,11 +335,9 @@ def patched_get_functions(wrapped, instance, args, kwargs):
         elif trigger_type == "eventHubTrigger":
             wrapped_func = wrap_event_hubs_trigger(func, function_name, trigger_arg_name, trigger_details)
         elif trigger_type == "activityTrigger":
-            wrapped_func = wrap_durable_trigger(
-                func, function_name, "Activity", "azure.durable_functions.patched_activity"
-            )
+            wrapped_func = wrap_durable_trigger(func, function_name, "Activity")
         elif trigger_type == "entityTrigger":
-            wrapped_func = wrap_durable_trigger(func, function_name, "Entity", "azure.durable_functions.patched_entity")
+            wrapped_func = wrap_durable_trigger(func, function_name, "Entity")
         elif trigger_type == "cosmosDBTrigger":
             wrapped_func = wrap_cosmos_trigger(func, function_name)
         elif trigger_type == "orchestrationTrigger":

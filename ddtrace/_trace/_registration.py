@@ -41,6 +41,10 @@ RABBITMQ_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.rabbitmq",
     subscribers=("RabbitMQProduceSubscriber", "RabbitMQConsumeSubscriber"),
 )
+FUNCTION_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace._trace.subscribers.function",
+    subscribers=("FunctionInvocationSubscriber",),
+)
 LLM_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.llm",
     subscribers=("LlmTracingSubscriber",),
@@ -83,6 +87,7 @@ MANUAL_SUBSCRIBER_BUNDLES = (
     MESSAGING_SUBSCRIBERS,
     KAFKA_SUBSCRIBERS,
     RABBITMQ_SUBSCRIBERS,
+    FUNCTION_SUBSCRIBERS,
     LLM_SUBSCRIBERS,
     MOLTEN_SUBSCRIBERS,
     AWS_DURABLE_SUBSCRIBERS,

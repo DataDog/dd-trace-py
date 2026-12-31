@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    azure_functions: Fixes an issue where an ``IndexError`` is raised instead of running the function when a
+    Service Bus or Event Hubs trigger with cardinality ``many`` receives an empty list of messages.

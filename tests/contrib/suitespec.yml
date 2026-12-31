@@ -34,15 +34,19 @@ components:
   azure_cosmos:
     - ddtrace/contrib/internal/azure_cosmos/*
   azure_durable_functions:
+    - ddtrace/_trace/function.py
     - ddtrace/contrib/internal/azure_durable_functions/*
     - ddtrace/contrib/internal/azure_functions/_worker.py
     - ddtrace/contrib/internal/azure_functions/shared.py
+    - ddtrace/_trace/subscribers/function.py
   azure_eventhubs:
     - ddtrace/contrib/internal/azure_eventhubs/*
     - ddtrace/contrib/internal/azure_messaging.py
     - ddtrace/ext/azure_eventhubs.py
   azure_functions:
+    - ddtrace/_trace/function.py
     - ddtrace/contrib/internal/azure_functions/*
+    - ddtrace/_trace/subscribers/function.py
   azure_servicebus:
     - ddtrace/contrib/internal/azure_servicebus/*
     - ddtrace/contrib/internal/azure_messaging.py
