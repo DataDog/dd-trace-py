@@ -16,15 +16,15 @@ ddtrace/contrib/_events/            @DataDog/apm-python-guild @DataDog/apm-idm-p
 ddtrace/internal/core/events/              @DataDog/apm-python-guild @DataDog/apm-idm-python
 # The Event primitives stay with core.
 ddtrace/internal/core/events/__init__.py   @DataDog/apm-core-python
-/templates/integration/             @DataDog/apm-idm-python
+/templates/integration/             @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/internal/schema/            @DataDog/apm-python-guild @DataDog/apm-idm-python
-ddtrace/internal/settings/_inferred_base_service.py @DataDog/apm-idm-python
+ddtrace/internal/settings/_inferred_base_service.py @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/_monkey.py                  @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/contrib/                      @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/internal/peer_service         @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/internal/service_name         @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/errortracking/                @DataDog/apm-core-python
-tests/contrib/grpc                  @DataDog/apm-idm-python
+tests/contrib/grpc                  @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/integration/                  @DataDog/apm-core-python
 
 # Files which can be approved by anyone
@@ -460,7 +460,7 @@ docs/contributing-fuzzing.rst     @DataDog/chaos-engineering @DataDog/profiling-
 # Supported versions
 # Version bumps touch these files, so any apm-python-guild member can approve them.
 supported_versions.json                         @DataDog/apm-python-guild @DataDog/apm-idm-python
-scripts/integration_registry/                   @DataDog/apm-idm-python
+scripts/integration_registry/                   @DataDog/apm-python-guild @DataDog/apm-idm-python
 scripts/integration_registry/registry.yaml      @DataDog/apm-python-guild @DataDog/apm-idm-python
 
 # Benchmarks CI setup
