@@ -252,3 +252,43 @@ def test_span_finishes_after_generator_exit(bedrock_client, request_vcr, test_sp
     assert span is not None
     assert span.name == "bedrock-runtime.command"
     assert span.resource == "InvokeModelWithResponseStream"
+
+
+@pytest.mark.subprocess(
+    env={"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing", "AWS_DEFAULT_REGION": "us-east-1"}
+)
+def test_llmobs_is_loaded_on_first_bedrock_call():
+    import io
+    import sys
+
+    from ddtrace.contrib.internal.botocore.patch import patch
+
+    patch()
+
+    import boto3
+    from botocore.response import StreamingBody
+    from botocore.stub import Stubber
+
+    from tests.utils import TracerSpanContainer
+    from tests.utils import scoped_tracer
+
+    assert "ddtrace.llmobs" not in sys.modules
+
+    body = b'{"content": []}'
+    client = boto3.client("bedrock-runtime")
+    with Stubber(client) as stubber, scoped_tracer() as tracer:
+        stubber.add_response(
+            "invoke_model",
+            {
+                "body": StreamingBody(io.BytesIO(body), len(body)),
+                "contentType": "application/json",
+                "ResponseMetadata": {"HTTPHeaders": {"x-amzn-bedrock-input-token-count": "3"}},
+            },
+        )
+        response = client.invoke_model(
+            modelId="anthropic.claude-3-sonnet-20240229-v1:0",
+            body='{"max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}',
+        )
+        response["body"].read()
+        (span,) = TracerSpanContainer(tracer).pop()
+    assert span.get_metric("_dd.llmobs.input_tokens") == 3

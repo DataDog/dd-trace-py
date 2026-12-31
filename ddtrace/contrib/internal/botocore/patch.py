@@ -292,9 +292,6 @@ def patch():
     wrapt.wrap_function_wrapper("botocore.client", "BaseClient._make_api_call", patched_api_call(botocore))
     wrapt.wrap_function_wrapper("botocore.parsers", "ResponseParser.parse", patched_lib_fn)
     _PATCHED_SUBMODULES.clear()
-    # Let products (LLMObs) attach their own Bedrock LlmEvents subscribers without this
-    # module importing them.
-    integration_hooks.on_patch(BEDROCK_COMPONENT)
 
 
 def unpatch():
@@ -388,6 +385,10 @@ def patched_api_call(botocore, original_func, instance, args, kwargs):
         supported_operations = patched_endpoint.get(SUPPORTED_OPS_KEY)
         if supported_operations is None or operation in supported_operations:
             patching_fn = patched_endpoint[PATCHING_FN_KEY]
+            if patching_fn in (patched_bedrock_api_call, patched_bedrock_agents_api_call):
+                # Let products (LLMObs) attach their own Bedrock LlmEvents subscribers without this
+                # module importing them. Loading them is slow, so don't do it in patch().
+                integration_hooks.on_patch(BEDROCK_COMPONENT)
 
     # Suppress the urllib3-layer injection for this AWS call so trace headers are
     # not injected post-signing. Three cases:
