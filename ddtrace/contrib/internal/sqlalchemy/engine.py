@@ -12,8 +12,8 @@ from sqlalchemy.event import listen
 # project
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib._events.database import database_operation_event
+from ddtrace.contrib._events.database import set_service_after_start
 from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import net as netx
@@ -100,11 +100,14 @@ class EngineTracer:
             _normalize_db_tags(_connection_tags(conn.engine.url, self.vendor, cursor)),
             resource=statement,
             service=self.service,
-            service_mode=ServiceMode.RESOLVE_AFTER_START,
         )
+        ctx = core.context_with_event(event, dispatch_end_event=False)
+        set_service_after_start(ctx)
         # A later callback ends the statement. If a listener of the application raises first, no callback runs, so this
         # must not be left as the current context.
-        _statement_owner(conn, context)._datadog_context = core.start_context(event)
+        with ctx:
+            pass
+        _statement_owner(conn, context)._datadog_context = ctx
 
     def _after_cur_exec(
         self, conn: Connection, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool

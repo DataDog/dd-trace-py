@@ -642,14 +642,6 @@ def test_keep_open_ends_on_exception(ended, keep_open_first):
     assert ended == [(KeyboardInterrupt, True)]
 
 
-def test_start_context(ended):
-    ctx = core.start_context(DeferredEvent())
-    assert core.current is not ctx
-    assert ended == []
-    ctx.dispatch_ended_event()
-    assert ended == [(None, False)]
-
-
 def test_event_result_bool(clean_event_hub):
     core.on("test.event", lambda: 42, "ok_res")
     results = core.dispatch_with_results("test.event", ())

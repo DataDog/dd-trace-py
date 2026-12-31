@@ -5,6 +5,7 @@ from typing import Optional
 import mock
 import pytest
 
+from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers.database import DatabaseTracingSubscriber
@@ -840,3 +841,20 @@ def test_operation_tags_override_connection_tags(tracer, test_spans):
     traced._trace_method(cursor.execute, "sql.query", "SELECT 1", {"db.name": "override"}, None, "SELECT 1")
     (span,) = test_spans.spans
     assert span.get_tag("db.name") == "override"
+
+
+@pytest.mark.parametrize("after_start,version,final", ((False, None, "db"), (True, "1.2", "application")))
+def test_service_and_version(tracer, test_spans, monkeypatch, after_start, version, final):
+    class Cursor(TracedCursor):
+        _service_after_start = after_start
+
+    def execute(query):
+        span = tracer.current_span()
+        assert (span.service, span.get_tag("version")) == ("db", version)
+        span.service = "application"
+
+    monkeypatch.setattr(config, "service", "web")
+    monkeypatch.setattr(config, "version", "1.2")
+    with tracer.trace("web.request", service="web"):
+        Cursor(mock.Mock(rowcount=1, execute=execute)).execute("SELECT 1")
+    assert [span.service for span in test_spans.spans] == ["web", final]

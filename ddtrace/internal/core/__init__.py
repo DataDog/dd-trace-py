@@ -443,17 +443,6 @@ def context_with_event(
     )
 
 
-def start_context(event: "EventType") -> ExecutionContext[EventType]:
-    """Start a context that outlives the calling code, without leaving it as the current one.
-
-    Its owner ends it with ctx.dispatch_ended_event().
-    """
-    ctx = context_with_event(event, dispatch_end_event=False)
-    with ctx:
-        pass
-    return ctx
-
-
 @contextlib.contextmanager
 def activate_context(ctx: ExecutionContext[Event]) -> Generator[ExecutionContext[Event], None, None]:
     """Make an already-started context current without dispatching its started or ended events.

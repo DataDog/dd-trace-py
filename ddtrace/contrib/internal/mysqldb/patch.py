@@ -2,7 +2,6 @@ import MySQLdb
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib._events.database import trace_connect
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbFetchTracedCursor
@@ -78,7 +77,7 @@ def unpatch():
 
 
 def _connect(func, instance, args, kwargs):
-    with trace_connect(config.mysqldb, "MySQLdb.connection.connect", service_mode=ServiceMode.RESOLVE_AFTER_START):
+    with trace_connect(config.mysqldb, "MySQLdb.connection.connect", service_after_start=True):
         conn = func(*args, **kwargs)
     return patch_conn(conn, *args, **kwargs)
 

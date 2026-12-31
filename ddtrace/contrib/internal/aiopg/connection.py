@@ -2,7 +2,6 @@ from typing import Any
 from typing import Optional
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib import dbapi_async
 from ddtrace.contrib.internal.psycopg.cursor import psycopg2_python_encoding
 
@@ -10,7 +9,7 @@ from ddtrace.contrib.internal.psycopg.cursor import psycopg2_python_encoding
 class AIOTracedCursor(dbapi_async.TracedAsyncCursor):
     """Trace an aiopg cursor through the shared async DB-API cursor."""
 
-    _service_mode = ServiceMode.RESOLVE_AFTER_START
+    _service_after_start = True
 
     def __init__(self, cursor: Any, db_tags: Optional[dict[str, str]] = None) -> None:
         super().__init__(cursor, cfg=config.aiopg, db_tags=db_tags, _db_system="postgresql")

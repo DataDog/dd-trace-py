@@ -5,7 +5,6 @@ from typing import Any
 from typing import Optional
 
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.internal import core
@@ -20,7 +19,6 @@ def database_operation_event(
     resource: Any = None,
     measured: bool = True,
     service: Optional[str] = None,
-    service_mode: ServiceMode = ServiceMode.RESOLVE,
 ) -> DatabaseOperationEvent:
     """Build the event of a database span with the service every integration resolves the same way."""
     return DatabaseOperationEvent(
@@ -31,8 +29,18 @@ def database_operation_event(
         resource=resource,
         measured=measured,
         tags=tags if tags is not None else {},
-        service_mode=service_mode,
     )
+
+
+def set_service_after_start(ctx: core.ExecutionContext[DatabaseOperationEvent]) -> None:
+    """Set the service once, after the span starts, so that the span keeps the version of its trace.
+
+    Call it before the context starts.
+    """
+    event = ctx.event
+    ctx.set_item("service", event.service)
+    event.service = None
+    event.resolve_service_on_end = False
 
 
 def trace_connect(
@@ -40,17 +48,15 @@ def trace_connect(
     operation_name: str,
     db_system: Optional[str] = None,
     measured: bool = True,
-    service_mode: ServiceMode = ServiceMode.RESOLVE,
+    service_after_start: bool = False,
 ) -> Any:
     """Return the context of a connect span, or a no-op context when tracing or ``trace_connect`` is off."""
     if not is_tracing_enabled() or not int_config.get("trace_connect", True):
         return nullcontext()
-    return core.context_with_event(
-        database_operation_event(
-            int_config,
-            operation_name,
-            {db.SYSTEM: db_system} if db_system else None,
-            measured=measured,
-            service_mode=service_mode,
-        )
+    event = database_operation_event(
+        int_config, operation_name, {db.SYSTEM: db_system} if db_system else None, measured=measured
     )
+    ctx = core.context_with_event(event)
+    if service_after_start:
+        set_service_after_start(ctx)
+    return ctx

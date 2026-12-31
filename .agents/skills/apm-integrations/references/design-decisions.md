@@ -34,8 +34,7 @@ See `ddtrace/internal/core/__init__.py` for the API. An event is available throu
 its synchronous `context.ended` subscriber dispatch and is released immediately
 afterward. Deferred integrations must set `dispatch_end_event=False`, or call `ctx.keep_open()` once the operation has
 started, and call `ctx.dispatch_ended_event()` only after they have attached all final event data. After `keep_open`, an
-exception that leaves the `with` block still ends the context. If the start and the end are in different callbacks,
-`core.start_context(event)` starts the context without leaving it as the current one.
+exception that leaves the `with` block still ends the context.
 Report deferred exceptions synchronously through ContextExceptionEvent from
 ddtrace.internal.core.events.exception rather than retaining exceptions or tracebacks on a deferred context.
 The previous ddtrace.contrib._events.exception import remains a compatibility alias. Use span_bus.find_span_on_context

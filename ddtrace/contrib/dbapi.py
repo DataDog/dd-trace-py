@@ -14,7 +14,6 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import ServiceMode
 from ddtrace.internal import core
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -29,6 +28,7 @@ from ddtrace.internal.utils.deprecations import deprecate
 from ..ext import db
 from ..ext import sql
 from ._events.database import database_operation_event
+from ._events.database import set_service_after_start
 from .internal.trace_utils import _normalize_db_tags
 from .internal.trace_utils import is_tracing_enabled
 from .internal.trace_utils import iswrapped
@@ -54,8 +54,8 @@ def get_version() -> str:
 class TracedCursor(wrapt.ObjectProxy):
     """TracedCursor wraps a psql cursor and traces its queries."""
 
-    # How the span resolves its service. Integrations that set it after starting the span use RESOLVE_AFTER_START.
-    _service_mode = ServiceMode.RESOLVE
+    # Set the service after the span starts, so that the span keeps the version of its trace.
+    _service_after_start = False
 
     def __init__(
         self,
@@ -132,16 +132,17 @@ class TracedCursor(wrapt.ObjectProxy):
         kwargs: dict[str, Any],
     ) -> Generator[tuple[tuple[Any, ...], dict[str, Any]], None, None]:
         """Share query preparation and result publication around sync and async driver calls."""
-        with core.context_with_event(
-            database_operation_event(
-                self._self_config,
-                name,
-                {**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
-                resource=self._query_resource(resource),
-                measured=name == self._self_datadog_name,
-                service_mode=self._service_mode,
-            )
-        ) as ctx:
+        event = database_operation_event(
+            self._self_config,
+            name,
+            {**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
+            resource=self._query_resource(resource),
+            measured=name == self._self_datadog_name,
+        )
+        ctx = core.context_with_event(event)
+        if self._service_after_start:
+            set_service_after_start(ctx)
+        with ctx:
             # Security and IAST validations run against the original query.
             core.dispatch(
                 "db_query_check",

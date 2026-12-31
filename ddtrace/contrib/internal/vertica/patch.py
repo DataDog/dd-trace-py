@@ -3,8 +3,8 @@ import importlib
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace.contrib._events.database import database_operation_event
+from ddtrace.contrib._events.database import set_service_after_start
 from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db as dbx
@@ -223,9 +223,10 @@ def _install_routine(patch_routine, patch_class, patch_mod, config):
                     {dbx.SYSTEM: "vertica", **getattr(instance, "_datadog_db_tags", config.get("tags", {}))}
                 ),
                 measured=conf.get("measured", False),
-                service_mode=ServiceMode.RESOLVE_AFTER_START,
             )
-            with core.context_with_event(event) as ctx:
+            ctx = core.context_with_event(event)
+            set_service_after_start(ctx)
+            with ctx:
                 span = find_span_on_context(ctx)
                 if "span_start" in conf:
                     conf["span_start"](instance, span, conf, *args, **kwargs)
