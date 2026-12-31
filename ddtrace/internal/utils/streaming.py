@@ -28,8 +28,9 @@ def _recorded_stream_errors() -> tuple[type[BaseException], ...]:
     # Importing asyncio slows down startup, so only do it once there is an error to check.
     try:
         from asyncio import CancelledError
-    except ImportError:
-        # The interpreter is shutting down, and an open stream is being closed.
+    except (ImportError, RecursionError):
+        # Do not replace the exception being handled. Importing fails when an open stream is closed
+        # at interpreter exit, and when the exception was raised close to the recursion limit.
         return (Exception, DDBlockException)
 
     return (Exception, CancelledError, DDBlockException)

@@ -16,6 +16,7 @@ from ddtrace.contrib.internal.stream_handler import BaseStreamHandler
 from ddtrace.contrib.internal.stream_handler import StreamHandler
 from ddtrace.contrib.internal.stream_handler import make_traced_stream
 from ddtrace.internal._exceptions import DDBlockException
+from ddtrace.internal.utils import streaming
 
 
 class _RecordingMixin:
@@ -846,3 +847,18 @@ def test_stream_left_open_at_interpreter_exit():
 
     chunks = iter(make_traced_stream(iter(range(3)), Handler(None, None, (), {})))
     next(chunks)
+
+
+@pytest.mark.parametrize("import_error", [ImportError, RecursionError])
+def test_failed_asyncio_import_does_not_replace_the_stream_error(import_error):
+    """The import fails at interpreter exit and close to the recursion limit."""
+    real_import = __import__
+
+    def fail_asyncio_import(name, *args, **kwargs):
+        if name == "asyncio":
+            raise import_error()
+        return real_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", side_effect=fail_asyncio_import):
+        assert streaming._is_recorded_stream_error(ValueError())
+        assert not streaming._is_recorded_stream_error(GeneratorExit())
