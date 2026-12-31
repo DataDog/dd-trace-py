@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    LLM Observability: Automatically copies inbound W3C baggage identity tags
+    (``baggage.user.id``, ``baggage.account.id``, and ``baggage.session.id``) onto
+    LLM Observability spans when enabled by ``DD_TRACE_BAGGAGE_TAG_KEYS`` (default:
+    ``user.id,account.id,session.id``).
