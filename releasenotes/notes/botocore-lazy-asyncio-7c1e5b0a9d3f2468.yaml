@@ -1,4 +1,4 @@
 ---
 other:
   - |
-    botocore: Reduces startup time by no longer importing ``asyncio`` when ``botocore`` is instrumented.
+    botocore: Reduces startup time when ``botocore`` is instrumented and ``wrapt`` earlier than 2.2 is installed.

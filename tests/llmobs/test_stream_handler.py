@@ -824,3 +824,25 @@ def test_streaming_does_not_import_asyncio():
 
     assert streaming._is_recorded_stream_error(ValueError())
     assert streaming._is_recorded_stream_error(sys.modules["asyncio"].CancelledError())
+
+
+@pytest.mark.subprocess(out="finalized\n", err="")
+def test_stream_left_open_at_interpreter_exit():
+    import sys
+
+    from ddtrace.internal.utils.streaming import StreamHandler
+    from ddtrace.internal.utils.streaming import make_traced_stream
+
+    class Handler(StreamHandler):
+        def process_chunk(self, chunk, iterator=None):
+            pass
+
+        def finalize_stream(self, exception=None):
+            print("finalized", flush=True)
+
+    # wrapt 2.2+ imports asyncio itself. Drop it so that closing the stream has to import it.
+    for name in [m for m in sys.modules if m.partition(".")[0] == "asyncio"]:
+        del sys.modules[name]
+
+    chunks = iter(make_traced_stream(iter(range(3)), Handler(None, None, (), {})))
+    next(chunks)

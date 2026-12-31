@@ -26,7 +26,11 @@ log = get_logger(__name__)
 # should not be tagged as stream errors.
 def _recorded_stream_errors() -> tuple[type[BaseException], ...]:
     # Importing asyncio slows down startup, so only do it once there is an error to check.
-    from asyncio import CancelledError
+    try:
+        from asyncio import CancelledError
+    except ImportError:
+        # The interpreter is shutting down, and an open stream is being closed.
+        return (Exception, DDBlockException)
 
     return (Exception, CancelledError, DDBlockException)
 
