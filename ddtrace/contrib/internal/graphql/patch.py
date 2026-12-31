@@ -71,6 +71,8 @@ config._add(
         _default_service=schematize_service_name("graphql"),
         resolvers_enabled=asbool(env.get("DD_TRACE_GRAPHQL_RESOLVERS_ENABLED", default=False)),
         _error_extensions=_parse_error_extensions(env.get("DD_TRACE_GRAPHQL_ERROR_EXTENSIONS")),
+        source_enabled=asbool(env.get("DD_TRACE_GRAPHQL_SOURCE_ENABLED", default=True)),
+        error_messages_enabled=asbool(env.get("DD_TRACE_GRAPHQL_ERROR_MESSAGES_ENABLED", default=True)),
     ),
 )
 
@@ -128,8 +130,6 @@ def _traced_parse(func, args, kwargs):
     if not is_tracing_enabled():
         return func(*args, **kwargs)
 
-    source = get_argument_value(args, kwargs, 0, "source")
-    source_str = _get_source_str(source)
     # If graphql.parse() is called outside graphql.graphql(), graphql.parse will
     # be a top level span. Therefore we must explicitly set the service name.
     with tracer.trace(
@@ -139,8 +139,10 @@ def _traced_parse(func, args, kwargs):
         set_service_and_source(span, trace_utils.int_service(None, config.graphql), config.graphql)
         span._set_attribute(COMPONENT, config.graphql.integration_name)
 
-        span._set_attribute(_GRAPHQL_SOURCE, source_str)
-        return func(*args, **kwargs)
+        if config.graphql.source_enabled:
+            source = get_argument_value(args, kwargs, 0, "source")
+            span._set_attribute(_GRAPHQL_SOURCE, _get_source_str(source))
+        return _call_recording_errors_by_type(span, func, *args, **kwargs)
 
 
 def _traced_validate(func, args, kwargs):
@@ -148,7 +150,6 @@ def _traced_validate(func, args, kwargs):
         return func(*args, **kwargs)
 
     document = get_argument_value(args, kwargs, 1, "ast")
-    source_str = _get_source_str(document)
     # If graphql.validate() is called outside graphql.graphql(), graphql.validate will
     # be a top level span. Therefore we must explicitly set the service name.
     with tracer.trace(
@@ -158,8 +159,9 @@ def _traced_validate(func, args, kwargs):
         set_service_and_source(span, trace_utils.int_service(None, config.graphql), config.graphql)
         span._set_attribute(COMPONENT, config.graphql.integration_name)
 
-        span._set_attribute(_GRAPHQL_SOURCE, source_str)
-        errors = func(*args, **kwargs)
+        if config.graphql.source_enabled:
+            span._set_attribute(_GRAPHQL_SOURCE, _get_source_str(document))
+        errors = _call_recording_errors_by_type(span, func, *args, **kwargs)
         _set_span_errors(errors, span)
         return errors
 
@@ -183,11 +185,20 @@ def _traced_execute(
         document = get_argument_value(args, kwargs, 1, "document_ast")
     else:
         document = get_argument_value(args, kwargs, 1, "document")
-    source_str = _get_source_str(document)
+    operation = _get_operation(document)
+    source_enabled = config.graphql.source_enabled
+    if source_enabled:
+        source_str = _get_source_str(document)
+        resource = source_str or None
+    else:
+        source_str = ""
+        resource = _get_operation_resource(operation)
+        if resource:
+            _set_request_span_resource(resource)
 
     with tracer.trace(
         name="graphql.execute",
-        resource=source_str or None,
+        resource=resource,
         span_type=SpanTypes.GRAPHQL,
     ) as span:
         set_service_and_source(span, trace_utils.int_service(None, config.graphql), config.graphql)
@@ -195,10 +206,11 @@ def _traced_execute(
 
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
 
-        _set_span_operation_tags(span, document)
-        span._set_attribute(_GRAPHQL_SOURCE, source_str)
+        _set_span_operation_tags(span, operation)
+        if source_enabled:
+            span._set_attribute(_GRAPHQL_SOURCE, source_str)
 
-        result = func(*args, **kwargs)
+        result = _call_recording_errors_by_type(span, func, *args, **kwargs)
         if isinstance(result, ExecutionResult):
             # set error tags if the result contains a list of GraphqlErrors, skip if it's a promise
             _set_span_errors(result.errors, span)
@@ -210,12 +222,14 @@ def _traced_query(func, args, kwargs):
         return func(*args, **kwargs)
 
     # set resource name
-    source = get_argument_value(args, kwargs, 1, "source")
-    resource = _get_source_str(source)
+    resource = None
+    if config.graphql.source_enabled:
+        source = get_argument_value(args, kwargs, 1, "source")
+        resource = _get_source_str(source) or None
 
     with tracer.trace(
-        name=schematize_url_operation("graphql.request", protocol="graphql", direction=SpanDirection.INBOUND),
-        resource=resource or None,
+        name=_request_span_name(),
+        resource=resource,
         span_type=SpanTypes.GRAPHQL,
     ) as span:
         set_service_and_source(span, trace_utils.int_service(None, config.graphql), config.graphql)
@@ -224,7 +238,7 @@ def _traced_query(func, args, kwargs):
         # mark span as measured and set sample rate
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
 
-        result = func(*args, **kwargs)
+        result = _call_recording_errors_by_type(span, func, *args, **kwargs)
         if isinstance(result, ExecutionResult):
             # set error tags if the result contains a list of GraphqlErrors, skip if it's a promise
             # If the wrapped validate and execute functions return a list of errors we will duplicate
@@ -248,7 +262,29 @@ def _resolver_middleware(next_middleware, root, info, **args):
     ) as span:
         span._set_attribute(COMPONENT, config.graphql.integration_name)
 
-        return next_middleware(root, info, **args)
+        return _call_recording_errors_by_type(span, next_middleware, root, info, **args)
+
+
+def _call_recording_errors_by_type(span: Span, func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Call func inside span. With error messages disabled, an exception that escapes func,
+    including one that derives only from BaseException, is recorded by its type, and a GraphQL
+    error also as a span event without its message, then propagates unchanged; the span does
+    not record its message or traceback, or dispatch it to span.exception listeners. Like
+    Span.set_exc_info, it does not count SystemExit with exit code 0 as an error.
+    """
+    if config.graphql.error_messages_enabled:
+        return func(*args, **kwargs)
+    span._ignore_exception(BaseException)
+    try:
+        return func(*args, **kwargs)
+    except GraphQLError as error:
+        _set_span_errors([error], span)
+        raise
+    except BaseException as error:
+        if not (isinstance(error, SystemExit) and error.code == 0):
+            span.error = 1
+            span._set_attribute(ERROR_TYPE, "%s.%s" % (type(error).__module__, type(error).__name__))
+        raise
 
 
 def _get_middleware_index(is_sync: bool) -> int:
@@ -337,18 +373,21 @@ def _set_span_errors(errors: list[GraphQLError], span: Span) -> None:
 
     exc_type_str = "%s.%s" % (GraphQLError.__module__, GraphQLError.__name__)
     span._set_attribute(ERROR_TYPE, exc_type_str)
-    error_msgs = "\n".join([str(error) for error in errors])
-    span._set_attribute(ERROR_MSG, error_msgs)
+    messages_enabled = config.graphql.error_messages_enabled
+    if messages_enabled:
+        error_msgs = "\n".join([str(error) for error in errors])
+        span._set_attribute(ERROR_MSG, error_msgs)
     for error in errors:
-        attributes = {
-            "message": error.message,
-            "type": span.get_tag("error.type"),
-        }
+        attributes: dict[str, Any] = {}
+        if messages_enabled:
+            attributes["message"] = error.message
+        attributes["type"] = exc_type_str
         if error.locations:
             locations = [f"{loc.line}:{loc.column}" for loc in error.locations]
             attributes["locations"] = locations
 
-        if error.__traceback__:
+        # A traceback repeats the message, so it is left out with the message.
+        if error.__traceback__ and messages_enabled:
             exc_type, exc_val, exc_tb = type(error), error, error.__traceback__
             buff = StringIO()
             traceback.print_exception(exc_type, exc_val, exc_tb, file=buff, limit=config._span_traceback_max_size)
@@ -375,17 +414,58 @@ def _set_span_errors(errors: list[GraphQLError], span: Span) -> None:
         )
 
 
-def _set_span_operation_tags(span, document):
+def _get_operation(document: Any) -> Optional[tuple[str, Optional[str]]]:
+    """Return the type and name of the document's operation, or None when the document
+    does not have exactly one operation.
+    """
+    if not isinstance(document, Document):
+        return None
     operation_def = graphql.get_operation_ast(document)
     if not operation_def:
-        return
-
-    # operation_def.operation should never be None
+        return None
     if _graphql_version < (3, 0):
-        span._set_attribute(_GRAPHQL_OPERATION_TYPE, operation_def.operation)
+        operation_type = operation_def.operation
     else:
         # OperationDefinition.operation is an Enum in graphql-core>=3
-        span._set_attribute(_GRAPHQL_OPERATION_TYPE, operation_def.operation.value)
+        operation_type = operation_def.operation.value
+    operation_name = operation_def.name.value if operation_def.name else None
+    return operation_type, operation_name
 
-    if operation_def.name:
-        span._set_attribute(_GRAPHQL_OPERATION_NAME, operation_def.name.value)
+
+def _get_operation_resource(operation: Optional[tuple[str, Optional[str]]]) -> Optional[str]:
+    """Return the operation type and name, such as "query HELLO", for use as a resource
+    that holds no query text.
+    """
+    if operation is None:
+        return None
+    operation_type, operation_name = operation
+    if operation_name:
+        return f"{operation_type} {operation_name}"
+    return operation_type
+
+
+def _set_request_span_resource(resource: str) -> None:
+    """Give the enclosing graphql.request span the operation resource when its own
+    resource could not be set without the query text.
+    """
+    request_span = tracer.current_span()
+    if (
+        request_span is not None
+        and request_span.name == _request_span_name()
+        and request_span._get_attribute(COMPONENT) == config.graphql.integration_name
+        and request_span.resource == request_span.name
+    ):
+        request_span.resource = resource
+
+
+def _request_span_name() -> str:
+    return schematize_url_operation("graphql.request", protocol="graphql", direction=SpanDirection.INBOUND)
+
+
+def _set_span_operation_tags(span: Span, operation: Optional[tuple[str, Optional[str]]]) -> None:
+    if operation is None:
+        return
+    operation_type, operation_name = operation
+    span._set_attribute(_GRAPHQL_OPERATION_TYPE, operation_type)
+    if operation_name:
+        span._set_attribute(_GRAPHQL_OPERATION_NAME, operation_name)

@@ -1,5 +1,6 @@
 import inspect
 import os
+import sys
 
 import graphql
 from graphql import build_schema
@@ -9,6 +10,7 @@ import pytest
 from ddtrace.contrib.internal.graphql.patch import _graphql_version as graphql_version
 from ddtrace.contrib.internal.graphql.patch import patch
 from ddtrace.contrib.internal.graphql.patch import unpatch
+from ddtrace.internal import core
 from ddtrace.trace import tracer
 from tests.utils import override_config
 from tests.utils import snapshot
@@ -328,3 +330,350 @@ if __name__ == "__main__":
     out, err, status, _ = ddtrace_run_python_code_in_subprocess(code, env=env)
     assert status == 0, out.decode()
     assert err == b"", err.decode()
+
+
+SECRET = "SECRET-1234"
+
+
+@pytest.fixture
+def disable_graphql_source():
+    with override_config("graphql", dict(source_enabled=False)):
+        yield
+
+
+@pytest.fixture
+def disable_graphql_error_messages():
+    with override_config("graphql", dict(error_messages_enabled=False)):
+        yield
+
+
+@pytest.fixture
+def count_schema():
+    return build_schema("type Query { count(n: Int): Int }")
+
+
+@snapshot()
+def test_graphql_source_disabled(test_schema, test_source_str, disable_graphql_source):
+    result = graphql_sync(test_schema, test_source_str)
+
+    assert result.data == {"hello": "friend"}
+
+
+@snapshot(ignores=["meta.events"])
+def test_graphql_source_and_error_messages_disabled(
+    enable_graphql_resolvers, disable_graphql_source, disable_graphql_error_messages
+):
+    def resolve_count(root, info, n):
+        raise ValueError("cannot count %s" % n)
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query",
+            {
+                "count": graphql.GraphQLField(
+                    graphql.GraphQLInt,
+                    args={"n": graphql.GraphQLArgument(graphql.GraphQLString)},
+                    resolve=resolve_count,
+                )
+            },
+        )
+    )
+
+    result = graphql_sync(schema, 'query COUNT { count(n: "%s") }' % SECRET)
+
+    assert SECRET in result.errors[0].message
+
+
+def _graphql_spans(test_spans):
+    return [span for span in test_spans.get_spans() if span.name.startswith("graphql.")]
+
+
+def _recorded_text(span):
+    texts = [span.resource, *map(str, span.get_tags().values())]
+    for event in span._get_events():
+        texts.extend(str(value) for value in event.attributes.values())
+    return " ".join(texts)
+
+
+@pytest.mark.parametrize(
+    "source, resource",
+    [("query HELLO { hello }", "query HELLO"), ("{ hello }", "query")],
+    ids=["named", "anonymous"],
+)
+def test_source_disabled_names_execute_after_the_operation(
+    test_schema, source, resource, disable_graphql_source, test_spans
+):
+    result = graphql_sync(test_schema, source)
+
+    assert result.data == {"hello": "friend"}
+    spans = _graphql_spans(test_spans)
+    assert {span.name for span in spans} >= {"graphql.parse", "graphql.validate", "graphql.execute"}
+    for span in spans:
+        assert span.get_tag("graphql.source") is None
+        assert "hello }" not in span.resource
+    (execute_span,) = test_spans.filter_spans(name="graphql.execute")
+    assert execute_span.resource == resource
+    request_spans = [
+        span for span in spans if span.name not in ("graphql.parse", "graphql.validate", "graphql.execute")
+    ]
+    assert len(request_spans) == 1
+    assert request_spans[0].resource == resource
+
+
+def test_source_disabled_nested_execute_leaves_the_outer_execute_resource(
+    test_schema, disable_graphql_source, test_spans
+):
+    inner_document = graphql.parse("query INNER { hello }")
+
+    def resolve_nested(root, info):
+        return graphql.execute(test_schema, inner_document).data["hello"]
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query", {"nested": graphql.GraphQLField(graphql.GraphQLString, resolve=resolve_nested)}
+        )
+    )
+
+    result = graphql_sync(schema, "query A { nested } query B { nested }", operation_name="A")
+
+    assert result.data == {"nested": "friend"}
+    outer_span, inner_span = sorted(test_spans.filter_spans(name="graphql.execute"), key=lambda span: span.start_ns)
+    assert outer_span.resource == "graphql.execute"
+    assert inner_span.resource == "query INNER"
+
+
+def test_source_disabled_request_keeps_its_name_when_parsing_fails(test_schema, disable_graphql_source, test_spans):
+    result = graphql_sync(test_schema, "{ hello(")
+
+    assert result.errors
+    spans = _graphql_spans(test_spans)
+    request_spans = [
+        span for span in spans if span.name not in ("graphql.parse", "graphql.validate", "graphql.execute")
+    ]
+    assert len(request_spans) == 1
+    assert request_spans[0].resource == request_spans[0].name
+    for span in spans:
+        assert span.get_tag("graphql.source") is None
+
+
+def test_syntax_error_type_is_recorded_by_default(test_spans):
+    with pytest.raises(graphql.GraphQLError):
+        graphql.parse('{ hello(name "%s") }' % SECRET)
+
+    (parse_span,) = test_spans.filter_spans(name="graphql.parse")
+    assert parse_span.get_tag("error.type") == "graphql.error.syntax_error.GraphQLSyntaxError"
+    assert SECRET in parse_span.get_tag("error.message")
+
+
+def test_error_messages_disabled_keeps_validation_errors_without_messages(
+    count_schema, disable_graphql_error_messages, test_spans
+):
+    result = graphql_sync(count_schema, '{ count(n: "%s") }' % SECRET)
+
+    assert SECRET in result.errors[0].message
+    (validate_span,) = test_spans.filter_spans(name="graphql.validate")
+    assert validate_span.error == 1
+    assert validate_span.get_tag("error.type") == "graphql.error.graphql_error.GraphQLError"
+    assert validate_span.get_tag("error.message") is None
+    assert validate_span.get_tag("error.stack") is None
+    (event,) = validate_span._get_events()
+    assert event.name == "dd.graphql.query.error"
+    assert "message" not in event.attributes
+    assert event.attributes["locations"] == ["1:12"]
+
+
+def test_error_messages_disabled_records_a_syntax_error_without_its_message(disable_graphql_error_messages, test_spans):
+    with pytest.raises(graphql.GraphQLError) as raised:
+        graphql.parse('{ hello(name "%s") }' % SECRET)
+
+    assert SECRET in str(raised.value)
+    (parse_span,) = test_spans.filter_spans(name="graphql.parse")
+    assert parse_span.error == 1
+    assert parse_span.get_tag("error.type") == "graphql.error.graphql_error.GraphQLError"
+    assert parse_span.get_tag("error.message") is None
+    assert parse_span.get_tag("error.stack") is None
+    assert SECRET not in _recorded_text(parse_span).replace(parse_span.get_tag("graphql.source"), "")
+
+
+def test_error_messages_disabled_drops_a_resolver_error_message_and_stack(disable_graphql_error_messages, test_spans):
+    def resolve_boom(root, info):
+        raise ValueError(SECRET)
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query", {"boom": graphql.GraphQLField(graphql.GraphQLString, resolve=resolve_boom)}
+        )
+    )
+
+    result = graphql_sync(schema, "{ boom }")
+
+    assert result.errors[0].message == SECRET
+    (execute_span,) = test_spans.filter_spans(name="graphql.execute")
+    assert execute_span.error == 1
+    assert execute_span.get_tag("error.message") is None
+    assert execute_span.get_tag("error.stack") is None
+    (event,) = execute_span._get_events()
+    assert "message" not in event.attributes
+    assert "stacktrace" not in event.attributes
+    assert event.attributes["path"] == "boom"
+
+
+@pytest.mark.parametrize(
+    "source, variables",
+    [
+        ('{ count(n "%s") }' % SECRET, None),
+        ('{ count(n: "%s") }' % SECRET, None),
+        ("query Count($n: Int) { count(n: $n) }", {"n": SECRET}),
+    ],
+    ids=["syntax_error", "inline_value", "variable_value"],
+)
+def test_source_and_error_messages_disabled_keep_input_values_off_every_span(
+    count_schema, source, variables, disable_graphql_source, disable_graphql_error_messages, test_spans
+):
+    result = graphql_sync(count_schema, source, variable_values=variables)
+
+    assert result.errors
+    spans = _graphql_spans(test_spans)
+    assert spans
+    for span in spans:
+        assert SECRET not in _recorded_text(span), span.name
+
+
+class _Blocked(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("resolvers_enabled", [True, False], ids=["resolver_spans", "no_resolver_spans"])
+def test_error_messages_disabled_records_an_escaping_exception_by_type(
+    resolvers_enabled, disable_graphql_error_messages, test_spans
+):
+    def resolve_blocked(root, info):
+        raise _Blocked(SECRET)
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query", {"blocked": graphql.GraphQLField(graphql.GraphQLString, resolve=resolve_blocked)}
+        )
+    )
+    dispatched = []
+
+    def on_span_exception(*args):
+        dispatched.append(args)
+
+    core.on("span.exception", on_span_exception)
+    try:
+        with override_config("graphql", dict(resolvers_enabled=resolvers_enabled)):
+            with pytest.raises(_Blocked) as raised:
+                graphql_sync(schema, "{ blocked }")
+    finally:
+        core.reset_listeners("span.exception", on_span_exception)
+
+    assert str(raised.value) == SECRET
+    assert dispatched == []
+    escaped = [span for span in _graphql_spans(test_spans) if span.name not in ("graphql.parse", "graphql.validate")]
+    assert len(escaped) == (3 if resolvers_enabled else 2)
+    for span in _graphql_spans(test_spans):
+        assert SECRET not in _recorded_text(span), span.name
+        assert span.get_tag("error.stack") is None
+    for span in escaped:
+        assert span.error == 1
+        assert span.get_tag("error.type") == "tests.contrib.graphql.test_graphql._Blocked"
+
+
+def test_error_messages_disabled_does_not_count_a_clean_exit_as_an_error(
+    enable_graphql_resolvers, disable_graphql_error_messages, test_spans
+):
+    def resolve_exit(root, info):
+        sys.exit(0)
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query", {"exit": graphql.GraphQLField(graphql.GraphQLString, resolve=resolve_exit)}
+        )
+    )
+
+    with pytest.raises(SystemExit):
+        graphql_sync(schema, "{ exit }")
+
+    spans = _graphql_spans(test_spans)
+    assert test_spans.filter_spans(name="graphql.resolve")
+    for span in spans:
+        assert span.error == 0, span.name
+        assert span.get_tag("error.type") is None, span.name
+
+
+def test_error_messages_disabled_keeps_configured_extensions(test_spans):
+    def resolve_refused(root, info):
+        raise graphql.GraphQLError("refused %s" % SECRET, extensions={"code": "REFUSED"})
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query", {"refused": graphql.GraphQLField(graphql.GraphQLString, resolve=resolve_refused)}
+        )
+    )
+
+    with override_config("graphql", dict(error_messages_enabled=False, _error_extensions=["code"])):
+        graphql_sync(schema, "{ refused }")
+
+    (execute_span,) = test_spans.filter_spans(name="graphql.execute")
+    (event,) = execute_span._get_events()
+    assert event.attributes["extensions.code"] == "REFUSED"
+    assert "message" not in event.attributes
+    assert SECRET not in _recorded_text(execute_span)
+
+
+@pytest.mark.parametrize("error_messages_enabled", [True, False])
+def test_span_exception_is_dispatched_only_with_error_messages(
+    error_messages_enabled, enable_graphql_resolvers, test_spans
+):
+    dispatched = []
+
+    def on_span_exception(span, exc_type, exc_val, exc_tb):
+        dispatched.append(exc_val)
+
+    def resolve_boom(root, info):
+        raise ValueError(SECRET)
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query", {"boom": graphql.GraphQLField(graphql.GraphQLString, resolve=resolve_boom)}
+        )
+    )
+
+    core.on("span.exception", on_span_exception)
+    try:
+        with override_config("graphql", dict(error_messages_enabled=error_messages_enabled)):
+            graphql_sync(schema, "{ boom }")
+            with pytest.raises(graphql.GraphQLError):
+                graphql.parse('{ hello(name "%s") }' % SECRET)
+    finally:
+        core.reset_listeners("span.exception", on_span_exception)
+
+    if error_messages_enabled:
+        assert dispatched
+    else:
+        assert dispatched == []
+
+
+def test_error_messages_disabled_records_only_the_type_on_resolver_spans(
+    enable_graphql_resolvers, disable_graphql_error_messages, test_spans
+):
+    def resolve_boom(root, info):
+        raise ValueError(SECRET)
+
+    schema = graphql.GraphQLSchema(
+        query=graphql.GraphQLObjectType(
+            "Query", {"boom": graphql.GraphQLField(graphql.GraphQLString, resolve=resolve_boom)}
+        )
+    )
+
+    result = graphql_sync(schema, "{ boom }")
+
+    assert result.errors[0].message == SECRET
+    (resolve_span,) = test_spans.filter_spans(name="graphql.resolve")
+    assert resolve_span.error == 1
+    assert resolve_span.get_tag("error.type") == "builtins.ValueError"
+    assert resolve_span.get_tag("error.message") is None
+    assert resolve_span.get_tag("error.stack") is None
+    for span in _graphql_spans(test_spans):
+        assert SECRET not in _recorded_text(span), span.name
