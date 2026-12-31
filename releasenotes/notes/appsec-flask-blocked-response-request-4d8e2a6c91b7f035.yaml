@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where a multi-threaded Flask application could report the status code and
+    headers of a blocked response on another request handled at the same time.

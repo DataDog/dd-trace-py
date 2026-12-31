@@ -1,13 +1,17 @@
 import asyncio
 import importlib
 import json
+import threading
 
 from flask.testing import FlaskClient
 import httpx
 import pytest
 
+from ddtrace.ext import http
+from ddtrace.internal import core
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.packages import get_version_for_package
+from tests.appsec import rules
 from tests.appsec.contrib_appsec import utils
 from tests.utils import TracerTestCase
 from tests.utils import override_global_config
@@ -173,6 +177,51 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
 
         response = app.test_client().get("/rasp/sql_injection/?user_id_1=1%20OR%201%3D1")
         assert response.status_code == (403 if rasp_enabled else 200)
+
+    def test_blocked_response_is_reported_on_its_own_request(self, interface, test_spans):
+        responses = {}
+
+        def send_other_request():
+            client = interface.framework.test_client()
+            responses["other"] = client.get("/asm/1/a", headers={"user-agent": "other"})
+
+        @interface.framework.route("/overlapped")
+        def overlapped():
+            thread = threading.Thread(target=send_other_request, daemon=True)
+            thread.start()
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+            return "", 404
+
+        with override_global_config({"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_SRB_RESPONSE}):
+            self.update_tracer(interface)
+            responses["blocked"] = interface.client.get("/overlapped", headers={"user-agent": "blocked"})
+
+        assert {name: self.status(response) for name, response in responses.items()} == {"blocked": 403, "other": 200}
+        lengths = {name: self.headers(response)["content-length"] for name, response in responses.items()}
+        assert lengths["blocked"] != lengths["other"]
+        reported = {
+            span.get_tag(http.USER_AGENT): (
+                span.get_tag(http.URL).rpartition(":8000")[2],
+                span.get_tag(http.STATUS_CODE),
+                span.get_tag("http.response.headers.content-length"),
+            )
+            for span in test_spans.spans
+            if span.name == "flask.request"
+        }
+        assert reported == {
+            "blocked": ("/overlapped", "403", lengths["blocked"]),
+            "other": ("/asm/1/a", "200", lengths["other"]),
+        }
+
+    def test_request_does_not_register_a_listener(self, interface, monkeypatch):
+        with override_global_config({"_asm_enabled": True}):
+            self.update_tracer(interface)
+            interface.client.get("/asm/1/a")
+            registered = []
+            monkeypatch.setattr(core, "on", lambda *args: registered.append(args))
+            assert self.status(interface.client.get("/asm/1/a")) == 200
+        assert registered == []
 
     # Helper unit tests live on Test_Flask so the suite's class selector picks them up.
 
