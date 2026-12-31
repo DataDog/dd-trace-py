@@ -109,7 +109,7 @@ python3 -m pip download --no-index --no-deps \
   -d "${TMP_DIR}"
 
 echo "Installing ddtrace==VERSION_PLACEHOLDER"
-python3 -m pip install "${TMP_DIR}"/ddtrace-*.whl
+python3 -m pip install --find-links S3_URL_PLACEHOLDER/INDEX_FILE_PLACEHOLDER "${TMP_DIR}"/ddtrace-*.whl
 
 echo "Successfully installed ddtrace==VERSION_PLACEHOLDER"
 INSTALL_SCRIPT_EOF

@@ -52,7 +52,6 @@ variables:
   PIP_FIND_LINKS: >-
     https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-native.html
     https://dd-trace-py-builds.s3.amazonaws.com/datadog-apm-python/2692d2247163b18ec2e0e24b66348d26ad2304c6/index-ddtrace-internal.html
-  UV_CONFIG_FILE: "${CI_PROJECT_DIR}/.gitlab/prerequisite-wheels.toml"
   # By default, uv uses only the first index that has a package, and uv examines the extra
   # index first. Thus, uv would not find the PyPI wheels of a package that the extra index
   # has for one Python version only. This strategy compares the versions of all indexes.
@@ -677,8 +676,6 @@ detect_circular_imports:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
   script:
-    # Standalone analyzers need no package overrides; base checkout removes the branch config.
-    - unset UV_CONFIG_FILE
     - cd ..
     # Keep copies of PR scripts so they survive the git checkout of the base branch below
     - cp dd-trace-py/scripts/import-analysis/cycles.py cycles.py
@@ -718,8 +715,6 @@ detect_layering_violations:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
   script:
-    # Standalone analyzers need no package overrides; base checkout removes the branch config.
-    - unset UV_CONFIG_FILE
     - cd ..
     # Keep copies of PR scripts (and their config) so they survive the git checkout of the base branch below
     - cp dd-trace-py/scripts/import-analysis/layers.py layers.py

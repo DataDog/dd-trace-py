@@ -320,6 +320,8 @@ suites:
       - ddtrace/internal/*
       - .gitlab/retry-policies*.yml
       - .gitlab/scripts/download-dev-dependency-wheels.sh
+      - .gitlab/scripts/generate-install-script.sh
+      - .gitlab/scripts/generate-s3-helper-scripts.sh
       - scripts/check_no_new_aidev_anchors.py
       - scripts/check_regex_linearity.py
       - scripts/ddtest_jobs.py

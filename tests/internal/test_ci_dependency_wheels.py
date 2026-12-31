@@ -124,3 +124,56 @@ def test_release_pins_without_overrides_need_no_download(stage):
     assert result.returncode == 0, result.stderr
     assert wheels == {}
     assert not requests
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_generated_installer_resolves_dependencies_from_the_wheel_index(tmp_path, combined):
+    script_dir = _SCRIPT.parent
+    env = dict(os.environ, PACKAGE_VERSION="4.0.0")
+    installer = tmp_path / "layer.install.sh"
+    if combined:
+        subprocess.run(
+            [
+                "bash",
+                str(script_dir / "generate-s3-helper-scripts.sh"),
+                _INDEX.rsplit("/", 1)[0],
+                "layer",
+                "index.html",
+            ],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+    else:
+        generated = subprocess.run(
+            ["bash", str(script_dir / "generate-install-script.sh"), _INDEX.rsplit("/", 1)[0], "index.html"],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        installer.write_text(generated.stdout)
+
+    python = tmp_path / "python3"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "with open(os.environ['PIP_CALLS'], 'a') as log: log.write(json.dumps(args) + '\\n')\n"
+        "if args[2] == 'download':\n"
+        "    (pathlib.Path(args[args.index('-d') + 1]) / 'ddtrace-4.0.0-py3-none-any.whl').touch()\n"
+    )
+    python.chmod(0o755)
+    calls = tmp_path / "calls.jsonl"
+    env.update(PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", PIP_CALLS=str(calls))
+    subprocess.run(["bash", str(installer)], env=env, check=True, capture_output=True)
+    download, install = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert download[:3] == ["-m", "pip", "download"]
+    assert "ddtrace==4.0.0" in download
+    assert install[:3] == ["-m", "pip", "install"]
+    assert "--no-deps" not in install
+    assert "--no-index" not in install
+    assert install[-1].endswith("/ddtrace-4.0.0-py3-none-any.whl")
+    for command in (download, install):
+        assert command[command.index("--find-links") + 1] == _INDEX

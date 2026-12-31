@@ -32,6 +32,8 @@ variables:
 .build_base:
   stage: package
   variables:
+    # Wheel validation runs outside the checkout, where pyproject.toml is not discovered.
+    UV_CONFIG_FILE: "${CI_PROJECT_DIR}/.gitlab/prerequisite-wheels.toml"
     CMAKE_BUILD_PARALLEL_LEVEL: "12"
     CARGO_BUILD_JOBS: "12"
     CMAKE_ARGS: "-DNATIVE_TESTING=OFF"

@@ -93,9 +93,9 @@ jobs:
 
           dockerfile = Path("Dockerfile")
           source = dockerfile.read_text()
-          install = "RUN pip install --no-cache-dir ."
-          assert install in source, "Lambda Dockerfile install step changed"
-          dockerfile.write_text(source.replace(install, "RUN PIP_FIND_LINKS=/build/artifacts pip install --no-cache-dir .", 1))
+          copy = "COPY . ."
+          assert copy in source, "Lambda Dockerfile copy step changed"
+          dockerfile.write_text(source.replace(copy, copy + "\nENV PIP_FIND_LINKS=/build/artifacts", 1))
           PYTHON
           wheel_path=$(find ./artifacts -name "ddtrace-*cp313*manylinux*.whl" | head -n 1)
           ARCH=amd64 PYTHON_VERSION=3.13 DD_TRACE_WHEEL=$wheel_path ./scripts/build_layers.sh
