@@ -69,7 +69,40 @@ Input recordings are trimmed to the provider's speech-start offset, including it
 prefix padding. When an input recording cannot be aligned safely with the speech
 phase, LLM Observability omits its audio attachment and records
 ``input_audio_alignment="unavailable"`` in the response metadata. Transcripts and
-audio presence markers remain available.
+audio presence markers remain available. VAD trimming applies only to microphone
+appends; standalone audio items remain intact. Alignment is retried when microphone
+samples arrive after a speech-start event.
+
+
+Realtime output playback
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Assistant audio recordings remain amendable through estimated playback from the first
+response. A reported playback truncation caps both the stored recording and its
+agent-speech window. Audio turns can therefore be submitted after generation completes;
+a new response or connection cleanup flushes remaining holds.
+
+Playback timing remains estimated. The agent-speech phase starts when the first
+output audio chunk is received and ends after the estimated played duration.
+Client buffering and device latency can shift actual playback later; this variable
+offset is not measured or corrected. A reported truncation caps the recording and
+phase duration, but does not establish the device's playback start time. Transcripts
+remain the provider's generated text because word-level playback boundaries are unavailable.
+
+
+Generation metadata retains the settings in effect when the response started;
+settings from a replaced session do not carry into a new session. Reconnect targets
+use the actual WebSocket handshake, including client defaults, and take effect only
+after the SDK completes recovery. Unfinished generations from a replaced call or a
+failed recovery end at the original disconnect time.
+
+Recovery preserves queued microphone recordings when their delivery and the new
+input-buffer origin are known. Audio queued after an explicit format update keeps
+that selected codec through the replacement session's initial default settings.
+If the codec changes after audio has entered the recovery queue, the recording
+is omitted and its alignment is marked unavailable. When alignment is uncertain, input metadata records
+``input_audio_alignment="unavailable"`` and omits the recording, while queued text,
+transcripts and audio presence remain.
 
 
 OpenAI Live conversations
