@@ -7,7 +7,6 @@ import wrapt
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib.internal.asgi.middleware import TraceMiddleware
 from ddtrace.contrib.internal.starlette.patch import _set_route_resource_resolver
@@ -133,7 +132,7 @@ async def traced_serialize_response(wrapped, instance, args, kwargs):
         span_type=None,
         span_kind="",
         measured=False,
-        service_mode=ServiceMode.KEEP,
+        resolve_service_on_end=False,
     )
     with core.context_with_event(event):
         return await wrapped(*args, **kwargs)
