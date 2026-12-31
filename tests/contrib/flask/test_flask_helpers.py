@@ -57,6 +57,7 @@ class FlaskHelpersTestCase(BaseFlaskTestCase):
             "_dd.p.tid",
             "_dd.svc_src",
             "component",
+            "span.kind",
             "language",
             "_dd.tags.process",
         }
@@ -95,6 +96,7 @@ class FlaskHelpersTestCase(BaseFlaskTestCase):
             "_dd.p.dm",
             "_dd.svc_src",
             "component",
+            "span.kind",
             "language",
             "_dd.base_service",
             "_dd.p.tid",

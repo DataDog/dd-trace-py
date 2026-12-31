@@ -60,6 +60,7 @@ class FlaskTemplateTestCase(BaseFlaskTestCase):
                     "_dd.p.dm",
                     "_dd.svc_src",
                     "component",
+                    "span.kind",
                     "language",
                     "_dd.tags.process",
                 ]
@@ -114,6 +115,7 @@ class FlaskTemplateTestCase(BaseFlaskTestCase):
                     "_dd.p.dm",
                     "_dd.svc_src",
                     "component",
+                    "span.kind",
                     "language",
                     "_dd.tags.process",
                 ]
