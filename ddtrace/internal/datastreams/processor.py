@@ -100,6 +100,14 @@ class Bucket(NamedTuple):
     latest_commit_offsets: defaultdict[ConsumerPartitionKey, int]
 
 
+class PathwayScope:
+    __slots__ = ("ended", "outer")
+
+    def __init__(self, outer: Optional[DataStreamsCtx]) -> None:
+        self.ended: bool = False
+        self.outer = outer
+
+
 class DataStreamsProcessor(PeriodicService):
     """DataStreamsProcessor for computing, collecting and submitting data stream stats to the Datadog Agent."""
 
@@ -391,6 +399,14 @@ class DataStreamsProcessor(PeriodicService):
         self._current_context.set(ctx)
         return ctx
 
+    def active_pathway(self) -> Optional[DataStreamsCtx]:
+        ctx = self._current_context.get()
+        while ctx is not None and ctx.scope is not None and ctx.scope.ended:
+            ctx = ctx.scope.outer
+        if ctx is None or ctx.epoch != self._epoch:
+            return None
+        return ctx
+
     def set_checkpoint(
         self,
         tags: list[str],
@@ -406,8 +422,8 @@ class DataStreamsProcessor(PeriodicService):
 
         if not now_sec:
             now_sec = time.time()
-        ctx = self._current_context.get()
-        if ctx is None or ctx.epoch != self._epoch:
+        ctx = self.active_pathway()
+        if ctx is None:
             ctx = self.new_pathway()
         else:
             ctx = copy.copy(ctx)
@@ -441,6 +457,7 @@ class DataStreamsCtx:
     ) -> None:
         self.processor = processor
         self.epoch = processor._epoch
+        self.scope: Optional[PathwayScope] = None
         self.pathway_start_sec = pathway_start_sec
         self.current_edge_start_sec = current_edge_start_sec
         self.hash = hash_value
@@ -464,7 +481,7 @@ class DataStreamsCtx:
         data_streams_context = binary_pathway.decode("utf-8")
         return data_streams_context
 
-    def _compute_hash(self, tags, parent_hash):
+    def _compute_hash(self, tags: list[str], parent_hash: int) -> int:
         def get_bytes(s):
             return bytes(s, encoding="utf-8")
 
