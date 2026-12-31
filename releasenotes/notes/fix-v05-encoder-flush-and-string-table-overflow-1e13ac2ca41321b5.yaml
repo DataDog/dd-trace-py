@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes a trace encoding issue where flushing a nearly full buffer could stop
+    subsequent traces from being sent, and ensures oversized traces are dropped cleanly
+    instead of raising an unhandled ``RuntimeError``.
