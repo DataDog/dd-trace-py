@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where ``JSONEvaluator`` with ``required_keys`` passed output
+    that was valid JSON but not an object, such as ``[]``, ``42`` or ``null``. That output now fails.
