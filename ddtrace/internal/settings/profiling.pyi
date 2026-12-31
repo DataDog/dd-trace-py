@@ -39,6 +39,7 @@ class ProfilingConfig(DDConfig):
     exception: ProfilingConfigException
     install: bool
     remote_config_experiment: bool
+    gc: ProfilingConfigGC
 
     def dump_settings(self) -> dict[str, Any]: ...
 
@@ -100,6 +101,11 @@ class ProfilingConfigException(DDConfig):
     enabled: bool
     sampling_interval: int
     collect_message: bool
+
+class ProfilingConfigGC(DDConfig):
+    enabled: bool
+    interval_s: int
+    referrers_enabled: bool
 
 config: ProfilingConfig
 ddup_failure_msg: Optional[str]
