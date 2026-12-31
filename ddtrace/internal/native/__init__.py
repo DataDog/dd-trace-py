@@ -43,6 +43,7 @@ from ._native import SymDBSender as SymDBSender  # noqa: E402
 from ._native import TelemetryWorker as TelemetryWorker  # noqa: E402
 from ._native import TimedOutError as TimedOutError  # noqa: E402
 from ._native import TraceBuffer as TraceBuffer  # noqa: E402
+from ._native import TraceBufferV1 as TraceBufferV1  # noqa: E402
 from ._native import TraceExporter as TraceExporter  # noqa: E402
 from ._native import TraceExporterBuilder as TraceExporterBuilder  # noqa: E402
 from ._native import config as config  # noqa: E402

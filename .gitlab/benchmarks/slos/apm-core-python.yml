@@ -312,12 +312,20 @@ experiments:
           # Milliseconds per completed 10-span trace: root finish, trace processing and enqueue.
           # Calibrated from the first bare-metal CI run of this operation (~63/78/101 µs observed
           # per config): ~50% headroom over the observed ceilings to absorb run-to-run variance.
+          # The v1 ceilings are provisional, set over their v0.4 twins; recalibrate them from the
+          # first bare-metal CI run of the v1 projection.
           - name: tracebuffer-finish
             thresholds:
               - execution_time < 0.10 ms
+          - name: tracebuffer-finish-v1
+            thresholds:
+              - execution_time < 0.12 ms
           - name: tracebuffer-finish-meta-struct
             thresholds:
               - execution_time < 0.12 ms
+          - name: tracebuffer-finish-v1-meta-struct
+            thresholds:
+              - execution_time < 0.14 ms
           - name: tracebuffer-finish-many-meta-structs
             thresholds:
               - execution_time < 0.15 ms

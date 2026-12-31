@@ -2,10 +2,20 @@ finish:
   nspans: 10
   nmetastructs: 0
   lmetastructs: 0
+finish-v1:
+  nspans: 10
+  nmetastructs: 0
+  lmetastructs: 0
+  v1: true
 finish-meta-struct:
   nspans: 10
   nmetastructs: 1
   lmetastructs: 32
+finish-v1-meta-struct:
+  nspans: 10
+  nmetastructs: 1
+  lmetastructs: 32
+  v1: true
 finish-many-meta-structs:
   nspans: 10
   nmetastructs: 10
