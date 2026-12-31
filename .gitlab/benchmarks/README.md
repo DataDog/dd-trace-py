@@ -127,7 +127,7 @@ The `workflow:rules` in `.gitlab-ci.yml` set these variables per pipeline:
 
 | Pipeline | Benchmark jobs started |
 |----------|------------------------|
-| `main` nightly with pinned dependencies (`NIGHTLY_BENCHMARKS=true`) | all |
+| `main` nightly with pinned dependencies (`NIGHTLY_BUILD=true` without `UNPIN_DEPENDENCIES=true`) | all |
 | Release branches (`X.Y`), push and nightly | all |
 | `main` nightly with unpinned dependencies (`UNPIN_DEPENDENCIES=true`) | none (manual) |
 | `main`, any other pipeline (e.g. push) | `speedlab-python-flask-realworld` |

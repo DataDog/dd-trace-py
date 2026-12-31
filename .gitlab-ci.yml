@@ -70,8 +70,8 @@ default:
 # trigger new commit cancel
 # Every pipeline is still created: SPEEDLAB_RUN and SPEEDLAB_RUN_JOBS only start the Speedlab
 # Flask RealWorld macrobenchmark jobs. Speedlab cadence:
-# - main nightly with pinned dependencies (NIGHTLY_BENCHMARKS=true) and release branches:
-#   all benchmark jobs start.
+# - main nightly with pinned dependencies (NIGHTLY_BUILD=true without UNPIN_DEPENDENCIES=true)
+#   and release branches: all benchmark jobs start.
 # - main nightly with unpinned dependencies (UNPIN_DEPENDENCIES=true): manual, since it
 #   builds a different wheel.
 # - other main pipelines: speedlab-python-flask-realworld starts; the rest stay manual.
@@ -83,7 +83,7 @@ workflow:
   auto_cancel:
     on_new_commit: interruptible
   rules:
-    - if: $CI_COMMIT_REF_NAME == "main" && $NIGHTLY_BENCHMARKS == "true"
+    - if: $CI_COMMIT_REF_NAME == "main" && $NIGHTLY_BUILD == "true" && $UNPIN_DEPENDENCIES != "true"
       variables:
         EXT_CACHE_POLICY: "pull-push"
         SPEEDLAB_RUN: "true"
