@@ -38,6 +38,13 @@ TAG_KEYS = frozenset(
 )
 
 
+def is_app_patched(app: Any) -> bool:
+    # App or subclass markers can shadow a patched base class.
+    return bool(getattr(app, "__datadog_patch", False)) or any(
+        base.__dict__.get("__datadog_patch", False) for base in type(app).__mro__
+    )
+
+
 def should_skip_context_value(key: str, value: Any) -> bool:
     # Skip this key if it is not set
     if value is None or value == "":

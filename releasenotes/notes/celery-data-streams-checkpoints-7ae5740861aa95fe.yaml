@@ -1,0 +1,12 @@
+---
+features:
+  - |
+    celery: Adds Data Streams Monitoring support for tasks on RabbitMQ and Redis brokers, linking the
+    caller that publishes a task to the worker that runs it. Enable it with ``DD_DATA_STREAMS_ENABLED=true``.
+upgrade:
+  - |
+    kombu: When both the Celery and kombu integrations are enabled, Data Streams Monitoring tags a Celery
+    task's produce checkpoint with its routing key and broker type, so existing pathways for those tasks change.
+fixes:
+  - |
+    kombu: Data Streams Monitoring no longer reports the ``celeryev`` and ``*.pidbox`` control exchanges.

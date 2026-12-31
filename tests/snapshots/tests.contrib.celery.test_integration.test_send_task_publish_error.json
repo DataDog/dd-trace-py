@@ -1,0 +1,39 @@
+[[
+  {
+    "name": "celery.apply",
+    "service": "celery-producer",
+    "resource": "send_task_publish_error",
+    "trace_id": 0,
+    "span_id": 1,
+    "parent_id": 0,
+    "type": "",
+    "error": 1,
+    "meta": {
+      "_dd.base_service": "ddtrace_subprocess_dir",
+      "_dd.p.dm": "-0",
+      "_dd.p.tid": "6b2bf89b00000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.svc_src": "celery",
+      "_dd.tags.process": "entrypoint.basedir:ddtrace_subprocess_dir,entrypoint.name:tmp455wnaov,entrypoint.type:script,entrypoint.workdir:project,svc.auto:ddtrace_subprocess_dir",
+      "celery.action": "apply_async",
+      "celery.hostname": "gen242@localhost",
+      "celery.id": "bb77078e-0164-4f39-93ff-0c38dbf7214b",
+      "celery.routing_key": "celery",
+      "component": "celery",
+      "error.message": "publish failed",
+      "error.stack": "Traceback (most recent call last):\n  ...\nValueError: publish failed\n",
+      "error.type": "builtins.ValueError",
+      "language": "python",
+      "runtime-id": "254989fa51834ea1af946390eb1534e9",
+      "span.kind": "producer"
+    },
+    "metrics": {
+      "_dd.measured": 1.0,
+      "_dd.top_level": 1.0,
+      "_dd.tracer_kr": 1.0,
+      "_sampling_priority_v1": 1.0,
+      "process_id": 242.0
+    },
+    "duration": 2039486,
+    "start": 1798043803043548598
+  }]]

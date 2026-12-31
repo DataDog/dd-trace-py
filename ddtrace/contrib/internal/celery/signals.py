@@ -12,6 +12,7 @@ from ddtrace.contrib.internal.celery import constants as c
 from ddtrace.contrib.internal.celery.utils import attach_span
 from ddtrace.contrib.internal.celery.utils import attach_span_context
 from ddtrace.contrib.internal.celery.utils import detach_span
+from ddtrace.contrib.internal.celery.utils import is_app_patched
 from ddtrace.contrib.internal.celery.utils import retrieve_span
 from ddtrace.contrib.internal.celery.utils import retrieve_span_context
 from ddtrace.contrib.internal.celery.utils import retrieve_task_id
@@ -42,10 +43,7 @@ def trace_prerun(*args, **kwargs):
         log.debug("unable to extract the Task and the task_id. This version of Celery may not be supported.")
         return
 
-    # App or subclass markers can shadow a patched base class.
-    if not getattr(task.app, "__datadog_patch", False) and not any(
-        base.__dict__.get("__datadog_patch", False) for base in type(task.app).__mro__
-    ):
+    if not is_app_patched(task.app):
         return
 
     request_headers = task.request.get("headers", {})
@@ -67,6 +65,7 @@ def trace_prerun(*args, **kwargs):
     attach_span(task, task_id, span)
     if config.celery["distributed_tracing"]:
         attach_span_context(task, task_id, span)
+    core.dispatch("celery.task.prerun", (task, span))
 
 
 def trace_postrun(*args, **kwargs):
@@ -113,6 +112,7 @@ def trace_before_publish(*args, **kwargs):
             # This is useful for cases where the task is not attached to a span, but
             # there is a trace active (e.g. a web request span).
             _inject_distributed_headers(active, kwargs)
+        core.dispatch("celery.task.publish.pre", (_publishing_app(task), kwargs, None))
         log.debug(
             "Task was not found in the local registry. Unable to create producer span. Task name: %s, ID: %s",
             task_name,
@@ -154,6 +154,14 @@ def trace_before_publish(*args, **kwargs):
     # only on the given `Context`
     attach_span(task, task_id, span, is_publish=True)
     _inject_distributed_headers(span.context, kwargs)
+    core.dispatch("celery.task.publish.pre", (_publishing_app(task), kwargs, span))
+
+
+def _publishing_app(task):
+    app = core.get_item("publishing_app")
+    if app is not None:
+        return app
+    return task.app if task is not None else current_app
 
 
 def _inject_distributed_headers(context: Context, kwargs: dict):

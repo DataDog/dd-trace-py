@@ -16,6 +16,7 @@ import pytest
 from ddtrace.constants import ERROR_MSG
 from ddtrace.contrib.internal.celery.patch import patch
 from ddtrace.contrib.internal.celery.patch import unpatch
+from ddtrace.contrib.internal.celery.utils import retrieve_span
 import ddtrace.internal.forksafe as forksafe
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import Context
@@ -505,6 +506,31 @@ class CeleryIntegrationTask(CeleryBaseTestCase):
             assert "ValueError" in traces[0][0].get_tag("error.stack")
             # apply_async runs into an internal error (ValueError) so nothing is returned to t
             assert t is None
+
+    def test_nested_publish_does_not_finish_the_outer_span(self):
+        @self.app.task(name="nested_publish_outer")
+        def outer():
+            return 42
+
+        @self.app.task(name="nested_publish_inner")
+        def inner():
+            return 42
+
+        outer_finished = []
+
+        def publish_inner(sender=None, headers=None, **kwargs):
+            if sender == "nested_publish_outer":
+                outer_span = retrieve_span(outer, headers["id"], is_publish=True)
+                inner.apply_async()
+                outer_finished.append(outer_span.finished)
+
+        celery.signals.before_task_publish.connect(publish_inner)
+        try:
+            outer.apply_async()
+        finally:
+            celery.signals.before_task_publish.disconnect(publish_inner)
+
+        assert outer_finished == [False]
 
     def test_shared_task(self):
         # Ensure Django Shared Task are supported
@@ -1036,6 +1062,34 @@ def test_worker_custom_service_name_schematized():
     spans = tracer._span_aggregator.writer.pop()
     assert len(spans) == 1, spans
     assert spans[0].service == expected, (spans[0].service, expected)
+
+
+@pytest.mark.snapshot(
+    ignores=[
+        "meta.tracestate",
+        "meta.celery.id",
+        "meta.celery.correlation_id",
+        "meta.celery.hostname",
+        "meta.celery.reply_to",
+        "meta.error.stack",
+    ]
+)
+@pytest.mark.subprocess(ddtrace_run=True, err=None)
+def test_send_task_publish_error():
+    from unittest import mock
+
+    import celery
+    import pytest
+
+    app = celery.Celery("test_app", broker="memory://")
+
+    @app.task(name="send_task_publish_error", shared=False)
+    def fn_task():
+        return 42
+
+    with mock.patch("kombu.messaging.Producer.publish", side_effect=ValueError("publish failed")):
+        with pytest.raises(ValueError):
+            app.send_task("send_task_publish_error")
 
 
 @pytest.mark.parametrize("distributed_tracing_enabled", [True, False])

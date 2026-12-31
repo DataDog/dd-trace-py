@@ -3,6 +3,9 @@ from __future__ import annotations
 from typing import Any
 
 
+PRODUCE_CHECKPOINT_KEY = "datastreams.produce_checkpoint"
+
+
 def _calculate_byte_size(data: Any) -> int:
     if isinstance(data, str):
         # We encode here to handle non-ascii characters

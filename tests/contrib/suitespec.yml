@@ -911,6 +911,7 @@ suites:
       - '@bootstrap'
       - '@contrib'
       - '@celery'
+      - '@datastreams'
       - tests/contrib/celery/*
     services:
       - rabbitmq
