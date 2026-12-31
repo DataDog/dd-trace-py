@@ -6,6 +6,7 @@ import threading
 from flask.testing import FlaskClient
 import httpx
 import pytest
+from werkzeug.test import EnvironBuilder
 
 from ddtrace.ext import http
 from ddtrace.internal import core
@@ -213,6 +214,26 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
             "blocked": ("/overlapped", "403", lengths["blocked"]),
             "other": ("/asm/1/a", "200", lengths["other"]),
         }
+
+    def test_blocked_request_is_reported_if_the_response_is_not_read(self, interface, test_spans):
+        statuses = []
+        environ = EnvironBuilder(path="/", headers={"X-Real-Ip": rules._IP.BLOCKED}).get_environ()
+        with override_global_config({"_asm_enabled": True, "_asm_static_rule_file": rules.RULES_GOOD_PATH}):
+            self.update_tracer(interface)
+            response = interface.framework(environ, lambda status, headers, exc_info=None: statuses.append(status[:3]))
+            reported = [
+                (span.get_tag(http.STATUS_CODE), [trigger["rule"]["id"] for trigger in utils.get_triggers(span)])
+                for span in test_spans.spans
+                if span.name == "flask.request"
+            ]
+            assert response._on_complete is None
+            body = b"".join(response)
+            response.close()
+
+        assert statuses == ["403"]
+        assert reported == [("403", ["blk-001-001"])]
+        assert b"blocked" in body
+        assert len([span for span in test_spans.spans if span.name == "flask.request"]) == 1
 
     def test_request_does_not_register_a_listener(self, interface, monkeypatch):
         with override_global_config({"_asm_enabled": True}):
