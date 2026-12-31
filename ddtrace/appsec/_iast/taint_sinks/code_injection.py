@@ -12,6 +12,7 @@ from ddtrace.appsec._iast.constants import VULN_CODE_INJECTION
 from ddtrace.appsec._iast.taint_sinks._base import VulnerabilityBase
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
+from ddtrace.internal.utils import get_argument_value
 
 
 log = get_logger(__name__)
@@ -82,62 +83,31 @@ def _iast_coi(wrapped, instance, args, kwargs):
         # See ddtrace/internal/iast/product.py for detailed explanation.
         import inspect
 
-        func_globals = None
-        func_locals = None
-        func_locals_copy_to_check = None
+        func_globals = get_argument_value(args, kwargs, 1, "globals", optional=True)
+        func_locals = get_argument_value(args, kwargs, 2, "locals", optional=True)
 
-        # Check if inspect.currentframe is available (not available in some Python implementations)
-        if not hasattr(inspect, "currentframe"):
-            # Use provided globals/locals or None defaults
-            func_globals = args[1] if len(args) > 1 else kwargs.get("globals")
-            func_locals = args[2] if len(args) > 2 else kwargs.get("locals")
-        else:
-            caller_frame = None
-            if len(args) > 1:
-                func_globals = args[1]
-            elif kwargs.get("globals"):
-                func_globals = kwargs.get("globals")
-            else:
-                frames = inspect.currentframe()
-                if frames is not None:
-                    caller_frame = _resolve_caller_frame(frames.f_back)
-                    # Left unguarded on purpose: AttributeError here routes to the except below,
-                    # which re-dispatches the caller's original args instead of forcing None.
-                    func_globals = caller_frame.f_globals
-
-            if len(args) > 2:
-                func_locals = args[2]
-            elif kwargs.get("locals"):
-                func_locals = kwargs.get("locals")
-            else:
-                if caller_frame is None:
-                    frames = inspect.currentframe()
-                    if frames is not None:
-                        caller_frame = _resolve_caller_frame(frames.f_back)
-                if caller_frame is not None:
+        # Like eval, take the caller's locals only along with its globals: when globals are given,
+        # missing locals default to them. inspect.currentframe is not available in some Python
+        # implementations.
+        if func_globals is None and hasattr(inspect, "currentframe"):
+            frames = inspect.currentframe()
+            if frames is not None:
+                caller_frame = _resolve_caller_frame(frames.f_back)
+                # Left unguarded on purpose: AttributeError here routes to the except below,
+                # which re-dispatches the caller's original args instead of forcing None.
+                func_globals = caller_frame.f_globals
+                if func_locals is None:
                     func_locals = caller_frame.f_locals
-                    func_locals_copy_to_check = func_locals.copy() if func_locals else None
+                    if type(func_locals) is not dict and type(func_locals) is type(frames.f_locals):
+                        # Since Python 3.13, f_locals of a function or comprehension is a proxy that writes
+                        # through to its variables, while eval works on a snapshot. This function's own frame
+                        # gives the proxy type: other mappings are class namespaces, which eval uses directly.
+                        func_locals = dict(func_locals)
     except Exception as e:
         iast_propagation_sink_point_debug_log(f"Error in _iast_code_injection. {e}")
         return wrapped(*args, **kwargs)
 
-    res = wrapped(args[0], func_globals, func_locals)
-
-    # We need to perform this `func_locals_copy_to_check` check because of how Python handles `eval()` depending
-    # on whether `locals` is provided. If we have code like `def evaluate(n): return n` and we call
-    # `eval(code, my_globals)`, the new function will be stored in `my_globals["evaluate"]`. However, if we call
-    # `eval(code, my_globals, my_locals)`, then the function will be stored in `my_locals["evaluate"]`. So, if `eval()`
-    # is called without a `locals` argument, we need to transfer the newly created code from the local
-    # context to the global one.
-    try:
-        if func_locals_copy_to_check is not None:
-            diff_keys = set(func_locals) - set(func_locals_copy_to_check)
-            for key in diff_keys:
-                func_globals[key] = func_locals[key]
-    except Exception as e:
-        iast_propagation_sink_point_debug_log(f"Error in _iast_code_injection. {e}")
-
-    return res
+    return wrapped(args[0], func_globals, func_locals)
 
 
 def _iast_report_code_injection(code_string: str):

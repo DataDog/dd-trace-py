@@ -729,26 +729,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/appsec/_iast/taint_sinks/code_injection.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 28,
-        "endColumn": 39,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 16,
-        "endColumn": 33,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 36,
-        "endColumn": 52,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/appsec/_iast/taint_sinks/unvalidated_redirect.py": [
       {
         "rule": "invalid-assignment",
@@ -1030,14 +1010,6 @@
         "rule": "invalid-assignment",
         "startColumn": 18,
         "endColumn": 63,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/aiohttp_jinja2/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 33,
-        "endColumn": 44,
         "lineCount": 1
       }
     ],
@@ -2146,14 +2118,6 @@
         "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/logbook/patch.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 8,
-        "endColumn": 20,
         "lineCount": 1
       }
     ],
