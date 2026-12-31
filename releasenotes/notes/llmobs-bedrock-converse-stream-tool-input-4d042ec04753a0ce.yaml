@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where tracing a Bedrock ``ConverseStream`` response appended each
+    ``toolUse`` input delta to the ``toolUse`` dict that the application receives. Applications that build
+    the tool input on that dict, such as LlamaIndex's ``BedrockConverse``, got every delta twice and an
+    invalid JSON tool input.
