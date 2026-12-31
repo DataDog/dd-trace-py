@@ -8,6 +8,7 @@ from typing import Any
 from typing import Callable
 from typing import Iterable
 from typing import Optional
+from typing import Union
 from typing import cast
 
 from ddtrace._trace.events import TracingEvent
@@ -303,6 +304,7 @@ class _DDWSGIMiddlewareBase:
 
         start_response = report_start_response
         closing_iterable = ()
+        content: Optional[Union[str, bytes]] = None
         not_blocked = True
         application_exc_info: ExcInfoType = (None, None, None)
         response_ctx: Optional[core.ExecutionContext[TracingEvent]] = None
@@ -433,13 +435,15 @@ class _DDWSGIMiddlewareBase:
                     core.dispatch("wsgi.app.success", (ctx, closing_iterable))
                     complete((None, None, None))
                     raise stop_iteration_exception
-                return response
             finally:
                 # Security analysis ends at application return, before deferred response iteration.
                 try:
                     core.dispatch("wsgi.application.returned", (ctx, application_exc_info))
                 finally:
                     application_exc_info = (None, None, None)
+            if content is not None:
+                response._complete()
+            return response
         # The request context suppresses no exceptions, so every path above returns or raises.
         raise RuntimeError("WSGI request context suppressed an exception")
 

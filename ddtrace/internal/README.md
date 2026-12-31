@@ -221,6 +221,8 @@ stays open until the response iterable completes, with a nested `TracingEvent.cr
 context for the response span.
 - AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
   the response is iterated.
+- The spans of a blocked response finish right after that finalization, because the server
+  may stop before exhausting or closing it. The body stays readable.
 - Completion does not tag HTTP metadata. Request attributes, the response status and
   headers, and the service are tagged at entry or by `start_response` hooks, so changes
   made while the response streams survive.

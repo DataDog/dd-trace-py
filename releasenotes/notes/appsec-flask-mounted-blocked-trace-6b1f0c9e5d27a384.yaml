@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where the trace and the security event of some blocked requests were not
+    reported for a Flask application mounted in a FastAPI or Starlette application with Starlette's
+    ``WSGIMiddleware``.
