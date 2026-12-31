@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-from types import TracebackType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
@@ -61,11 +60,7 @@ def dsm_aiokafka_send_start(
         headers.append((header_key, header_value.encode("utf-8")))
 
 
-def dsm_aiokafka_send_completed(
-    _ctx: core.ExecutionContext,
-    _error: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    record_metadata: Any,
-) -> None:
+def dsm_aiokafka_send_completed(_ctx: core.ExecutionContext, record_metadata: Any) -> None:
     dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return

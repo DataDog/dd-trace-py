@@ -1,8 +1,12 @@
+import asyncio
+from types import SimpleNamespace
+
 from aiokafka.errors import MessageSizeTooLargeError
 from aiokafka.structs import TopicPartition
 import pytest
 
 from ddtrace.contrib.internal.aiokafka.patch import patch
+from ddtrace.contrib.internal.aiokafka.patch import traced_send
 from ddtrace.contrib.internal.aiokafka.patch import unpatch
 from tests.utils import override_config
 from tests.utils import override_global_tracer
@@ -97,6 +101,21 @@ async def test_send_and_wait_failure(test_spans):
             await producer.send_and_wait("nonexistent_topic", value=b"x" * (10 * 1024 * 1024), key=KEY)
             spans = test_spans.pop()
             assert spans[0].meta["error.message"].startswith("[Error 10] MessageSizeTooLargeError: ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", (ValueError, asyncio.CancelledError, KeyboardInterrupt))
+async def test_span_of_a_send_that_raises(test_spans, error):
+    async def send(*args, **kwargs):
+        raise error
+
+    client = SimpleNamespace(_bootstrap_servers=BOOTSTRAP_SERVERS, _dd_cluster_id="cluster")
+    with pytest.raises(error):
+        await traced_send(send, SimpleNamespace(client=client), ("topic", PAYLOAD), {})
+
+    (span,) = test_spans.pop()
+    assert span.error == 1
+    assert span.get_tag("error.type").endswith(error.__name__)
 
 
 @pytest.mark.asyncio

@@ -7,12 +7,10 @@ from ddtrace._trace.subscribers.kafka import KafkaConsumeSubscriber
 from ddtrace._trace.subscribers.kafka import KafkaProduceSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingProduceSubscriber
-from ddtrace._trace.subscribers.rabbitmq import RabbitMQProduceSubscriber
 from ddtrace.contrib._events.kafka import KafkaConsumeEvent
 from ddtrace.contrib._events.kafka import KafkaProducerEvent
 from ddtrace.contrib._events.messaging import MessagingConsumeEvent
 from ddtrace.contrib._events.messaging import MessagingProducerEvent
-from ddtrace.contrib._events.rabbitmq import RabbitMQProducerEvent
 from ddtrace.internal import core
 from ddtrace.internal.core import event_hub
 from ddtrace.internal.settings.integration import IntegrationConfig
@@ -43,16 +41,12 @@ def _message_event(event_class, **kwargs):
     )
 
 
-@pytest.mark.parametrize(
-    "subscriber,event_class",
-    ((MessagingProduceSubscriber, MessagingProducerEvent), (RabbitMQProduceSubscriber, RabbitMQProducerEvent)),
-)
-def test_sampling_sees_the_message_tags(test_spans, monkeypatch, subscriber, event_class):
+def test_sampling_sees_the_message_tags(test_spans, monkeypatch):
     """Injecting the headers samples the trace, so the tags must be on the span before."""
     rules = [SamplingRule(0.0, tags={"messaging.destination.name": "original"}), SamplingRule(1.0)]
     monkeypatch.setattr(tracer, "_sampler", DatadogSampler(rules=rules))
-    subscriber.register()
-    with core.context_with_event(_message_event(event_class, distributed_headers={})) as ctx:
+    MessagingProduceSubscriber.register()
+    with core.context_with_event(_message_event(MessagingProducerEvent, distributed_headers={})) as ctx:
         assert span_from_context(ctx).context.sampling_priority == -1
 
 

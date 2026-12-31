@@ -138,9 +138,11 @@ import logging
 import types
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import Callable
 from typing import Generic
 from typing import Optional
 from typing import TypeVar
+from typing import Union
 
 from . import event_hub as event_hub
 from .event_hub import EventResultDict as EventResultDict
@@ -153,6 +155,10 @@ from .event_hub import reset_listeners as reset_listeners
 from .events import Event as Event
 from .events import EventType as EventType
 
+
+if TYPE_CHECKING:
+    import asyncio
+    import concurrent.futures
 
 _MISSING = object()
 
@@ -299,6 +305,55 @@ class ExecutionContext(Generic[ContextEventType_co]):
         The new owner of the context ends it with dispatch_ended_event().
         """
         self._keep_open = True
+
+    def end_when_done(
+        self,
+        future: Union["asyncio.Future[Any]", "concurrent.futures.Future[Any]"],
+        on_result: Optional[Callable[[Any], None]] = None,
+    ) -> None:
+        """Keep the context open until the future is done, then end it with the exception of the future, if any.
+
+        A cancelled future ends it with CancelledError. on_result receives the result before the context ends. If it
+        raises, the context ends with that exception.
+
+        Call it last in the block: an exception that leaves the block after this call does not end the context.
+        """
+
+        def _end(future: Union["asyncio.Future[Any]", "concurrent.futures.Future[Any]"]) -> None:
+            if self._end_event_dispatched:
+                # Something else ended the context in the meantime.
+                return
+            error: Optional[BaseException] = None
+            try:
+                # exception() and not result(), which would add this function to the traceback.
+                error = future.exception()
+                if error is None:
+                    if on_result is not None:
+                        on_result(future.result())
+                elif error.__traceback__ is None:
+                    # The exception was set on the future without being raised. Raise it here, so that it has a stack.
+                    # Whatever its type, it belongs to the operation and must not reach the event loop.
+                    try:
+                        future.result()
+                    except BaseException as e:
+                        if e is not error:
+                            raise
+            except BaseException as e:
+                error = e
+                # The CancelledError of asyncio is not an Exception. The callback should not raise it.
+                if not isinstance(e, Exception) and not future.cancelled():
+                    raise
+            finally:
+                if error is None:
+                    self.dispatch_ended_event()
+                else:
+                    self.dispatch_ended_event(type(error), error, error.__traceback__)
+                # Its traceback can refer to this frame. Without the cycle, both are released with the last reference.
+                del error
+
+        future.add_done_callback(_end)
+        # After the callback is set: until then, an exception that leaves the block still ends the context.
+        self._dispatch_end_event = False
 
     def find_item(self, data_key: str, default: Optional[Any] = None) -> Any:
         """Traverse up the context tree to find the first occurrence of `data_key`."""
