@@ -16,6 +16,7 @@ import pytest
 
 import ddtrace
 from ddtrace.contrib.internal.botocore.patch import patch
+from ddtrace.contrib.internal.botocore.patch import patch_submodules
 from ddtrace.contrib.internal.botocore.patch import unpatch
 from ddtrace.internal.span_bus import span_from_context
 
@@ -51,6 +52,10 @@ def _parse_signed_headers(authorization_header) -> set[str]:
 @pytest.fixture
 def patched_botocore():
     patch()
+    # patch() is a no-op when an earlier test left botocore patched, so also reset any
+    # submodule filter it left behind (e.g. Bedrock-only from LLMObs); otherwise S3 calls
+    # skip tracing and the before-sign handler is never registered.
+    patch_submodules(True)
     yield
     unpatch()
 
@@ -294,6 +299,8 @@ def test_client_created_before_patch_still_injects():
     client = session.create_client("s3", region_name="us-east-1")
 
     patch()
+    # Reset any submodule filter left by an earlier test; see patched_botocore.
+    patch_submodules(True)
     try:
         headers = _capture_signed_request(client)
     finally:
@@ -321,6 +328,8 @@ def test_handler_inert_after_unpatch():
     from ddtrace.contrib.internal.botocore.patch import patch
 
     patch()
+    # Reset any submodule filter left by an earlier test; see patched_botocore.
+    patch_submodules(True)
     session = botocore.session.Session()
     session.set_credentials(access_key="A", secret_key="B")
     client = session.create_client("s3", region_name="us-east-1")
