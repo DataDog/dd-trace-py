@@ -6,6 +6,6 @@ description: Instruments Avro serialization and deserialization to attach schema
 packages:
 - name: avro
 category:
-- other
+- serialization
 systems: []
 creation_date: '2024-09-10'

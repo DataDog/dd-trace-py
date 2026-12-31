@@ -8,6 +8,7 @@ packages:
 - name: azure-functions-durable
 category:
 - faas
+- workflow.durable_execution
 systems:
 - azure.functions
 creation_date: '2026-03-12'

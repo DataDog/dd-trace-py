@@ -14,6 +14,7 @@ category:
 - messaging.consumer
 - messaging.producer
 - object_store.client
+- workflow.durable_execution
 systems:
 - aws
 - aws.bedrock
