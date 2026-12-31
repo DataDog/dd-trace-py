@@ -811,3 +811,13 @@ def test_service_without_integration_config(test_spans, service_mode):
         assert span.service == "worker-service"
     assert span.service == "worker-service"
     assert span.get_tag("_dd.svc_src") == "m"
+
+
+def test_failed_operation_without_exception(test_spans):
+    TracingSubscriber.register()
+    event = _worker_event()
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        event.failed = True
+    assert span.error == 1
+    assert not any(key.startswith("error.") for key in span.get_tags())

@@ -86,6 +86,8 @@ class TracingEvent(Event):
     measured: bool = True
     activate_distributed_headers: bool = False
     service_mode: ServiceMode = ServiceMode.RESOLVE
+    # Set it if the library reports a failure without raising an exception.
+    failed: bool = field(default=False, init=False)
     # When the operation started, for spans created after it. None starts the span now. Few spans need it, so it is not
     # a constructor argument that all others would pay for: set it after creating the event.
     start_ns: Optional[int] = field(default=None, init=False)

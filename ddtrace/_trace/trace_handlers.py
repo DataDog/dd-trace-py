@@ -787,31 +787,6 @@ def _on_botocore_patched_stepfunctions_update_input(ctx, span, _, trace_data, __
     ctx.set_item(BOTOCORE_STEPFUNCTIONS_INPUT_KEY, trace_data)
 
 
-def _propagate_context(ctx, headers):
-    distributed_tracing_enabled = ctx.get_item("integration_config").distributed_tracing_enabled
-    span = span_from_context(ctx)
-    if distributed_tracing_enabled and span:
-        HTTPPropagator.inject(span.context, headers)
-
-
-def _after_job_execution(ctx, job_failed, span_tags):
-    """sets job.status and job.origin span tags after job is performed"""
-    # get_status() returns None when ttl=0
-    span = span_from_context(ctx)
-    if span:
-        if job_failed:
-            span.error = 1
-        for k in span_tags.keys():
-            span._set_attribute(k, span_tags[k])
-
-
-def _on_end_of_traced_method_in_fork(ctx):
-    """Force flush to agent since the process `os.exit()`s
-    immediately after this method returns
-    """
-    tracer.flush()
-
-
 def _on_botocore_sqs_recvmessage_post(
     ctx: core.ExecutionContext, _, result: dict, propagate: bool, message_parser: Callable
 ) -> None:
@@ -1626,9 +1601,6 @@ def listen():
     core.on("inferred_proxy.start", _on_inferred_proxy_start)
     core.on("inferred_proxy.finish", _on_inferred_proxy_finish)
 
-    core.on("rq.worker.perform_job", _after_job_execution)
-    core.on("rq.worker.after.perform.job", _on_end_of_traced_method_in_fork)
-    core.on("rq.queue.enqueue_job", _propagate_context)
     core.on("mlflow.new.run", _on_mlflow_new_run)
     core.on("mlflow.end.run", _on_mlflow_end_run)
     core.on("mlflow.new.step", _on_mlflow_new_step)
@@ -1679,10 +1651,6 @@ def listen():
         "redis.command",
         "redis.execute_pipeline",
         "valkey.command",
-        "rq.queue.enqueue_job",
-        "rq.traced_queue_fetch_job",
-        "rq.worker.perform_job",
-        "rq.job.perform",
         "psycopg.patched_connect",
         "mlflow.run",
         "ray.proxy.request",

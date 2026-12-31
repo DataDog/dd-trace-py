@@ -119,6 +119,7 @@ New integrations use the defaults.
 
 Change `event.tags` and `event.resource` for what the integration learns during the operation: the span gets the changes
 when it finishes, before `on_ended` handlers run. Dispatch `ContextUpdateEvent` if they must be on the span earlier.
+Set `event.failed` if the library reports a failure without raising an exception.
 
 Producers that send several messages, or whose messages need another container, set `distributed_headers` to an empty dict
 and copy it to the messages right after the context opens.

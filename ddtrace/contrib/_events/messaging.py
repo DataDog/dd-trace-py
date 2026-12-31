@@ -49,5 +49,8 @@ class MessagingConsumeEvent(MessagingEvent):
     provider: InitVar[Optional[str]] = event_field(default=None)
     direction: InitVar[SpanDirection] = event_field(default=SpanDirection.PROCESSING)
 
+    # Send the trace as soon as the span finishes, for processes that exit right after it.
+    flush_on_end: bool = event_field(default=False)
+
     def __post_init__(self, messaging_operation: str, provider: Optional[str], direction: SpanDirection) -> None:
         self.operation_name = _span_name(messaging_operation, provider, direction)

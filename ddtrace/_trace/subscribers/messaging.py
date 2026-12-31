@@ -1,5 +1,7 @@
 from collections.abc import Iterable
+from types import TracebackType
 from typing import Any
+from typing import Optional
 from typing import cast
 
 from ddtrace._trace.context import Context
@@ -17,6 +19,7 @@ from ddtrace.internal.constants import MESSAGING_OPERATION
 from ddtrace.internal.constants import MESSAGING_SYSTEM
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.propagation.http import HTTPPropagator
+from ddtrace.trace import tracer
 
 
 def _populate_messaging_tags(event: MessagingEvent) -> None:
@@ -73,6 +76,18 @@ class MessagingProduceSubscriber(MessagingSubscriber):
 
 class MessagingConsumeSubscriber(MessagingSubscriber):
     event_names = (MessagingConsumeEvent.event_name,)
+
+    @classmethod
+    def _on_context_ended(
+        cls,
+        ctx: core.ExecutionContext[Any],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+    ) -> None:
+        try:
+            super()._on_context_ended(ctx, exc_info)
+        finally:
+            if ctx.event.flush_on_end:
+                tracer.flush()  # type: ignore[no-untyped-call]
 
     @staticmethod
     def _link_upstream(ctx: core.ExecutionContext[Any], contexts: Iterable[Context]) -> None:
