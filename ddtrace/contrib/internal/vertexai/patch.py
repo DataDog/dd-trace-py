@@ -1,4 +1,7 @@
 import sys
+from typing import Any
+from typing import Callable
+from typing import cast
 
 import vertexai
 
@@ -33,23 +36,29 @@ def _supported_versions() -> dict[str, str]:
     return {"vertexai": ">=1.71.1"}
 
 
-def traced_generate(func, instance, args, kwargs):
+def traced_generate(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     return _traced_generate(func, instance, args, kwargs, instance, False)
 
 
-async def traced_agenerate(func, instance, args, kwargs):
+async def traced_agenerate(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     return await _traced_agenerate(func, instance, args, kwargs, instance, False)
 
 
-def traced_send_message(func, instance, args, kwargs):
+def traced_send_message(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     return _traced_generate(func, instance, args, kwargs, instance._model, True)
 
 
-async def traced_send_message_async(func, instance, args, kwargs):
+async def traced_send_message_async(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     return await _traced_agenerate(func, instance, args, kwargs, instance._model, True)
 
 
-def _request_event(func, instance, args, kwargs, model_instance):
+def _request_event(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any], model_instance: Any
+) -> LlmRequestEvent:
     provider_name, model_name = extract_provider_and_model_name(instance=model_instance, model_name_attr="_model_name")
     # LLMObs reads the model instance and the chat history from the request kwargs. History must be
     # copied before the call since it is modified during the LLM interaction.
@@ -58,7 +67,7 @@ def _request_event(func, instance, args, kwargs, model_instance):
         component=COMPONENT,
         integration_config=config.vertexai,
         service=int_service(None, config.vertexai),
-        resource="%s.%s" % (instance.__class__.__name__, func.__name__),
+        resource="%s.%s" % (instance.__class__.__name__, cast(Any, func).__name__),
         provider=provider_name,
         model=model_name,
         tags={TAG_PROVIDER: provider_name, TAG_MODEL: model_name},
@@ -69,7 +78,14 @@ def _request_event(func, instance, args, kwargs, model_instance):
     )
 
 
-def _traced_generate(func, instance, args, kwargs, model_instance, is_chat):
+def _traced_generate(
+    func: Callable[..., Any],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    model_instance: Any,
+    is_chat: bool,
+) -> Any:
     event = _request_event(func, instance, args, kwargs, model_instance)
     if not kwargs.get("stream", False):
         with core.context_with_event(event):
@@ -88,7 +104,14 @@ def _traced_generate(func, instance, args, kwargs, model_instance, is_chat):
         return make_traced_stream(generations, handler)
 
 
-async def _traced_agenerate(func, instance, args, kwargs, model_instance, is_chat):
+async def _traced_agenerate(
+    func: Callable[..., Any],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    model_instance: Any,
+    is_chat: bool,
+) -> Any:
     event = _request_event(func, instance, args, kwargs, model_instance)
     if not kwargs.get("stream", False):
         with core.context_with_event(event):
@@ -106,7 +129,7 @@ async def _traced_agenerate(func, instance, args, kwargs, model_instance, is_cha
         return make_traced_stream(generations, handler)
 
 
-def patch():
+def patch() -> None:
     if getattr(vertexai, "_datadog_patch", False):
         return
 
@@ -122,7 +145,7 @@ def patch():
     integration_hooks.on_patch(COMPONENT)
 
 
-def unpatch():
+def unpatch() -> None:
     if not getattr(vertexai, "_datadog_patch", False):
         return
 
