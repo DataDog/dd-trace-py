@@ -30,10 +30,6 @@ DATABASE_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.database",
     subscribers=("DatabaseTracingSubscriber",),
 )
-TEMPLATE_SUBSCRIBERS = SubscriberBundle(
-    module="ddtrace._trace.subscribers.template",
-    subscribers=("TemplateRenderSubscriber",),
-)
 MESSAGING_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.messaging",
     subscribers=("MessagingProduceSubscriber", "MessagingConsumeSubscriber"),
@@ -85,7 +81,6 @@ MANUAL_SUBSCRIBER_BUNDLES = (
     SPAN_SUBSCRIBERS,
     HTTP_CLIENT_SUBSCRIBERS,
     DATABASE_SUBSCRIBERS,
-    TEMPLATE_SUBSCRIBERS,
     MESSAGING_SUBSCRIBERS,
     KAFKA_SUBSCRIBERS,
     RABBITMQ_SUBSCRIBERS,
