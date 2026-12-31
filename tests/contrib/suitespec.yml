@@ -2452,6 +2452,7 @@ suites:
       - '@bootstrap'
       - '@contrib'
       - '@rq'
+      - '@datastreams'
       - tests/contrib/rq/*
       - tests/snapshots/tests.contrib.rq.*
     services:
