@@ -7,7 +7,6 @@ from typing import Any
 from typing import ClassVar
 from typing import Optional
 from typing import Union
-from typing import cast
 
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
@@ -25,22 +24,6 @@ if TYPE_CHECKING:
 
 class TracingEvents(Enum):
     SPAN_LIFECYCLE = "span.lifecycle"
-
-
-class ServiceMode(Enum):
-    """How the span of a TracingEvent gets its service and its service source tag (_dd.svc_src).
-
-    The modes keep the service source and version tags of integrations that predate the event API. New integrations
-    use RESOLVE.
-    """
-
-    # Start with event.service, then apply service mapping and set the source, again when the span finishes.
-    RESOLVE = "resolve"
-    # Start with the inherited service, then apply event.service as RESOLVE does, once. The span gets the version
-    # tag of the service it inherited. Without an integration config, start with event.service.
-    RESOLVE_AFTER_START = "resolve_after_start"
-    # Keep the service and source chosen at creation: event.service, or the inherited ones when it is None.
-    KEEP = "keep"
 
 
 @dataclass
@@ -61,9 +44,8 @@ class TracingEvent(Event):
     resolve_service_on_end: bool = field(default=True, init=False)
 
     # These attributes are required but can be known only at instance-creation time.
-    # None leaves the span without a component tag.
-    component: Optional[str] = event_field()
-    integration_config: IntegrationConfig = event_field()
+    component: str = field()
+    integration_config: IntegrationConfig = field()
 
     # operation_name must be provided at __post_init__.
     # This allows to deal with constant and non constant operation name
@@ -85,9 +67,8 @@ class TracingEvent(Event):
     resource: Optional[str] = None
     measured: bool = True
     activate_distributed_headers: bool = False
-    service_mode: ServiceMode = ServiceMode.RESOLVE
     # When the operation started, for spans created after it. None starts the span now. Few spans need it, so it is not
-    # a constructor argument that all others would pay for: set it after creating the event.
+    # a constructor argument: set it after creating the event.
     start_ns: Optional[int] = field(default=None, init=False)
 
     # The tags and the resource that the span started with. The span gets later changes to them when it finishes.
@@ -97,8 +78,8 @@ class TracingEvent(Event):
     @classmethod
     def create(
         cls,
-        component: Optional[str],
-        integration_config: Optional["IntegrationConfig"],
+        component: str,
+        integration_config: "IntegrationConfig",
         operation_name: str,
         span_type: Optional[str],
         span_kind: str,
@@ -110,24 +91,18 @@ class TracingEvent(Event):
         parent: Optional[Union["ActiveTrace", core.ExecutionContext[Any]]] = None,
         resource: Optional[str] = None,
         measured: bool = True,
-        activate_distributed_headers: bool = False,
         resolve_service_on_end: bool = True,
-        service_mode: ServiceMode = ServiceMode.RESOLVE,
-        start_ns: Optional[int] = None,
     ) -> "TracingEvent":
         """This methods allow to dispatch a TracingEvent to create/finish a span
         without having to define a subclass when the span has no additional properties.
 
         This should be used as a replacement to the for context_name in (): _start_span/_finish_span
         in trace_handlers.py
-
-        Without an integration_config, the span does not report an integration as the source of its service.
         """
 
         event = cls(
             component=component,
-            # The fields of categories that need the config stay non-optional, only plain spans can go without.
-            integration_config=cast(IntegrationConfig, integration_config),
+            integration_config=integration_config,
             tags=dict(tags or {}),
             activate=activate,
             use_active_context=use_active_context,
@@ -136,12 +111,8 @@ class TracingEvent(Event):
             parent=parent,
             resource=resource,
             measured=measured,
-            activate_distributed_headers=activate_distributed_headers,
-            service_mode=service_mode,
         )
         event.operation_name = operation_name
-        if start_ns is not None:
-            event.start_ns = start_ns
         setattr(event, "span_type", span_type)
         setattr(event, "span_kind", span_kind)
         if not resolve_service_on_end:

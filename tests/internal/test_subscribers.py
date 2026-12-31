@@ -7,7 +7,6 @@ import pytest
 
 from ddtrace import config
 from ddtrace._trace import trace_handlers
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers._base import ContextUpdateSubscriber
 from ddtrace._trace.subscribers._base import SpanLifecycleSubscriber
@@ -455,8 +454,8 @@ def test_start_ns_is_set_after_the_event_is_created(test_spans):
         operation_name="worker.run",
         span_type="worker",
         span_kind="internal",
-        start_ns=1,
     )
+    event.start_ns = 1
     with core.context_with_event(event) as ctx:
         assert span_from_context(ctx).start_ns == 1
 
@@ -609,31 +608,36 @@ def test_context_exception_does_not_create_or_borrow_span(test_spans):
 
 
 @pytest.mark.parametrize(
-    "service_mode,service,at_start,at_end",
+    "service,item,resolve_on_end,at_start,at_end",
     (
-        (ServiceMode.RESOLVE, "worker-default", ("worker-default", "worker", None), "worker-default"),
-        (ServiceMode.RESOLVE_AFTER_START, "worker-default", ("worker-default", "worker", "1.2"), "application"),
-        (ServiceMode.KEEP, None, ("web", "m", "1.2"), "application"),
+        ("worker-default", None, True, ("worker-default", None), "worker-default"),
+        (None, "worker-default", False, ("worker-default", "1.2"), "application"),
+        (None, None, False, ("web", "1.2"), "application"),
     ),
 )
-def test_service_mode(test_spans, monkeypatch, service_mode, service, at_start, at_end):
-    """What differs is the source, the version, and who wins if the application replaces the service."""
+def test_service_and_version(test_spans, monkeypatch, service, item, resolve_on_end, at_start, at_end):
+    """A service given through the context keeps the version that the span inherits. One on the event does not."""
     TracingSubscriber.register()
     monkeypatch.setattr(config, "service", "web")
     monkeypatch.setattr(config, "version", "1.2")
     with tracer.trace("web.request", service="web"):
-        event = TracingEvent.create(
-            component="worker",
-            integration_config={"_default_service": "worker-default", "integration_name": "worker"},
-            operation_name="worker.run",
-            span_type="worker",
-            span_kind="internal",
-            service=service,
-            service_mode=service_mode,
+        ctx = core.context_with_event(
+            TracingEvent.create(
+                component="worker",
+                integration_config={"_default_service": "worker-default", "integration_name": "worker"},
+                operation_name="worker.run",
+                span_type="worker",
+                span_kind="internal",
+                service=service,
+                resolve_service_on_end=resolve_on_end,
+            )
         )
-        with core.context_with_event(event) as ctx:
+        if item is not None:
+            ctx.set_item("service", item)
+        with ctx:
             span = span_from_context(ctx)
-            assert (span.service, span.get_tag("_dd.svc_src"), span.get_tag("version")) == at_start
+            assert (span.service, span.get_tag("version")) == at_start
+            assert span.get_tag("_dd.svc_src") == "worker"
             span.service = "application"
     assert span.service == at_end
 
@@ -671,7 +675,7 @@ def _worker_event(**kwargs):
         span_type="worker",
         span_kind="internal",
         component="test",
-        integration_config=None,
+        integration_config={},
         **kwargs,
     )
 
@@ -847,14 +851,3 @@ def test_signal_to_stop_before_the_span_exists_leaves_the_enclosing_span_alone(t
         assert (request.finished, request.error, request.service) == (False, 0, "web")
         assert tracer.current_span() is request
     assert test_spans.pop() == [request]
-
-
-@pytest.mark.parametrize("service_mode", list(ServiceMode))
-def test_service_without_integration_config(test_spans, service_mode):
-    """The service and its source are those of a span created with an explicit service."""
-    TracingSubscriber.register()
-    with core.context_with_event(_worker_event(service="worker-service", service_mode=service_mode)) as ctx:
-        span = span_from_context(ctx)
-        assert span.service == "worker-service"
-    assert span.service == "worker-service"
-    assert span.get_tag("_dd.svc_src") == "m"

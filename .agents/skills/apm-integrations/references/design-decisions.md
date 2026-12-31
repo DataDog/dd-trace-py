@@ -110,11 +110,16 @@ headers are known, so completion does not overwrite later changes. Event subclas
 `tag_http_meta_on_end = False` to skip completion tagging entirely, and
 `resolve_service_on_end = False` to keep a service changed during the request.
 
-Direct-span integrations moved onto events keep the spans they emit today. `ServiceMode` in
-`ddtrace/_trace/events.py` covers their service and version tags: `KEEP` for spans that never called
-`set_service_and_source`, `RESOLVE_AFTER_START` for spans that called it after `tracer.trace()`. A `component` or
-`span_type` of `None`, or an empty `span_kind`, leaves that value off the span, and `measured=False` leaves it
-unmeasured. `start_ns`, set after creating the event, backdates a span.
+Direct-span integrations moved onto events keep the spans they emit today:
+
+- A span that starts with a service other than the one of its trace gets no `version` tag. If the integration set the
+  service after `tracer.trace()`, the span has the inherited version. To keep it, leave `event.service` empty and call
+  `ctx.set_item("service", service)` on the context before entering it.
+- If the integration did not set the service again at the end, set `resolve_service_on_end=False`. A service that the
+  application sets during the operation then stays.
+- A `span_type` of `None`, or an empty `span_kind`, leaves that value off the span. `measured=False` leaves it
+  unmeasured. `start_ns`, set after creating the event, backdates a span.
+
 New integrations use the defaults.
 
 Change `event.tags` and `event.resource` for what the integration learns during the operation: the span gets the changes
