@@ -16,6 +16,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal import service
 from ddtrace.internal import uwsgi
 from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.internal.datadog.profiling import gc_monitor
 from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.module import ModuleWatchdog
@@ -615,6 +616,18 @@ class _ProfilerInstance(service.Service):
             # Start collectors (stack, memory, etc.)
             self._start_collectors()
 
+            if profiling_config.gc.enabled and not gc_monitor.is_available:
+                LOG.debug("GC monitor is not available: %s", gc_monitor.failure_msg)
+            elif profiling_config.gc.enabled:
+                try:
+                    gc_monitor.start(
+                        interval_ms=profiling_config.gc.interval_s * 1000,
+                        referrers_enabled=profiling_config.gc.referrers_enabled,
+                    )
+                    LOG.debug("GC monitor started (interval=%ds)", profiling_config.gc.interval_s)
+                except Exception:
+                    LOG.error("Failed to start GC monitor", exc_info=True)
+
             # Start the upload scheduler
             if self._scheduler is not None:
                 self._scheduler.start()
@@ -662,6 +675,14 @@ class _ProfilerInstance(service.Service):
 
         # Reset endpoint counter to prevent it from growing forever
         self._disable_endpoint_collection()
+
+        # Signal the GC monitor to stop. This is a fire-and-forget stop -- no
+        # final snapshot is taken and we do not block waiting for the thread.
+        if profiling_config.gc.enabled and gc_monitor.is_available:
+            try:
+                gc_monitor.stop()
+            except Exception:
+                LOG.debug("Exception while stopping GC monitor", exc_info=True)
 
         for col in reversed(self._collectors):
             try:

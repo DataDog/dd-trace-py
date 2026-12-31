@@ -3007,6 +3007,27 @@
         "default": null
       }
     ],
+    "DD_PROFILING_GC_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
+    "DD_PROFILING_GC_INTERVAL": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "60"
+      }
+    ],
+    "DD_PROFILING_GC_REFERRERS": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
     "DD_PROFILING_GC_TIME_ENABLED": [
       {
         "implementation": "A",

@@ -720,6 +720,39 @@ class ProfilingConfigException(DDConfig):
     )
 
 
+class ProfilingConfigGC(DDConfig):
+    __item__ = __prefix__ = "gc"
+
+    enabled = DDConfig.v(
+        bool,
+        "enabled",
+        default=True,
+        help_type="Boolean",
+        help="Whether to enable the GC reference-tree monitor",
+    )
+
+    interval_s = DDConfig.v(
+        int,
+        "interval",
+        default=60,
+        validator=_validate_positive_int,
+        help_type="Integer",
+        help="Interval in seconds between GC snapshots",
+    )
+
+    referrers_enabled = DDConfig.v(
+        bool,
+        "referrers",
+        default=False,
+        help_type="Boolean",
+        help=(
+            "Whether to walk references (``gc.get_referents``) to build the type->type "
+            "reference tree. Produces the 'rt' reference graph but is expensive on "
+            "large heaps."
+        ),
+    )
+
+
 # Include all the sub-configs
 ProfilingConfig.include(ProfilingConfigStack, namespace="stack")
 ProfilingConfig.include(ProfilingConfigLock, namespace="lock")
@@ -729,6 +762,7 @@ ProfilingConfig.include(ProfilingConfigNativeHeap, namespace="native_heap")
 ProfilingConfig.include(ProfilingConfigGCTime, namespace="gc_time")
 ProfilingConfig.include(ProfilingConfigPytorch, namespace="pytorch")
 ProfilingConfig.include(ProfilingConfigException, namespace="exception")
+ProfilingConfig.include(ProfilingConfigGC, namespace="gc")
 
 config = ProfilingConfig()
 
