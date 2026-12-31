@@ -67,7 +67,8 @@ class FunctionInvocationSubscriber(TracingSubscriber[FunctionInvocationEvent]):
         for carrier in event.parent_carriers:
             parent_context = _context_from_carrier(carrier)
             if parent_context is not None:
-                event.parent = parent_context
+                event.distributed_context = parent_context
+                event.use_active_context = False
                 break
         super()._on_context_started(ctx)
 
