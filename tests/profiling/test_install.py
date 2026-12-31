@@ -888,6 +888,62 @@ def test_install_enabled_runtime_start_in_fork_child_keeps_child_registrations()
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
 
 
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env=dict(
+        DD_PROFILING_ENABLED="armed",
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_install_enabled_runtime_start_in_fork_child_keeps_cpu_time",
+    ),
+    parametrize=dict(TEST_START_FROM_OTHER_THREAD=["0", "1"]),
+    err=None,
+)
+def test_install_enabled_runtime_start_in_fork_child_keeps_cpu_time() -> None:
+    """The thread that forked keeps its CPU time in the child, whichever thread starts the profiler there."""
+    import os
+    import threading
+    import time
+    import traceback
+
+    def burn_cpu() -> None:
+        end = time.thread_time() + 1.0
+        while time.thread_time() < end:
+            pass
+
+    def run_in_child() -> None:
+        from ddtrace.profiling import Profiler
+        from tests.profiling.collector import pprof_utils
+
+        p = Profiler()
+        if os.environ["TEST_START_FROM_OTHER_THREAD"] == "1":
+            # Remote Config starts the profiler from its own thread.
+            starter = threading.Thread(target=p.start)
+            starter.start()
+            starter.join()
+        else:
+            p.start()
+        burn_cpu()
+        p.stop()
+
+        output_filename = os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid())
+        profile = pprof_utils.parse_newest_profile(output_filename)
+        cpu_time_index = pprof_utils.get_sample_type_index(profile, "cpu-time")
+        samples = pprof_utils.get_samples_with_function(profile, profile.sample, "burn_cpu")
+        assert samples
+        assert sum(sample.value[cpu_time_index] for sample in samples) > 0.5e9
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            run_in_child()
+        except BaseException:
+            traceback.print_exc()
+            os._exit(1)
+        os._exit(0)
+
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
 @pytest.mark.skipif(
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
