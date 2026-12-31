@@ -440,10 +440,12 @@ class TestRunner:
             project_identity = project_file.read_bytes()
             project_requirement = "-e ."
 
+        # The tracer under test owns its split runtime versions, including transitive pins from integrations.
         filtered = "".join(
             line
             for line in contents.splitlines(keepends=True)
-            if line.partition("==")[0].strip().casefold() != "ddtrace"
+            if line.partition("==")[0].strip().casefold().replace("_", "-")
+            not in {"ddtrace", "ddtrace-internal", "ddtrace-native"}
         )
         if filtered and not filtered.endswith("\n"):
             filtered += "\n"

@@ -5,6 +5,8 @@
   stage: tests
   extends: .retry_on_all_failure
   variables:
+    # These jobs install the wheel from a temporary directory outside the checkout.
+    UV_CONFIG_FILE: "${CI_PROJECT_DIR}/.gitlab/prerequisite-wheels.toml"
     DD_IAST_ENABLED: "false"
     DD_REMOTE_CONFIGURATION_ENABLED: "false"
 

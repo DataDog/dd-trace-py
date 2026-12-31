@@ -153,3 +153,28 @@ class TestConfigureCIITREnvironment:
         assert env["DD_CIVISIBILITY_ITR_ENABLED"] == "true"
         assert env["_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING"] == "1"
         assert env["_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE"] == "true"
+
+
+@pytest.mark.parametrize("in_ci", [False, True])
+def test_tracer_under_test_owns_split_runtime_versions(run_tests_mod, tmp_path, monkeypatch, in_ci):
+    monkeypatch.setattr(run_tests_mod, "ROOT", tmp_path)
+    instance = run_tests_mod.TestRunner()
+    instance.in_ci = in_ci
+    lockfile = tmp_path / "locked.txt"
+    lockfile.write_text(
+        "datadog-lambda==8.128.0\nddtrace==4.15.2\nddtrace-internal==0.6.0\nddtrace_native==0.4.0\nrequests==2.32.5\n"
+    )
+    environment = types.SimpleNamespace(hash="lambda", python="3.12", lockfile=lockfile)
+    if in_ci:
+        wheels = tmp_path / run_tests_mod.DDTRACE_TEST_WHEEL_ROOT / "3.12"
+        wheels.mkdir(parents=True)
+        wheel = wheels / "ddtrace-4.19.0rc1-cp312-cp312-manylinux2014_x86_64.whl"
+        wheel.write_bytes(b"tracer wheel")
+        project = str(wheel)
+    else:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "ddtrace"\nversion = "4.19.0rc1"\n')
+        project = "-e ."
+
+    prepared = instance._prepare_environment(environment)
+
+    assert prepared.requirements_contents == f"datadog-lambda==8.128.0\nrequests==2.32.5\n{project}\n"

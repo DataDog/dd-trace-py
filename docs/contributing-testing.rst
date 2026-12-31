@@ -223,8 +223,9 @@ Then rebuild the environment so that the ddtrace installation is refreshed:
 Why is my CI run failing with a message about requirements files?
 -----------------------------------------------------------------
 
-Test environments use committed dependency locks. After changing an environment's dependency definition, regenerate
-the locks and commit both changes:
+Test environments use committed dependency locks. Integration locks may include an older tracer and its split runtime
+packages. The runner uses the tracer under test and its pinned native and internal packages instead.
+After changing an environment's dependency definition, regenerate the locks and commit both changes:
 
 .. code-block:: bash
 
