@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    kafka-python: Adds tracing and Data Streams Monitoring support for ``kafka-python`` 2.0.2 and later, with spans for produce and consume operations and, when ``DD_DATA_STREAMS_ENABLED=true``, Data Streams Monitoring checkpoints and consumer lag.
+    The integration is enabled by default and can be disabled with ``DD_TRACE_KAFKA_PYTHON_ENABLED=false``; set its service name with ``DD_KAFKA_PYTHON_SERVICE``.
