@@ -286,6 +286,15 @@ It is declarative, machine-readable metadata describing what the integration ins
 listing Datadog integrations do not have to parse tracer code. It has no effect at runtime and is not
 included in the published package.
 
+The public `Integration Manifest v1 JSON Schema <https://github.com/DataDog/schema/blob/main/integration-manifest/v1/manifest.schema.json>`__
+defines the required fields and the allowed ``category`` and ``systems`` values for all Datadog tracing libraries.
+Whether you write a manifest by hand or with a coding agent, read the current schema before choosing values and
+validate the manifest against it before committing. Tools can fetch the raw schema from:
+
+.. code-block:: text
+
+    https://raw.githubusercontent.com/DataDog/schema/main/integration-manifest/v1/manifest.schema.json
+
 Here is the ``aiokafka`` manifest:
 
 .. code-block:: yaml
@@ -357,10 +366,21 @@ Keep the fields in this order:
     If the oldest result only moves or renames the file, repeat the command with the older path, for example
     ``ddtrace/contrib/<integration>/patch.py``, until you reach the commit that added working instrumentation.
 
-``category`` and ``systems`` values come from a shared taxonomy that is not part of this repository. Only use values
-that already appear in other manifests under ``ddtrace/contrib/internal/``, and never introduce a new one. If no
-category fits, use ``other``; if no system fits, use ``[]``. If you think a new value is needed, or you are unsure
-which value applies, say so in the pull request description so a reviewer can confirm it.
+Only use ``category`` and ``systems`` values listed in the schema's ``items.enum`` for that field. Do not copy them
+from other manifests without checking the schema. To decide which values apply, read the rules in
+``x-category-applicability`` and ``x-system-applicability``, then the entry for each candidate value in
+``x-category-definitions`` and ``x-system-definitions``. If the field descriptions above and the schema disagree,
+follow the schema. If no category fits, use ``other``; if no system fits, use ``[]``. If you think a new value is
+needed, follow
+`Proposing a value <https://github.com/DataDog/schema/blob/main/integration-manifest/README.md#proposing-a-value>`__
+in the schema repository, and do not use the value here until it is in the published schema. If you are unsure which
+value applies, say so in the pull request description so a reviewer can confirm it.
+
+Validate every new or edited manifest against the published schema, using any tool or editor that supports JSON Schema
+draft-07, and fix every error. The schema cannot check everything: also confirm that the fields are in the order above,
+that the lists are sorted, that ``name`` and ``packages`` match ``registry.yaml``, that ``creation_date`` is quoted and
+comes from the Git history, and that ``description``, ``category``, and ``systems`` match what the patch code
+instruments.
 
 Most changes to an existing integration do not touch its manifest. Bug fixes, refactors, new tags,
 configuration options, and supported-version changes leave it as is. Update the manifest only when:
@@ -383,7 +403,7 @@ The following is the check list for ensuring you have all of the components to h
 
 - Define `patch` and `unpatch` functions for your new integration under ``ddtrace/contrib/internal/your_integration_name``.
 - Document your integration in a ``ddtrace/contrib/internal/<integration_name>/__init__.py`` module and reference the doc string in ``docs/integrations.rst``.
-- An integration manifest at ``ddtrace/contrib/internal/<integration_name>/<integration_name>.manifest.yaml`` (see "What is an integration manifest?" above).
+- An integration manifest at ``ddtrace/contrib/internal/<integration_name>/<integration_name>.manifest.yaml``, validated against the public v1 JSON Schema (see "What is an integration manifest?" above).
 - Test code for the above in ``tests/contrib/your_integration_name``.
 - The test environment and GitLab CI configuration in ``tests/contrib/suitespec.yml``.
 - Your integration added to ``PATCH_MODULES`` in ``ddtrace/_monkey.py`` to enable auto instrumentation for it.

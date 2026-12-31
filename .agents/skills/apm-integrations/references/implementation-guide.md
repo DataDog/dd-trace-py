@@ -20,6 +20,12 @@ steps affected by the change.
 - Add dependency metadata to `scripts/integration_registry/registry.yaml` and
   `ddtrace/contrib/internal/<name>/<name>.manifest.yaml`. Follow the manifest section of
   [contributing-integrations](../../../../docs/contributing-integrations.rst), including matching package names.
+- Before choosing manifest `category` or `systems` values, fetch the public
+  [v1 JSON Schema](https://raw.githubusercontent.com/DataDog/schema/main/integration-manifest/v1/manifest.schema.json)
+  and read its enums, applicability rules, and definitions; do not infer allowed values from existing
+  manifests. Validate every new or edited manifest against it with tooling already available in your
+  environment, and fix all errors. If you cannot fetch the schema or validate against it, report the
+  manifest as not validated.
 
 ## LLMObs additions
 
