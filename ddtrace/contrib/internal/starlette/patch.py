@@ -11,7 +11,6 @@ from starlette.middleware import Middleware
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import copy_server_url_tags
 from ddtrace.contrib.internal.asgi.middleware import _DD_ROUTE_RESOURCE_RESOLVER
@@ -403,7 +402,7 @@ def _trace_background_tasks(module):
                 span_kind="",
                 use_active_context=False,
                 measured=False,
-                service_mode=ServiceMode.KEEP,
+                resolve_service_on_end=False,
             )
             with core.context_with_event(event) as ctx:
                 if current_span:
