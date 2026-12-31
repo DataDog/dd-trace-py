@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from ddtrace.appsec._iast._iast_request_context import get_iast_reporter
@@ -77,6 +79,12 @@ def test_code_injection_eval_globals_ignores_caller_locals(iast_context_defaults
 def test_code_injection_eval_assignment_does_not_change_caller_scope(iast_context_defaults, scope):
     assert mod.pt_eval_assignment("[local_value := 99, leaked_name := 5]", *scope) == 1
     assert not hasattr(mod, "leaked_name")
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="eval shares its locals between calls before Python 3.13")
+def test_code_injection_eval_assignment_in_class_comprehension(iast_context_defaults):
+    result = mod.pt_eval_assignment_in_class_comprehension("(marker := 2)", "locals().get('marker')")
+    assert result is None
 
 
 def test_code_injection_eval_globals_locals(iast_context_defaults):

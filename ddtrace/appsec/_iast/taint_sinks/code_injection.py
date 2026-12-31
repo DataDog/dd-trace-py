@@ -98,9 +98,10 @@ def _iast_coi(wrapped, instance, args, kwargs):
                 func_globals = caller_frame.f_globals
                 if func_locals is None:
                     func_locals = caller_frame.f_locals
-                    if caller_frame.f_code.co_flags & inspect.CO_OPTIMIZED and not isinstance(func_locals, dict):
-                        # Since Python 3.13, f_locals of a function writes through to its variables, while
-                        # eval works on a snapshot.
+                    if not isinstance(func_locals, dict) and type(func_locals) is type(frames.f_locals):
+                        # Since Python 3.13, f_locals of a function or comprehension is a proxy that writes
+                        # through to its variables, while eval works on a snapshot. This function's own frame
+                        # gives the proxy type: other mappings are class namespaces, which eval uses directly.
                         func_locals = dict(func_locals)
     except Exception as e:
         iast_propagation_sink_point_debug_log(f"Error in _iast_code_injection. {e}")

@@ -28,6 +28,13 @@ def pt_eval_assignment(origin_string, *scope):
     return local_value
 
 
+def pt_eval_assignment_in_class_comprehension(origin_string, read_string):
+    class Scope:
+        result = [(eval(origin_string), eval(read_string))[1] for _ in (1,)]
+
+    return Scope.result[0]
+
+
 def pt_eval_globals_locals(origin_string):
     z = 15  # noqa: F841
     globals_dict = {"x": 10}
