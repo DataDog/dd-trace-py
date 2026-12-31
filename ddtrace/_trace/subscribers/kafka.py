@@ -79,7 +79,7 @@ class KafkaProduceSubscriber(MessagingProduceSubscriber):
     def on_ended(
         cls,
         ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: KafkaProducerEvent = ctx.event
         set_kafka_meta(
@@ -132,8 +132,6 @@ class KafkaConsumeSubscriber(MessagingConsumeSubscriber):
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: KafkaConsumeEvent = ctx.event
-        if event.integration_config.distributed_tracing_enabled and event.propagation_as_span_links:
-            event.span_links.extend(cls._extract_context(headers) for headers in event.message_headers)
         try:
             super()._on_context_ended(ctx, exc_info)
         finally:
@@ -145,10 +143,12 @@ class KafkaConsumeSubscriber(MessagingConsumeSubscriber):
     def on_ended(
         cls,
         ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: KafkaConsumeEvent = ctx.event
         span = span_from_context(ctx)
+        if event.integration_config.distributed_tracing_enabled and event.propagation_as_span_links:
+            cls._link_upstream(ctx, [cls._extract_context(headers) for headers in event.message_headers])
         set_kafka_meta(
             span,
             cluster_id=event.cluster_id,
