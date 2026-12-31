@@ -28,8 +28,9 @@ def test_asyncio_gather_started_before_profiler() -> None:
     async def parent() -> None:
         task = asyncio.create_task(child(), name="gather-child")
         gathering = asyncio.gather(task)
-        # No hook sees the gather: the sampler must find the parent from CPython's record alone.
-        p.start()
+        # No hook sees the gather: the sampler must find the parent from CPython's record alone. Start once the
+        # parent awaits, as a parent that is running is not stitched below the child.
+        asyncio.get_running_loop().call_soon(p.start)
         await gathering
 
     try:
@@ -115,3 +116,46 @@ def test_asyncio_gather_caller_runs_before_awaiting() -> None:
     ]
     # The child sleeps: the parent's running frames are not part of its samples.
     assert not child_names, f"{len(child_names)} of {len(spinning)} spin samples are labeled with the child"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="CPython records the awaiting Tasks from 3.14")
+@pytest.mark.subprocess(
+    env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_tasks_waiting_on_each_other",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+    ),
+    err=None,
+)
+def test_asyncio_tasks_waiting_on_each_other() -> None:
+    import asyncio
+    import os
+
+    from ddtrace.internal.datadog.profiling import stack
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    assert stack.is_available, stack.failure_msg
+    p = profiler.Profiler()
+
+    async def main() -> None:
+        first = asyncio.current_task()
+        assert first is not None
+        first.set_name("cycle-first")
+
+        async def second() -> None:
+            await asyncio.wait([first], timeout=0.8)
+
+        task = asyncio.create_task(second(), name="cycle-second")
+        # Both wait edges exist when the profiler starts.
+        asyncio.get_running_loop().call_later(0.05, p.start)
+        await asyncio.wait([task], timeout=1)
+
+    try:
+        asyncio.run(main())
+    finally:
+        p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    task_names = set(pprof_utils.get_label_str_values(profile, profile.sample, "task name"))
+    # Each Task waits on the other, so the cycle leaves no leaf unless the sampler breaks it.
+    assert task_names & {"cycle-first", "cycle-second"}, task_names
