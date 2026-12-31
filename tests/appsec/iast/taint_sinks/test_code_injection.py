@@ -73,6 +73,12 @@ def test_code_injection_eval_globals_ignores_caller_locals(iast_context_defaults
     assert data["vulnerabilities"][0]["type"] == VULN_CODE_INJECTION
 
 
+@pytest.mark.parametrize("scope", [(), (None, None)])
+def test_code_injection_eval_assignment_does_not_change_caller_scope(iast_context_defaults, scope):
+    assert mod.pt_eval_assignment("[local_value := 99, leaked_name := 5]", *scope) == 1
+    assert not hasattr(mod, "leaked_name")
+
+
 def test_code_injection_eval_globals_locals(iast_context_defaults):
     """Validate globals and locals of the function"""
 

@@ -22,6 +22,12 @@ def pt_eval_globals_with_shadowing_local(origin_string):
     return eval(origin_string, {"x": 5, "y": 10})
 
 
+def pt_eval_assignment(origin_string, *scope):
+    local_value = 1
+    eval(origin_string, *scope)
+    return local_value
+
+
 def pt_eval_globals_locals(origin_string):
     z = 15  # noqa: F841
     globals_dict = {"x": 10}

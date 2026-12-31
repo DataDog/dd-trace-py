@@ -12,6 +12,7 @@ from ddtrace.appsec._iast.constants import VULN_CODE_INJECTION
 from ddtrace.appsec._iast.taint_sinks._base import VulnerabilityBase
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
+from ddtrace.internal.utils import get_argument_value
 
 
 log = get_logger(__name__)
@@ -82,9 +83,8 @@ def _iast_coi(wrapped, instance, args, kwargs):
         # See ddtrace/internal/iast/product.py for detailed explanation.
         import inspect
 
-        func_globals = args[1] if len(args) > 1 else kwargs.get("globals")
-        func_locals = args[2] if len(args) > 2 else kwargs.get("locals")
-        func_locals_copy_to_check = None
+        func_globals = get_argument_value(args, kwargs, 1, "globals", optional=True)
+        func_locals = get_argument_value(args, kwargs, 2, "locals", optional=True)
 
         # Like eval, take the caller's locals only along with its globals: when globals are given,
         # missing locals default to them. inspect.currentframe is not available in some Python
@@ -98,28 +98,15 @@ def _iast_coi(wrapped, instance, args, kwargs):
                 func_globals = caller_frame.f_globals
                 if func_locals is None:
                     func_locals = caller_frame.f_locals
-                    func_locals_copy_to_check = func_locals.copy() if func_locals else None
+                    if caller_frame.f_code.co_flags & inspect.CO_OPTIMIZED and not isinstance(func_locals, dict):
+                        # Since Python 3.13, f_locals of a function writes through to its variables, while
+                        # eval works on a snapshot.
+                        func_locals = dict(func_locals)
     except Exception as e:
         iast_propagation_sink_point_debug_log(f"Error in _iast_code_injection. {e}")
         return wrapped(*args, **kwargs)
 
-    res = wrapped(args[0], func_globals, func_locals)
-
-    # We need to perform this `func_locals_copy_to_check` check because of how Python handles `eval()` depending
-    # on whether `locals` is provided. If we have code like `def evaluate(n): return n` and we call
-    # `eval(code, my_globals)`, the new function will be stored in `my_globals["evaluate"]`. However, if we call
-    # `eval(code, my_globals, my_locals)`, then the function will be stored in `my_locals["evaluate"]`. So, if `eval()`
-    # is called without a `locals` argument, we need to transfer the newly created code from the local
-    # context to the global one.
-    try:
-        if func_locals_copy_to_check is not None:
-            diff_keys = set(func_locals) - set(func_locals_copy_to_check)
-            for key in diff_keys:
-                func_globals[key] = func_locals[key]
-    except Exception as e:
-        iast_propagation_sink_point_debug_log(f"Error in _iast_code_injection. {e}")
-
-    return res
+    return wrapped(args[0], func_globals, func_locals)
 
 
 def _iast_report_code_injection(code_string: str):
