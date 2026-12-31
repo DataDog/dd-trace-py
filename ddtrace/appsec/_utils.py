@@ -2,7 +2,6 @@
 
 import collections
 import functools
-import logging
 import sys
 import typing
 from typing import Any
@@ -23,10 +22,6 @@ from ddtrace.internal.utils.http import classify_media_type
 
 
 log = get_logger(__name__)
-
-_TRUNC_STRING_LENGTH = 1
-_TRUNC_CONTAINER_DEPTH = 4
-_TRUNC_CONTAINER_SIZE = 2
 
 
 class Truncation_result:
@@ -344,8 +339,3 @@ class _UserInfoRetriever:
         if name:
             user_extra_info["name"] = self.get_name()
         return user_id, user_extra_info
-
-
-def add_context_log(logger: logging.Logger, msg: str, offset: int = 0) -> str:
-    filename, line_number, function_name, _stack_info = logger.findCaller(False, 3 + offset)
-    return f"{msg}[{filename}, line {line_number}, in {function_name}]"

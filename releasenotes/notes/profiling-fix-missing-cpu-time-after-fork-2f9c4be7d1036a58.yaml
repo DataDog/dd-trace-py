@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where the CPU time of the main thread is missing from profiles when the profiler is
+    started in a forked process on Python 3.12 and earlier.
