@@ -2168,6 +2168,49 @@ def test_failing_span_modifier_does_not_break_the_request(tracer: Any, test_span
     assert spans["wsgi.request"].get_tag("http.status_code") == "200"
 
 
+class _ClosableResponse:
+    def __init__(self) -> None:
+        self.closed = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        return iter([b"body"])
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+@pytest.mark.parametrize("exception", [ValueError, KeyboardInterrupt])
+def test_failing_application_span_modifier(tracer: Any, test_spans: Any, exception: type[BaseException]) -> None:
+    class Middleware(DDWSGIMiddleware):
+        def _application_span_modifier(self, app_span: Span, environ: Any, result: Any) -> None:
+            raise exception
+
+    response = _ClosableResponse()
+    middleware = Middleware(lambda environ, start_response: response)
+    with override_global_config(dict(_raise=False)):
+        if exception is KeyboardInterrupt:
+            with pytest.raises(KeyboardInterrupt):
+                middleware(_environ(), lambda *args: None)
+        else:
+            result = middleware(_environ(), lambda *args: None)
+            assert list(result) == [b"body"]
+            result.close()
+    assert response.closed == 1
+
+
+def test_response_that_hides_its_class_is_served(tracer: Any, test_spans: Any) -> None:
+    class Response(_ClosableResponse):
+        @property
+        def __class__(self) -> Any:
+            raise AttributeError("__class__")
+
+    result = DDWSGIMiddleware(lambda environ, start_response: Response())(_environ(), lambda *args: None)
+    assert list(result) == [b"body"]
+    result.close()
+    span = next(span for span in test_spans.pop() if span.name == "wsgi.response")
+    assert span.get_tag("result_class") is None
+
+
 def test_wsgi_completion_keeps_request_span_changes_made_while_streaming(tracer: Any, test_spans: Any) -> None:
     roots: list[Span] = []
 

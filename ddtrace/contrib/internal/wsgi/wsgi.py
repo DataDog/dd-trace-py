@@ -210,6 +210,17 @@ def _send_override(start_response: Callable[..., Any], override: ResponseOverrid
     return [body]
 
 
+def _close_unsent_response(response: Iterable[Any]) -> None:
+    """Close the application's response after a setup failure: the server never receives an iterable to close."""
+    # Looking up close() runs application code too, so it is guarded with the call to keep
+    # the original setup failure.
+    try:
+        if (close := getattr(response, "close", None)) is not None:
+            close()
+    except Exception:
+        log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+
+
 def _complete_response(
     ctx: core.ExecutionContext[WSGIRequestEvent],
     response_ctx: core.ExecutionContext[TracingEvent],
@@ -380,14 +391,7 @@ class _DDWSGIMiddlewareBase:
                 application_exc_info = sys.exc_info()
                 # End the request span here: security analysis still reads its final tags, and stops below.
                 ctx.dispatch_ended_event(*application_exc_info)
-                # The server never receives an iterable to close, so close the application's response here.
-                # Looking up close() runs application code too, so it is guarded with the call to keep
-                # the original setup failure.
-                try:
-                    if (close := getattr(closing_iterable, "close", None)) is not None:
-                        close()
-                except Exception:
-                    log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+                _close_unsent_response(closing_iterable)
                 raise
             finally:
                 # Security analysis ends at application return, before deferred response iteration.
@@ -439,7 +443,13 @@ class _DDWSGIMiddlewareBase:
                 # start_response already sent the status and headers if the request was blocked there.
                 if override := self._blocked_response(ctx, environ):
                     response = [override[2]]
-                self._application_span_modifier(app_span, environ, response)
+                try:
+                    self._application_span_modifier(app_span, environ, response)
+                except BaseException as exc:
+                    if config._raise or not isinstance(exc, Exception):
+                        _close_unsent_response(response)
+                        raise
+                    log.debug("Failed to apply WSGI application span modifier", exc_info=True)
         return response
 
     def _blocked_response(
@@ -685,6 +695,7 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
                 log.debug("Failed to apply WSGI span modifier", exc_info=True)
 
     def _response_span_modifier(self, resp_span, response):
-        # A response iterable reports the class of the object it wraps, which may have no __name__.
-        if resp_class := getattr(response.__class__, "__name__", None):
-            resp_span._set_attribute("result_class", resp_class)
+        # A response iterable reports the class of the object it wraps, which may have no __name__ or hide its class.
+        with contextlib.suppress(Exception):
+            if resp_class := getattr(response.__class__, "__name__", None):
+                resp_span._set_attribute("result_class", resp_class)
