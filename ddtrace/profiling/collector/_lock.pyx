@@ -12,6 +12,7 @@ import sys
 import time
 from types import CodeType
 from types import FrameType
+from types import MemberDescriptorType as _MEMBER_DESCRIPTOR_TYPE
 from types import ModuleType
 from types import TracebackType
 from typing import Any
@@ -30,6 +31,7 @@ from ddtrace.trace import Tracer
 
 from cpython.object cimport PyObject
 from cpython.pystate cimport PyFrameObject
+from cpython.ref cimport Py_DECREF
 
 from ddtrace.profiling._threading import get_thread_name, get_thread_native_id
 from ddtrace.profiling.collector._sampler cimport CaptureSampler
@@ -59,6 +61,26 @@ _ALWAYS_EXCLUDED_MODULES: frozenset = frozenset({
 
 cdef extern from "Python.h":
     PyFrameObject* PyEval_GetFrame()
+    PyObject* PyObject_GenericGetDict(object obj, void* context)
+    void PyErr_Clear()
+    bint PyType_Check(object obj)
+    bint PyDict_Check(object obj)
+    bint PyModule_Check(object obj)
+    bint PyUnicode_CheckExact(object obj)
+
+# Read type.__dict__ and type.__mro__ through their C descriptors so metaclass
+# hooks never run while the profiled lock is held.
+_type_dict_descriptor: Any = type.__dict__["__dict__"]
+_type_mro_descriptor: Any = type.__dict__["__mro__"]
+
+# Exact _thread._local stores its per-thread dict via tp_getattro rather than
+# tp_dictoffset; only the exact base type is safe because subclasses may run __init__.
+_THREAD_LOCAL_TYPE: Any = getattr(_thread, "_local", None)
+_local_ga_descriptor: Any = (
+    _type_dict_descriptor.__get__(_THREAD_LOCAL_TYPE).get("__getattribute__")
+    if _THREAD_LOCAL_TYPE is not None
+    else None
+)
 
 # Source of _ProfiledLock._profiling_generation values; never reused, so 0 always means stopped.
 cdef unsigned long long _last_profiling_generation = 0
@@ -394,41 +416,86 @@ class _ProfiledLock:
             pass  # nosec
 
     def _find_name(self, var_dict: dict[str, Any]) -> Optional[str]:
-        cdef str name
-        cdef str attribute
+        """Search var_dict for the variable name holding this lock.
+
+        Runs while the profiled lock is held, so it must never execute user code
+        (no __getattribute__, __getattr__, __class__, custom dict.items, or
+        metaclass hooks).
+        """
+        cdef object name
+        cdef object attribute
         cdef object value
         cdef object instance_dict
+        cdef object class_dict
         cdef object klass
         cdef object attr_val
-        for name, value in var_dict.items():
-            if name.startswith("__") or isinstance(value, ModuleType):
+        cdef object slot_desc
+        cdef PyObject* raw_dict
+
+        items = dict.items(var_dict) if PyDict_Check(var_dict) else var_dict.items()
+        for name, value in items:
+            if not PyUnicode_CheckExact(name) or (<str>name).startswith("__") or PyModule_Check(value):
                 continue
 
             if value is self:
-                return name
+                return <str>name
 
-            if config.lock.name_inspect_dir:
-                # Use __dict__ rather than dir + getattr to avoid invoking
-                # arbitrary descriptors. Some third-party descriptors (e.g. Ray's get_actor_name)
-                # crash the process when accessed from a non-actor worker context.
-                instance_dict = getattr(value, "__dict__", None)
-                if instance_dict is None:
-                    # No __dict__ (built-in or __slots__-only). Slot attributes are backed
-                    # by C-level member_descriptors, not arbitrary user descriptors, so
-                    # getattr is safe here.
-                    for klass in type(value).__mro__:
-                        available_attributes = (
-                            a for a in getattr(klass, "__slots__", ()) if not a.startswith("__")
-                        )
-                        for attribute in available_attributes:
-                            if getattr(value, attribute, None) is self:
-                                return attribute
+            if not config.lock.name_inspect_dir:
+                continue
 
+            # Class objects: read tp_dict via type.__dict__ descriptor. Never call
+            # PyObject_GenericGetDict on a type; on Python 3.12+ static builtin
+            # types like int have tp_dict == NULL and it would mutate them.
+            if PyType_Check(value):
+                class_dict = _type_dict_descriptor.__get__(value)
+                for attribute, attr_val in class_dict.items():
+                    if PyUnicode_CheckExact(attribute) and not (<str>attribute).startswith("__") and attr_val is self:
+                        return <str>attribute
+                continue
+
+            # Instance dict: PyObject_GenericGetDict reads the C dict slot directly,
+            # bypassing __getattribute__ and @property __dict__.
+            raw_dict = PyObject_GenericGetDict(value, NULL)
+            if raw_dict is NULL:
+                PyErr_Clear()
+                if (
+                    _THREAD_LOCAL_TYPE is not None
+                    and type(value) is _THREAD_LOCAL_TYPE
+                    and _local_ga_descriptor is not None
+                ):
+                    instance_dict = _local_ga_descriptor(value, "__dict__")
+                else:
+                    instance_dict = None
+            else:
+                instance_dict = <object>raw_dict
+                Py_DECREF(instance_dict)
+
+            if instance_dict is not None and PyDict_Check(instance_dict):
+                # Unbound dict.items bypasses overridden .items() on dict subclasses.
+                for attribute, attr_val in dict.items(instance_dict):
+                    if PyUnicode_CheckExact(attribute) and not (<str>attribute).startswith("__") and attr_val is self:
+                        return <str>attribute
+
+            # Slot scan: also runs for mixed classes that have both __dict__ and __slots__.
+            # Check "__slots__" membership rather than iterating __slots__ (which may be a
+            # custom iterable), and check __objclass__ to skip aliased descriptors.
+            for klass in _type_mro_descriptor.__get__(type(value)):
+                class_dict = _type_dict_descriptor.__get__(klass)
+                if "__slots__" not in class_dict:
                     continue
+                for attribute, slot_desc in class_dict.items():
+                    if not PyUnicode_CheckExact(attribute) or (<str>attribute).startswith("__"):
+                        continue
+                    if type(slot_desc) is not _MEMBER_DESCRIPTOR_TYPE:
+                        continue
+                    if slot_desc.__objclass__ is not klass:
+                        continue
+                    try:
+                        if slot_desc.__get__(value) is self:
+                            return <str>attribute
+                    except (AttributeError, TypeError):
+                        pass
 
-                for attribute, attr_val in instance_dict.items():
-                    if not attribute.startswith("__") and attr_val is self:
-                        return attribute
         return None
 
     def _update_name(self) -> None:

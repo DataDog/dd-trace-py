@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where lock profiling could deadlock or raise errors
+    when inspecting objects that define custom ``__getattribute__``, ``__dict__``,
+    ``__class__``, or ``__getattr__`` hooks.
