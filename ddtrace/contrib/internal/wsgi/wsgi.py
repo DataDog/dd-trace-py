@@ -12,7 +12,6 @@ from typing import Iterable
 from typing import Optional
 from typing import cast
 
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
@@ -421,7 +420,7 @@ class _DDWSGIMiddlewareBase:
                 span_type=None,
                 span_kind="",
                 measured=False,
-                service_mode=ServiceMode.KEEP,
+                resolve_service_on_end=False,
                 ignored_exceptions=(StopIteration,),
             )
         ) as app_ctx:

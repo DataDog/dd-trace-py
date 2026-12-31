@@ -5,7 +5,6 @@ import flask
 import werkzeug
 from werkzeug.exceptions import NotFound
 
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.template import TemplateRenderEvent
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.contrib import trace_utils
@@ -711,7 +710,6 @@ def _build_render_template_wrapper(name):
                 component=config.flask.integration_name,
                 integration_config=config.flask,
                 operation_name=name,
-                service_mode=ServiceMode.RESOLVE_AFTER_START,
             )
         ):
             return wrapped(*args, **kwargs)
@@ -791,5 +789,5 @@ def patched_jsonify(wrapped, instance, args, kwargs):
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
-    with core.context_with_event(flask_span_event("flask.jsonify", service_mode=ServiceMode.KEEP)):
+    with core.context_with_event(flask_span_event("flask.jsonify")):
         return wrapped(*args, **kwargs)

@@ -1,7 +1,6 @@
 from wrapt import function_wrapper
 
 from ddtrace import config
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
@@ -18,7 +17,7 @@ def wrap_view(instance, func, name=None, resource=None):
     return _wrap_call_with_tracing_check(func, instance, name or func_name(func), resource=resource, is_view=True)
 
 
-def flask_span_event(operation_name, span_type=None, service_mode=ServiceMode.RESOLVE, **fields):
+def flask_span_event(operation_name, span_type=None, **fields):
     """A span of the Flask integration below the request span, other than templates."""
     return TracingEvent.create(
         component=config.flask.integration_name,
@@ -27,7 +26,6 @@ def flask_span_event(operation_name, span_type=None, service_mode=ServiceMode.RE
         span_type=span_type,
         span_kind="",
         measured=False,
-        service_mode=service_mode,
         # Application code can change the service of these spans while they run.
         resolve_service_on_end=False,
         **fields,
