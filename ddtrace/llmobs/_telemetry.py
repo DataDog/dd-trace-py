@@ -1,7 +1,9 @@
+from collections import deque
 import time
 from typing import Any
 from typing import Optional
 
+from ddtrace.internal import forksafe
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
@@ -157,7 +159,67 @@ def record_span_event_size(event: LLMObsSpanEvent, event_size: int) -> None:
     )
 
 
+# Drop counts for LLMObs.dropped_events(), by (event type, reason): the count tables, and a deque of the
+# ones not in use. Each update takes a table from the deque and puts it back, so no two updates share one:
+# the threads that drop events take no lock, a GC callback that drops events in the middle of an update
+# adds to another table, and there are never more tables than updates in progress at once.
+_DroppedCounts = tuple[list[dict[tuple[str, str], int]], deque[dict[tuple[str, str], int]]]
+
+
+def _new_dropped_counts() -> _DroppedCounts:
+    return [], deque()
+
+
+_dropped_counts = _new_dropped_counts()
+# Never written to, so that a forked child can switch to it (see _reset_dropped_events). None if the fork
+# hook could not make them.
+_next_dropped_counts: Optional[_DroppedCounts] = _new_dropped_counts()
+
+
+def _reset_dropped_events() -> None:
+    # A forked child starts from zero.
+    global _dropped_counts, _next_dropped_counts
+    if _next_dropped_counts is None:
+        # The parent's fork hook could not make them. Emptying the current counts allocates nothing, so it
+        # cannot fail too: a drop a GC callback records meanwhile may be missed, but none is inherited. The
+        # tables go first, so that a table made between the two clears is still counted.
+        _dropped_counts[0].clear()
+        _dropped_counts[1].clear()
+    else:
+        # Nothing can run between these two stores, so no GC callback sees half of the switch. The next
+        # counts are never the current ones: they stay None if making them fails.
+        _dropped_counts, _next_dropped_counts = _next_dropped_counts, None
+    # A drop a GC callback records while they are made adds to the child's counts.
+    _next_dropped_counts = _new_dropped_counts()
+
+
+forksafe.register(_reset_dropped_events)
+
+
+def dropped_events() -> dict[str, dict[str, int]]:
+    tables, _ = _dropped_counts
+    by_type: dict[str, dict[str, int]] = {}
+    # Each copy is one C call, so it sees a table before or after an update, never in the middle.
+    for counts in tables.copy():
+        for (event_type, error), count in counts.copy().items():
+            errors = by_type.setdefault(event_type, {})
+            errors[error] = errors.get(error, 0) + count
+    return by_type
+
+
 def record_dropped_payload(num_events: int, event_type: str, error: str) -> None:
+    # Bound once, so the table goes back to the deque it came from even if a fork replaces the counts.
+    tables, free_tables = _dropped_counts
+    try:
+        counts = free_tables.popleft()
+    except IndexError:
+        counts = {}
+        tables.append(counts)
+    try:
+        key = (event_type, error)
+        counts[key] = counts.get(key, 0) + num_events
+    finally:
+        free_tables.append(counts)
     name = (
         LLMObsTelemetryMetrics.DROPPED_EVAL_EVENTS
         if event_type == "evaluation_metric"

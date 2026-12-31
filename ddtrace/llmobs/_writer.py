@@ -311,6 +311,7 @@ class BaseLLMObsWriter(PeriodicService):
                 "LLM Observability data will not be sent. Ensure an API key is set either via DD_API_KEY or via "
                 "`LLMObs.enable(api_key=...)` before running your application."
             )
+            telemetry.record_dropped_payload(len(events), event_type=self.EVENT_TYPE, error="missing_api_key")
             return
         data = self._data(events)
         enc_llm_events = self._encode(data, len(events))
