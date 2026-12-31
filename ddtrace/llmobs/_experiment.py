@@ -290,6 +290,14 @@ def _validate_evaluator_name(name: str) -> None:
         )
 
 
+class ExperimentEvalPostError(ValueError):
+    """Raised when intake rejects an experiment eval metrics post; carries the HTTP status."""
+
+    def __init__(self, message: str, status: Optional[int]) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class RemoteEvaluatorError(Exception):
     """Error raised when a remote evaluator fails.
 
@@ -3104,11 +3112,13 @@ class Experiment:
         retry_delay: Callable[[int], float] = lambda attempt: 0.1 * (attempt + 1),
     ) -> tuple[list[TaskResult], list[EvaluationResult]]:
         asyncio = get_asyncio()
-        if not self._llmobs_instance or not self._llmobs_instance.enabled:
+        llmobs = self._llmobs_instance
+        if not llmobs or not llmobs.enabled:
             return [], []
         subset_dataset = self._get_subset_dataset(sample_size)
         semaphore = asyncio.Semaphore(jobs)
         pending_evals: list[LLMObsExperimentEvalMetricEvent] = []
+        retry_evals: list[LLMObsExperimentEvalMetricEvent] = []
         flush_threshold = jobs
 
         async def _process_and_evaluate(
@@ -3131,17 +3141,11 @@ class Experiment:
                 metrics = self._generate_metrics_for_record(task_result, evaluation)
                 pending_evals.extend(metrics)
                 if len(pending_evals) >= flush_threshold:
-                    try:
-                        self._llmobs_instance._dne_client.experiment_eval_post(  # type: ignore[union-attr]
-                            cast(str, self._id),
-                            list(pending_evals),
-                            convert_tags_dict_to_list(self._tags),
-                        )
-                    except Exception:
-                        logger.debug("Failed to flush pending eval metrics", exc_info=True)
-                    else:
-                        pending_evals.clear()
-                        self._llmobs_instance.flush()  # type: ignore[union-attr]
+                    # Take the batch before posting so a rejected batch never absorbs later rows.
+                    batch = list(pending_evals)
+                    pending_evals.clear()
+                    self._post_eval_metrics(llmobs._dne_client, batch, retry=retry_evals)
+                    llmobs.flush()
             return task_result, evaluation
 
         coros = [_process_and_evaluate(idx_record) for idx_record in enumerate(subset_dataset)]
@@ -3164,19 +3168,61 @@ class Experiment:
             if evaluation is not None:
                 evaluations.append(evaluation)
 
-        if pending_evals and self._llmobs_instance:
-            try:
-                self._llmobs_instance._dne_client.experiment_eval_post(
-                    cast(str, self._id),
-                    list(pending_evals),
-                    convert_tags_dict_to_list(self._tags),
-                )
-            except Exception:
-                logger.debug("Failed to flush pending eval metrics", exc_info=True)
-            else:
-                pending_evals.clear()
-        self._llmobs_instance.flush()
+        if pending_evals or retry_evals:
+            # Last attempt for batches that failed transiently earlier in the run.
+            self._post_eval_metrics(llmobs._dne_client, retry_evals + pending_evals)
+        llmobs.flush()
         return task_results, evaluations
+
+    def _post_eval_metrics(
+        self,
+        client: _ExperimentsClient,
+        metrics: list[LLMObsExperimentEvalMetricEvent],
+        retry: Optional[list[LLMObsExperimentEvalMetricEvent]] = None,
+    ) -> None:
+        """Post eval metrics, splitting batches rejected with 413.
+
+        Metrics that fail transiently (5xx, 408, 429, request errors) go to ``retry`` when given;
+        all other failed metrics are dropped and logged.
+        """
+        dropped: dict[Optional[int], int] = {}
+        self._post_eval_metrics_split(client, metrics, dropped, retry)
+        for status, count in dropped.items():
+            logger.warning(
+                "Dropped %d experiment evaluation metric(s) for experiment %s: %s",
+                count,
+                self._id,
+                f"intake returned status {status}" if status is not None else "request failed",
+            )
+
+    def _post_eval_metrics_split(
+        self,
+        client: _ExperimentsClient,
+        metrics: list[LLMObsExperimentEvalMetricEvent],
+        dropped: dict[Optional[int], int],
+        retry: Optional[list[LLMObsExperimentEvalMetricEvent]],
+    ) -> None:
+        try:
+            client.experiment_eval_post(
+                cast(str, self._id),
+                metrics,
+                convert_tags_dict_to_list(self._tags),
+            )
+            return
+        except ExperimentEvalPostError as e:
+            status: Optional[int] = e.status
+        except Exception:
+            logger.debug("Failed to post experiment evaluation metrics", exc_info=True)
+            status = None
+        if status == 413 and len(metrics) > 1:
+            mid = len(metrics) // 2
+            self._post_eval_metrics_split(client, metrics[:mid], dropped, retry)
+            self._post_eval_metrics_split(client, metrics[mid:], dropped, retry)
+            return
+        if retry is not None and (status is None or status in (408, 429) or status >= 500):
+            retry.extend(metrics)
+            return
+        dropped[status] = dropped.get(status, 0) + len(metrics)
 
     @offline_experiment_evaluation
     async def _run_summary_evaluators(

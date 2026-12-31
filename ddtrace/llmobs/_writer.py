@@ -48,6 +48,7 @@ from ddtrace.llmobs._experiment import Dataset
 from ddtrace.llmobs._experiment import DatasetRecord
 from ddtrace.llmobs._experiment import DatasetRecordUpdateWithId
 from ddtrace.llmobs._experiment import Experiment
+from ddtrace.llmobs._experiment import ExperimentEvalPostError
 from ddtrace.llmobs._experiment import ExperimentSummary
 from ddtrace.llmobs._experiment import JSONType
 from ddtrace.llmobs._experiment import Project
@@ -1057,8 +1058,9 @@ class LLMObsExperimentsClient(BaseLLMObsWriter):
         logger.debug("experiment_eval_post payload: %s", body)
         resp = self.request("POST", path, body=body)
         if resp.status not in (200, 202):
-            raise ValueError(
-                f"Failed to post experiment evaluation metrics for {experiment_id}: {resp.status} {resp.get_json()}"
+            raise ExperimentEvalPostError(
+                f"Failed to post experiment evaluation metrics for {experiment_id}: {resp.status} {resp.get_json()}",
+                resp.status,
             )
         logger.debug("Sent %d experiment evaluation metrics for %s", len(events), experiment_id)
         return None
