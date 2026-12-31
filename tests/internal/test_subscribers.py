@@ -680,52 +680,6 @@ def _worker_event(**kwargs):
     )
 
 
-def _open_context(event):
-    with core.context_with_event(event, dispatch_end_event=False) as ctx:
-        pass
-    return ctx
-
-
-@pytest.mark.parametrize("kind", ("open_context", "ended_context", "span", "trace_context"))
-def test_explicit_parent(test_spans, kind):
-    TracingSubscriber.register()
-    parent_ctx = _open_context(_worker_event(activate=False))
-    parent_span = span_from_context(parent_ctx)
-    if kind == "ended_context":
-        parent_ctx.dispatch_ended_event()
-    parent = {"span": parent_span, "trace_context": parent_span.context}.get(kind, parent_ctx)
-    with tracer.trace("active") as active:
-        with core.context_with_event(_worker_event(parent=parent)) as ctx:
-            span = span_from_context(ctx)
-            assert tracer.current_span() is span
-        assert tracer.current_span() is not active
-    parent_ctx.dispatch_ended_event()
-    assert (span.parent_id, span.trace_id) == (parent_span.span_id, parent_span.trace_id)
-    assert (span._local_root is span) is (kind == "trace_context")
-
-
-def test_event_changes_are_reported_at_the_end(test_spans):
-    TracingSubscriber.register()
-    event = _worker_event(resource="start", tags={"same": "start", "changed": "start"})
-    with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
-        span.set_tag("same", "user")
-        event.tags["changed"] = "end"
-        event.tags["added"] = 1
-        event.resource = "end"
-        assert (span.resource, span.get_tag("changed")) == ("start", "start")
-    assert span.resource == "end"
-    assert (span.get_tag("same"), span.get_tag("changed"), span.get_metric("added")) == ("user", "end", 1)
-
-
-def test_unchanged_event_keeps_user_resource(test_spans):
-    TracingSubscriber.register()
-    with core.context_with_event(_worker_event(resource="start")) as ctx:
-        span = span_from_context(ctx)
-        span.resource = "user"
-    assert span.resource == "user"
-
-
 @pytest.mark.parametrize("active_span", (False, True))
 def test_context_update(test_spans, active_span):
     TracingSubscriber.register()

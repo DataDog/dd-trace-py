@@ -3,14 +3,11 @@ from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
 from typing import TYPE_CHECKING
-from typing import Any
 from typing import ClassVar
 from typing import Optional
-from typing import Union
 
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
-from ddtrace.internal import core
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 from ddtrace.internal.core.events.database import DatabaseOperationBaseEvent
@@ -61,19 +58,12 @@ class TracingEvent(Event):
     use_active_context: bool = True  # if True, use the active span ctx as parent
     service: Optional[str] = None
     distributed_context: Optional["ActiveTrace"] = None  # if set, use the context as parent
-    # If set, the parent, whatever is active: a span, a trace context, which makes the span a local root, or the span of
-    # another open or ended execution context. As with child_of, finishing an activated span activates its parent.
-    parent: Optional[Union["ActiveTrace", core.ExecutionContext[Any]]] = None
     resource: Optional[str] = None
     measured: bool = True
     activate_distributed_headers: bool = False
     # When the operation started, for spans created after it. None starts the span now. Few spans need it, so it is not
     # a constructor argument: set it after creating the event.
     start_ns: Optional[int] = field(default=None, init=False)
-
-    # The tags and the resource that the span started with. The span gets later changes to them when it finishes.
-    _start_tags: Optional[dict[str, str]] = field(default=None, init=False)
-    _start_resource: Optional[str] = field(default=None, init=False)
 
     @classmethod
     def create(
@@ -88,7 +78,6 @@ class TracingEvent(Event):
         use_active_context: bool = True,
         service: Optional[str] = None,
         distributed_context: Optional["ActiveTrace"] = None,
-        parent: Optional[Union["ActiveTrace", core.ExecutionContext[Any]]] = None,
         resource: Optional[str] = None,
         measured: bool = True,
         resolve_service_on_end: bool = True,
@@ -108,7 +97,6 @@ class TracingEvent(Event):
             use_active_context=use_active_context,
             service=service,
             distributed_context=distributed_context,
-            parent=parent,
             resource=resource,
             measured=measured,
         )

@@ -32,9 +32,9 @@ and `ddtrace/_trace/subscribers/`. Read concrete contrib examples such as
 `ddtrace/contrib/internal/httpx/patch.py` and `ddtrace/contrib/internal/aiohttp/patch.py`.
 See `ddtrace/internal/core/__init__.py` for the API. An event is available through
 its synchronous `context.ended` subscriber dispatch and is released immediately
-afterward. Deferred integrations must set `dispatch_end_event=False`, or call `ctx.keep_open()` once the operation has
-started, and call `ctx.dispatch_ended_event()` only after they have attached all final event data. After `keep_open`, an
-exception that leaves the `with` block still ends the context.
+afterward. Deferred integrations must set `dispatch_end_event=False` and call
+`ctx.dispatch_ended_event()` only after they have attached all final event data. They also call it when an exception
+leaves the `with` block, `BaseException` included.
 Report deferred exceptions synchronously through ContextExceptionEvent from
 ddtrace.internal.core.events.exception rather than retaining exceptions or tracebacks on a deferred context.
 The previous ddtrace.contrib._events.exception import remains a compatibility alias. Use span_bus.find_span_on_context
@@ -122,8 +122,8 @@ Direct-span integrations moved onto events keep the spans they emit today:
 
 New integrations use the defaults.
 
-Change `event.tags` and `event.resource` for what the integration learns during the operation: the span gets the changes
-when it finishes, before `on_ended` handlers run. Dispatch `ContextUpdateEvent` if they must be on the span earlier.
+The span gets `event.tags` and `event.resource` when it starts. Dispatch `ContextUpdateEvent` for what the integration
+learns later. To set the parent of a span, pass it as `distributed_context` with `use_active_context=False`.
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`

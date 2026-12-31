@@ -5,10 +5,8 @@ from typing import ClassVar
 from typing import Generic
 from typing import Optional
 from typing import TypeVar
-from typing import Union
 
 from ddtrace import config
-from ddtrace._trace.context import Context
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.events import TracingEvents
 from ddtrace._trace.http_tags import set_instrumentation_resource
@@ -33,26 +31,6 @@ from ddtrace.trace import tracer
 
 
 TracingEventType = TypeVar("TracingEventType", bound=TracingEvent)
-
-# PERF: shared by every event that starts without tags. Do not change it.
-_NO_TAGS: dict[str, str] = {}
-
-
-def _set_changes_since_start(ctx: core.ExecutionContext[TracingEventType]) -> None:
-    """Report what the integration learned after the start, without touching tags that only user code changed."""
-    event = ctx.event
-    start_tags = event._start_tags
-    if event.tags == start_tags and event.resource == event._start_resource:
-        return
-    # Without start tags the span was not started by _start_span.
-    span = find_span_on_context(ctx)
-    if span is None or start_tags is None:
-        return
-    for key, value in event.tags.items():
-        if key not in start_tags or start_tags[key] != value:
-            span._set_attribute(key, value)
-    if event.resource and event.resource != event._start_resource:
-        set_instrumentation_resource(span, event.resource)
 
 
 def _finish_span(
@@ -117,14 +95,7 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         # re-get span_kwargs in case an inferred span was created and we have a new span_kwargs.child_of field
         span_kwargs = ctx.get_item("span_kwargs", span_kwargs)
 
-    default_child_of: Optional[Union[Span, Context]]
-    if event.parent is not None:
-        parent = event.parent
-        default_child_of = find_span_on_context(parent) if isinstance(parent, core.ExecutionContext) else parent
-    elif event.use_active_context:
-        default_child_of = tracer.context_provider.active()
-    else:
-        default_child_of = event.distributed_context
+    default_child_of = tracer.context_provider.active() if event.use_active_context else event.distributed_context
     if default_child_of is not None:
         span_kwargs.setdefault("child_of", default_child_of)
 
@@ -136,9 +107,6 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         span._set_attribute(SPAN_KIND, event.span_kind)
     for _k, _v in event.tags.items():
         span._set_attribute(_k, _v)
-
-    event._start_tags = event.tags.copy() if event.tags else _NO_TAGS
-    event._start_resource = event.resource
 
     if event.measured:
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
@@ -160,8 +128,8 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
     This base class handles span creation and finishing, so subclasses only need to
     override on_started/on_ended for their specific logic.
 
-    Integrations can change event.tags and event.resource until the context ends. The changes are on the span when
-    on_ended handlers run.
+    The span gets event.tags and event.resource when it starts. To add tags or change the resource later, dispatch a
+    ContextUpdateEvent.
 
     Example:
         class MySpanSubscriber(TracingSubscriber):
@@ -181,8 +149,6 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
 
     # Register here events that just create / finish spans
     event_names: ClassVar[Sequence[str]] = (TracingEvents.SPAN_LIFECYCLE.value,)
-    # Sent after the on_started handlers, where an interrupt still ends the span.
-    _started_phase: ClassVar[Optional[str]] = None
 
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
@@ -190,8 +156,7 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
             _start_span(ctx)
             for handler in cls._started_handlers:
                 handler(ctx)
-            if cls._started_phase is not None:
-                core.dispatch(f"{cls._started_phase}.{ctx.identifier}", (ctx,))
+            cls._after_started(ctx)
         except Exception:
             # The operation goes on, and its span ends with it.
             raise
@@ -202,13 +167,16 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
             raise
 
     @classmethod
+    def _after_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
+        """Runs after the on_started handlers. An interrupt here still ends the span."""
+
+    @classmethod
     def _on_context_ended(
         cls,
         ctx: core.ExecutionContext[TracingEventType],
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         try:
-            _set_changes_since_start(ctx)
             for handler in cls._ended_handlers:
                 handler(ctx, exc_info)
         finally:
@@ -239,12 +207,14 @@ class SpanLifecycleSubscriber(TracingSubscriber[TracingEventType], Generic[Traci
     - span.finishing.<identifier>: before on_ended handlers run and the span is finished
     """
 
-    _started_phase = SpanLifecycleEvents.SPAN_STARTED.value
-
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
         core.dispatch(f"{SpanLifecycleEvents.SPAN_STARTING.value}.{ctx.identifier}", (ctx,))
         super()._on_context_started(ctx)
+
+    @classmethod
+    def _after_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
+        core.dispatch(f"{SpanLifecycleEvents.SPAN_STARTED.value}.{ctx.identifier}", (ctx,))
 
     @classmethod
     def _on_context_ended(

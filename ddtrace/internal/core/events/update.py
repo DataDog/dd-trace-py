@@ -12,11 +12,10 @@ from ddtrace.internal.core.events import event_field
 
 @dataclass
 class ContextUpdateEvent(Event):
-    """Report data now instead of when the context ends. Only the fields that are set are reported.
+    """Add tags, or change the resource, of an operation that has started. Only the fields that are set are reported.
 
-    Use it if the data must be visible before the end, for example to sampling, to child operations, or because the
-    operation can last for hours. Otherwise, change the event of the context: what differs when the context ends is
-    reported then.
+    This is the way to report what the integration learns during the operation, for example from the response. The span
+    does not get later changes to the tags of the event that started it.
     """
 
     event_name = "context.update"

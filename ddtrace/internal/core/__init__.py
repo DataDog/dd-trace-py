@@ -120,14 +120,6 @@ after the ``with`` block exits. For example::
 
         future.add_done_callback(done_callback)
         return future
-
-If the context stays open only when the block succeeds, for example for a stream, call ``keep_open`` in the block
-instead. An exception that leaves the block then still ends the context::
-
-    with core.context_with_event(IntegrationOperationEvent(...)) as ctx:
-        stream = wrapped(*args, **kwargs)
-        ctx.keep_open()
-        return TracedStream(stream, ctx)
 """
 
 from collections.abc import Generator
@@ -175,7 +167,6 @@ class ExecutionContext(Generic[ContextEventType_co]):
         "_parent",
         "_token",
         "_dispatch_end_event",
-        "_keep_open",
         "_end_event_dispatched",
     )
 
@@ -195,7 +186,6 @@ class ExecutionContext(Generic[ContextEventType_co]):
         self._parent: Optional[ExecutionContext[Event]] = parent
         self._token: Optional[contextvars.Token[ExecutionContext[Event]]] = None
         self._dispatch_end_event: bool = dispatch_end_event
-        self._keep_open: bool = False
         self._end_event_dispatched: bool = False
 
     def __enter__(self) -> "ExecutionContext[ContextEventType_co]":
@@ -242,11 +232,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
         traceback: Optional[types.TracebackType],
     ) -> bool:
         try:
-            if (
-                self._dispatch_end_event
-                and not self._end_event_dispatched
-                and (exc_type is not None or not self._keep_open)
-            ):
+            if self._dispatch_end_event and not self._end_event_dispatched:
                 # PERF: inline `dispatch_ended_event` here to avoid function call overhead in this branch
                 try:
                     dispatch("context.ended." + self.identifier, (self, (exc_type, exc_value, traceback)))
@@ -292,13 +278,6 @@ class ExecutionContext(Generic[ContextEventType_co]):
         finally:
             self._end_event_dispatched = True
             self._event = None
-
-    def keep_open(self) -> None:
-        """Leave the context open when its ``with`` block succeeds. An exception that leaves the block still ends it.
-
-        The new owner of the context ends it with dispatch_ended_event().
-        """
-        self._keep_open = True
 
     def find_item(self, data_key: str, default: Optional[Any] = None) -> Any:
         """Traverse up the context tree to find the first occurrence of `data_key`."""
