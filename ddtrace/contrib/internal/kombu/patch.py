@@ -15,6 +15,7 @@ from ddtrace.contrib._events.messaging import MessagingProducerEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import kombu as kombux
 from ddtrace.internal import core
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
@@ -111,7 +112,6 @@ def traced_receive(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
         activate_distributed_headers=True,
         component=config.kombu.integration_name,
         integration_config=config.kombu,
-        overwrite_user_tags=True,
         service=service,
         resource=exchange,
         tags={
@@ -123,9 +123,13 @@ def traced_receive(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
 
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
-        result = func(*args, **kwargs)
-        core.dispatch("kombu.amqp.receive.post", (instance, message, span))
-        return result
+        try:
+            result = func(*args, **kwargs)
+            core.dispatch("kombu.amqp.receive.post", (instance, message, span))
+            return result
+        finally:
+            # At the end too, so that the tags replace values that user code set.
+            core.dispatch_event(ContextUpdateEvent(context=ctx, tags={**event.tags}))
 
 
 def traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
@@ -140,7 +144,6 @@ def traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
         distributed_headers=args[HEADER_POS],
         component=config.kombu.integration_name,
         integration_config=config.kombu,
-        overwrite_user_tags=True,
         service=service,
         resource=exchange_name,
         tags={
@@ -151,9 +154,13 @@ def traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
     )
     with core.context_with_event(event) as ctx:
         span = span_from_context(ctx)
-        # Has to happen after trace injection for actual payload size
-        # Messaging subscribers accept numeric metrics alongside string tags.
-        cast(dict[str, Any], event.tags)[kombux.BODY_LEN] = get_body_length_from_args(args)
+        try:
+            # Has to happen after trace injection for actual payload size
+            # Messaging subscribers accept numeric metrics alongside string tags.
+            cast(dict[str, Any], event.tags)[kombux.BODY_LEN] = get_body_length_from_args(args)
 
-        core.dispatch("kombu.amqp.publish.pre", (args, kwargs, span))
-        return func(*args, **kwargs)
+            core.dispatch("kombu.amqp.publish.pre", (args, kwargs, span))
+            return func(*args, **kwargs)
+        finally:
+            # At the end too, so that the tags replace values that user code set.
+            core.dispatch_event(ContextUpdateEvent(context=ctx, tags={**event.tags}))

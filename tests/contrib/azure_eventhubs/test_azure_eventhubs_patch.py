@@ -98,6 +98,15 @@ def test_send_with_a_client_created_without_tracing(test_spans: TracerSpanContai
     assert span.get_tag("network.destination.name") is None
 
 
+def test_send_without_a_message_has_a_component(test_spans: TracerSpanContainer) -> None:
+    client = SimpleNamespace(eventhub_name="eh1")
+
+    _patched_send_event(lambda event_data: None, client, (None,), {})
+
+    (span,) = test_spans.pop()
+    assert span.get_tag("component") == "azure_eventhubs"
+
+
 def test_batch_properties_are_not_read_without_propagation(test_spans: TracerSpanContainer) -> None:
     client = SimpleNamespace(eventhub_name="eh1")
     batch = EventDataBatch(max_size_in_bytes=1000)

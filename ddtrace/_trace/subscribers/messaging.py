@@ -1,8 +1,10 @@
+from collections.abc import Iterable
 from types import TracebackType
 from typing import Any
 from typing import Optional
 from typing import cast
 
+from ddtrace._trace.context import Context
 from ddtrace._trace.messaging import MessagingEvent
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace.contrib import trace_utils
@@ -48,26 +50,13 @@ def link_message_carriers(ctx: core.ExecutionContext[Any]) -> None:
 
 
 class MessagingSubscriber(TracingSubscriber[Any]):
-    """Tags the message data that producers and consumers share, at the start and again for what is learned later."""
+    """Tags the message data that producers and consumers share."""
 
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[Any]) -> None:
         # Tags must be on the span before on_started injects headers, which triggers sampling.
         _populate_messaging_tags(ctx.event)
         super()._on_context_started(ctx)
-
-    @classmethod
-    def _on_context_ended(
-        cls,
-        ctx: core.ExecutionContext[Any],
-        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    ) -> None:
-        event: MessagingEvent = ctx.event
-        _populate_messaging_tags(event)
-        if event.overwrite_user_tags:
-            # As if all tags were learned after the start.
-            event._start_tags = {}
-        super()._on_context_ended(ctx, exc_info)
 
 
 class MessagingProduceSubscriber(MessagingSubscriber):
@@ -83,18 +72,6 @@ class MessagingProduceSubscriber(MessagingSubscriber):
                 cast(dict[str, str], event.distributed_headers),
             )
         link_message_carriers(ctx)
-
-    @classmethod
-    def on_ended(
-        cls,
-        ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    ) -> None:
-        event: MessagingProducerEvent = ctx.event
-        span = span_from_context(ctx)
-        for link_ctx in event.span_links:
-            if link_ctx.trace_id and link_ctx.span_id:
-                span.link_span(link_ctx)
 
 
 class MessagingConsumeSubscriber(MessagingSubscriber):
@@ -112,15 +89,10 @@ class MessagingConsumeSubscriber(MessagingSubscriber):
             if ctx.event.flush_on_end:
                 tracer.flush()  # type: ignore[no-untyped-call]
 
-    @classmethod
-    def on_ended(
-        cls,
-        ctx: core.ExecutionContext[Any],
-        _exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    ) -> None:
-        event: MessagingConsumeEvent = ctx.event
+    @staticmethod
+    def _link_upstream(ctx: core.ExecutionContext[Any], contexts: Iterable[Context]) -> None:
         span = span_from_context(ctx)
-        for link_ctx in event.span_links:
+        for link_ctx in contexts:
             if link_ctx.trace_id and link_ctx.span_id:
                 span.link_span(link_ctx)
             for extracted_link in link_ctx._span_links:

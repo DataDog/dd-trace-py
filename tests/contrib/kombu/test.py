@@ -6,6 +6,7 @@ import pytest
 from ddtrace import config
 from ddtrace.contrib.internal.kombu import utils
 from ddtrace.contrib.internal.kombu.patch import patch
+from ddtrace.contrib.internal.kombu.patch import traced_receive
 from ddtrace.contrib.internal.kombu.patch import unpatch
 from ddtrace.ext import kombu as kombux
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
@@ -94,6 +95,22 @@ class TestKombuPatch(TracerTestCase):
         self.assertEqual(consumer_span.get_tag("kombu.routing_key"), "tasks")
         self.assertEqual(consumer_span.get_tag("component"), "kombu")
         self.assertEqual(consumer_span.get_tag("span.kind"), "consumer")
+
+    def test_tags_of_a_failed_operation_replace_those_of_user_code(self):
+        def fail(*args):
+            span = self.tracer.current_span()
+            span.set_tag("kombu.exchange", "user")
+            span.set_tag("custom", "user")
+            raise KeyboardInterrupt
+
+        message = mock.Mock(delivery_info={"exchange": "tasks", "routing_key": "key"}, headers={})
+        message.channel.connection = self.conn
+        with pytest.raises(KeyboardInterrupt):
+            traced_receive(fail, self.producer, ({}, message), {})
+
+        (span,) = self.get_spans()
+        assert (span.get_tag("kombu.exchange"), span.get_tag("custom")) == ("tasks", "user")
+        assert span.error == 1
 
     def _gen_distributed_spans(self):
         self._publish_consume()
