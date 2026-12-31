@@ -10,6 +10,7 @@ WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
     subscribers=(
         "WebFrameworkRequestSubscriber",
         "WebFrameworkResponseStartedSubscriber",
+        "WebRequestUpdateSubscriber",
     ),
 )
 SPAN_SUBSCRIBERS = SubscriberBundle(

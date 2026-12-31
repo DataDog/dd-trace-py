@@ -191,3 +191,30 @@ def test_shutdown_during_httpx_request_preserves_completion(shutdown, raises):
             product_subscribers.unregister()
     if was_enabled:
         product_subscribers.register()
+
+
+@pytest.mark.subprocess(env=dict(DD_APPSEC_ENABLED="true"), err=None)
+def test_request_subscribers_stay_registered_after_disable():
+    from ddtrace.appsec import _listeners
+    from ddtrace.internal import core
+    from ddtrace.internal.appsec.product_subscribers import REQUEST_SUBSCRIBERS
+
+    events = [
+        name
+        for bundle in REQUEST_SUBSCRIBERS
+        for subscriber in bundle.subscribers
+        for name in getattr(__import__(bundle.module, fromlist=[subscriber]), subscriber).event_names
+    ]
+    assert events
+    assert not any(core.has_listeners(event) for event in events)
+
+    _listeners.load_appsec()
+    assert all(core.has_listeners(event) for event in events)
+
+    # Requests that are running keep their listeners.
+    _listeners.disable_appsec()
+    assert all(core.has_listeners(event) for event in events)
+
+    _listeners.load_appsec()
+    _listeners.disable_appsec()
+    assert all(core.has_listeners(event) for event in events)

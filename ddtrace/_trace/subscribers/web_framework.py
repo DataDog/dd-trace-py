@@ -1,4 +1,6 @@
+from collections.abc import Sequence
 from types import TracebackType
+from typing import ClassVar
 from typing import Optional
 
 from ddtrace import config
@@ -12,11 +14,13 @@ from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
+from ddtrace._trace.subscribers._base import update_span
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace._trace.wsgi import WSGIRequestEvent
 from ddtrace.ext import http
 from ddtrace.internal import core
+from ddtrace.internal.core.events.web import WebRequestUpdateEvent
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.otel_semantics import http as otel_http
@@ -30,7 +34,7 @@ log = get_logger(__name__)
 class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent]):
     """Shared tracing logic for web framework integrations."""
 
-    event_names = (WebFrameworkRequestEvent.event_name, WSGIRequestEvent.event_name)
+    event_names: ClassVar[Sequence[str]] = (WebFrameworkRequestEvent.event_name, WSGIRequestEvent.event_name)
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
@@ -85,11 +89,12 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             # Framework HTTP exceptions carry responses; their status determines OTel errors.
             span._ignore_exception(exc_info[0])
 
-        # event.resource can be updated at span finish time
-        if event.resource:
-            set_instrumentation_resource(span, event.resource)
-        elif event.set_resource and status_code is not None:
-            set_instrumentation_resource(span, f"{method} {status_code}")
+        if not event.tagged_by_updates:
+            # event.resource can be updated at span finish time
+            if event.resource:
+                set_instrumentation_resource(span, event.resource)
+            elif event.set_resource and status_code is not None:
+                set_instrumentation_resource(span, f"{method} {status_code}")
 
         if event.tag_http_meta_on_end:
             # Response metadata tagged when the response started is not tagged again either. Paths that
@@ -172,3 +177,36 @@ class WebFrameworkResponseStartedSubscriber(Subscriber):
             event.response_tagged_on_start = True
         except Exception:
             log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
+
+
+class WebRequestUpdateSubscriber(Subscriber):
+    """Tag the request span with metadata that the integration learned after the span started."""
+
+    event_names = (WebRequestUpdateEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: WebRequestUpdateEvent) -> None:
+        event = event_instance
+        span = update_span(event)
+        if span is None:
+            return
+        if event.resource_route is not None:
+            span._set_ctx_item(INSTRUMENTATION_HTTP_ROUTE, event.resource_route)
+        set_http_meta(
+            span=span,
+            integration_config=event.config,
+            method=event.method,
+            url=event.url,
+            raw_uri=event.raw_uri,
+            query=event.query,
+            parsed_query=event.parsed_query,
+            request_headers=event.request_headers,
+            headers_are_case_sensitive=event.headers_case_sensitive,
+            request_cookies=event.request_cookies,
+            request_path_params=event.path_params,
+            route=event.route,
+            peer_ip=event.peer_ip,
+            status_code=event.status_code,
+            response_headers=event.response_headers,
+            response_cookies=event.response_cookies,
+        )

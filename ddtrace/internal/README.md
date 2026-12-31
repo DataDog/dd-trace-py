@@ -214,6 +214,10 @@ product `stop()` also removes the operation listeners. These bundles do not own
 request cleanup, whose listeners remain registered separately. Repeated activation
 restores listeners after a reset without caching registration state.
 
+The subscribers of the web request events are in the `REQUEST_SUBSCRIBERS` bundles of the
+same module. AppSec registers them once, when it loads its listeners, and keeps them after it
+is disabled: requests that are running at that moment still need them to finish.
+
 ### WSGI request lifecycle
 
 Flask and WSGI open a `WSGIRequestEvent` context (defined in `ddtrace._trace.wsgi`) that

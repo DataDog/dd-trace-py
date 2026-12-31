@@ -71,6 +71,19 @@ def test_request_is_tagged_at_completion_by_default(test_spans: Any) -> None:
     assert test_spans.pop() == [span]
 
 
+@pytest.mark.parametrize("fields", ({"resource": "GET /path"}, {"allow_default_resource": True}))
+def test_completion_keeps_what_the_application_replaced_after_updates(test_spans: Any, fields: dict[str, Any]) -> None:
+    event = _event(tagged_by_updates=True, **fields)
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        span.resource = "application"
+        span._set_attribute(http.METHOD, "OVERRIDE")
+        event.response_status_code = 200
+    assert span.resource == "application"
+    assert span.get_tag(http.METHOD) == "OVERRIDE"
+    assert test_spans.pop() == [span]
+
+
 def test_response_tagged_on_start_is_not_overwritten_at_completion(test_spans: Any) -> None:
     event = _event(tag_response_on_start=True)
     with core.context_with_event(event) as ctx:

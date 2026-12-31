@@ -107,6 +107,7 @@ def load_appsec(reconfigure_tracer: bool = False, origin: str = "") -> bool:
         listen()
         asm_listen()
         aws_lambda_listen()
+        appsec_product_subscribers.register_request_subscribers()
         flask_listen()
         django_listen()
         fastapi_listen()
