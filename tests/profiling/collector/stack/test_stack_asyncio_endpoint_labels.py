@@ -3,9 +3,6 @@ import sys
 import pytest
 
 
-@pytest.mark.xfail(
-    strict=True, reason="task_a samples get task_b's endpoint: span labels are tracked per thread, not per task"
-)
 @pytest.mark.subprocess(
     env={
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_asyncio_task_endpoints",
@@ -81,9 +78,6 @@ def test_stack_keeps_asyncio_task_endpoints_separate() -> None:
         assert all(pprof_utils.get_num_label(profile, sample, "local root span id") == span_id for sample in samples)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="untraced task samples get the endpoint and span id of a traced task on the thread"
-)
 @pytest.mark.subprocess(
     env={
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_untraced_asyncio_task",
@@ -149,9 +143,6 @@ def test_stack_does_not_use_thread_endpoint_for_untraced_asyncio_task() -> None:
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="asyncio task context requires Python 3.11+")
-@pytest.mark.xfail(
-    strict=True, reason="task with an explicit empty Context gets the creating thread's endpoint and span"
-)
 @pytest.mark.subprocess(
     env={
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_explicit_empty_task_context",
@@ -207,9 +198,8 @@ def test_stack_respects_explicit_empty_child_task_context() -> None:
 
 @pytest.mark.skipif(
     sys.version_info >= (3, 12),
-    reason="Task.get_context() is 3.12+; covers older versions where the task's Context can't be read",
+    reason="Task.get_context() is 3.12+; covers older versions, where only the sampler can read the task's Context",
 )
-@pytest.mark.xfail(strict=True, reason="task created in an empty Context by a custom factory gets the outer endpoint")
 @pytest.mark.subprocess(
     env={
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_pre312_custom_task_context",
@@ -217,8 +207,8 @@ def test_stack_respects_explicit_empty_child_task_context() -> None:
     },
     err=None,
 )
-def test_stack_omits_unverifiable_pre312_custom_factory_context() -> None:
-    """Omit pre-3.12 attribution when a custom factory's actual Context cannot be inspected."""
+def test_stack_uses_pre312_custom_factory_context() -> None:
+    """Label a task that a custom factory created in an empty Context with no span, before 3.12 too."""
     import asyncio
     import contextvars
     import os
@@ -270,7 +260,6 @@ def test_stack_omits_unverifiable_pre312_custom_factory_context() -> None:
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
-@pytest.mark.xfail(strict=True, reason="eager task with an explicit empty Context gets the parent task's endpoint")
 @pytest.mark.subprocess(
     env={
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_eager_empty_task_context",
@@ -437,8 +426,8 @@ def test_stack_labels_eager_task_with_its_own_span() -> None:
     },
     err=None,
 )
-def test_stack_task_samples_of_one_tick_share_span_labels() -> None:
-    """Label every task sample of one sampling tick with the thread's span read once for that tick."""
+def test_stack_task_samples_take_their_own_context_span_while_the_thread_span_changes() -> None:
+    """Label each task sample with its own Context's span, even when the running task keeps switching spans."""
     import asyncio
     from collections import defaultdict
     import os
@@ -453,8 +442,7 @@ def test_stack_task_samples_of_one_tick_share_span_labels() -> None:
     span_b = tracer.start_span("toggle.b")
     span_ids = {pprof_utils.reinterpret_int_as_int64(span.span_id) for span in (span_a, span_b)}
 
-    # The running task keeps switching the thread's span while the other tasks wait, so every tick has several task
-    # samples and the span changes while the sampler renders them.
+    # The running task keeps switching its span while the other tasks, whose Contexts have no span, wait.
     def toggle_spans() -> None:
         deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline:
@@ -483,15 +471,16 @@ def test_stack_task_samples_of_one_tick_share_span_labels() -> None:
     wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
     toggle_samples = pprof_utils.get_samples_with_function(profile, wall_samples, "toggle_spans")
     toggle_ticks = {pprof_utils.get_num_label(profile, sample, "end_timestamp_ns") for sample in toggle_samples}
-    tick_span_ids: dict[Optional[int], set[Optional[int]]] = defaultdict(set)
+    task_span_ids: dict[Optional[str], set[Optional[int]]] = defaultdict(set)
     for sample in pprof_utils.get_samples_with_label_key(profile, "task id"):
         tick = pprof_utils.get_num_label(profile, sample, "end_timestamp_ns")
         if tick in toggle_ticks:
-            tick_span_ids[tick].add(pprof_utils.get_num_label(profile, sample, "span id"))
+            task_name = pprof_utils.get_str_label(profile, sample, "task name")
+            task_span_ids[task_name].add(pprof_utils.get_num_label(profile, sample, "span id"))
 
-    assert tick_span_ids
-    # Both spans label some ticks, so the toggling was visible to the sampler.
-    assert span_ids <= set().union(*tick_span_ids.values())
-    assert all(len(ids) == 1 for ids in tick_span_ids.values()), {
-        tick: ids for tick, ids in tick_span_ids.items() if len(ids) > 1
-    }
+    # Both spans label the running task, so the toggling was visible to the sampler. A read that races the switch
+    # gives no span.
+    main_span_ids = task_span_ids.pop("Task-1")
+    assert main_span_ids - {None} == span_ids, main_span_ids
+    assert task_span_ids
+    assert all(ids == {None} for ids in task_span_ids.values()), task_span_ids

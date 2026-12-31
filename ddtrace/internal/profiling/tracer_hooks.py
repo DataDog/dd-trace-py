@@ -1,14 +1,21 @@
 """The tracer callables that datadog-profiling's profiler and collectors take instead of the tracer."""
 
+import contextvars
 import typing as t
 
 import ddtrace
 from ddtrace.internal import core
 from ddtrace.internal.datadog.profiling import context_meta
 from ddtrace.internal.datadog.profiling import stack
+from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._native import DD_CONTEXTVAR
 from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
+from ddtrace.internal.native._native import DefaultContextProvider
 from ddtrace.internal.native._native import SpanData
+
+
+log = get_logger(__name__)
 
 
 _SpanOrContext = t.Optional[t.Union[Context, SpanData]]
@@ -17,6 +24,27 @@ _SpanOrContext = t.Optional[t.Union[Context, SpanData]]
 def _unlink_finished_span(span: SpanData) -> None:
     """Remove physical-thread attribution derived from a finished span."""
     stack.unlink_finished_span(span.span_id)
+
+
+def _provider_keeps_span_in_contextvar(provider: t.Any) -> bool:
+    """Whether provider reads the active span from DD_CONTEXTVAR, the variable the stack sampler reads.
+
+    Subclasses may keep it elsewhere. A DefaultContextProvider may use another product's variable, so check the one
+    it reads: in a new Context that holds a probe in DD_CONTEXTVAR, it must return the probe.
+    """
+    if type(provider) is not DefaultContextProvider:
+        return False
+    probe = Context(trace_id=1, span_id=1)
+
+    def active_with_probe() -> t.Any:
+        DD_CONTEXTVAR.set(probe)
+        return provider.active()
+
+    try:
+        return contextvars.Context().run(active_with_probe) is probe
+    except Exception:
+        log.debug("Failed to check the context provider of the stack profiler", exc_info=True)
+        return False
 
 
 def link_spans(tracer: t.Any) -> t.Callable[[], t.Callable[[], None]]:
@@ -53,6 +81,7 @@ def link_spans(tracer: t.Any) -> t.Callable[[], t.Callable[[], None]]:
                 stack.clear_span()
 
         def unlink() -> None:
+            stack.set_span_from_context(False)
             core.reset_listeners("ddtrace.context_provider.activate", _link_span)
             core.reset_listeners("trace.span_finish", _unlink_finished_span)
             core.reset_listeners("trace.span_discard", _unlink_finished_span)
@@ -62,6 +91,9 @@ def link_spans(tracer: t.Any) -> t.Callable[[], t.Callable[[], None]]:
             core.on("trace.span_finish", _unlink_finished_span)
             # Spans discarded by a MicroVM identity refresh skip trace.span_finish.
             core.on("trace.span_discard", _unlink_finished_span)
+            # Task samples then take their span from the Task's Context instead of from the thread's last link.
+            if _provider_keeps_span_in_contextvar(tracer.context_provider):
+                stack.set_span_from_context(True)
         except Exception:
             unlink()
             raise
