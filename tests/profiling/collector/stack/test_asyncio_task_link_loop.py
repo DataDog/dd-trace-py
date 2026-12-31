@@ -253,6 +253,56 @@ def test_asyncio_task_link_survives_temporary_untracking() -> None:
 
 @pytest.mark.subprocess(
     env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_task_link_loop_tracked_from_another_thread",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+    ),
+    err=None,
+)
+def test_asyncio_task_link_loop_tracked_from_another_thread() -> None:
+    import asyncio
+    import os
+    import threading
+
+    from ddtrace.internal.datadog.profiling import stack
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector.stack.test_asyncio_task_link_loop import assert_latest_child_has_parent
+
+    assert stack.is_available, stack.failure_msg
+
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def run() -> None:
+        loop.call_soon(ready.set)
+        loop.run_forever()
+
+    async def child() -> None:
+        await asyncio.sleep(1)
+
+    async def parent() -> None:
+        task = asyncio.create_task(child(), name="linked-child")
+        await asyncio.gather(task)
+
+    p = profiler.Profiler()
+    p.start()
+    worker = threading.Thread(target=run, name="worker")
+    worker.start()
+    try:
+        assert ready.wait(5)
+        # The main thread tracks the worker's loop: the loop belongs to the worker, not to the caller.
+        stack.track_asyncio_loop(worker.ident, loop)
+        asyncio.run_coroutine_threadsafe(parent(), loop).result(5)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        worker.join(5)
+        loop.close()
+        p.stop()
+
+    assert_latest_child_has_parent(os.environ["DD_PROFILING_OUTPUT_PPROF"], "worker")
+
+
+@pytest.mark.subprocess(
+    env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_task_link_dead_dummy_thread",
         _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
     ),
@@ -266,6 +316,7 @@ def test_asyncio_task_links_expire_after_dummy_thread_exits() -> None:
     import time
 
     from _ddtrace_native.profiling.stack import _stack
+
     from ddtrace.internal.datadog.profiling import stack
     from ddtrace.profiling import profiler
 
