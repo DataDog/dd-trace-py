@@ -337,7 +337,7 @@ class AwsMessagesReceivedSubscriber(Subscriber):
 class AwsApiCallSubscriber(SpanLifecycleListener):
     """Asks for headers in the messages of integrations that do not write them for tracing alone."""
 
-    event_names = ("aws.api_call", "aws.messaging")
+    event_names = ("aws.api_call",)
 
     @classmethod
     def on_starting(cls, ctx: core.ExecutionContext[Any]) -> None:

@@ -1,7 +1,6 @@
 from typing import Any
 from typing import Optional
 
-from ddtrace import config
 from ddtrace._trace.aws import AwsApiCallEvent
 from ddtrace._trace.span import Span
 from ddtrace._trace.utils_botocore.aws_payload_tagging import AWSPayloadTagging

@@ -168,7 +168,6 @@ def test_jsonpath_is_loaded_on_first_payload_redaction():
         component="botocore",
         integration_config=config.botocore,
         operation_name="sns.command",
-        agent="botocore",
         endpoint_name="sns",
         operation="Publish",
         params=params,

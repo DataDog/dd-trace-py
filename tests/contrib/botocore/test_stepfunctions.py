@@ -12,7 +12,6 @@ def _api_call_event(params):
         integration_config=config.botocore,
         operation_name="states.command",
         service="aws.states",
-        agent="botocore",
         endpoint_name="states",
         operation="StartExecution",
         params=params,

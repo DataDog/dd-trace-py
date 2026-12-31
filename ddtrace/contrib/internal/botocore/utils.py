@@ -7,13 +7,11 @@ import json
 from typing import Any
 from typing import Callable
 from typing import Optional
-from typing import TypeVar
 
 import botocore.exceptions
 
 from ddtrace import config
 from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.aws import AwsMessagingEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.internal import core
 from ddtrace.internal.core.events.aws import AwsMessageSendEvent
@@ -28,16 +26,13 @@ TWOFIFTYSIX_KB = 1 << 18
 MAX_EVENTBRIDGE_DETAIL_SIZE = TWOFIFTYSIX_KB
 LINE_BREAK = "\n"
 
-ApiCallEventType = TypeVar("ApiCallEventType", bound=AwsApiCallEvent)
-
 
 def create_api_call_event(
-    event_type: type[ApiCallEventType],
     instance: Any,
     args: tuple[Any, ...],
     function_vars: dict[str, Any],
     **fields: Any,
-) -> ApiCallEventType:
+) -> AwsApiCallEvent:
     """Describe a client call. The fields replace the defaults, which are those of botocore."""
     endpoint_name = function_vars["endpoint_name"]
     operation = function_vars["operation"]
@@ -49,15 +44,12 @@ def create_api_call_event(
         # Calls that pass the operation by keyword are named after the service only.
         "resource": f"{endpoint_name}.{str(operation).lower()}" if args else endpoint_name,
         "tags": {"aws_service": endpoint_name},
-        "agent": "botocore",
         "endpoint_name": endpoint_name,
         "operation": operation,
         "params": function_vars["params"],
         "region_name": deep_getattr(instance, "meta.region_name"),
-        "tag_params": not config.botocore["tag_no_params"],
-        "add_span_pointers": config.botocore.add_span_pointers,
     }
-    return event_type(**{**defaults, **fields})
+    return AwsApiCallEvent(**{**defaults, **fields})
 
 
 def make_api_call(
@@ -74,11 +66,11 @@ def make_api_call(
 
 
 def receive_messages(
-    event: AwsMessagingEvent,
+    event: AwsApiCallEvent,
     original_func: Callable[..., Any],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
-    read_messages: Callable[[AwsMessagingEvent], bool],
+    read_messages: Callable[[AwsApiCallEvent], bool],
 ) -> Any:
     """Call the client, then trace the call, since the first message can name the parent of the span.
 

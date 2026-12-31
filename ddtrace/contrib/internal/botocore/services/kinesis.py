@@ -4,7 +4,6 @@ from typing import Any
 
 from ddtrace import config
 from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.aws import AwsMessagingEvent
 from ddtrace.internal import core
 from ddtrace.internal.core.events.aws import AwsMessageSendEvent
 from ddtrace.internal.core.events.aws import AwsMessagesReceivedEvent
@@ -72,7 +71,7 @@ def update_records(event: AwsApiCallEvent) -> None:
         _update_record(event, record)
 
 
-def read_received_records(event: AwsMessagingEvent) -> bool:
+def read_received_records(event: AwsApiCallEvent) -> bool:
     records = event.response["Records"]
     headers = []
     for record in records:
@@ -97,7 +96,6 @@ def patched_kinesis_api_call(original_func, instance, args, kwargs, function_var
             direction=SpanDirection.OUTBOUND,
         )
     event = create_api_call_event(
-        AwsMessagingEvent,
         instance,
         args,
         function_vars,

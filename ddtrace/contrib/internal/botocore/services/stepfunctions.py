@@ -53,7 +53,6 @@ def patched_stepfunction_api_call(original_func, instance, args, kwargs: dict, f
         )
 
     event = create_api_call_event(
-        AwsApiCallEvent,
         instance,
         args,
         function_vars,

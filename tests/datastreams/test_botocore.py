@@ -191,7 +191,6 @@ def test_botocore_subscribers_need_data_streams():
         AwsMessageSendEvent.event_name,
         AwsMessagesReceivedEvent.event_name,
         "span.starting.aws.api_call",
-        "span.starting.aws.messaging",
     )
     # botocore is imported already, so its hook runs as soon as Data Streams is enabled
     sys.modules["botocore"] = ModuleType("botocore")
@@ -214,7 +213,6 @@ def test_data_streams_adds_headers_to_messages_that_tracing_leaves_alone():
 
     from ddtrace._trace._registration import register_subscribers
     from ddtrace._trace.aws import AwsApiCallEvent
-    from ddtrace._trace.aws import AwsMessagingEvent
     from ddtrace.internal import core
     from ddtrace.internal.core.events.aws import AwsMessageSendEvent
     from ddtrace.internal.datastreams.product import apm_tracing_rc
@@ -226,30 +224,27 @@ def test_data_streams_adds_headers_to_messages_that_tracing_leaves_alone():
     sys.modules["botocore"] = ModuleType("botocore")
     apm_tracing_rc({"data_streams_enabled": True}, config)
 
-    def call(event_type, operation, params):
-        return event_type(
+    def call(operation, params):
+        return AwsApiCallEvent(
             component="test",
             integration_config=IntegrationConfig(Config(), "test"),
             operation_name="test.command",
-            agent="test",
             endpoint_name="sqs",
             operation=operation,
             params=params,
-            tag_payloads=False,
             distributed_headers={},
             write_message_headers=False,
         )
 
-    for event_type in (AwsApiCallEvent, AwsMessagingEvent):
-        send = call(event_type, "SendMessage", {"QueueUrl": "https://sqs.test/1/queue"})
-        with core.context_with_event(send):
-            carrier = dict(send.distributed_headers)
-            core.dispatch_event(AwsMessageSendEvent(call=send, message={"MessageBody": "body"}, carrier=carrier))
-        assert send.write_message_headers
-        assert "x-datadog-trace-id" in carrier
-        assert "dd-pathway-ctx-base64" in carrier
+    send = call("SendMessage", {"QueueUrl": "https://sqs.test/1/queue"})
+    with core.context_with_event(send):
+        carrier = dict(send.distributed_headers)
+        core.dispatch_event(AwsMessageSendEvent(call=send, message={"MessageBody": "body"}, carrier=carrier))
+    assert send.write_message_headers
+    assert "x-datadog-trace-id" in carrier
+    assert "dd-pathway-ctx-base64" in carrier
 
-        receive = call(event_type, "ReceiveMessage", {"QueueUrl": "https://sqs.test/1/queue"})
-        with core.context_with_event(receive):
-            pass
-        assert "_datadog" in receive.params["MessageAttributeNames"]
+    receive = call("ReceiveMessage", {"QueueUrl": "https://sqs.test/1/queue"})
+    with core.context_with_event(receive):
+        pass
+    assert "_datadog" in receive.params["MessageAttributeNames"]

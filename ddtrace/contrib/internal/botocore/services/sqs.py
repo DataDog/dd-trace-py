@@ -4,7 +4,6 @@ from typing import Optional
 
 from ddtrace import config
 from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.aws import AwsMessagingEvent
 from ddtrace.internal import core
 from ddtrace.internal.core.events.aws import AwsMessageSendEvent
 from ddtrace.internal.core.events.aws import AwsMessagesReceivedEvent
@@ -74,7 +73,7 @@ def update_messages(event: AwsApiCallEvent) -> None:
         add_dd_attributes_to_message(carrier, message, event.endpoint_name)
 
 
-def read_received_messages(event: AwsMessagingEvent) -> bool:
+def read_received_messages(event: AwsApiCallEvent) -> bool:
     core.dispatch_event(AwsMessagesReceivedEvent(call=event))
     # Stubbed clients can return anything.
     messages = event.response.get("Messages") if isinstance(event.response, dict) else None
@@ -103,7 +102,6 @@ def patched_sqs_api_call(original_func, instance, args, kwargs, function_vars):
             direction=SpanDirection.INBOUND if is_receive else SpanDirection.OUTBOUND,
         )
     event = create_api_call_event(
-        AwsMessagingEvent,
         instance,
         args,
         function_vars,

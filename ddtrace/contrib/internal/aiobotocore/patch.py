@@ -2,9 +2,6 @@ import aiobotocore.client
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.aws import AwsMessagingEvent
-from ddtrace._trace.events import ServiceMode
 
 # _http_propagation_suppressed is the shared seam telling the
 # aiohttp-layer subscriber to skip its own injection during AWS calls; _wrapped_api_call
@@ -89,7 +86,7 @@ def unpatch():
         # patch state, so any retained registration goes inert after unpatch.
 
 
-def _create_api_call_event(instance, args, kwargs, endpoint_name):
+def _api_call_context(instance, args, kwargs, endpoint_name):
     operation = get_argument_value(args, kwargs, 0, "operation_name", True)
     params = get_argument_value(args, kwargs, 1, "api_params", True)
     function_vars = {
@@ -108,24 +105,22 @@ def _create_api_call_event(instance, args, kwargs, endpoint_name):
         service = schematize_service_name(f"aws.{endpoint_name}")
 
     is_send = params and operation in _SEND_OPERATIONS.get(endpoint_name, ())
-    return create_api_call_event(
-        AwsMessagingEvent if endpoint_name in ("sqs", "kinesis") else AwsApiCallEvent,
+    event = create_api_call_event(
         instance,
         args or kwargs,
         function_vars,
         component=config.aiobotocore.integration_name,
         integration_config=config.aiobotocore,
-        service=service,
-        service_mode=ServiceMode.RESOLVE_AFTER_START,
-        agent="aiobotocore",
-        tag_params=not config.aiobotocore["tag_no_params"],
-        tag_payloads=False,
-        add_span_pointers=False,
+        service=None,
         is_error_code=lambda status_code: 500 <= status_code < 600,
         # Trace headers alone are not written to messages, only together with those of a product that asks for them.
         write_message_headers=False,
         distributed_headers={} if is_send and config.botocore["distributed_tracing"] else None,
     )
+    ctx = core.context_with_event(event)
+    # Not event.service: the span starts with the service it inherits, which gives it the version tag of that service.
+    ctx.set_item("service", service)
+    return ctx
 
 
 def _read_incoming_messages(event):
@@ -174,8 +169,8 @@ async def _wrapped_api_call(original_func, instance, args, kwargs):
             _service_disabled_in_progress.reset(disabled_token)
             _http_propagation_suppressed.reset(token)
 
-    event = _create_api_call_event(instance, args, kwargs, endpoint_name)
-    with core.context_with_event(event):
+    with _api_call_context(instance, args, kwargs, endpoint_name) as ctx:
+        event = ctx.event
         # Suppress the aiohttp-layer injection for this AWS call (aiobotocore
         # sends through aiohttp, whose subscriber would otherwise re-inject AFTER
         # SigV4 signing and break strict-signature endpoints). Same three cases as

@@ -14,8 +14,6 @@ import wrapt
 
 import ddtrace
 from ddtrace import config
-from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.events import ServiceMode
 from ddtrace._trace.events import TracingEvent
 
 # _http_propagation_suppressed is the shared seam telling the
@@ -326,12 +324,12 @@ def patched_lib_fn(original_func, instance, args, kwargs):
         return original_func(*args, **kwargs)
     event = TracingEvent.create(
         component=config.botocore.integration_name,
-        integration_config=None,
+        integration_config=config.botocore,
         operation_name=f"{original_func.__module__}.{original_func.__name__}",
         span_type=None,
         span_kind=SpanKind.CLIENT,
         measured=False,
-        service_mode=ServiceMode.KEEP,
+        resolve_service_on_end=False,
     )
     with core.context_with_event(event):
         return original_func(*args, **kwargs)
@@ -438,7 +436,6 @@ def patched_api_call_fallback(original_func, instance, args, kwargs, function_va
             )
 
     event = create_api_call_event(
-        AwsApiCallEvent,
         instance,
         args,
         function_vars,
