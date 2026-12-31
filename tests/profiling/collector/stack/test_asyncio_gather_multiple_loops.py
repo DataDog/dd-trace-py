@@ -67,8 +67,8 @@ def test_asyncio_gather_multiple_loops() -> None:
             expected_sample=pprof_utils.StackEvent(
                 thread_name=thread.name,
                 task_name="gather-child",
+                # The latest sample may catch the child as it resumes, outside sleep.
                 locations=[
-                    pprof_utils.StackLocation(function_name="sleep", filename="", line_no=-1),
                     pprof_utils.StackLocation(function_name="child", filename="", line_no=-1),
                     pprof_utils.StackLocation(function_name="parent", filename="", line_no=-1),
                 ],

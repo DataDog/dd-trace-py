@@ -1,0 +1,5 @@
+fixes:
+  - |
+    profiling: On Python 3.14 and later, asyncio task profiles show the parent tasks from the
+    awaiting tasks that CPython records, including for tasks gathered before the profiler started and
+    for event loops running on several threads.
