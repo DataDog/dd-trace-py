@@ -10,7 +10,6 @@ from ddtrace import config
 from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.events import TracingEvents
 from ddtrace._trace.http_tags import set_instrumentation_resource
-from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.propagation import activate_distributed_headers
 from ddtrace._trace.span import Span
 from ddtrace.constants import _SPAN_MEASURED_KEY
@@ -24,15 +23,12 @@ from ddtrace.internal.core.span_lifecycle import SpanContextTagExclusion
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleEvents
 from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.core.subscriber import Subscriber
-from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.span_bus import store_span_on_context
 from ddtrace.internal.utils.service import set_service_and_source
 from ddtrace.trace import tracer
 
-
-log = get_logger(__name__)
 
 TracingEventType = TypeVar("TracingEventType", bound=TracingEvent)
 
@@ -104,9 +100,6 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         span_kwargs.setdefault("child_of", default_child_of)
 
     span = tracer.start_span(event.operation_name, **span_kwargs)
-    if config._otel_trace_semantics_enabled:
-        # A span-start callback may have replaced the resource; a later ContextUpdateEvent must keep it.
-        record_initial_instrumentation_resource(span, event.resource)
     if event.start_ns is not None:
         span.start_ns = event.start_ns
     span._set_attribute(COMPONENT, event.component)
@@ -159,33 +152,9 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
 
     @classmethod
     def _on_context_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
-        try:
-            _start_span(ctx)
-            for handler in cls._started_handlers:
-                handler(ctx)
-            cls._after_started(ctx)
-        except Exception:
-            # The operation goes on, and its span ends with it.
-            raise
-        except BaseException as e:
-            # The with block is not entered, so nothing else ends the span.
-            span = find_span_on_context(ctx)
-            if span is not None:
-                try:
-                    # Marks the context ended, so a later dispatch_ended_event does not end the span again.
-                    ctx.dispatch_ended_event(type(e), e, e.__traceback__)
-                except Exception:
-                    # The interrupt must reach the application, not an error from the cleanup.
-                    log.debug("Error ending the span of an interrupted context", exc_info=True)
-                if not span.finished:
-                    # Events with _end_span=False finish their span themselves, which they may not have got to.
-                    span.set_exc_info(type(e), e, e.__traceback__)
-                    span.finish()
-            raise
-
-    @classmethod
-    def _after_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
-        """Runs after the on_started handlers. An interrupt here still ends the span."""
+        _start_span(ctx)
+        for handler in cls._started_handlers:
+            handler(ctx)
 
     @classmethod
     def _on_context_ended(
@@ -208,7 +177,7 @@ class ContextUpdateSubscriber(Subscriber):
     def on_event(cls, event_instance: ContextUpdateEvent) -> None:
         event = event_instance
         span = tracer.current_span() if event.context is None else find_span_on_context(event.context)
-        if span is None or span.finished:
+        if span is None:
             return
         if event.resource is not None:
             set_instrumentation_resource(span, event.resource)
@@ -228,9 +197,6 @@ class SpanLifecycleSubscriber(TracingSubscriber[TracingEventType], Generic[Traci
     def _on_context_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
         core.dispatch(f"{SpanLifecycleEvents.SPAN_STARTING.value}.{ctx.identifier}", (ctx,))
         super()._on_context_started(ctx)
-
-    @classmethod
-    def _after_started(cls, ctx: core.ExecutionContext[TracingEventType]) -> None:
         core.dispatch(f"{SpanLifecycleEvents.SPAN_STARTED.value}.{ctx.identifier}", (ctx,))
 
     @classmethod
