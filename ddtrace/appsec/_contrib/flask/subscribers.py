@@ -125,6 +125,8 @@ class AppSecFlaskViewCallSubscriber(Subscriber):
             # Flask picks the content type of the redirect.
             event_instance.response_override = block_config.status_code, {"location": block_config.location}, b""
         else:
+            # The view must not run if the page cannot be built.
+            event_instance.response_override = 403, {}, b""
             headers, content = build_blocked_response(block_config)
             event_instance.response_override = block_config.status_code, dict(headers), content
 

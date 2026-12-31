@@ -2243,6 +2243,49 @@ def test_inferred_proxy_keeps_forwarded_client_ip():
     assert asm_ips == ["203.0.113.50", "203.0.113.50"]
 
 
+@pytest.mark.subprocess(
+    env={
+        "DD_APPSEC_ENABLED": "true",
+        "DD_APPSEC_RULES": "tests/appsec/appsec/rules-good.json",
+        "DD_REMOTE_CONFIGURATION_ENABLED": "false",
+        "DD_TESTING_RAISE": "false",
+    },
+    err=None,
+)
+def test_blocked_request_does_not_reach_the_application_if_the_block_page_fails():
+    import os
+    import tempfile
+
+    import ddtrace.auto  # noqa: F401  # starts AppSec
+    from ddtrace.contrib.internal.wsgi.wsgi import DDWSGIMiddleware
+    import tests.appsec.rules as rules
+
+    calls = []
+    responses = []
+
+    def application(environ, start_response):
+        calls.append(environ["PATH_INFO"])
+        start_response("200 OK", [])
+        return [b"application"]
+
+    environ = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "REMOTE_ADDR": rules._IP.BLOCKED,
+        "wsgi.url_scheme": "http",
+    }
+    with tempfile.NamedTemporaryFile() as template:
+        template.write(b"\xff")  # not valid UTF-8
+        template.flush()
+        os.environ["DD_APPSEC_HTTP_BLOCKED_TEMPLATE_JSON"] = template.name
+        body = list(DDWSGIMiddleware(application)(environ, lambda *args: responses.append(args)))
+    assert calls == []
+    assert responses == [("403", [])]
+    assert body == [b""]
+
+
 @pytest.mark.subprocess(env={"DD_TRACE_PROPAGATION_HTTP_BAGGAGE_ENABLED": "true"}, err=None)
 def test_wsgi_legacy_baggage_keys_keep_their_names():
     from ddtrace.contrib.internal.wsgi.wsgi import DDWSGIMiddleware

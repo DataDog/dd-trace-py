@@ -172,6 +172,42 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
         response = app.test_client().get("/rasp/sql_injection/?user_id_1=1%20OR%201%3D1")
         assert response.status_code == (403 if rasp_enabled else 200)
 
+    @pytest.mark.parametrize("interface", [_FLAT_APP], indirect=True, ids=["flat"])
+    @pytest.mark.parametrize(
+        ("rule_file", "uri", "headers", "view_calls"),
+        [
+            (utils.rules.RULES_GOOD_PATH, "/view/a", {"X-Real-Ip": utils.rules._IP.BLOCKED}, []),
+            (utils.rules.RULES_SRB, "/view/a?x=xtrace", {}, []),
+            (utils.rules.RULES_SRB, "/view/AiKfOeRcvG45", {}, []),
+            # The status blocks the response, so the view ran.
+            (utils.rules.RULES_SRB_RESPONSE, "/view/a?status=216", {}, ["a"]),
+        ],
+        ids=["request_start", "query", "path_params", "response"],
+    )
+    def test_request_stays_blocked_if_the_block_page_fails(
+        self, interface, monkeypatch, tmp_path, rule_file, uri, headers, view_calls
+    ):
+        import flask
+
+        app = flask.Flask("blocked")
+        calls = []
+
+        @app.route("/view/<name>")
+        def view(name):
+            calls.append(name)
+            return "application", int(flask.request.args.get("status", 200))
+
+        template = tmp_path / "blocked.json"
+        template.write_bytes(b"\xff")  # not valid UTF-8
+        monkeypatch.setenv("DD_APPSEC_HTTP_BLOCKED_TEMPLATE_JSON", str(template))
+        monkeypatch.setattr("ddtrace.internal.utils.http._JSON_BLOCKED_TEMPLATE_CACHE", None)
+        with override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=rule_file, _raise=False)):
+            self.update_tracer(interface)
+            response = app.test_client().get(uri, headers=headers)
+        assert self.status(response) == 403
+        assert self.body(response) == ""
+        assert calls == view_calls
+
     # Helper unit tests live on Test_Flask so the suite's class selector picks them up.
 
     def test_collect_flask_routes_registers_every_method_served(self, _isolated_endpoints):
