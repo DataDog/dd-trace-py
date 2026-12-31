@@ -4,7 +4,6 @@ from typing import Optional
 from typing import Union
 
 # 3p
-import sqlalchemy
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import URL
@@ -12,23 +11,21 @@ from sqlalchemy.event import listen
 
 # project
 from ddtrace import config
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
+from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace.contrib._events.database import database_operation_event
+from ddtrace.contrib._events.database import set_service_after_start
+from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
-from ddtrace.ext import db
 from ddtrace.ext import net as netx
 from ddtrace.ext import sql as sqlx
-from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
+from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
-from ddtrace.trace import Span
 from ddtrace.trace import Tracer
-from ddtrace.trace import tracer
 
 
 def trace_engine(
@@ -83,100 +80,102 @@ class EngineTracer:
         self.vendor = sqlx.normalize_vendor(engine.name)
         self.service = schematize_service_name(service or self.vendor)
         self.name = schematize_database_operation("%s.query" % self.vendor, database_provider=self.vendor)
+        self.integration_config = IntegrationConfig(config, "sqlalchemy", _default_service=self.vendor)
 
         listen(engine, "before_cursor_execute", self._before_cur_exec)
         listen(engine, "after_cursor_execute", self._after_cur_exec)
 
-        # Determine name of error event to listen for
-        # Ref: https://github.com/DataDog/dd-trace-py/issues/841
-        if sqlalchemy.__version__[0] != "0":
-            error_event = "handle_error"
-        else:
-            error_event = "dbapi_error"
-        listen(engine, error_event, self._handle_db_error)
+        listen(engine, "handle_error", self._handle_db_error)
 
-    def _before_cur_exec(self, conn: Connection, cursor: Any, statement: str, *args: Any) -> None:
+    def _before_cur_exec(
+        self, conn: Connection, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
         if not is_tracing_enabled():
             # don't trace the execution
             return
 
-        span = tracer.trace(
+        event = database_operation_event(
+            self.integration_config,
             self.name,
-            span_type=SpanTypes.SQL,
+            _normalize_db_tags(_connection_tags(conn.engine.url, self.vendor, cursor)),
             resource=statement,
+            service=self.service,
         )
-        set_service_and_source(
-            span,
-            self.service,
-            {"_default_service": self.vendor, "integration_name": config.sqlalchemy.integration_name},
-        )
-        span._set_attribute(COMPONENT, config.sqlalchemy.integration_name)
+        ctx = core.context_with_event(event, dispatch_end_event=False)
+        set_service_after_start(ctx)
+        # A later callback ends the statement. If a listener of the application raises first, no callback runs, so this
+        # must not be left as the current context.
+        with ctx:
+            pass
+        _statement_owner(conn, context)._datadog_context = ctx
 
-        # set span.kind to the type of operation being performed
-        span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
-        span._set_attribute(_SPAN_MEASURED_KEY, 1)
-
-        if not _set_tags_from_url(span, conn.engine.url):
-            _set_tags_from_cursor(span, self.vendor, cursor)
-
-    def _after_cur_exec(self, conn: Connection, cursor: Any, statement: str, *args: Any) -> None:
+    def _after_cur_exec(
+        self, conn: Connection, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
         if not is_tracing_enabled():
             # don't trace the execution
             return
 
-        span = tracer.current_span()
-        if not span:
+        ctx = _pop_statement_context(conn, context)
+        if ctx is None:
             return
 
         try:
             if cursor and cursor.rowcount >= 0:
-                span.set_tag(db.ROWCOUNT, cursor.rowcount)
+                ctx.event.result = DatabaseResultEvent(context=ctx, row_count=cursor.rowcount)
         finally:
-            span.finish()
+            ctx.dispatch_ended_event()
 
-    def _handle_db_error(self, *args: Any) -> None:
+    def _handle_db_error(self, exception_context: Any, *args: Any) -> None:
         if not is_tracing_enabled():
             # don't trace the execution
             return
 
-        span = tracer.current_span()
-        if not span:
+        ctx = _pop_statement_context(exception_context.connection, exception_context.execution_context)
+        if ctx is None:
             return
 
-        try:
-            span.set_traceback()
-        finally:
-            span.finish()
+        ctx.set_item("should_set_traceback", True)
+        ctx.dispatch_ended_event()
 
 
-def _set_tags_from_url(span: Span, url: URL) -> bool:
-    """set connection tags from the url. return true if successful."""
+def _statement_owner(conn: Optional[Connection], context: Any) -> Any:
+    # SQLAlchemy 1.x runs some of its own statements without an execution context.
+    return conn if context is None else context
+
+
+def _pop_statement_context(
+    conn: Optional[Connection], context: Any
+) -> Optional[core.ExecutionContext[DatabaseOperationEvent]]:
+    owner = _statement_owner(conn, context)
+    ctx = getattr(owner, "_datadog_context", None)
+    if ctx is not None:
+        owner._datadog_context = None
+    return ctx
+
+
+def _connection_tags(url: URL, vendor: str, cursor: Any) -> dict[str, Any]:
+    """Return the connection tags from the url, or by introspecting the cursor when the url names no host."""
+    tags: dict[str, Any] = {}
     if url.host:
-        span._set_attribute(netx.TARGET_HOST, url.host)
-        span._set_attribute(netx.SERVER_ADDRESS, url.host)
+        tags[netx.TARGET_HOST] = url.host
+        tags[netx.SERVER_ADDRESS] = url.host
     if url.port:
-        span.set_tag(netx.TARGET_PORT, url.port)
+        tags[netx.TARGET_PORT] = url.port
     if url.database:
-        span._set_attribute(sqlx.DB, url.database)
+        tags[sqlx.DB] = url.database
 
-    return bool(span.get_tag(netx.TARGET_HOST))
-
-
-def _set_tags_from_cursor(span: Span, vendor: str, cursor: Any) -> None:
-    """attempt to set db connection tags by introspecting the cursor."""
-    if "postgres" == vendor:
-        if hasattr(cursor, "connection"):
-            dsn = getattr(cursor.connection, "dsn", None)
-            if dsn:
-                d = sqlx.parse_pg_dsn(dsn)
-                dbname = d.get("dbname")
-                if dbname is not None:
-                    span._set_attribute(sqlx.DB, dbname)
-                host = d.get("host")
-                if host is not None:
-                    span._set_attribute(netx.TARGET_HOST, host)
-                    span._set_attribute(netx.SERVER_ADDRESS, host)
-                port = d.get("port")
-                if port is not None:
-                    span._set_attribute(netx.TARGET_PORT, int(port))
+    if not url.host and "postgres" == vendor:
+        dsn = getattr(getattr(cursor, "connection", None), "dsn", None)
+        if dsn:
+            d = sqlx.parse_pg_dsn(dsn)
+            host = d.get("host")
+            for tag, value in (
+                (sqlx.DB, d.get("dbname")),
+                (netx.TARGET_HOST, host),
+                (netx.SERVER_ADDRESS, host),
+                (netx.TARGET_PORT, d.get("port")),
+            ):
+                if value is not None:
+                    tags[tag] = int(value) if tag == netx.TARGET_PORT else value
+    return tags

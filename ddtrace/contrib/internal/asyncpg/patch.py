@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable
-from contextlib import nullcontext
 from contextvars import ContextVar
 from types import ModuleType
 from typing import Any
@@ -10,8 +9,8 @@ from typing import Callable
 import asyncpg
 
 from ddtrace import config
-from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace.contrib.internal.trace_utils import ext_service
+from ddtrace.contrib._events.database import database_operation_event
+from ddtrace.contrib._events.database import trace_connect
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
 from ddtrace.contrib.internal.trace_utils import unwrap
@@ -20,8 +19,8 @@ from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
-from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.core.events.database import DbQueryEvent
+from ddtrace.internal.core.events.update import ContextUpdateEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
@@ -74,35 +73,25 @@ async def _traced_connect(
     func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Any:
     """Store connection metadata on the protocol used to execute queries."""
-    event = DatabaseOperationEvent(
-        component=config.asyncpg.integration_name,
-        integration_config=config.asyncpg,
-        operation_name="postgres.connect",
-        service=ext_service(None, config.asyncpg),
-        measured=False,
-        tags={db.SYSTEM: DBMS_NAME},
-    )
-    with core.context_with_event(event) if is_tracing_enabled() else nullcontext() as ctx:
+    with trace_connect(config.asyncpg, "postgres.connect", DBMS_NAME, measured=False) as ctx:
         conn = await func(*args, **kwargs)
         tags = _get_connection_tags(conn)
         tags[db.SYSTEM] = DBMS_NAME
         conn._protocol._datadog_db_tags = tags
         if ctx is not None:
-            # Connection metadata is only known once connected, so it is published as the result.
-            event.result = DatabaseResultEvent(context=ctx, tags=tags)
+            # Connection metadata is only known once connected.
+            core.dispatch_event(ContextUpdateEvent(context=ctx, tags={**tags}))
         return conn
 
 
 async def _traced_query(
     tags: dict[str, Any], method: Callable[..., Any], query: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Any:
-    event = DatabaseOperationEvent(
-        component=config.asyncpg.integration_name,
-        integration_config=config.asyncpg,
-        operation_name=schematize_database_operation("postgres.query", database_provider="postgresql"),
-        service=ext_service(None, config.asyncpg),
+    event = database_operation_event(
+        config.asyncpg,
+        schematize_database_operation("postgres.query", database_provider="postgresql"),
+        {db.SYSTEM: DBMS_NAME, **tags},
         resource=query,
-        tags={db.SYSTEM: DBMS_NAME, **tags},
     )
     with core.context_with_event(event) as ctx:
         # bind_execute_many uses prepared statements which we want to avoid injection for.

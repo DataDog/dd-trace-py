@@ -6,12 +6,13 @@ import psycopg2.extensions
 import wrapt
 
 from ddtrace import config
+from ddtrace.contrib.dbapi_async import wrap_cursor_context
 from ddtrace.contrib.internal.aiopg.connection import AIOTracedConnection
-from ddtrace.contrib.internal.aiopg.connection import _wrap_context_manager
 from ddtrace.contrib.internal.psycopg.connection import patch_conn as psycopg_patch_conn
 from ddtrace.contrib.internal.psycopg.extensions import _patch_extensions
 from ddtrace.contrib.internal.psycopg.extensions import _unpatch_extensions
 from ddtrace.internal.compat import is_wrapted
+from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils.wrappers import unwrap as _u
 
@@ -20,6 +21,7 @@ config._add(
     "aiopg",
     dict(
         _default_service=schematize_service_name("postgres"),
+        _dbapi_span_operation_name=schematize_database_operation("postgres.query", database_provider="postgresql"),
     ),
 )
 
@@ -52,7 +54,7 @@ def unpatch() -> None:
 
 
 def patched_connect(connect_func: Callable[..., Any], _: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-    return _wrap_context_manager(
+    return wrap_cursor_context(
         connect_func(*args, **kwargs), lambda conn: psycopg_patch_conn(conn, traced_conn_cls=AIOTracedConnection)
     )
 

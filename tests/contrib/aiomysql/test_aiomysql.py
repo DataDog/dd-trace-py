@@ -89,6 +89,49 @@ async def test_byte_query_uses_connection_encoding():
 
 
 @pytest.mark.asyncio
+async def test_context_managers(tracer, test_spans):
+    conn = await aiomysql.connect(**AIOMYSQL_CONFIG)
+    async with conn:
+        async with conn.cursor() as cursor:
+            await cursor.execute("select 1")
+            assert await cursor.fetchone() == (1,)
+    assert conn.closed
+    assert [span.resource for span in test_spans.pop()] == ["select 1"]
+
+
+@pytest.mark.asyncio
+async def test_async_iteration_matches_fetchall(patched_conn, test_spans):
+    query = "select 1 union all select 2"
+
+    cursor = await patched_conn.cursor()
+    await cursor.execute(query)
+    fetched = list(await cursor.fetchall())
+    (fetchall_span,) = test_spans.pop()
+
+    await cursor.execute(query)
+    iterated = [row async for row in cursor]
+    (iteration_span,) = test_spans.pop()
+
+    assert iterated == fetched == [(1,), (2,)]
+    for attribute in ("name", "service", "resource", "span_type", "error", "parent_id"):
+        assert getattr(iteration_span, attribute) == getattr(fetchall_span, attribute)
+    # The runtime id and similar process-wide tags are equal as well, so all the tags can be compared.
+    assert iteration_span.get_tags() == fetchall_span.get_tags()
+    assert iteration_span.get_metrics() == fetchall_span.get_metrics()
+
+
+@pytest.mark.asyncio
+async def test_cursor_cancelled_before_it_runs(patched_conn):
+    task = asyncio.ensure_future(patched_conn.cursor())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(patched_conn.cursor(), 0)
+
+
+@pytest.mark.asyncio
 async def test_patch_unpatch(tracer, test_spans):
     # Test patch idempotence
     patch()

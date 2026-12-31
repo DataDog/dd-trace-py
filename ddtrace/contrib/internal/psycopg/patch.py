@@ -1,5 +1,6 @@
 from importlib import import_module
 import inspect
+from typing import Any
 
 from wrapt import wrap_function_wrapper as _w
 
@@ -20,7 +21,7 @@ from ddtrace.internal.settings import env
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap as _u
 from ddtrace.propagation._database_monitoring import _DBM_Propagator
-from ddtrace.propagation._database_monitoring import default_sql_injector as _default_sql_injector
+from ddtrace.propagation._database_monitoring import default_sql_injector
 
 
 # These will be initialized lazily to avoid circular imports
@@ -41,7 +42,8 @@ def _get_psycopg3_original_methods():
             pass
 
 
-def _psycopg_sql_injector(dbm_comment, sql_statement):
+def _psycopg_sql_injector(dbm_comment: str, sql_statement: Any) -> Any:
+    """Prepend the comment to a psycopg Composable query, which cannot be concatenated with a string."""
     for psycopg_module in config.psycopg["_patched_modules"]:
         if (
             hasattr(psycopg_module, "sql")
@@ -49,7 +51,7 @@ def _psycopg_sql_injector(dbm_comment, sql_statement):
             and isinstance(sql_statement, psycopg_module.sql.Composable)
         ):
             return psycopg_module.sql.SQL(dbm_comment) + sql_statement
-    return _default_sql_injector(dbm_comment, sql_statement)
+    return default_sql_injector(dbm_comment, sql_statement)
 
 
 config._add(

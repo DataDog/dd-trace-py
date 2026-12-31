@@ -6,6 +6,7 @@ import pytest
 from ddtrace.contrib.dbapi_async import FetchTracedAsyncCursor
 from ddtrace.contrib.dbapi_async import TracedAsyncConnection
 from ddtrace.contrib.dbapi_async import TracedAsyncCursor
+from ddtrace.contrib.dbapi_async import TracedCursorContextConnection
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
@@ -790,3 +791,9 @@ async def test_result_contexts_are_isolated_between_tasks(tracer, test_spans):
         assert results[query].parent_id == parent.span_id
         assert results[query].get_metric("db.row_count") == row_count
         assert results[query].finished
+
+
+@pytest.mark.parametrize("proxy", (TracedAsyncCursor, TracedAsyncConnection, TracedCursorContextConnection))
+def test_proxies_define_async_context_manager(proxy):
+    # A wrapt 1.x proxy does not forward these methods. A test that enters the proxy cannot tell on wrapt 2.x.
+    assert vars(proxy).keys() >= {"__aenter__", "__aexit__"}
