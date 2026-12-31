@@ -57,7 +57,9 @@ from .utils import update_eventbridge_detail
 
 
 _PATCHED_SUBMODULES: set[str] = set()
-_bedrock_hooks_attached = False
+# Replaced by each patch(), so that a call still in flight from before an unpatch() cannot mark
+# the hooks of the next patch() as attached.
+_bedrock_hooks = {"attached": False}
 
 # Original botocore client class
 _Botocore_client = botocore.client.BaseClient
@@ -286,10 +288,10 @@ def _supported_versions() -> dict[str, str]:
 
 
 def patch():
-    global _bedrock_hooks_attached
+    global _bedrock_hooks
     if getattr(botocore.client, "_datadog_patch", False):
         return
-    _bedrock_hooks_attached = False
+    _bedrock_hooks = {"attached": False}
     botocore.client._datadog_patch = True
 
     wrapt.wrap_function_wrapper("botocore.client", "BaseClient._make_api_call", patched_api_call(botocore))
@@ -303,25 +305,27 @@ def _attach_bedrock_hooks() -> None:
     This runs on the first Bedrock call instead of in patch(), because loading LLMObs is slow and most
     botocore users never call Bedrock.
     """
-    global _bedrock_hooks_attached
-    if not _bedrock_hooks_attached:
+    hooks = _bedrock_hooks
+    if not hooks["attached"]:
         try:
             integration_hooks.on_patch(BEDROCK_COMPONENT)
         except Exception:
             # Do not fail the application's Bedrock call.
             log.error("Failed to attach the Bedrock integration hooks", exc_info=True)
         # Set this last, so that a concurrent first call does not go ahead without the subscribers.
-        _bedrock_hooks_attached = True
+        hooks["attached"] = True
 
 
 def unpatch():
-    global _bedrock_hooks_attached
     _PATCHED_SUBMODULES.clear()
     if getattr(botocore.client, "_datadog_patch", False):
         botocore.client._datadog_patch = False
-        if _bedrock_hooks_attached:
-            integration_hooks.on_unpatch(BEDROCK_COMPONENT)
-            _bedrock_hooks_attached = False
+        if _bedrock_hooks["attached"]:
+            try:
+                integration_hooks.on_unpatch(BEDROCK_COMPONENT)
+            except Exception:
+                # Do not leave the wrappers below in place.
+                log.error("Failed to detach the Bedrock integration hooks", exc_info=True)
         unwrap(botocore.parsers.ResponseParser, "parse")
         unwrap(botocore.client.BaseClient, "_make_api_call")
         # The before-sign handler is registered per-client on its own emitter

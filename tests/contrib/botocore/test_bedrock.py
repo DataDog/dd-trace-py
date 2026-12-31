@@ -1,8 +1,10 @@
 import json
 from unittest import mock
 
+import botocore.client
 import pytest
 
+from ddtrace.contrib.internal.botocore import patch as botocore_patch
 from tests.contrib.botocore.bedrock_utils import _MODELS
 from tests.contrib.botocore.bedrock_utils import _REQUEST_BODIES
 from tests.contrib.botocore.bedrock_utils import BOTO_VERSION
@@ -295,7 +297,7 @@ def test_llmobs_is_loaded_on_first_bedrock_call():
         return span
 
     sts = boto3.client("sts")
-    with Stubber(sts) as stubber:
+    with Stubber(sts) as stubber, scoped_tracer():
         stubber.add_response("get_caller_identity", {})
         sts.get_caller_identity()
     assert "ddtrace.llmobs" not in sys.modules
@@ -328,3 +330,35 @@ def test_failed_hooks_do_not_break_the_bedrock_call(bedrock_client, request_vcr)
                 response = bedrock_client.invoke_model(body=body, modelId=model)
                 assert json.loads(response.get("body").read())
     on_patch.assert_called_once()
+
+
+def test_bedrock_call_from_before_repatch_does_not_mark_the_hooks_attached():
+    botocore_patch.unpatch()
+    botocore_patch.patch()
+
+    def repatch_during_first_call(component):
+        botocore_patch.unpatch()
+        botocore_patch.patch()
+
+    try:
+        with mock.patch("ddtrace.internal.integration_hooks.on_patch", side_effect=repatch_during_first_call):
+            botocore_patch._attach_bedrock_hooks()
+        with mock.patch("ddtrace.internal.integration_hooks.on_patch") as on_patch:
+            botocore_patch._attach_bedrock_hooks()
+        on_patch.assert_called_once()
+    finally:
+        botocore_patch.unpatch()
+
+
+def test_unpatch_removes_the_wrappers_when_hooks_fail():
+    botocore_patch.unpatch()
+    original = botocore.client.BaseClient._make_api_call
+    botocore_patch.patch()
+    assert botocore.client.BaseClient._make_api_call is not original
+    with (
+        mock.patch("ddtrace.internal.integration_hooks.on_patch", side_effect=ValueError),
+        mock.patch("ddtrace.internal.integration_hooks.on_unpatch", side_effect=ValueError),
+    ):
+        botocore_patch._attach_bedrock_hooks()
+        botocore_patch.unpatch()
+    assert botocore.client.BaseClient._make_api_call is original
