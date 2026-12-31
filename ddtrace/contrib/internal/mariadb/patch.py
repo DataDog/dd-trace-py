@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Callable
+
 import mariadb
 import wrapt
 
@@ -30,20 +33,22 @@ def _supported_versions() -> dict[str, str]:
     return {"mariadb": ">=1.0.0"}
 
 
-def patch():
+def patch() -> None:
     if getattr(mariadb, "_datadog_patch", False):
         return
     mariadb._datadog_patch = True
     wrapt.wrap_function_wrapper("mariadb", "connect", _connect)
 
 
-def unpatch():
+def unpatch() -> None:
     if getattr(mariadb, "_datadog_patch", False):
         mariadb._datadog_patch = False
         unwrap(mariadb, "connect")
 
 
-def _connect(func, instance, args, kwargs):
+def _connect(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> TracedConnection:
     conn = func(*args, **kwargs)
     return TracedConnection(
         conn,
