@@ -618,6 +618,57 @@ class Test_FastAPI_Request_Body(_Test_FastAPI_Base, utils._Contrib_TestClass_Bas
                 assert received == messages[:1]
             assert entry_span().error == 0
 
+    @pytest.mark.parametrize("service", ["outer", "inner"])
+    def test_late_body_is_analyzed_after_another_application_received_its_own(
+        self, interface, entry_span, get_entry_span_tag, service
+    ):
+        inner_application = TraceMiddleware(body_reader([], False), integration_config=config.starlette)
+
+        async def endpoint(request):
+            transport = httpx.ASGITransport(app=inner_application)
+            async with httpx.AsyncClient(transport=transport, base_url="http://inner") as client:
+                response = await client.post("/", json={"key": "value"})
+            assert response.status_code == 200
+            await request.body()
+            return PlainTextResponse("ok")
+
+        with (
+            configure(),
+            override_config("fastapi", {"service": "outer"}),
+            override_config("starlette", {"service": service}),
+        ):
+            self.update_tracer(interface)
+            application = FastAPI(routes=[Route("/", endpoint, methods=["POST"])])
+            response = AsgiClient(application).post("/", [STALL, chunk(JSON_ATTACK)])
+            self.assert_blocked(response, entry_span, get_entry_span_tag, BODY_RULE)
+
+    @pytest.mark.parametrize("service", ["outer", "inner"])
+    @pytest.mark.parametrize("stall", [False, True])
+    def test_body_is_not_analyzed_with_the_response_of_another_application(
+        self, interface, entry_span, blocking_rule, stall, service
+    ):
+        async def inner_endpoint(request):
+            return PlainTextResponse("ok", status_code=202)
+
+        async def endpoint(request):
+            transport = httpx.ASGITransport(app=Starlette(routes=[Route("/", inner_endpoint)]))
+            async with httpx.AsyncClient(transport=transport, base_url="http://inner") as client:
+                assert (await client.get("/")).status_code == 202
+            await request.body()
+            return PlainTextResponse("ok")
+
+        rules_file = blocking_rule(phrase("server.request.body", ATTACK), phrase("server.response.status", "202"))
+        with (
+            configure(_asm_static_rule_file=rules_file),
+            override_config("fastapi", {"service": "outer"}),
+            override_config("starlette", {"service": service}),
+        ):
+            self.update_tracer(interface)
+            application = FastAPI(routes=[Route("/", endpoint, methods=["POST"])])
+            response = AsgiClient(application).post("/", [*([STALL] if stall else []), chunk(JSON_ATTACK)])
+            assert response.status_code == 200
+            assert utils.get_triggers(entry_span()) is None
+
     def test_late_body_does_not_interrupt_started_response(self, interface, entry_span):
         async def application(scope, receive, send):
             await send({"type": "http.response.start", "status": 200, "headers": []})

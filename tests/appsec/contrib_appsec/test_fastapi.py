@@ -400,6 +400,180 @@ class Test_FastAPI(_Test_FastAPI_Base, utils.Contrib_TestClass_For_Threats):
             assert [(span.service, span.name) for span, _ in matches] == [("parent", "fastapi.request")]
             assert [trigger["rule"]["id"] for trigger in matches[0][1]] == ["tst-mounted"]
 
+    @pytest.mark.parametrize("interface", [get_app], indirect=True, ids=["flat"])
+    @pytest.mark.parametrize("action", ["block", "monitor"])
+    @pytest.mark.parametrize("service", ["outer", "inner"])
+    @pytest.mark.parametrize(
+        ("address", "attack"),
+        [
+            ("server.request.uri.raw", {"path": "innerattack"}),
+            ("server.request.query", {"query": "innerattack"}),
+            ("server.request.body", {"body": "innerattack"}),
+        ],
+        ids=["uri", "query", "body"],
+    )
+    def test_in_process_request_is_analyzed(self, interface, test_spans, tmp_path, address, attack, service, action):
+        """An endpoint sends a request to another application without using the network."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from starlette.applications import Starlette
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        from tests.utils import override_config
+        from tests.utils import override_global_config
+
+        async def inner_endpoint(request):
+            return JSONResponse(await request.json())
+
+        async def endpoint(request):
+            await request.body()
+            url = f"http://inner/items/{attack.get('path', 'x')}?q={attack.get('query', 'x')}"
+            application = Starlette(routes=[Route("/items/{item}", inner_endpoint, methods=["POST"])])
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application)) as client:
+                response = await client.post(url, json={"key": attack.get("body", "x")})
+            return JSONResponse({"inner_status": response.status_code})
+
+        rules_file = write_rules(
+            tmp_path,
+            {"tst-outer": [("server.request.body", "outerattack")], "tst-inner": [(address, "innerattack")]},
+            blocking=["tst-inner"] if action == "block" else [],
+        )
+        with (
+            override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=str(rules_file))),
+            override_config("fastapi", {"service": "outer"}),
+            override_config("starlette", {"service": service}),
+        ):
+            self.update_tracer(interface)
+            application = FastAPI(routes=[Route("/", endpoint, methods=["POST"])])
+            response = TestClient(application).post("/", json={"key": "outerattack"})
+            assert response.status_code == 200
+            assert response.json() == {"inner_status": 403 if action == "block" else 200}
+            matches = sorted(
+                (span.name, span.service, sorted(trigger["rule"]["id"] for trigger in triggers))
+                for span in test_spans.spans
+                if (triggers := utils.get_triggers(span))
+            )
+            if service == "outer":
+                assert matches == [("fastapi.request", "outer", ["tst-inner", "tst-outer"])]
+            else:
+                assert matches == [
+                    ("fastapi.request", "outer", ["tst-outer"]),
+                    ("starlette.request", "inner", ["tst-inner"]),
+                ]
+
+    @pytest.mark.parametrize("interface", [get_app], indirect=True, ids=["flat"])
+    def test_in_process_request_does_not_change_the_tags_of_the_outer_request(self, interface, test_spans):
+        import base64
+        import gzip
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from starlette.applications import Starlette
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        from tests.utils import override_config
+        from tests.utils import override_global_config
+
+        async def inner_endpoint(request):
+            return JSONResponse({"inner": 1}, headers={"content-language": "fr"})
+
+        async def endpoint(request):
+            if call_inner:
+                application = Starlette(routes=[Route("/", inner_endpoint, methods=["POST"])])
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application)) as client:
+                    headers = {"accept": "text/inner", "authorization": f"Bearer {unsigned_token}"}
+                    await client.post("http://inner/", json={"inner": 1}, headers=headers)
+            return JSONResponse({"outer": await request.json()}, headers={"content-language": "en"})
+
+        unsigned_token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0."
+        prefixes = (
+            "http.request.headers.",
+            "http.response.headers.",
+            "_dd.appsec.fp.",
+            "_dd.appsec.s.",
+            "_dd.appsec.api.jwt.",
+            "api.security.jwt.",
+        )
+        tags = []
+        with (
+            override_global_config(
+                dict(
+                    _asm_enabled=True,
+                    _api_security_enabled=True,
+                    _api_security_sample_delay=0.0,
+                    _api_security_parse_response_body=True,
+                )
+            ),
+            override_config("fastapi", {"service": "outer"}),
+            override_config("starlette", {"service": "outer"}),
+        ):
+            self.update_tracer(interface)
+            application = FastAPI(routes=[Route("/", endpoint, methods=["POST"])])
+            for call_inner in (False, True):
+                test_spans.reset()
+                TestClient(application).post("/", json={"key": "value"}, headers={"accept": "text/outer"})
+                outer_span = next(span for span in test_spans.spans if span.name == "fastapi.request")
+                span_tags = {**outer_span.get_tags(), **outer_span.get_metrics()}
+                tags.append(
+                    {
+                        key: gzip.decompress(base64.b64decode(value)) if key.startswith("_dd.appsec.s.") else value
+                        for key, value in span_tags.items()
+                        if key.startswith(prefixes)
+                    }
+                )
+        assert tags[1] == tags[0]
+        assert {"http.request.headers.accept", "_dd.appsec.s.req.body", "_dd.appsec.s.res.body"} <= set(tags[0])
+
+    @pytest.mark.parametrize("interface", [get_app], indirect=True, ids=["flat"])
+    @pytest.mark.parametrize("mounted_in", ["fastapi", "starlette"])
+    @pytest.mark.parametrize("host_header", [b"host", b"Host"])
+    def test_mounted_wsgi_application_request_is_reported_once(
+        self, interface, test_spans, tmp_path, mounted_in, host_header
+    ):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from starlette.applications import Starlette
+        from starlette.middleware.wsgi import WSGIMiddleware
+
+        from ddtrace.contrib.wsgi import DDWSGIMiddleware
+        from tests.utils import override_config
+        from tests.utils import override_global_config
+
+        def wsgi_application(environ, start_response):
+            start_response("200 OK", [("Content-Type", "text/plain")])
+            return [b"ok"]
+
+        rules_file = write_rules(tmp_path, {"tst-header": [("server.request.headers.no_cookies", "attack")]})
+        with (
+            override_global_config(dict(_asm_enabled=True, _asm_static_rule_file=str(rules_file))),
+            override_config("fastapi", {"service": "parent"}),
+            override_config("starlette", {"service": "mounted"}),
+            override_config("wsgi", {"service": "parent" if mounted_in == "fastapi" else "mounted"}),
+        ):
+            self.update_tracer(interface)
+            wsgi = WSGIMiddleware(DDWSGIMiddleware(wsgi_application))
+            application = FastAPI()
+            if mounted_in == "starlette":
+                mounted = Starlette()
+                mounted.mount("/wsgi", wsgi)
+                application.mount("/sub", mounted)
+            else:
+                application.mount("/sub/wsgi", wsgi)
+
+            async def server(scope, receive, send):
+                headers = [(host_header if name == b"host" else name, value) for name, value in scope["headers"]]
+                await application({**scope, "headers": headers}, receive, send)
+
+            response = TestClient(server).get("/sub/wsgi/%C3%A9t%C3%A9?q=1", headers={"x-test": "attack"})
+            assert response.status_code == 200
+            assert response.text == "ok"
+            assert "wsgi.request" in [span.name for span in test_spans.spans]
+            matches = [(span, triggers) for span in test_spans.spans if (triggers := utils.get_triggers(span))]
+            assert [(span.service, span.name) for span, _ in matches] == [("parent", "fastapi.request")]
+            assert [trigger["rule"]["id"] for trigger in matches[0][1]] == ["tst-header"]
+
     @pytest.mark.parametrize("use_gzip", [False, True], ids=["identity", "gzip"])
     @pytest.mark.parametrize("path", ["/asm/?priority=keep", "/stream_json/?priority=keep"], ids=["json", "stream"])
     def test_api_security_response_body_multipart(self, interface, request, get_entry_span_tag, path, use_gzip):

@@ -2,6 +2,7 @@ from collections.abc import Sequence
 import dataclasses
 import errno
 import functools
+from itertools import chain
 from json.decoder import JSONDecodeError
 from typing import Any
 from typing import ClassVar
@@ -12,6 +13,7 @@ from ddtrace.appsec import _asm_request_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
+from ddtrace.appsec._constants import FINGERPRINTING
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._constants import WAF_ACTIONS
@@ -49,6 +51,7 @@ from ddtrace.internal.span_processor import SpanProcessor
 log = get_logger(__name__)
 
 _MOUNTED_ENTRY_SPAN = "_mounted_entry_span"
+_REQUEST_TAG_PREFIXES = (FINGERPRINTING.PREFIX, "_dd.appsec.api.jwt.", "api.security.jwt.")
 
 
 class _DDWafNotInitialized:
@@ -74,6 +77,41 @@ def get_rules() -> str:
 
 def _get_rate_limiter() -> RateLimiter:
     return RateLimiter(int(env.get("DD_APPSEC_TRACE_RATE_LIMIT", DEFAULT.TRACE_RATE_LIMIT)))
+
+
+def _request_target(request: dict[str, Any]) -> tuple[tuple[str, str, str], set[str]]:
+    """Return the method, host and query of a WSGI environ or an ASGI scope, and its possible full paths."""
+    if "REQUEST_METHOD" in request:
+        path = (request.get("SCRIPT_NAME") or "") + (request.get("PATH_INFO") or "")
+        path = path.encode("latin-1", "replace").decode("utf-8", "replace")
+        return (request["REQUEST_METHOD"], request.get("HTTP_HOST") or "", request.get("QUERY_STRING") or ""), {path}
+    path = request.get("path") or ""
+    host = b",".join(value for name, value in request.get("headers") or () if name.lower() == b"host")
+    query = request.get("query_string") or b""
+    if isinstance(query, bytes):
+        query = query.decode("latin-1")
+    return (request.get("method") or "", host.decode("latin-1"), query), {path, (request.get("root_path") or "") + path}
+
+
+def _get_business_event(custom_data: Optional[dict[str, Any]]) -> Optional[str]:
+    for name in custom_data or ():
+        if WAF_DATA_NAMES[name] in WAF_DATA_NAMES.BUSINESS_EVENT_ADDRESSES:
+            return name
+    return None
+
+
+def _is_separate_request(request: Optional[dict[str, Any]], outer: Optional[dict[str, Any]]) -> bool:
+    """Return whether a request is made during the outer one, instead of being the outer one passed to another layer."""
+    if request is None or outer is None or request is outer or core.get_item("is_subapp"):
+        return False
+    is_wsgi, is_outer_wsgi = "REQUEST_METHOD" in request, "REQUEST_METHOD" in outer
+    if is_wsgi and is_outer_wsgi:
+        return request.get("wsgi.input") is not outer.get("wsgi.input")
+    if not is_wsgi and not is_outer_wsgi:
+        return True
+    target, paths = _request_target(request)
+    outer_target, outer_paths = _request_target(outer)
+    return target != outer_target or paths.isdisjoint(outer_paths)
 
 
 @dataclasses.dataclass(eq=False)
@@ -250,17 +288,24 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         entry_span = span._service_entry_span
         asm_context = _asm_request_context.get_active_asm_context()
         starts_mounted_application = False
+        outer = None
+        request = core.get_item("environ")
+        if not isinstance(request, dict):
+            request = None
         if asm_context is not None:
-            shares_context = asm_context.entry_span is entry_span or (
-                core.find_item(_MOUNTED_ENTRY_SPAN) is entry_span
-                and (core.get_item("environ") is None or core.get_item("is_subapp"))
-            )
+            has_same_entry_span = asm_context.entry_span is entry_span
+            has_known_entry_span = has_same_entry_span or core.find_item(_MOUNTED_ENTRY_SPAN) is entry_span
             starts_mounted_application = bool(core.get_item("is_subapp")) and core.get_item(_MOUNTED_ENTRY_SPAN) is None
             if starts_mounted_application:
                 asm_context.has_mounted_application = True
                 core.set_item(_MOUNTED_ENTRY_SPAN, entry_span)
-            if shares_context:
+                _asm_request_context.get_entry_span_report(entry_span)
+            if asm_context.request is None and (has_known_entry_span or starts_mounted_application):
+                asm_context.request = request
+            if has_known_entry_span and not _is_separate_request(request, asm_context.request):
                 return
+            if has_same_entry_span:
+                outer = asm_context.outer or asm_context
 
         entry_span._set_attribute(APPSEC.ENABLED, 1.0)
         entry_span._set_attribute(_RUNTIME_FAMILY, "python")
@@ -276,7 +321,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             log.debug("DDWaf._at_request_start: failure to create the context.")
             waf_callable = None
             rc_products = ""
-        _asm_request_context.start_context(waf_callable, span, rc_products)
+        _asm_request_context.start_context(waf_callable, span, rc_products, request, outer)
         peer_ip = _asm_request_context.get_ip()
         headers = _asm_request_context.get_headers()
         headers_case_sensitive = _asm_request_context.get_headers_case_sensitive()
@@ -413,11 +458,17 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                 for rule in waf_results.data:
                     rule[EXPLOIT_PREVENTION.STACK_TRACE_ID] = stack_trace_id
 
+        asm_context = _asm_request_context.get_active_asm_context()
+        outer = asm_context.outer if asm_context is not None else None
         # Trace tagging
-        for key, value in waf_results.meta_tags.items():
-            entry_span._set_attribute(key, value)
-        for key, value in waf_results.metrics.items():
-            entry_span._set_attribute(key, value)
+        if waf_results.meta_tags or waf_results.metrics:
+            event = _get_business_event(custom_data)
+            if event is None or asm_context is None or asm_context.claim_event(event):
+                for key, value in chain(waf_results.meta_tags.items(), waf_results.metrics.items()):
+                    if outer is None or not (
+                        key.startswith(_REQUEST_TAG_PREFIXES) or (event is None and entry_span._has_attribute(key))
+                    ):
+                        entry_span._set_attribute(key, value)
 
         if waf_results.data:
             log.debug("[DDAS-011-00] ASM In-App WAF returned: %s. Timeout %s", waf_results.data, waf_results.timeout)
@@ -445,7 +496,10 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             # Partial DDAS-011-00
             entry_span._set_attribute(APPSEC.EVENT, "true")
 
-            remote_ip = _asm_request_context.get_waf_address(SPAN_DATA_NAMES.REQUEST_HTTP_IP)
+            if outer is None:
+                remote_ip = _asm_request_context.get_waf_address(SPAN_DATA_NAMES.REQUEST_HTTP_IP)
+            else:
+                remote_ip = outer.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_HTTP_IP)
             if remote_ip:
                 # Note that if the ip collection is disabled by the env var
                 # DD_TRACE_CLIENT_IP_HEADER_DISABLED actor.ip won't be sent

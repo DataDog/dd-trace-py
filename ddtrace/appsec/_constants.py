@@ -130,6 +130,9 @@ class WAF_DATA_NAMES(metaclass=Constant_Class):
             LLM_EVENT,
         )
     )
+    BUSINESS_EVENT_ADDRESSES = frozenset(
+        (PAYMENT_CREATION, PAYMENT_SUCCESS, PAYMENT_FAILURE, PAYMENT_CANCELLATION, LLM_EVENT)
+    )
 
     # Non-persistent addresses: RASP addresses run in a subcontext; the others (extract-schema,
     # login/payment business logic) run on the main context with rule_type=None.
