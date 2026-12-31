@@ -975,48 +975,6 @@
         "startColumn": 32,
         "endColumn": 78,
         "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 35,
-        "endColumn": 46,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 47,
-        "endColumn": 62,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 51,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 45,
-        "endColumn": 58,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 60,
-        "endColumn": 71,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 26,
-        "lineCount": 1
       }
     ],
     "ddtrace/contrib/internal/aiohttp/patch.py": [
@@ -1346,46 +1304,6 @@
         "rule": "invalid-explicit-return",
         "startColumn": 11,
         "endColumn": 57,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/botocore/services/kinesis.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 31,
-        "endColumn": 37,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 28,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/contrib/internal/botocore/services/sqs.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 58,
-        "endColumn": 71,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 49,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 49,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 49,
         "lineCount": 1
       }
     ],

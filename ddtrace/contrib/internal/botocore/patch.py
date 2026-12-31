@@ -9,36 +9,31 @@ from typing import Union
 
 from botocore import __version__
 import botocore.client
-import botocore.exceptions
 import botocore.parsers
 import wrapt
 
 import ddtrace
 from ddtrace import config
+from ddtrace._trace.events import TracingEvent
 
 # _http_propagation_suppressed is the shared seam telling the
 # urllib3-layer subscriber to skip its own injection during AWS calls. See the
 # ownership contract on its definition in ddtrace/_trace/subscribers/http_client.py.
 from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
-from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib.internal.botocore.constants import BEDROCK_COMPONENT
-from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import with_traced_module
 from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_cloud_api_operation
 from ddtrace.internal.schema import schematize_cloud_faas_operation
 from ddtrace.internal.schema import schematize_cloud_messaging_operation
-from ddtrace.internal.schema import schematize_service_name
+from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._config import Config
-from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.formats import deep_getattr
@@ -49,9 +44,10 @@ from .services.bedrock import patched_bedrock_api_call
 from .services.bedrock_agents import patched_bedrock_agents_api_call
 from .services.kinesis import patched_kinesis_api_call
 from .services.sqs import patched_sqs_api_call
-from .services.sqs import update_messages as inject_trace_to_sqs_or_sns_message
+from .services.sqs import update_messages
 from .services.stepfunctions import patched_stepfunction_api_call
-from .services.stepfunctions import update_stepfunction_input
+from .utils import create_api_call_event
+from .utils import make_api_call
 from .utils import update_client_context
 from .utils import update_eventbridge_detail
 
@@ -326,14 +322,16 @@ def patched_lib_fn(original_func, instance, args, kwargs):
     # or for a service disabled via DD_TRACE_AWS_SDK_<SERVICE>_ENABLED.
     if _resolve_inference_profile_in_progress.get() or _service_disabled_in_progress.get():
         return original_func(*args, **kwargs)
-    with (
-        core.context_with_data(
-            "botocore.instrumented_lib_function",
-            span_name=f"{original_func.__module__}.{original_func.__name__}",
-            tags={COMPONENT: config.botocore.integration_name, SPAN_KIND: SpanKind.CLIENT},
-        ) as ctx,
-        span_from_context(ctx),
-    ):
+    event = TracingEvent.create(
+        component=config.botocore.integration_name,
+        integration_config=config.botocore,
+        operation_name=f"{original_func.__module__}.{original_func.__name__}",
+        span_type=None,
+        span_kind=SpanKind.CLIENT,
+        measured=False,
+        resolve_service_on_end=False,
+    )
+    with core.context_with_event(event):
         return original_func(*args, **kwargs)
 
 
@@ -417,70 +415,37 @@ def patched_api_call(botocore, original_func, instance, args, kwargs):
             _http_propagation_suppressed.reset(token)
 
 
-def prep_context_injection(ctx, endpoint_name, operation, trace_operation, params):
-    cloud_service = None
-    injection_function = None
-    schematization_function = schematize_cloud_messaging_operation
-
-    if endpoint_name == "lambda" and operation == "Invoke":
-        injection_function = update_client_context
-        schematization_function = schematize_cloud_faas_operation
-        cloud_service = "lambda"
-    if endpoint_name == "events" and operation == "PutEvents":
-        injection_function = update_eventbridge_detail
-        cloud_service = "events"
-    if endpoint_name == "sns" and "Publish" in operation:
-        injection_function = inject_trace_to_sqs_or_sns_message
-        cloud_service = "sns"
-    if endpoint_name == "states" and (operation == "StartExecution" or operation == "StartSyncExecution"):
-        injection_function = update_stepfunction_input
-        cloud_service = "stepfunctions"
-
-    core.dispatch(
-        "botocore.prep_context_injection.post",
-        (ctx, cloud_service, schematization_function, injection_function, trace_operation),
-    )
-
-
 def patched_api_call_fallback(original_func, instance, args, kwargs, function_vars):
     # default patched api call that is used generally for several services / operations
-    params = function_vars.get("params")
-    trace_operation = function_vars.get("trace_operation")
-    endpoint_name = function_vars.get("endpoint_name")
-    operation = function_vars.get("operation")
+    endpoint_name = function_vars["endpoint_name"]
+    operation = function_vars["operation"]
+    call_name = function_vars["trace_operation"]
 
-    with (
-        core.context_with_data(
-            "botocore.instrumented_api_call",
-            instance=instance,
-            args=args,
-            params=params,
-            endpoint_name=endpoint_name,
-            operation=operation,
-            service=schematize_service_name(f"{ext_service(None, int_config=config.botocore)}.{endpoint_name}"),
-            span_name=function_vars.get("trace_operation"),
-            span_type=SpanTypes.HTTP,
-            span_key="instrumented_api_call",
-        ) as ctx,
-        span_from_context(ctx),
-    ):
-        core.dispatch("botocore.patched_api_call.started", (ctx,))
-        if args and config.botocore["distributed_tracing"]:
-            prep_context_injection(ctx, endpoint_name, operation, trace_operation, params)
-
-        try:
-            result = original_func(*args, **kwargs)
-        except botocore.exceptions.ClientError as e:
-            core.dispatch(
-                "botocore.patched_api_call.exception",
-                (
-                    ctx,
-                    e.response,
-                    botocore.exceptions.ClientError,
-                    config.botocore.operations[span_from_context(ctx).resource].is_error_code,
-                ),
+    add_headers = None
+    if args and config.botocore["distributed_tracing"]:
+        if endpoint_name == "lambda" and operation == "Invoke":
+            add_headers = update_client_context
+            call_name = schematize_cloud_faas_operation(call_name, cloud_provider="aws", cloud_service="lambda")
+        elif endpoint_name == "events" and operation == "PutEvents":
+            add_headers = update_eventbridge_detail
+        elif endpoint_name == "sns" and "Publish" in operation:
+            add_headers = update_messages
+        if add_headers in (update_eventbridge_detail, update_messages):
+            call_name = schematize_cloud_messaging_operation(
+                call_name, cloud_provider="aws", cloud_service=endpoint_name, direction=SpanDirection.OUTBOUND
             )
-            raise
-        else:
-            core.dispatch("botocore.patched_api_call.success", (ctx, result))
-            return result
+
+    event = create_api_call_event(
+        instance,
+        args,
+        function_vars,
+        operation_name=call_name,
+        distributed_headers={} if add_headers else None,
+    )
+    with core.context_with_event(event):
+        if add_headers:
+            try:
+                add_headers(event)
+            except Exception:
+                log.warning("Unable to inject trace context", exc_info=True)
+        return make_api_call(event, original_func, args, kwargs)

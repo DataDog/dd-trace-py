@@ -117,12 +117,18 @@ Direct-span integrations moved onto events keep the spans they emit today. `Serv
 unmeasured. `start_ns`, set after creating the event, backdates a span.
 New integrations use the defaults.
 
+boto, botocore and aiobotocore share `AwsApiCallEvent`. The subscriber reads from the integration config which tags and
+span pointers a call gets. It injects trace headers into `distributed_headers` before the patch file writes them into
+messages. For each message the patch file dispatches `AwsMessageSendEvent` with the carrier, so Data Streams measures
+the injected payload and adds its own header without a check in the patch file. All messages of an SQS or SNS batch share
+one carrier. The AWS subscriber is a `SpanLifecycleSubscriber`, because Data Streams asks for the headers in `span.starting`.
+
 Change `event.tags` and `event.resource` for what the integration learns during the operation: the span gets the changes
 when it finishes, before `on_ended` handlers run. Dispatch `ContextUpdateEvent` if they must be on the span earlier.
 
 **`context_with_data()` + `trace_handlers.py`** (preserve where already used): Wrappers use
 `with core.context_with_data(...)` to emit events that `trace_handlers.py`
-listeners consume to create spans. Used by botocore,
+listeners consume to create spans. Used by
 Flask child operations and django. This pattern decouples patch code from span creation.
 
 **Direct spans** (existing integrations): Read integration configuration directly and use

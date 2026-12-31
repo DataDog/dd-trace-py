@@ -160,7 +160,6 @@ def test_sqs_receive_sets_consume_checkpoint_for_non_object_json_body_without_co
     }
     for queue_name, body in bodies.items():
         handle_sqs_receive(
-            None,
             {"QueueUrl": "https://sqs.us-east-1.amazonaws.com/123456789012/" + queue_name},
             {"Messages": [{"MessageId": "1", "Body": body}]},
         )
@@ -172,3 +171,80 @@ def test_sqs_receive_sets_consume_checkpoint_for_non_object_json_body_without_co
         if ",".join(sorted(["direction:in", "topic:" + queue_name, "type:sqs"])) not in edge_tags
     ]
     assert not missing, "no consume checkpoint for queues: %s (got %s)" % (missing, sorted(edge_tags))
+
+
+@pytest.mark.subprocess(env={"DD_DATA_STREAMS_ENABLED": None}, err=None)
+def test_botocore_subscribers_need_data_streams():
+    """Importing the module registers nothing. Data Streams registers its subscribers once, and keeps them when off."""
+    import sys
+    from types import ModuleType
+    from unittest import mock
+
+    from ddtrace.internal import core
+    from ddtrace.internal.core.events.aws import AwsMessageSendEvent
+    from ddtrace.internal.core.events.aws import AwsMessagesReceivedEvent
+    import ddtrace.internal.datastreams.botocore as botocore_dsm
+    from ddtrace.internal.datastreams.product import apm_tracing_rc
+    from ddtrace.internal.settings._config import config
+
+    names = (
+        AwsMessageSendEvent.event_name,
+        AwsMessagesReceivedEvent.event_name,
+        "span.starting.aws.api_call",
+    )
+    # botocore is imported already, so its hook runs as soon as Data Streams is enabled
+    sys.modules["botocore"] = ModuleType("botocore")
+    assert not any(core.has_listeners(name) for name in names)
+
+    for enabled in (True, False, True):
+        apm_tracing_rc({"data_streams_enabled": enabled}, config)
+        assert all(core.has_listeners(name) for name in names)
+
+    event = AwsMessageSendEvent(call=mock.Mock(endpoint_name="events"), message={}, carrier={})
+    with mock.patch.object(botocore_dsm, "handle_eventbridge_produce") as produce:
+        core.dispatch_event(event)
+    produce.assert_called_once_with({}, {})
+
+
+@pytest.mark.subprocess(env={"DD_DATA_STREAMS_ENABLED": None}, err=None)
+def test_data_streams_adds_headers_to_messages_that_tracing_leaves_alone():
+    import sys
+    from types import ModuleType
+
+    from ddtrace._trace._registration import register_subscribers
+    from ddtrace._trace.aws import AwsApiCallEvent
+    from ddtrace.internal import core
+    from ddtrace.internal.core.events.aws import AwsMessageSendEvent
+    from ddtrace.internal.datastreams.product import apm_tracing_rc
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings._config import config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+
+    register_subscribers()
+    sys.modules["botocore"] = ModuleType("botocore")
+    apm_tracing_rc({"data_streams_enabled": True}, config)
+
+    def call(operation, params):
+        return AwsApiCallEvent(
+            component="test",
+            integration_config=IntegrationConfig(Config(), "test"),
+            operation_name="test.command",
+            endpoint_name="sqs",
+            operation=operation,
+            params=params,
+            distributed_headers={},
+            write_message_headers=False,
+        )
+
+    send = call("SendMessage", {"QueueUrl": "https://sqs.test/1/queue"})
+    with core.context_with_event(send):
+        carrier = dict(send.distributed_headers)
+        core.dispatch_event(AwsMessageSendEvent(call=send, message={"MessageBody": "body"}, carrier=carrier))
+    assert send.write_message_headers
+    assert "x-datadog-trace-id" in carrier
+    assert "dd-pathway-ctx-base64" in carrier
+
+    receive = call("ReceiveMessage", {"QueueUrl": "https://sqs.test/1/queue"})
+    with core.context_with_event(receive):
+        pass
+    assert "_datadog" in receive.params["MessageAttributeNames"]

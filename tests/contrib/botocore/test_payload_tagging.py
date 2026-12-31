@@ -152,9 +152,9 @@ def test_botocore_without_payload_tagging_does_not_import_jsonpath():
 )
 def test_jsonpath_is_loaded_on_first_payload_redaction():
     import sys
-    from types import SimpleNamespace
 
     from ddtrace import config
+    from ddtrace._trace.aws import AwsApiCallEvent
     from ddtrace._trace.span import Span
     from ddtrace._trace.utils_botocore import span_tags
     from ddtrace._trace.utils_botocore.aws_payload_tagging import _get_jsonpath_environment
@@ -164,11 +164,18 @@ def test_jsonpath_is_loaded_on_first_payload_redaction():
     assert "ddtrace.vendor.jsonpath" not in sys.modules
     span = Span("sns.request")
     params = {"Attributes": {"Token": "secret"}, "Custom": "custom"}
-    span_tags.set_botocore_patched_api_call_span_tags(
-        span, SimpleNamespace(meta=SimpleNamespace(region_name="us-east-1")), ("Publish",), params, "sns", "Publish"
+    event = AwsApiCallEvent(
+        component="botocore",
+        integration_config=config.botocore,
+        operation_name="sns.command",
+        endpoint_name="sns",
+        operation="Publish",
+        params=params,
+        region_name="us-east-1",
     )
+    span_tags.set_aws_request_tags(span, event)
     response_meta = {"HTTPStatusCode": 200, "Credentials": {"SecretAccessKey": "secret"}, "Custom": "custom"}
-    span_tags.set_botocore_response_metadata_tags(span, {"ResponseMetadata": response_meta})
+    span_tags.set_aws_response_tags(span, event, {"ResponseMetadata": response_meta})
 
     request = config.botocore.payload_tagging_request
     response = config.botocore.payload_tagging_response

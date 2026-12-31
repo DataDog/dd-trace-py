@@ -2,21 +2,20 @@ import json
 from typing import Any
 from typing import Optional
 
-import botocore.client  # noqa: F401
-import botocore.exceptions
-
 from ddtrace import config
-from ddtrace.contrib.internal.trace_utils import ext_service
-from ddtrace.ext import SpanTypes
+from ddtrace._trace.aws import AwsApiCallEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.aws import AwsMessageSendEvent
+from ddtrace.internal.core.events.aws import AwsMessagesReceivedEvent
+from ddtrace.internal.core.events.aws import request_message_header_attribute
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_cloud_messaging_operation
-from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
-from ddtrace.internal.span_bus import span_from_context
-from ddtrace.trace import tracer
 
+from ..utils import create_api_call_event
 from ..utils import extract_DD_json
+from ..utils import make_api_call
+from ..utils import receive_messages
 
 
 log = get_logger(__name__)
@@ -56,136 +55,64 @@ def add_dd_attributes_to_message(
         entry["MessageAttributes"]["_datadog"] = {"DataType": data_type, f"{data_type}Value": _encode_data(data_to_add)}
 
 
-def update_messages(ctx, endpoint_service: Optional[str] = None) -> None:
-    params = ctx["params"]
+def _select_messages_for_injection(params: dict[str, Any]) -> list[dict[str, Any]]:
     if "Entries" in params or "PublishBatchRequestEntries" in params:
         entries = params.get("Entries", params.get("PublishBatchRequestEntries", []))
         if len(entries) == 0:
             log.warning("Skipping injecting Datadog attributes to records, no records available")
-            return
-    else:
-        entries = [None]
-    data_to_add = {}
-    for entry in entries:
-        dispatch_args = [ctx, None, endpoint_service, data_to_add, params]
-        if entry is not None:
-            dispatch_args.append(entry)
-            inject_args = [data_to_add, entry, endpoint_service]
-        else:
-            inject_args = [data_to_add, params, endpoint_service]
-        core.dispatch("botocore.sqs_sns.update_messages", dispatch_args)
-        add_dd_attributes_to_message(*inject_args)
+        # The library reports entries that are not valid.
+        return [entry for entry in entries if entry is not None]
+    return [params]
 
 
-def _ensure_datadog_messageattribute_enabled(params):
-    if "MessageAttributeNames" not in params:
-        params.update({"MessageAttributeNames": ["_datadog"]})
-    elif "_datadog" not in params["MessageAttributeNames"]:
-        params.update({"MessageAttributeNames": list(params["MessageAttributeNames"]) + ["_datadog"]})
+def update_messages(event: AwsApiCallEvent) -> None:
+    # The messages of a batch share one carrier, also for the headers that products add to it.
+    carrier = event.distributed_headers or {}
+    for message in _select_messages_for_injection(event.params):
+        core.dispatch_event(AwsMessageSendEvent(call=event, message=message, carrier=carrier))
+        add_dd_attributes_to_message(carrier, message, event.endpoint_name)
+
+
+def read_received_messages(event: AwsApiCallEvent) -> bool:
+    core.dispatch_event(AwsMessagesReceivedEvent(call=event))
+    # Stubbed clients can return anything.
+    messages = event.response.get("Messages") if isinstance(event.response, dict) else None
+    if not messages or not isinstance(messages, (list, tuple)):
+        return False
+    if config.botocore.propagation_enabled:
+        event.message_headers = extract_DD_json(messages[0])
+    return True
 
 
 def patched_sqs_api_call(original_func, instance, args, kwargs, function_vars):
-    with core.context_with_data("botocore.patched_sqs_api_call.propagated") as parent_ctx:
-        return _patched_sqs_api_call(parent_ctx, original_func, instance, args, kwargs, function_vars)
+    params = function_vars["params"]
+    operation = function_vars["operation"]
+    is_receive = operation == "ReceiveMessage"
+    is_send = operation in ("SendMessage", "SendMessageBatch")
 
+    if is_receive:
+        request_message_header_attribute(params)
 
-def _patched_sqs_api_call(parent_ctx, original_func, instance, args, kwargs, function_vars):
-    params = function_vars.get("params")
-    trace_operation = function_vars.get("trace_operation")
-    endpoint_name = function_vars.get("endpoint_name")
-    operation = function_vars.get("operation")
-
-    func_has_run = False
-    func_run_err = None
-    result = None
-
-    if operation == "ReceiveMessage":
-        _ensure_datadog_messageattribute_enabled(params)
-
-        try:
-            func_has_run = True
-            core.dispatch(f"botocore.{endpoint_name}.{operation}.pre", (params,))
-            # run the function to extract possible parent context before creating ExecutionContext
-            result = original_func(*args, **kwargs)
-            core.dispatch(
-                f"botocore.{endpoint_name}.{operation}.post",
-                (parent_ctx, params, result, config.botocore.propagation_enabled, extract_DD_json),
-            )
-        except Exception as e:
-            func_run_err = e
-
-    function_is_not_recvmessage = not func_has_run
-    received_message_when_polling = func_has_run and parent_ctx.get_item("message_received")
-    instrument_empty_poll_calls = config.botocore.empty_poll_enabled
-    should_instrument = (
-        received_message_when_polling or instrument_empty_poll_calls or function_is_not_recvmessage or func_run_err
-    )
-    should_update_messages = (
-        args
-        and config.botocore["distributed_tracing"]
-        and endpoint_name == "sqs"
-        and operation in ("SendMessage", "SendMessageBatch")
-    )
-    if endpoint_name == "sqs" and operation in ("SendMessage", "SendMessageBatch", "ReceiveMessage"):
+    call_name = function_vars["trace_operation"]
+    if is_receive or is_send:
         call_name = schematize_cloud_messaging_operation(
-            trace_operation,
+            call_name,
             cloud_provider="aws",
             cloud_service="sqs",
-            direction=SpanDirection.INBOUND if operation == "ReceiveMessage" else SpanDirection.OUTBOUND,
+            direction=SpanDirection.INBOUND if is_receive else SpanDirection.OUTBOUND,
         )
-    else:
-        call_name = trace_operation
+    event = create_api_call_event(
+        instance,
+        args,
+        function_vars,
+        operation_name=call_name,
+    )
+    if is_receive:
+        return receive_messages(event, original_func, args, kwargs, read_received_messages)
 
-    child_of = parent_ctx.get_item("distributed_context")
-
-    if should_instrument:
-        with (
-            core.context_with_data(
-                "botocore.patched_sqs_api_call",
-                parent=parent_ctx,
-                span_name=call_name,
-                service=schematize_service_name(f"{ext_service(None, int_config=config.botocore)}.{endpoint_name}"),
-                span_type=SpanTypes.HTTP,
-                child_of=child_of if child_of is not None else tracer.context_provider.active(),
-                activate=True,
-                instance=instance,
-                args=args,
-                params=params,
-                endpoint_name=endpoint_name,
-                operation=operation,
-                call_trace=False,
-                integration_config=config.botocore,
-            ) as ctx,
-            span_from_context(ctx),
-        ):
-            core.dispatch("botocore.patched_sqs_api_call.started", (ctx,))
-
-            if should_update_messages:
-                update_messages(ctx, endpoint_service=endpoint_name)
-
-            try:
-                if not func_has_run:
-                    core.dispatch(f"botocore.{endpoint_name}.{operation}.pre", (params,))
-                    result = original_func(*args, **kwargs)
-                    core.dispatch(f"botocore.{endpoint_name}.{operation}.post", (params, result))
-
-                core.dispatch("botocore.patched_sqs_api_call.success", (ctx, result))
-
-                if func_run_err:
-                    raise func_run_err
-                return result
-            except botocore.exceptions.ClientError as e:
-                core.dispatch(
-                    "botocore.patched_sqs_api_call.exception",
-                    (
-                        ctx,
-                        e.response,
-                        botocore.exceptions.ClientError,
-                        config.botocore.operations[span_from_context(ctx).resource].is_error_code,
-                    ),
-                )
-                raise
-    elif func_has_run:
-        if func_run_err:
-            raise func_run_err
-        return result
+    if is_send and args and config.botocore["distributed_tracing"]:
+        event.distributed_headers = {}
+    with core.context_with_event(event):
+        if event.distributed_headers is not None:
+            update_messages(event)
+        return make_api_call(event, original_func, args, kwargs)

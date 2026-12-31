@@ -325,6 +325,17 @@ async def test_user_specified_service(tracer, test_spans):
 
 
 @pytest.mark.asyncio
+async def test_version_of_the_application_service(tracer, test_spans):
+    with override_global_config(dict(service="my-app", version="1.2")):
+        async with aiobotocore_client("ec2", tracer) as ec2:
+            with tracer.trace("root"):
+                await ec2.describe_instances()
+
+    span = test_spans.find_span(name="ec2.command")
+    assert (span.service, span.get_tag("version")) == ("aws.ec2", "1.2")
+
+
+@pytest.mark.asyncio
 async def test_integration_service_override(tracer, test_spans):
     """An explicit aiobotocore service is used verbatim, not suffixed with the endpoint"""
     with override_config("aiobotocore", dict(service="custom")):

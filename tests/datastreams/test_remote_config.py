@@ -867,19 +867,19 @@ def _mutate(hook, carrier, *args):
 def _kinesis_produce():
     carrier = {}
     record = {"Data": b"payload", "PartitionKey": "pk"}
-    return _mutate(botocore_dsm.handle_kinesis_produce, carrier, None, "rc-stream", carrier, record)
+    return _mutate(botocore_dsm.handle_kinesis_produce, carrier, "rc-stream", carrier, record)
 
 
 def _eventbridge_produce():
     carrier = {}
     entry = {"EventBusName": "rc-bus", "DetailType": "rc-detail", "Detail": "{}"}
-    return _mutate(botocore_dsm.handle_eventbridge_produce, carrier, None, None, "events", carrier, {}, entry)
+    return _mutate(botocore_dsm.handle_eventbridge_produce, carrier, carrier, entry)
 
 
 def _sqs_produce():
     carrier = {}
     params = {"QueueUrl": SQS_QUEUE_URL, "MessageBody": "payload"}
-    return _mutate(botocore_dsm.handle_sqs_sns_produce, carrier, None, None, "sqs", carrier, params)
+    return _mutate(botocore_dsm.handle_sqs_sns_produce, carrier, "sqs", carrier, params, params)
 
 
 def _sqs_prepare():
@@ -888,11 +888,11 @@ def _sqs_prepare():
 
 
 def _sqs_receive():
-    botocore_dsm.handle_sqs_receive(None, {"QueueUrl": SQS_QUEUE_URL}, {"Messages": [{"Body": "payload"}]})
+    botocore_dsm.handle_sqs_receive({"QueueUrl": SQS_QUEUE_URL}, {"Messages": [{"Body": "payload"}]})
 
 
 def _kinesis_receive():
-    botocore_dsm.handle_kinesis_receive(None, {"StreamName": "rc-stream"}, time.time(), None, {"Data": b"payload"})
+    botocore_dsm.handle_kinesis_receive({"StreamName": "rc-stream"}, time.time(), None, {"Data": b"payload"})
 
 
 def _kombu_produce():

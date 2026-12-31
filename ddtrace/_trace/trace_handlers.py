@@ -14,7 +14,6 @@ from ddtrace._trace._inferred_proxy import POSSIBLE_HEADER_PUBSUB_SUBSCRIPTION
 from ddtrace._trace._inferred_proxy import _set_inferred_proxy_tags as _set_inferred_proxy_tags
 from ddtrace._trace._inferred_proxy import create_inferred_proxy_span_if_headers_exist
 from ddtrace._trace._span_link import SpanLinkKind as _SpanLinkKind
-from ddtrace._trace._span_pointer import _SpanPointerDescription
 from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.http_tags import set_instrumentation_resource
@@ -23,7 +22,6 @@ from ddtrace._trace.otel.http.resource import record_initial_instrumentation_res
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
-from ddtrace._trace.utils import extract_DD_context_from_messages
 from ddtrace.constants import _HOSTNAME_KEY
 from ddtrace.constants import _INFERRED_SPAN_KEY
 from ddtrace.constants import _SPAN_MEASURED_KEY
@@ -32,7 +30,6 @@ from ddtrace.constants import ERROR_TYPE
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.azure_cosmos.utils import normalize_resource_uri as _normalize_cosmos_resource_uri
-from ddtrace.contrib.internal.botocore.constants import BOTOCORE_STEPFUNCTIONS_INPUT_KEY
 from ddtrace.contrib.internal.google_cloud_pubsub.utils import PUBSUB_SUBSCRIPTION_NAME
 from ddtrace.contrib.internal.google_cloud_pubsub.utils import PUBSUB_TOPIC_NAME
 from ddtrace.contrib.internal.google_cloud_pubsub.utils import ensure_config_registered as _ensure_pubsub_config
@@ -82,7 +79,6 @@ from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.inferred_spans import PUBSUB_PUSH_SPAN_NAME
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.sampling import _inherit_sampling_tags
-from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.span_bus import store_span_on_context
 from ddtrace.propagation.http import HTTPPropagator
@@ -699,95 +695,6 @@ def _on_django_after_request_headers_post(
     )
 
 
-def _on_botocore_patched_api_call_started(ctx):
-    from ddtrace._trace.utils_botocore.span_tags import set_botocore_patched_api_call_span_tags
-
-    span = span_from_context(ctx)
-    set_botocore_patched_api_call_span_tags(
-        span,
-        ctx.get_item("instance"),
-        ctx.get_item("args"),
-        ctx.get_item("params"),
-        ctx.get_item("endpoint_name"),
-        ctx.get_item("operation"),
-    )
-
-    # we need this since we may have ran the wrapped operation before starting the span
-    # we need to ensure the span start time is correct
-    start_ns = ctx.get_item("start_ns")
-    if start_ns is not None and ctx.get_item("func_run"):
-        span.start_ns = start_ns
-
-
-def _on_botocore_patched_api_call_exception(ctx, response, exception_type, is_error_code_fn):
-    from ddtrace._trace.utils_botocore.span_tags import set_botocore_response_metadata_tags
-
-    span = span_from_context(ctx)
-    # `ClientError.response` contains the result, so we can still grab response metadata
-    set_botocore_response_metadata_tags(span, response, is_error_code_fn=is_error_code_fn)
-
-    # If we have a status code, and the status code is not an error,
-    #   then ignore the exception being raised
-    status_code = span.get_tag(http.STATUS_CODE)
-    if status_code and not is_error_code_fn(int(status_code)):
-        span._ignore_exception(exception_type)
-
-
-def _on_botocore_patched_api_call_success(ctx, response):
-    from ddtrace._trace.utils_botocore.span_tags import set_botocore_response_metadata_tags
-
-    span = span_from_context(ctx)
-
-    set_botocore_response_metadata_tags(span, response)
-
-    if config.botocore.add_span_pointers:
-        from ddtrace._trace.utils_botocore.span_pointers import extract_span_pointers_from_successful_botocore_response
-
-        for span_pointer_description in extract_span_pointers_from_successful_botocore_response(
-            dynamodb_primary_key_names_for_tables=config.botocore.dynamodb_primary_key_names_for_tables,
-            endpoint_name=ctx.get_item("endpoint_name"),
-            operation_name=ctx.get_item("operation"),
-            request_parameters=ctx.get_item("params"),
-            response=response,
-        ):
-            _set_span_pointer(span, span_pointer_description)
-
-
-def _on_botocore_trace_context_injection_prepared(
-    ctx, cloud_service, schematization_function, injection_function, trace_operation
-):
-    endpoint_name = ctx.get_item("endpoint_name")
-    if cloud_service is not None:
-        span = span_from_context(ctx)
-        inject_kwargs = dict(endpoint_service=endpoint_name) if cloud_service == "sns" else dict()
-        schematize_kwargs = dict[str, Any](cloud_provider="aws", cloud_service=cloud_service)
-        if endpoint_name != "lambda":
-            schematize_kwargs["direction"] = SpanDirection.OUTBOUND
-        try:
-            injection_function(ctx, **inject_kwargs)
-            span.name = schematization_function(trace_operation, **schematize_kwargs)
-        except Exception:
-            log.warning("Unable to inject trace context", exc_info=True)
-
-
-def _on_botocore_kinesis_update_record(ctx, stream, data_obj: dict, record, inject_trace_context):
-    if inject_trace_context:
-        if "_datadog" not in data_obj:
-            data_obj["_datadog"] = {}
-        HTTPPropagator.inject(span_from_context(ctx).context, data_obj["_datadog"])
-
-
-def _on_botocore_update_messages(ctx, span, _, trace_data, __, message=None):
-    context = span.context if span else span_from_context(ctx).context
-    HTTPPropagator.inject(context, trace_data)
-
-
-def _on_botocore_patched_stepfunctions_update_input(ctx, span, _, trace_data, __):
-    context = span.context if span else span_from_context(ctx).context
-    HTTPPropagator.inject(context, trace_data["_datadog"])
-    ctx.set_item(BOTOCORE_STEPFUNCTIONS_INPUT_KEY, trace_data)
-
-
 def _propagate_context(ctx, headers):
     distributed_tracing_enabled = ctx.get_item("integration_config").distributed_tracing_enabled
     span = span_from_context(ctx)
@@ -813,31 +720,6 @@ def _on_end_of_traced_method_in_fork(ctx):
     tracer.flush()
 
 
-def _on_botocore_sqs_recvmessage_post(
-    ctx: core.ExecutionContext, _, result: dict, propagate: bool, message_parser: Callable
-) -> None:
-    if result is not None and "Messages" in result and len(result["Messages"]) >= 1:
-        ctx.set_item("message_received", True)
-        if propagate:
-            ctx.set_safe("distributed_context", extract_DD_context_from_messages(result["Messages"], message_parser))
-
-
-def _on_botocore_kinesis_getrecords_post(
-    ctx: core.ExecutionContext,
-    _,
-    __,
-    ___,
-    ____,
-    result,
-    propagate: bool,
-    message_parser: Callable,
-):
-    if result is not None and "Records" in result and len(result["Records"]) >= 1:
-        ctx.set_item("message_received", True)
-        if propagate:
-            ctx.set_item("distributed_context", extract_DD_context_from_messages(result["Records"], message_parser))
-
-
 def _on_redis_command_post(ctx: core.ExecutionContext, rowcount):
     if rowcount is not None:
         span_from_context(ctx)._set_attribute(db.ROWCOUNT, rowcount)
@@ -857,15 +739,6 @@ def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, a
 def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):
     if rowcount is not None:
         span_from_context(ctx)._set_attribute(db.ROWCOUNT, rowcount)
-
-
-def _set_span_pointer(span: "Span", span_pointer_description: _SpanPointerDescription) -> None:
-    span._add_span_pointer(
-        pointer_kind=span_pointer_description.pointer_kind,
-        pointer_direction=span_pointer_description.pointer_direction,
-        pointer_hash=span_pointer_description.pointer_hash,
-        extra_attributes=span_pointer_description.extra_attributes,
-    )
 
 
 def _set_azure_function_tags(span, azure_functions_config, function_name, trigger, span_kind):
@@ -1672,27 +1545,6 @@ def listen():
     core.on("django.func.wrapped", _on_django_func_wrapped)
     core.on("django.block_request_callback", _on_django_block_request)
     core.on("django.after_request_headers.post", _on_django_after_request_headers_post)
-    core.on("botocore.patched_api_call.exception", _on_botocore_patched_api_call_exception)
-    core.on("botocore.patched_api_call.success", _on_botocore_patched_api_call_success)
-    core.on("botocore.patched_kinesis_api_call.success", _on_botocore_patched_api_call_success)
-    core.on("botocore.patched_kinesis_api_call.exception", _on_botocore_patched_api_call_exception)
-    core.on("botocore.prep_context_injection.post", _on_botocore_trace_context_injection_prepared)
-    core.on("botocore.patched_api_call.started", _on_botocore_patched_api_call_started)
-    core.on("botocore.patched_kinesis_api_call.started", _on_botocore_patched_api_call_started)
-    core.on("botocore.patched_kinesis_api_call.exception", _on_botocore_patched_api_call_exception)
-    core.on("botocore.patched_kinesis_api_call.success", _on_botocore_patched_api_call_success)
-    core.on("botocore.kinesis.update_record", _on_botocore_kinesis_update_record)
-    core.on("botocore.patched_sqs_api_call.started", _on_botocore_patched_api_call_started)
-    core.on("botocore.patched_sqs_api_call.exception", _on_botocore_patched_api_call_exception)
-    core.on("botocore.patched_sqs_api_call.success", _on_botocore_patched_api_call_success)
-    core.on("botocore.sqs_sns.update_messages", _on_botocore_update_messages)
-    core.on("botocore.patched_stepfunctions_api_call.started", _on_botocore_patched_api_call_started)
-    core.on("botocore.patched_stepfunctions_api_call.exception", _on_botocore_patched_api_call_exception)
-    core.on("botocore.stepfunctions.update_input", _on_botocore_patched_stepfunctions_update_input)
-    core.on("botocore.eventbridge.update_messages", _on_botocore_update_messages)
-    core.on("botocore.client_context.update_messages", _on_botocore_update_messages)
-    core.on("botocore.sqs.ReceiveMessage.post", _on_botocore_sqs_recvmessage_post)
-    core.on("botocore.kinesis.GetRecords.post", _on_botocore_kinesis_getrecords_post)
     core.on("redis.async_command.post", _on_redis_command_post)
     core.on("redis.command.post", _on_redis_command_post)
     core.on("redis.execute_pipeline", _on_redis_execute_pipeline)
@@ -1771,11 +1623,6 @@ def listen():
         "django.func.wrapped",
         "django.contrib.auth.login",
         # non web frameworks
-        "botocore.instrumented_api_call",
-        "botocore.instrumented_lib_function",
-        "botocore.patched_kinesis_api_call",
-        "botocore.patched_sqs_api_call",
-        "botocore.patched_stepfunctions_api_call",
         "redis.command",
         "redis.execute_pipeline",
         "valkey.command",

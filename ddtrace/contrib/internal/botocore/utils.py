@@ -5,12 +5,19 @@ Trace queries monitoring to aws api done via botocore client
 import base64
 import json
 from typing import Any
+from typing import Callable
 from typing import Optional
 
+import botocore.exceptions
+
 from ddtrace import config
+from ddtrace._trace.aws import AwsApiCallEvent
+from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.internal import core
-from ddtrace.internal.core import ExecutionContext
+from ddtrace.internal.core.events.aws import AwsMessageSendEvent
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.schema import schematize_service_name
+from ddtrace.internal.utils.formats import deep_getattr
 
 
 log = get_logger(__name__)
@@ -18,6 +25,71 @@ log = get_logger(__name__)
 TWOFIFTYSIX_KB = 1 << 18
 MAX_EVENTBRIDGE_DETAIL_SIZE = TWOFIFTYSIX_KB
 LINE_BREAK = "\n"
+
+
+def create_api_call_event(
+    instance: Any,
+    args: tuple[Any, ...],
+    function_vars: dict[str, Any],
+    **fields: Any,
+) -> AwsApiCallEvent:
+    """Describe a client call. The fields replace the defaults, which are those of botocore."""
+    endpoint_name = function_vars["endpoint_name"]
+    operation = function_vars["operation"]
+    defaults: dict[str, Any] = {
+        "component": config.botocore.integration_name,
+        "integration_config": config.botocore,
+        "operation_name": function_vars["trace_operation"],
+        "service": schematize_service_name(f"{ext_service(None, int_config=config.botocore)}.{endpoint_name}"),
+        # Calls that pass the operation by keyword are named after the service only.
+        "resource": f"{endpoint_name}.{str(operation).lower()}" if args else endpoint_name,
+        "tags": {"aws_service": endpoint_name},
+        "endpoint_name": endpoint_name,
+        "operation": operation,
+        "params": function_vars["params"],
+        "region_name": deep_getattr(instance, "meta.region_name"),
+    }
+    return AwsApiCallEvent(**{**defaults, **fields})
+
+
+def make_api_call(
+    event: AwsApiCallEvent, original_func: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Call the client. A ClientError has a response too, whose status code can mean that it is not an error."""
+    try:
+        event.response = original_func(*args, **kwargs)
+        return event.response
+    except botocore.exceptions.ClientError as e:
+        event.error_response = e.response
+        event.is_error_code = config.botocore.operations[event.resource].is_error_code
+        raise
+
+
+def receive_messages(
+    event: AwsApiCallEvent,
+    original_func: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    read_messages: Callable[[AwsApiCallEvent], bool],
+) -> Any:
+    """Call the client, then trace the call, since the first message can name the parent of the span.
+
+    read_messages puts the headers of the messages on the event, and returns whether there were any messages.
+    """
+    received = False
+    error = None
+    try:
+        make_api_call(event, original_func, args, kwargs)
+        received = read_messages(event)
+    except Exception as e:
+        error = e
+
+    if not (received or error or config.botocore.empty_poll_enabled):
+        return event.response
+    with core.context_with_event(event):
+        if error:
+            raise error
+        return event.response
 
 
 def get_json_from_str(data_str: str) -> tuple[str, Optional[dict[str, Any]]]:
@@ -61,13 +133,12 @@ def get_kinesis_data_object(data: str) -> tuple[Optional[str], Optional[dict[str
     return None, None
 
 
-def update_eventbridge_detail(ctx: ExecutionContext) -> None:
-    params = ctx["params"]
-    if "Entries" not in params:
+def update_eventbridge_detail(event: AwsApiCallEvent) -> None:
+    if "Entries" not in event.params:
         log.warning("Unable to inject context. The Event Bridge event had no Entries.")
         return
 
-    for entry in params["Entries"]:
+    for entry in event.params["Entries"]:
         detail = {}
         if "Detail" in entry:
             try:
@@ -76,12 +147,8 @@ def update_eventbridge_detail(ctx: ExecutionContext) -> None:
                 log.warning("Detail is not a valid JSON string")
                 continue
 
-        detail["_datadog"] = {}
-        if config._data_streams_enabled:
-            dispatch_arg = (ctx, None, None, detail["_datadog"], params, entry)
-        else:
-            dispatch_arg = (ctx, None, None, detail["_datadog"], None)
-        core.dispatch("botocore.eventbridge.update_messages", dispatch_arg)
+        detail["_datadog"] = dict(event.distributed_headers or {})
+        core.dispatch_event(AwsMessageSendEvent(call=event, message=entry, carrier=detail["_datadog"]))
         detail_json = json.dumps(detail)
 
         # check if detail size will exceed max size with headers
@@ -93,11 +160,9 @@ def update_eventbridge_detail(ctx: ExecutionContext) -> None:
         entry["Detail"] = detail_json
 
 
-def update_client_context(ctx: ExecutionContext) -> None:
-    trace_headers = {}
-    core.dispatch("botocore.client_context.update_messages", (ctx, None, None, trace_headers, None))
+def update_client_context(event: AwsApiCallEvent) -> None:
     client_context_object = {}
-    params = ctx["params"]
+    params = event.params
     if "ClientContext" in params:
         try:
             client_context_json = base64.b64decode(params["ClientContext"]).decode("utf-8")
@@ -105,7 +170,7 @@ def update_client_context(ctx: ExecutionContext) -> None:
         except Exception:
             log.warning("malformed client_context=%s", params["ClientContext"], exc_info=True)
             return
-    modify_client_context(client_context_object, trace_headers)
+    modify_client_context(client_context_object, event.distributed_headers)
     try:
         json_context = json.dumps(client_context_object).encode("utf-8")
     except Exception:

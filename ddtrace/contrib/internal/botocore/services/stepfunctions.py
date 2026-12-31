@@ -1,24 +1,21 @@
 import json
 from typing import Any
 
-import botocore.exceptions
-
 from ddtrace import config
-from ddtrace.contrib.internal.botocore.constants import BOTOCORE_STEPFUNCTIONS_INPUT_KEY
-from ddtrace.contrib.internal.trace_utils import ext_service
-from ddtrace.ext import SpanTypes
+from ddtrace._trace.aws import AwsApiCallEvent
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import SpanDirection
 from ddtrace.internal.schema import schematize_cloud_messaging_operation
-from ddtrace.internal.schema import schematize_service_name
-from ddtrace.internal.span_bus import span_from_context
+
+from ..utils import create_api_call_event
+from ..utils import make_api_call
 
 
 log = get_logger(__name__)
 
 
-def update_stepfunction_input(ctx: core.ExecutionContext, params: Any) -> None:
+def update_stepfunction_input(ctx: core.ExecutionContext[AwsApiCallEvent], params: Any) -> None:
     if "input" not in params or params["input"] is None:
         return
 
@@ -34,63 +31,35 @@ def update_stepfunction_input(ctx: core.ExecutionContext, params: Any) -> None:
     if not isinstance(input_obj, dict) or "_datadog" in input_obj:
         return
 
-    input_obj["_datadog"] = {}
-    core.dispatch("botocore.stepfunctions.update_input", (ctx, None, None, input_obj, None))
-    updated_input_obj = ctx.find_item(BOTOCORE_STEPFUNCTIONS_INPUT_KEY)
-    if updated_input_obj:
-        input_json_str = json.dumps(updated_input_obj)
-        params["input"] = input_json_str
+    input_obj["_datadog"] = ctx.event.distributed_headers
+    params["input"] = json.dumps(input_obj)
 
 
 def patched_stepfunction_api_call(original_func, instance, args, kwargs: dict, function_vars: dict):
-    params = function_vars.get("params")
-    trace_operation = function_vars.get("trace_operation")
-    endpoint_name = function_vars.get("endpoint_name")
-    operation = function_vars.get("operation")
+    params = function_vars["params"]
+    call_name = function_vars["trace_operation"]
 
-    is_start_execution_call = endpoint_name == "states" and operation in {"StartExecution", "StartSyncExecution"}
-    should_update_input = args and config.botocore["distributed_tracing"] and is_start_execution_call
+    should_update_input = (
+        args
+        and config.botocore["distributed_tracing"]
+        and function_vars["operation"] in {"StartExecution", "StartSyncExecution"}
+    )
     if should_update_input:
         call_name = schematize_cloud_messaging_operation(
-            trace_operation,
+            call_name,
             cloud_provider="aws",
             cloud_service="stepfunctions",
             direction=SpanDirection.OUTBOUND,
         )
-    else:
-        call_name = trace_operation
 
-    with (
-        core.context_with_data(
-            "botocore.patched_stepfunctions_api_call",
-            span_name=call_name,
-            service=schematize_service_name(f"{ext_service(None, int_config=config.botocore)}.{endpoint_name}"),
-            span_type=SpanTypes.HTTP,
-            span_key="patched_stepfunctions_api_call",
-            instance=instance,
-            args=args,
-            params=params,
-            endpoint_name=endpoint_name,
-            operation=operation,
-            integration_config=config.botocore,
-        ) as ctx,
-        span_from_context(ctx),
-    ):
-        core.dispatch("botocore.patched_stepfunctions_api_call.started", (ctx,))
-
+    event = create_api_call_event(
+        instance,
+        args,
+        function_vars,
+        operation_name=call_name,
+        distributed_headers={} if should_update_input else None,
+    )
+    with core.context_with_event(event) as ctx:
         if should_update_input:
             update_stepfunction_input(ctx, params)
-
-        try:
-            return original_func(*args, **kwargs)
-        except botocore.exceptions.ClientError as e:
-            core.dispatch(
-                "botocore.patched_stepfunctions_api_call.exception",
-                (
-                    ctx,
-                    e.response,
-                    botocore.exceptions.ClientError,
-                    config.botocore.operations[span_from_context(ctx).resource].is_error_code,
-                ),
-            )
-            raise
+        return make_api_call(event, original_func, args, kwargs)

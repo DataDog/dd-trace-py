@@ -68,7 +68,12 @@ def _register_exit_signal_handler() -> None:
 def _on_messaging_client_imported(integration: str, module: ModuleType) -> None:
     """Load the DSM hook module of an imported messaging client. Never raises into the import."""
     try:
+        # Imported here because "import ddtrace" loads this package, and must not load the event core with it.
+        from ddtrace.internal.datastreams._registration import INTEGRATION_SUBSCRIBERS
+
         importlib.import_module("ddtrace.internal.datastreams.%s" % integration)
+        if (subscribers := INTEGRATION_SUBSCRIBERS.get(integration)) is not None:
+            subscribers.register()
     except Exception:  # noqa: BLE001 - an incompatible client must not break the application import
         log.debug("failed to load data streams hook module for %s", module.__name__, exc_info=True)
 

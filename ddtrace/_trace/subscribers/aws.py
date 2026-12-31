@@ -3,7 +3,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace._trace.aws import AwsApiCallEvent
-from ddtrace._trace.subscribers._base import TracingSubscriber
+from ddtrace._trace.subscribers._base import SpanLifecycleSubscriber
 from ddtrace.internal import core
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.propagation.http import HTTPPropagator
@@ -13,7 +13,7 @@ from ddtrace.propagation.http import HTTPPropagator
 # functions, which load this module with ddtrace.
 
 
-class AwsApiCallSubscriber(TracingSubscriber[AwsApiCallEvent]):
+class AwsApiCallSubscriber(SpanLifecycleSubscriber[AwsApiCallEvent]):
     event_names = (AwsApiCallEvent.event_name,)
 
     @classmethod
