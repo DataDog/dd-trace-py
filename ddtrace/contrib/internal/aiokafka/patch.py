@@ -11,6 +11,7 @@ from ddtrace.contrib._events.kafka import KafkaProducerEvent
 from ddtrace.ext.kafka import CONSUME
 from ddtrace.ext.kafka import PRODUCE
 from ddtrace.internal import core
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
@@ -180,11 +181,12 @@ async def traced_getone(func, instance, args, kwargs):
         component=config.aiokafka.integration_name,
         integration_config=config.aiokafka,
         service=trace_utils.ext_service(None, config.aiokafka),
-        error=err,
     )
     event.start_ns = start_ns
 
     with core.context_with_event(event) as ctx:
+        if err is not None:
+            core.dispatch_event(ContextExceptionEvent(context=ctx, exc_info=(type(err), err, err.__traceback__)))
         core.set_item("kafka_cluster_id", cluster_id)
         event.cluster_id = cluster_id
         event.received_message = message is not None

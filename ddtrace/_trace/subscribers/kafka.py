@@ -115,5 +115,3 @@ class KafkaConsumeSubscriber(MessagingConsumeSubscriber):
             received_message=event.received_message,
             topics_partitions=event.topics_partitions,
         )
-        if event.error is not None:
-            span.set_exc_info(type(event.error), event.error, event.error.__traceback__)

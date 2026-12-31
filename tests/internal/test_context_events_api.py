@@ -776,13 +776,12 @@ def test_end_when_done_error_has_traceback(clean_event_hub, make_future, raised)
     assert (traceback.tb_frame.f_code.co_filename == __file__) is raised
 
 
-def test_end_when_done_after_the_block_raised(ended):
+def test_end_when_done_after_an_explicit_end(ended):
     results = []
     future: Future[str] = Future()
-    with pytest.raises(ValueError):
-        with core.context_with_event(DeferredEvent()) as ctx:
-            ctx.end_when_done(future, results.append)
-            raise ValueError("error")
+    with core.context_with_event(DeferredEvent()) as ctx:
+        ctx.end_when_done(future, results.append)
+        ctx.dispatch_ended_event(ValueError, ValueError("error"), None)
     future.set_result("result")
     assert ended == [(ValueError, True)]
     assert results == []

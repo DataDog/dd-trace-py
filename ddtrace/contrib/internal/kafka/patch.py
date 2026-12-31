@@ -12,6 +12,7 @@ from ddtrace.contrib._events.kafka import KafkaProducerEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import kafka as kafkax
 from ddtrace.internal import core
+from ddtrace.internal.core.events.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
@@ -295,11 +296,12 @@ def _instrument_message(messages, start_ns, instance, err):
         component=config.kafka.integration_name,
         integration_config=config.kafka,
         service=trace_utils.ext_service(None, config.kafka),
-        error=err,
     )
     event.start_ns = start_ns
 
     with core.context_with_event(event) as event_ctx:
+        if err is not None:
+            core.dispatch_event(ContextExceptionEvent(context=event_ctx, exc_info=(type(err), err, err.__traceback__)))
         span = span_from_context(event_ctx)
         cluster_id = None
         if first_message is not None:

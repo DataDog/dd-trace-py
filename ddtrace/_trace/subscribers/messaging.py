@@ -106,7 +106,8 @@ class MessagingConsumeSubscriber(MessagingSubscriber):
                     or (parent.get_all_baggage_items() and tracer.context_provider.active() is None)
                 )
             ):
-                event.parent = parent
+                event.distributed_context = parent
+                event.use_active_context = False
                 if event.activate:
                     ctx.set_item("displaced_context", (tracer.context_provider.active(),))
         super()._on_context_started(ctx)
@@ -118,8 +119,6 @@ class MessagingConsumeSubscriber(MessagingSubscriber):
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: MessagingConsumeEvent = ctx.event
-        if event.propagation_as_span_links and cls._propagates(event):
-            event.span_links.extend(cls._extract_context(headers) for headers in event.message_headers)
         try:
             super()._on_context_ended(ctx, exc_info)
         finally:
@@ -137,8 +136,10 @@ class MessagingConsumeSubscriber(MessagingSubscriber):
         exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
         event: MessagingConsumeEvent = ctx.event
+        if not event.propagation_as_span_links or not cls._propagates(event):
+            return
         span = span_from_context(ctx)
-        for link_ctx in event.span_links:
+        for link_ctx in [cls._extract_context(headers) for headers in event.message_headers]:
             if link_ctx.trace_id and link_ctx.span_id:
                 span.link_span(link_ctx)
             for extracted_link in link_ctx._span_links:

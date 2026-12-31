@@ -315,11 +315,13 @@ class ExecutionContext(Generic[ContextEventType_co]):
 
         A cancelled future ends it with CancelledError. on_result receives the result before the context ends. If it
         raises, the context ends with that exception.
+
+        Call it last in the block: an exception that leaves the block after this call does not end the context.
         """
 
         def _end(future: Union["asyncio.Future[Any]", "concurrent.futures.Future[Any]"]) -> None:
             if self._end_event_dispatched:
-                # The block raised after this call, which ended the context.
+                # Something else ended the context in the meantime.
                 return
             error: Optional[BaseException] = None
             try:
@@ -349,8 +351,9 @@ class ExecutionContext(Generic[ContextEventType_co]):
                 # Its traceback can refer to this frame. Without the cycle, both are released with the last reference.
                 del error
 
-        self.keep_open()
         future.add_done_callback(_end)
+        # After the callback is set: until then, an exception that leaves the block still ends the context.
+        self._dispatch_end_event = False
 
     def find_item(self, data_key: str, default: Optional[Any] = None) -> Any:
         """Traverse up the context tree to find the first occurrence of `data_key`."""

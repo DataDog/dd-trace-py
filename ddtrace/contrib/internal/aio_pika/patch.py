@@ -137,12 +137,18 @@ def _copy_for_injection(message: Any) -> Optional[Any]:
 def _message_context(
     event: Union[MessagingConsumeEvent, MessagingProducerEvent],
 ) -> Generator[core.ExecutionContext[Any], None, None]:
-    """Open the context of a message. Only the port is reported once, so a value that user code sets stays."""
+    """Open the context of a message, and report its tags at the end too, so that they replace values of user code.
+
+    Only the port is reported once, so a value that user code sets stays.
+    """
     port = event.tags.pop(net.TARGET_PORT, None)
     with core.context_with_event(event) as ctx:
         if port is not None:
             core.dispatch_event(ContextUpdateEvent(context=ctx, tags={net.TARGET_PORT: port}))
-        yield ctx
+        try:
+            yield ctx
+        finally:
+            core.dispatch_event(ContextUpdateEvent(context=ctx, tags={**event.tags}))
 
 
 async def _traced_publish(
