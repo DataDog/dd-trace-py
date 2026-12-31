@@ -1,0 +1,4 @@
+fixes:
+  - |
+    profiling: Shows the asyncio tasks of event loops that run without being passed to
+    ``asyncio.set_event_loop``.
