@@ -174,19 +174,6 @@ def _finish_span(
     span.finish()
 
 
-def _set_web_frameworks_tags(ctx, span, int_config):
-    span._set_attribute(COMPONENT, int_config.integration_name)
-    span._set_attribute(SPAN_KIND, SpanKind.SERVER)
-    span._set_attribute(_SPAN_MEASURED_KEY, 1)
-
-
-def _on_web_framework_start_request(ctx, int_config):
-    request_span = ctx.get_item("req_span")
-    if ctx.get_item("allow_default_resource") is True:
-        ctx.set_item("set_resource", True)
-    _set_web_frameworks_tags(ctx, request_span, int_config)
-
-
 def _on_web_framework_finish_request(
     span, int_config, method, url, status_code, query, req_headers, res_headers, route, finish, **kwargs
 ):
@@ -1718,8 +1705,6 @@ def listen():
     core.on("context.started.google_cloud_pubsub.receive", _on_pubsub_receive_start)
 
     # web frameworks general handlers
-    core.on("web.request.start", _on_web_framework_start_request)
-    core.on("web.request.finish", _on_web_framework_finish_request)
     core.on("web.request.final_tags", _on_web_request_final_tags)
 
     # inferred proxy handlers
@@ -1750,7 +1735,6 @@ def listen():
     for context_name in (
         # web frameworks
         "pyramid.request",
-        "tornado.request",
         "flask.call",
         "flask.jsonify",
         "flask.render_template",

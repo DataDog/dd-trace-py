@@ -4,5 +4,5 @@ integration modules.
 """
 
 CONFIG_KEY = "datadog_trace"
-REQUEST_SPAN_KEY = "__datadog_request_span"
-FUTURE_SPAN_KEY = "__datadog_future_span"
+REQUEST_CONTEXT_KEY = "__datadog_request_context"
+BLOCKED_RESPONSE_KEY = "tornado.blocked_response"

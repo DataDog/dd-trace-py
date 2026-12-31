@@ -15,6 +15,10 @@ REQUEST_SUBSCRIBERS = (
             "AppSecResponseBodySubscriber",
         ),
     ),
+    SubscriberBundle(
+        module="ddtrace.appsec._contrib.tornado.subscribers",
+        subscribers=("AppSecTornadoRequestBodySubscriber",),
+    ),
 )
 
 EXPLOIT_PREVENTION_SUBSCRIBERS = (

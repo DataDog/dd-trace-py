@@ -5,22 +5,27 @@ from tornado.routing import PathMatches
 from tornado.web import HTTPError
 
 from ddtrace import config
-from ddtrace._trace.http_tags import set_instrumentation_resource
-from ddtrace.contrib.internal import trace_utils
-from ddtrace.ext import SpanTypes
+from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
+from ddtrace.contrib.internal.web_blocking import blocked_response
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal._exceptions import find_exception
-from ddtrace.internal.schema import schematize_url_operation
-from ddtrace.internal.schema.span_attribute_schema import SpanDirection
-from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.core.events.web import WebRequestBodyEvent
+from ddtrace.internal.core.events.web import WebRequestInspectEvent
+from ddtrace.internal.core.events.web import WebRequestUpdateEvent
+from ddtrace.internal.core.events.web import WebResponseBodyEvent
+from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.trace import tracer
 
+from .constants import BLOCKED_RESPONSE_KEY
 from .constants import CONFIG_KEY
-from .constants import REQUEST_SPAN_KEY
+from .constants import REQUEST_CONTEXT_KEY
 from .stack_context import TracerStackContext
+
+
+log = get_logger(__name__)
 
 
 async def execute(func, handler, args, kwargs):
@@ -34,22 +39,27 @@ async def execute(func, handler, args, kwargs):
     service = settings["default_service"]
     distributed_tracing = settings["distributed_tracing"]
 
+    request = handler.request
+    method = getattr(request, "method", "")
+    request_event = WebFrameworkRequestEvent(
+        http_operation="tornado.request",
+        component=config.tornado.integration_name,
+        integration_config=config.tornado,
+        service=service,
+        request_method=method,
+        request_url="",
+        request_headers=request.headers,
+        headers_case_sensitive=True,
+        activate_distributed_headers=True,
+        distributed_headers_config_override=distributed_tracing,
+        tagged_by_updates=True,
+    )
+    # Applications may replace the service.
+    request_event.resolve_service_on_end = False
     with TracerStackContext():
-        with core.context_with_data(
-            "tornado.request",
-            span_name=schematize_url_operation("tornado.request", protocol="http", direction=SpanDirection.INBOUND),
-            span_type=SpanTypes.WEB,
-            service=service,
-            tags={},
-            distributed_headers=handler.request.headers,
-            integration_config=config.tornado,
-            activate_distributed_headers=True,
-            distributed_headers_config_override=distributed_tracing,
-            headers_case_sensitive=True,
-        ) as ctx:
-            req_span = span_from_context(ctx)
-            request = handler.request
-            method = getattr(request, "method", "")
+        # on_finish ends the context, possibly after this coroutine returned
+        with core.context_with_event(request_event, dispatch_end_event=False) as ctx:
+            setattr(request, REQUEST_CONTEXT_KEY, ctx)
             protocol = getattr(request, "protocol", "http")
             host = getattr(request, "host", "")
             uri = getattr(request, "uri", "")
@@ -63,52 +73,77 @@ async def execute(func, handler, args, kwargs):
 
             headers.pop("cookie", None)  # Remove Cookie from headers to avoid duplication
 
-            ctx.set_item("req_span", req_span)
-            core.dispatch("web.request.start", (ctx, config.tornado))
-
             http_route, path_params = _find_route(handler.application.default_router.rules, handler.request)
             if http_route is None and not config._otel_trace_semantics_enabled:
                 # Without OTel semantics an unmatched request is reported with this placeholder route.
                 http_route = _UNMATCHED_ROUTE
-            if http_route is not None and isinstance(http_route, str):
-                req_span._set_attribute("http.route", http_route)
-            setattr(request, REQUEST_SPAN_KEY, req_span)
-            trace_utils.set_http_meta(
-                req_span,
-                config.tornado,
-                method=method,
-                url=full_url,
-                query=query_string,
-                request_headers=headers,
-                raw_uri=full_url,
-                parsed_query=query_parameters,
-                peer_ip=request.remote_ip,
-                route=http_route,
-                headers_are_case_sensitive=True,
-                request_cookies=cookies,
-                request_path_params=path_params,
+            core.dispatch_event(
+                WebRequestUpdateEvent(
+                    context=ctx,
+                    method=method,
+                    url=full_url,
+                    query=query_string,
+                    request_headers=headers,
+                    raw_uri=full_url,
+                    parsed_query=query_parameters,
+                    peer_ip=request.remote_ip,
+                    route=http_route,
+                    headers_case_sensitive=True,
+                    request_cookies=cookies,
+                    path_params=path_params,
+                )
             )
-            dispatch_res = core.dispatch_with_results("tornado.start_request", ("tornado", handler)).tornado_future
-            if dispatch_res and dispatch_res.value is not None:
-                return await dispatch_res.value
+
+            def get_blocked_response(exc=None):
+                return blocked_response(
+                    ctx,
+                    exc,
+                    method=method,
+                    get_url=lambda: full_url,
+                    query=query_string,
+                    integration_config=config.tornado,
+                )
+
+            inspect_event = WebRequestInspectEvent(context=ctx)
+            core.dispatch_event(inspect_event)
+            if inspect_event.blocking_exception is None:
+                core.dispatch_event(WebRequestBodyEvent(context=ctx, request=request))
+            blocked = get_blocked_response()
+            if blocked is not None:
+                # Tornado still has to run its own _execute, which releases the connection. It does not call the
+                # method of a handler that already finished.
+                _send_blocked_response(handler, ctx, blocked)
             try:
                 return await func(*args, **kwargs)
-            except BlockingException as b:
-                dispatch_res = core.dispatch_with_results(
-                    "tornado.block_request", ("tornado", handler, b.args[0])
-                ).tornado_future
-                if dispatch_res and dispatch_res.value is not None:
-                    return await dispatch_res.value
             except BaseException as exc:
-                # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
-                if blocking_exc := find_exception(exc, BlockingException):
-                    dispatch_res = core.dispatch_with_results(
-                        "tornado.block_request", ("tornado", handler, blocking_exc.args[0])
-                    ).tornado_future
-                    if dispatch_res and dispatch_res.value is not None:
-                        return await dispatch_res.value
-                else:
+                if handler._finished and find_exception(exc, BlockingException):
+                    # The response is complete and on_finish ended the request, so there is nothing left to block.
+                    return None
+                blocked = get_blocked_response(exc)
+                if blocked is None:
                     raise
+                future = _send_blocked_response(handler, ctx, blocked)
+                if future is not None:
+                    await future
+
+
+def _send_blocked_response(handler, ctx, response):
+    status, headers, body = response
+    is_redirect = 300 <= status < 400 and bool(headers.get("location"))
+    ctx.set_item(BLOCKED_RESPONSE_KEY, "redirect" if is_redirect else "page")
+    try:
+        handler.clear()
+        handler.set_status(status)
+        handler._transforms = ()
+        if is_redirect:
+            return handler.redirect(headers["location"], status=status)
+        for name, value in headers.items():
+            handler.set_header(name, value)
+        return handler.finish(body)
+    except Exception:
+        # The application may have sent its headers or finished already, and finishing runs its on_finish.
+        log.debug("failed to send the blocked response", exc_info=True)
+        return None
 
 
 # Regex group prefixes that mark a group as non-capturing (kept verbatim in the route).
@@ -252,8 +287,21 @@ def _on_flush(func, handler, args, kwargs):
     """
     Wrap the ``RequestHandler.flush`` method.
     """
-    # safe-guard: expected arguments -> set_status(self, status_code, reason=None)
-    core.dispatch("tornado.send_response", ("tornado", handler))
+    ctx = getattr(handler.request, REQUEST_CONTEXT_KEY, None)
+    blocked = ctx.get_item(BLOCKED_RESPONSE_KEY) if ctx is not None else None
+    # Products describe the page of a blocked request, but not a redirect.
+    if ctx is not None and blocked != "redirect":
+        event = WebResponseBodyEvent(
+            context=ctx,
+            integration_config=config.tornado,
+            status_code=getattr(handler, "_status_code", None),
+            headers=getattr(handler, "_headers", None),
+            body=getattr(handler, "_write_buffer", []),
+            is_blocked=blocked is not None,
+        )
+        core.dispatch_event(event)
+        if event.blocking_exception is not None:
+            raise event.blocking_exception
     return func(*args, **kwargs)
 
 
@@ -264,28 +312,25 @@ def on_finish(func, handler, args, kwargs):
     current request span (if available).
     """
     request = handler.request
-    request_span = getattr(request, REQUEST_SPAN_KEY, None)
-    if request_span:
+    ctx = getattr(request, REQUEST_CONTEXT_KEY, None)
+    # tornado calls this again if the application finishes the response twice
+    if ctx is not None and not ctx.ended:
         # use the class name as a resource; if an handler is not available, the
         # default handler class will be used so we don't pollute the resource
         # space here
         klass = handler.__class__
-        set_instrumentation_resource(request_span, f"{klass.__module__}.{klass.__name__}")
-        core.dispatch(
-            "web.request.finish",
-            (
-                request_span,
-                config.tornado,
-                request.method,
-                request.full_url().rsplit("?", 1)[0],
-                handler.get_status(),
-                request.query,
-                None,
-                None,
-                None,
-                True,
-            ),
+        ctx.event.response_status_code = handler.get_status()
+        core.dispatch_event(
+            WebRequestUpdateEvent(
+                context=ctx,
+                resource=f"{klass.__module__}.{klass.__name__}",
+                method=request.method,
+                url=request.full_url().rsplit("?", 1)[0],
+                query=request.query,
+                status_code=handler.get_status(),
+            )
         )
+        ctx.dispatch_ended_event()
     return func(*args, **kwargs)
 
 
