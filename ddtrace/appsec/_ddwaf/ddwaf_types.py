@@ -431,9 +431,11 @@ def _build_sequence(
     max_string_length: int,
 ) -> None:
     if max_depth <= 0:
+        # Emptied because of its depth, which says nothing about its size.
         observator.set_container_depth(DDWAF_MAX_CONTAINER_DEPTH)
-        max_objects = 0
-    elif max_objects > DDWAF_OBJ_MAX_CAPACITY:
+        ddwaf_object_set_array(self, 0, DEFAULT_ALLOCATOR)
+        return
+    if max_objects > DDWAF_OBJ_MAX_CAPACITY:
         # Container size is a uint16; cap inserts (even on the no-limit path) so it can't wrap.
         max_objects = DDWAF_OBJ_MAX_CAPACITY
     # Reserve only what we will actually insert (bounded by max_objects, always <= uint16 max).
@@ -455,9 +457,11 @@ def _build_mapping(
     max_string_length: int,
 ) -> None:
     if max_depth <= 0:
+        # Emptied because of its depth, which says nothing about its size.
         observator.set_container_depth(DDWAF_MAX_CONTAINER_DEPTH)
-        max_objects = 0
-    elif max_objects > DDWAF_OBJ_MAX_CAPACITY:
+        ddwaf_object_set_map(self, 0, DEFAULT_ALLOCATOR)
+        return
+    if max_objects > DDWAF_OBJ_MAX_CAPACITY:
         # Container size is a uint16; cap inserts (even on the no-limit path) so it can't wrap.
         max_objects = DDWAF_OBJ_MAX_CAPACITY
     # Reserve only what we will actually insert (bounded by max_objects, always <= uint16 max).
@@ -470,6 +474,8 @@ def _build_mapping(
             res_key = key.encode("UTF-8", errors="ignore")
         elif kt is bytes:
             res_key = key
+        elif issubclass(kt, str):
+            res_key = str.encode(key, "UTF-8", errors="ignore")
         else:  # discards non string keys
             continue
         if counter_object >= max_objects:

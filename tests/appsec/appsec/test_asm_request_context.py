@@ -1,8 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 import logging
+import sys
+import threading
 
 import pytest
 
 from ddtrace.appsec import _asm_request_context
+from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.security._taint_sources import _is_iast_taint_source_enabled
 from ddtrace.internal.settings.asm import config as asm_config
@@ -393,6 +397,91 @@ def test_flush_waf_triggers_writes_env_triggers_fire_and_forget(tracer, use_meta
 
             assert env.waf_triggers == []
             assert get_triggers(span) == [{"rule": {"id": "rule-1"}}, {"rule": {"id": "rule-2"}}]
+
+
+@pytest.mark.parametrize("use_metastruct", [True, False])
+@pytest.mark.parametrize("first", ["outer", "inner"])
+def test_requests_with_the_same_entry_span_all_report_their_triggers(tracer, use_metastruct, first):
+    from tests.appsec.utils import get_triggers
+
+    with override_global_config({"_asm_enabled": True, "_use_metastruct_for_triggers": use_metastruct}):
+        with tracer.trace("web.request", span_type="web", service="svc") as span:
+            outer_env = _asm_request_context.ASM_Environment(None, span=span)
+            envs = {
+                "outer": outer_env,
+                "inner": _asm_request_context.ASM_Environment(None, span=span, outer=outer_env),
+            }
+            order = ["outer", "inner"] if first == "outer" else ["inner", "outer"]
+            for name in order:
+                envs[name].waf_triggers.append({"rule": {"id": name}})
+                _asm_request_context.finalize_asm_env(envs[name])
+            assert get_triggers(span) == [{"rule": {"id": name}} for name in order]
+
+
+def test_concurrent_requests_with_the_same_entry_span_all_report_their_triggers(tracer):
+    from tests.appsec.utils import get_triggers
+
+    switch_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with override_global_config(config_asm), tracer.trace("web.request", span_type="web", service="svc") as span:
+            outer_env = _asm_request_context.ASM_Environment(None, span=span)
+            envs = [_asm_request_context.ASM_Environment(None, span=span, outer=outer_env) for _ in range(2000)]
+            for index, env in enumerate(envs):
+                env.waf_triggers.append({"rule": {"id": index}})
+            with ThreadPoolExecutor(8) as executor:
+                list(executor.map(_asm_request_context.finalize_asm_env, envs))
+            assert sorted(trigger["rule"]["id"] for trigger in get_triggers(span)) == list(range(2000))
+    finally:
+        sys.setswitchinterval(switch_interval)
+
+
+def test_requests_that_start_together_share_the_report_of_their_entry_span():
+    class EntrySpan:
+        def __init__(self):
+            self.items = {}
+            self.started = set()
+            self.barrier = threading.Barrier(2)
+
+        def _get_ctx_item(self, key):
+            value = self.items.get(key)
+            if threading.get_ident() not in self.started:
+                self.started.add(threading.get_ident())
+                self.barrier.wait(timeout=10)
+            return value
+
+        def _set_ctx_item(self, key, value):
+            self.items[key] = value
+
+    entry_span = EntrySpan()
+    with ThreadPoolExecutor(2) as executor:
+        reports = list(executor.map(_asm_request_context.get_entry_span_report, [entry_span, entry_span]))
+    assert reports[0] is reports[1]
+
+
+def test_in_process_request_does_not_describe_the_entry_span(monkeypatch, may_collect_schema, tracer):
+    from ddtrace.appsec._constants import APPSEC
+
+    collected = []
+    with asm_context(tracer=tracer, config=_API_SECURITY_CONFIG, headers={"accept": "text/html"}) as span:
+        may_collect_schema()
+        monkeypatch.setattr(_asm_request_context, "API_SEC_CALLBACK", collected.append)
+        outer_env = _asm_request_context.get_active_asm_context()
+        with core.context_with_data("inner.request", headers={"accept": "*/*", "user-agent": "inner"}):
+            _asm_request_context.start_context(None, span, "", {}, outer_env)
+            inner_env = _asm_request_context.get_active_asm_context()
+            assert inner_env is not outer_env
+            _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+            _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+            _asm_request_context.report_truncated_request_body(200, 100)
+            assert inner_env.response_body_chunks is None
+            _asm_request_context.finalize_asm_env(inner_env)
+        assert collected == []
+    assert collected == [outer_env]
+    assert span.get_tag("http.request.headers.accept") == "text/html"
+    assert span.get_tag("http.request.headers.user-agent") is None
+    assert span.get_tag("http.response.headers.content-type") is None
+    assert span.get_metric(APPSEC.TRUNCATED_REQUEST_BODY) is None
 
 
 def test_start_context_reads_request_headers_from_event():

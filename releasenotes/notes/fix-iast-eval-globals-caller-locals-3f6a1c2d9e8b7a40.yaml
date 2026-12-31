@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where ``eval()`` could behave differently with IAST enabled. When called
+    with a globals dictionary but no locals, it looked up names in the calling function's local variables
+    first. Names assigned by the evaluated code could also be added to the caller's module or, on
+    Python 3.13 and later, overwrite the caller's local variables.

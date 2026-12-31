@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where AWS Lambda requests and responses are not fully
+    inspected when they contain non-standard cookies.

@@ -452,6 +452,49 @@ def test_prechecks_job_runs_checks_in_parallel(gen_gitlab_config_mod, monkeypatc
     assert (f"      {ty_check}\n" in out) == (not is_merge_queue)
     # Checks must not be emitted as sequential script steps anymore.
     assert "section_0" not in out
+    # A dev pin must fail its own job. Test jobs need prechecks, so this check
+    # stays out of that job and the tests still run.
+    assert "Check dependency versions" not in out
+    assert (
+        "check_dependency_versions:\n"
+        "  extends: .ci_utils\n"
+        "  stage: setup\n"
+        "  needs: []\n"
+        "  script:\n"
+        "    - scripts/check_dependency_versions.py\n"
+    ) in out
+
+
+def test_dependency_version_check_follows_its_own_paths(gen_gitlab_config_mod, monkeypatch, tmp_path):
+    """The version job is present only when one of its files changed."""
+    fake_needs_testrun = types.ModuleType("needs_testrun")
+    fake_needs_testrun.is_merge_queue = lambda: False
+
+    def pr_matches_patterns(patterns: set[str]) -> bool:
+        return "scripts/check_dependency_versions.py" in patterns
+
+    fake_needs_testrun.pr_matches_patterns = pr_matches_patterns
+    monkeypatch.setitem(sys.modules, "needs_testrun", fake_needs_testrun)
+    tests_gen = tmp_path / "tests-gen.yml"
+    monkeypatch.setattr(gen_gitlab_config_mod, "TESTS_GEN", tests_gen)
+
+    gen_gitlab_config_mod.gen_pre_checks()
+
+    out = tests_gen.read_text()
+    assert "prechecks:" not in out
+    assert "check_dependency_versions:" in out
+
+    def pr_matches_patterns_without_versions(patterns: set[str]) -> bool:
+        return "scripts/check_dependency_versions.py" not in patterns
+
+    fake_needs_testrun.pr_matches_patterns = pr_matches_patterns_without_versions
+    tests_gen.write_text("")
+
+    gen_gitlab_config_mod.gen_pre_checks()
+
+    out = tests_gen.read_text()
+    assert "prechecks:" in out
+    assert "check_dependency_versions:" not in out
 
 
 def test_run_parallel_prechecks_reports_each_result(tmp_path):

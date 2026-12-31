@@ -175,6 +175,8 @@ import {package}
         ("ddtrace.internal", "core"),
         ("ddtrace.internal._exceptions", "BlockingException"),
         ("ddtrace.internal.appsec.product", "start"),
+        ("ddtrace.internal.openfeature", "_config"),
+        ("ddtrace.internal.openfeature", "writer"),
         ("ddtrace.internal.sca.product", "start"),
         ("ddtrace.internal.sca.product", "post_preload"),
         ("ddtrace.internal.telemetry", "telemetry_writer"),
@@ -265,6 +267,12 @@ _SERVERLESS_PRIVATE_API = [
     ),
     ("ddtrace.debugging._uploader", "SignalUploader._instance", "attribute None"),
     ("ddtrace.debugging._uploader", "SignalUploader.periodic", "function (self)"),
+    # DataDogProvider._flag_eval_evp_writer and FlagEvaluationWriter.periodic are missing here:
+    # their modules need openfeature-sdk, which this suite does not install.
+    # datadog-lambda-python tests them.
+    ("ddtrace.internal.openfeature._config", "_provider_instances", "attribute"),
+    ("ddtrace.internal.openfeature.writer", "_EXPOSURE_WRITER", "attribute None"),
+    ("ddtrace.internal.openfeature.writer", "ExposureWriter.periodic", "function (self)"),
 ]
 
 

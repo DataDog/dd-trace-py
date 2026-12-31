@@ -1,0 +1,16 @@
+---
+upgrade:
+  - |
+    App and API Protection: The content of request bodies larger than 10 MiB is no longer analyzed in ASGI
+    applications, including FastAPI, Starlette, and Django 3.1+. Set ``DD_APPSEC_BODY_PARSING_SIZE_LIMIT`` to a number
+    of bytes to change this limit, or to ``0`` to disable request body analysis.
+fixes:
+  - |
+    App and API Protection: Fixes an issue where request bodies received slowly were not fully analyzed in ASGI
+    applications, including FastAPI, Starlette, and Django 3.1+.
+  - |
+    App and API Protection: Fixes high memory usage in ASGI applications, including FastAPI, Starlette, and Django 3.1+,
+    when receiving large uploads.
+  - |
+    App and API Protection: Fixes an issue where ASGI applications, including FastAPI, Starlette, and Django 3.1+,
+    received an incomplete request body as a complete one when the client disconnected during an upload.

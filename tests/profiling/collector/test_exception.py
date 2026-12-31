@@ -1358,3 +1358,68 @@ def test_exception_on_raw_thread_leaves_no_dummy_thread() -> None:
     if sys.version_info < (3, 13) and leaked > 0:
         pytest.xfail(f"{leaked} _DummyThread objects left in threading._active by {n_threads} exited threads")
     assert leaked == 0, f"{leaked} entries left in threading._active by {n_threads} exited threads"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_fork_during_callback_resets_reentrancy_guard() -> None:
+    """Forking while another thread is inside the exception callback must not wedge the child."""
+    import os
+    import tempfile
+    import threading
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import _exception as ex
+
+    test_name = "test_exception_fork_during_callback"
+    pprof_prefix = os.path.join(tempfile.mkdtemp(prefix=test_name), test_name)
+    ddup.config(env="test", service=test_name, version="1.0", output_filename=pprof_prefix)
+    ddup.start()
+
+    inside = threading.Event()
+    go = threading.Event()
+
+    class Slow(Exception):
+        def __str__(self) -> str:
+            inside.set()
+            go.wait(10)
+            return "slow"
+
+    def raise_slow() -> None:
+        try:
+            raise Slow()
+        except Slow:
+            pass
+
+    n_exceptions = 50
+    collector = ex.ExceptionCollector(sampling_interval=1, collect_message=True)
+    collector.start()
+    thread = threading.Thread(target=raise_slow)
+    thread.start()
+    try:
+        assert inside.wait(10), "worker thread did not enter exception callback"
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                for _ in range(n_exceptions):
+                    try:
+                        raise ValueError("child exception")
+                    except ValueError:
+                        pass
+                seen, sampled = ex._get_and_reset_exception_telemetry()
+                if seen < n_exceptions or sampled < n_exceptions:
+                    os._exit(2)
+            except BaseException:
+                os._exit(3)
+            os._exit(0)
+
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFEXITED(status), f"child did not exit normally: status={status}"
+        assert os.WEXITSTATUS(status) == 0, (
+            f"child failed to sample exceptions after fork: exit_code={os.WEXITSTATUS(status)}"
+        )
+    finally:
+        go.set()
+        thread.join(timeout=10)
+        collector.stop()
