@@ -208,7 +208,7 @@ def test_gc_frame_is_dropped_when_no_leaf_task_is_on_cpu() -> None:
         await stop.wait()
 
     # The collection runs in an event-loop callback while every leaf task is suspended.
-    # It must not be attached to a suspended task or emitted as a taskless sample.
+    # It belongs to the thread's sample, never to a suspended task.
     async def workload() -> None:
         stop = asyncio.Event()
         suspended = asyncio.create_task(suspended_task(stop), name="suspended-task")
@@ -223,8 +223,12 @@ def test_gc_frame_is_dropped_when_no_leaf_task_is_on_cpu() -> None:
 
     ddup.upload()
     profile = pprof_utils.parse_newest_profile(output_filename)
+    thread_samples = 0
     for sample in gc_samples(profile, pprof_utils):
         function_names = [
             pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
         ]
-        assert not any(name.endswith("busy_cyclic_collection") for name in function_names)
+        if any(name.endswith("busy_cyclic_collection") for name in function_names):
+            assert pprof_utils.get_label_with_key(profile.string_table, sample, "task name") is None
+            thread_samples += 1
+    assert thread_samples
