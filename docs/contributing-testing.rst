@@ -69,7 +69,7 @@ How do I test split-package changes before a release?
 
 Pin the prerequisite package versions and add their commit-specific wheel indexes to
 ``tool.uv.find-links`` in ``pyproject.toml``. CI installs that use pip also need
-``PIP_FIND_LINKS``; cibuildwheel receives it through ``CIBW_ENVIRONMENT``.
+``PIP_FIND_LINKS``; ``cibuildwheel`` receives it through ``CIBW_ENVIRONMENT``.
 For uv commands outside the checkout, use ``UV_CONFIG_FILE`` with a TOML file
 containing the indexes. ``UV_FIND_LINKS`` accepts one location.
 
