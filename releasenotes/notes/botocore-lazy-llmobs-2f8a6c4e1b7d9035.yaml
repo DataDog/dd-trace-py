@@ -1,0 +1,6 @@
+---
+other:
+  - |
+    botocore: Reduces startup time for applications that call ``patch()`` directly, such as AWS Lambda functions
+    using the Datadog Lambda layer, by loading LLM Observability on the first Amazon Bedrock call instead of when
+    ``botocore`` is instrumented.

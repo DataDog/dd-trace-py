@@ -252,3 +252,69 @@ def test_span_finishes_after_generator_exit(bedrock_client, request_vcr, test_sp
     assert span is not None
     assert span.name == "bedrock-runtime.command"
     assert span.resource == "InvokeModelWithResponseStream"
+
+
+@pytest.mark.subprocess(
+    env={"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing", "AWS_DEFAULT_REGION": "us-east-1"}
+)
+def test_llmobs_is_loaded_on_first_bedrock_call():
+    import io
+    import json
+    import sys
+
+    from ddtrace.contrib.internal.botocore.patch import patch
+    from ddtrace.contrib.internal.botocore.patch import unpatch
+
+    patch()
+
+    import boto3
+    from botocore.response import StreamingBody
+    from botocore.stub import Stubber
+
+    from tests.utils import TracerSpanContainer
+    from tests.utils import scoped_tracer
+
+    def invoke_model():
+        body = json.dumps({"content": []}).encode()
+        client = boto3.client("bedrock-runtime")
+        with Stubber(client) as stubber, scoped_tracer() as tracer:
+            stubber.add_response(
+                "invoke_model",
+                {
+                    "body": StreamingBody(io.BytesIO(body), len(body)),
+                    "contentType": "application/json",
+                    "ResponseMetadata": {"HTTPHeaders": {"x-amzn-bedrock-input-token-count": "3"}},
+                },
+            )
+            response = client.invoke_model(
+                modelId="anthropic.claude-3-sonnet-20240229-v1:0",
+                body=json.dumps({"max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}),
+            )
+            response["body"].read()
+            (span,) = TracerSpanContainer(tracer).pop()
+        return span
+
+    sts = boto3.client("sts")
+    with Stubber(sts) as stubber:
+        stubber.add_response("get_caller_identity", {})
+        sts.get_caller_identity()
+    assert "ddtrace.llmobs" not in sys.modules
+
+    # The first call is tagged too, and so is the first one after patching again.
+    assert invoke_model().get_metric("_dd.llmobs.input_tokens") == 3
+    assert "ddtrace.llmobs" in sys.modules
+    unpatch()
+    patch()
+    assert invoke_model().get_metric("_dd.llmobs.input_tokens") == 3
+
+
+@pytest.mark.subprocess()
+def test_unpatch_without_bedrock_call_does_not_load_llmobs():
+    import sys
+
+    from ddtrace.contrib.internal.botocore.patch import patch
+    from ddtrace.contrib.internal.botocore.patch import unpatch
+
+    patch()
+    unpatch()
+    assert "ddtrace.llmobs" not in sys.modules
