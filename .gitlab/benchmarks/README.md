@@ -181,7 +181,7 @@ on.
 ### CI images
 
 Each suite pins its own image, and the benchmark jobs run on dedicated bare-metal runner tags
-(`runner:apm-k8s-tweaked-metal` for microbenchmarks, `runner:apm-k8s-same-cpu` for
+(`runner:apm-k8s-tweaked-metal` for microbenchmarks, `runner:apm-k8s-m7i-metal` for
 macrobenchmarks) rather than shared Kubernetes runners, because run-to-run variance on shared
 hardware is large enough to swamp the regressions these gates exist to catch.
 
