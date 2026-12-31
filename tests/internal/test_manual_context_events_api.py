@@ -37,6 +37,18 @@ def test_manually_dispatching_end_event():
     assert called == [("started", ctx), ("ended", ctx, (None, None, None))]
 
 
+def test_ended_tells_whether_the_context_has_ended():
+    with core.context_with_data("automatic") as automatic:
+        assert not automatic.ended
+    assert automatic.ended
+
+    with core.context_with_data("manual", dispatch_end_event=False) as manual:
+        pass
+    assert not manual.ended
+    manual.dispatch_ended_event()
+    assert manual.ended
+
+
 def test_nested_context_normal_parent_suppressed_child_dispatch_control():
     """Normal parent auto-ends while suppressed child ends only when dispatched."""
     parent_context_id = "parent.context"
