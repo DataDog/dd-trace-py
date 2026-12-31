@@ -107,14 +107,6 @@ def span_from_scope(scope: Mapping[str, Any]) -> Optional[Span]:
     return scope.get("datadog", {}).get("request_spans", [None])[0]
 
 
-def context_from_scope(scope: Mapping[str, Any]) -> Optional[core.ExecutionContext[WebFrameworkRequestEvent]]:
-    """Return the request context of the span that span_from_scope returns, or None once that request ended."""
-    contexts = scope.get("datadog", {}).get("request_contexts")
-    if not contexts or contexts[0].ended:
-        return None
-    return contexts[0]
-
-
 def _is_block_of_another_request(exc: BlockingException, scope: Mapping[str, Any]) -> bool:
     """Tell if the application was interrupted by the block of another request, whose body it was reading.
 
