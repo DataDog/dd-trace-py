@@ -39,6 +39,9 @@ from ddtrace.vendor.packaging.version import parse as parse_version
 
 log = get_logger(__name__)
 
+# Scope key for the Mounts and routes that handled the request on the way to that scope
+_HANDLED_ROUTES = "_dd_handled_routes"
+
 config._add(
     "starlette",
     dict(
@@ -255,13 +258,17 @@ def unpatch():
         _u(starlette.background.BackgroundTasks, "add_task")
 
 
-def _is_duplicate_route_call(scope: dict, instance: Any) -> bool:
-    seen_routes = scope["datadog"].setdefault("_dd_seen_routes", set())
-    # Route objects are app-lifetime singletons so id() is stable for the duration of the request.
-    if id(instance) in seen_routes:
-        return True
-    seen_routes.add(id(instance))
-    return False
+def _record_handled_route(scope: dict[str, Any], instance: Any) -> bool:
+    """Add a Mount or route to those that led to this scope, return False if it is already there."""
+    # This is stored in the scope itself and not in scope["datadog"], which all copies of the scope
+    # share. Routers update the scope they pass on to nested routes, so those inherit it, also from
+    # a copy. A router in a middleware, as in connexion, passes on a copy made before it routed the
+    # request, so when the next router routes the request again it doesn't see the earlier routes.
+    handled_routes: tuple[Any, ...] = scope.get(_HANDLED_ROUTES, ())
+    if any(route is instance for route in handled_routes):
+        return False
+    scope[_HANDLED_ROUTES] = handled_routes + (instance,)
+    return True
 
 
 def _get_fastapi_effective_path(scope: Mapping[str, Any]) -> Optional[str]:
@@ -295,7 +302,7 @@ def traced_handler(wrapped, instance, args, kwargs):
 
     # FastAPI >= 0.137 calls super().handle() from APIRoute.handle, causing traced_handler to fire
     # twice for the same route instance on a single request, which doubles resource_paths.
-    if _is_duplicate_route_call(scope, instance):
+    if not _record_handled_route(scope, instance):
         return wrapped(*args, **kwargs)
 
     request_spans: list[Span] = scope["datadog"].get("request_spans", [])
@@ -306,10 +313,7 @@ def traced_handler(wrapped, instance, args, kwargs):
     # the composed path is read directly from effective_route_context and resource_paths
     # is never consumed.
     if full_path is None:
-        if "resource_paths" not in scope["datadog"]:
-            scope["datadog"]["resource_paths"] = [instance.path]
-        else:
-            scope["datadog"]["resource_paths"].append(instance.path)
+        scope["datadog"]["resource_paths"] = [route.path for route in scope[_HANDLED_ROUTES]]
 
     resource_paths: list[str] = scope["datadog"].get("resource_paths", [])
 
