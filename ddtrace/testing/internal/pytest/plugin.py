@@ -29,7 +29,6 @@ from ddtrace.internal.utils import deprecations as deprecation_utils
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.inspection import undecorated
 from ddtrace.internal.utils.paths import relative_parts
-from ddtrace.testing.internal._registration import BROWSER_SUBSCRIBERS
 from ddtrace.testing.internal.ci import CITag
 from ddtrace.testing.internal.constants import TAG_TRUE
 from ddtrace.testing.internal.constants import ITRSkippingLevel
@@ -527,7 +526,6 @@ class TestOptPlugin(TestOptPluginProtocol):
 
         if self.enable_ddtrace_trace_filter:
             install_global_trace_filter(self.manager.writer)
-            BROWSER_SUBSCRIBERS.register()
             enable_log_correlation(force=self.enable_log_submission)
 
         if self.enable_log_submission:

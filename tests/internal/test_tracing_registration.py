@@ -63,6 +63,7 @@ def test_tracing_subscriber_definitions_do_not_register_listeners() -> None:
         "llm",
         "molten",
         "aws_durable",
+        "browser",
         "web_framework",
     }
     modules = {bundle.module: import_module(bundle.module) for bundle in subscriber_bundles}

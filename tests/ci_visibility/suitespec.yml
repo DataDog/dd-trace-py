@@ -15,6 +15,7 @@ components:
   selenium:
     - ddtrace/contrib/internal/selenium/*
     - ddtrace/internal/core/events/browser.py
+    - ddtrace/_trace/subscribers/browser.py
   unittest:
     - ddtrace/contrib/internal/unittest/*
   testing:
