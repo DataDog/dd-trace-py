@@ -84,6 +84,8 @@ class DdtraceRunTest(BaseTestCase):
         """
 
         with self.override_env(dict(DD_TRACE_AGENT_HOSTNAME="172.10.0.1", DD_TRACE_AGENT_PORT="8120")):
+            # DD_TRACE_AGENT_URL takes precedence over the host and port; a test runner may set it.
+            os.environ.pop("DD_TRACE_AGENT_URL", None)
             out = subprocess.check_output(["ddtrace-run", "python", "tests/commands/ddtrace_run_hostname.py"])
             assert out.startswith(b"Test success")
 
@@ -93,6 +95,8 @@ class DdtraceRunTest(BaseTestCase):
         to the correct host/port for submission
         """
         with self.override_env(dict(DD_AGENT_HOST="172.10.0.1", DD_TRACE_AGENT_PORT="8120")):
+            # DD_TRACE_AGENT_URL takes precedence over the host and port; a test runner may set it.
+            os.environ.pop("DD_TRACE_AGENT_URL", None)
             out = subprocess.check_output(["ddtrace-run", "python", "tests/commands/ddtrace_run_hostname.py"])
             assert out.startswith(b"Test success")
 
