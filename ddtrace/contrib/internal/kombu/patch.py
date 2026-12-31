@@ -18,13 +18,13 @@ from ddtrace.internal import core
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.schema.span_attribute_schema import SpanDirection
 from ddtrace.internal.settings import env
-from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap
 
 from .constants import DEFAULT_SERVICE
 from .utils import HEADER_POS
+from .utils import PUBLISH_BODY_IDX
 from .utils import extract_conn_tags
 from .utils import get_body_length_from_args
 from .utils import get_exchange_from_args
@@ -121,9 +121,13 @@ def traced_receive(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
     )
 
     with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
         result = func(*args, **kwargs)
-        core.dispatch("kombu.amqp.receive.post", (instance, message, span))
+        if config._data_streams_enabled:
+            queue = instance.queues[0].name if len(instance.queues) > 0 else ""
+            # Callbacks may have changed the message; a missing field must not fail a completed receive.
+            headers = getattr(message, "headers", None)
+            body = getattr(message, "body", None)
+            core.dispatch("rabbitmq.receive.post", (queue, headers, body, ctx))
         return result
 
 
@@ -148,10 +152,13 @@ def traced_publish(func: Callable[..., Any], instance: Any, args: tuple[Any, ...
         },
     )
     with core.context_with_event(event) as ctx:
-        span = span_from_context(ctx)
         # Has to happen after trace injection for actual payload size
         # Messaging subscribers accept numeric metrics alongside string tags.
         cast(dict[str, Any], event.tags)[kombux.BODY_LEN] = get_body_length_from_args(args)
 
-        core.dispatch("kombu.amqp.publish.pre", (args, kwargs, span))
+        if config._data_streams_enabled:
+            core.dispatch(
+                "rabbitmq.publish.start",
+                (exchange_name, get_routing_key_from_args(args), args[HEADER_POS], args[PUBLISH_BODY_IDX], ctx),
+            )
         return func(*args, **kwargs)

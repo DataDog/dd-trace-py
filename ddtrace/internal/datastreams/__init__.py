@@ -27,7 +27,7 @@ log = get_logger(__name__)
 required_module_to_integration = {
     "confluent_kafka": "kafka",
     "botocore": "botocore",
-    "kombu": "kombu",
+    "kombu": "rabbitmq",
     "aiokafka": "aiokafka",
     "google.cloud.pubsub_v1": "google_cloud_pubsub",
     "aio_pika": "rabbitmq",

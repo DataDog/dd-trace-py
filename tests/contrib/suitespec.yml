@@ -147,6 +147,7 @@ components:
   kombu:
     - ddtrace/contrib/internal/kombu/*
     - ddtrace/ext/kombu.py
+    - ddtrace/internal/datastreams/rabbitmq.py
     - tests/snapshots/tests.contrib.kombu.*
   logbook:
     - ddtrace/contrib/internal/logbook/*
