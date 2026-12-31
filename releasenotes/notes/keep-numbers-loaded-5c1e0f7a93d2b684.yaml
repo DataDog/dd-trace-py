@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixes an issue where ``issubclass(decimal.Decimal, numbers.Number)`` returned ``False`` when running under
+    ``ddtrace-run`` with gevent installed on Python 3.12 and older, so ``isinstance`` checks against
+    ``numbers.Number`` rejected ``Decimal`` values.

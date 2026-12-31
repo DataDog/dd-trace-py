@@ -200,6 +200,31 @@ def test_warnings_not_unloaded():
     assert "captureWarnings regression" in stream.getvalue()
 
 
+@pytest.mark.subprocess(env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true"))
+def test_numbers_not_unloaded():
+    """``Decimal`` must stay registered as a ``numbers.Number`` after module cleanup.
+
+    Regression test for #22874. On Python < 3.13, ``_decimal`` registers
+    ``Decimal`` with ``numbers.Number`` only when it is first initialized, so a
+    fresh copy of ``numbers`` never learned about it.
+    """
+    import ddtrace  # noqa
+
+    import decimal
+    import numbers
+
+    number = numbers.Number
+
+    import ddtrace.auto  # noqa  (runs cleanup_loaded_modules())
+
+    # Import them again, as the application would
+    import decimal  # noqa
+    import numbers  # noqa
+
+    assert numbers.Number is number
+    assert issubclass(decimal.Decimal, numbers.Number)
+
+
 def test_uwsgi_gevent():
     """
     Test that we support uwsgi + gevent when threads are patched.

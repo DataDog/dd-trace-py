@@ -74,6 +74,7 @@ def cleanup_loaded_modules() -> None:
             "sre_constants",  # imported by re at runtime
             "logging",
             "warnings",  # logging keeps a reference to warnings for captureWarnings()
+            "numbers",  # _decimal registers Decimal with numbers.Number only once on CPython < 3.13
             "attr",
             "wrapt",
             "bytecode",  # needed by before-fork hooks
