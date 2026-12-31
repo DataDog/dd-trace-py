@@ -107,6 +107,7 @@ def test_event_classes_have_no_blank_type_or_kind():
     """
     from ddtrace.contrib import _events
 
+    importlib.import_module("ddtrace._trace.template")
     importlib.import_module("ddtrace._trace.wsgi")
     for module in pkgutil.iter_modules(_events.__path__, f"{_events.__name__}."):
         importlib.import_module(module.name)
