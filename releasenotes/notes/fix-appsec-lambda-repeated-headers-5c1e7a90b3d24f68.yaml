@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where repeated request headers are not fully inspected
+    in AWS Lambda.

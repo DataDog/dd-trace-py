@@ -427,12 +427,14 @@ def _split_unquoted(value: str, sep: str) -> list[str]:
     return parts
 
 
-def _use_html(headers: Mapping[str, str]) -> bool:
+def _use_html(headers: Mapping[str, Union[str, list[str]]]) -> bool:
     """decide if the response should be html or json.
 
     Add support for quality values in the Accept header.
     """
     ctype = headers.get("Accept", headers.get("accept", ""))
+    if isinstance(ctype, list):
+        ctype = ", ".join(ctype)
     if not ctype:
         return False
     html_score = 0.0

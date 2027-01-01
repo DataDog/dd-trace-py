@@ -57,6 +57,24 @@ def normalize_headers(
     return headers
 
 
+def normalize_lambda_request_headers(
+    raw_headers: Mapping[str, object], multi_value_headers: Optional[Mapping[str, Optional[list[object]]]]
+) -> dict[str, Union[str, list[str]]]:
+    """Normalize the headers of a Lambda event, with the values of repeated headers in a list.
+
+    raw_headers has one value per header. multi_value_headers has all of them, for the events that have
+    it. A list lets the WAF inspect each value like the application receives it.
+    """
+    all_headers: dict[str, list[object]] = {key: [value] for key, value in raw_headers.items()}
+    all_headers.update({key: values for key, values in (multi_value_headers or {}).items() if values})
+    headers: dict[str, list[str]] = {}
+    for key, values in all_headers.items():
+        name = http_utils.normalize_header_name(key)
+        if name is not None:
+            headers.setdefault(name, []).extend(str(value).strip() for value in values)
+    return single_or_list(headers)
+
+
 def parse_http_body(
     normalized_headers: dict[str, str],
     body: Optional[str],

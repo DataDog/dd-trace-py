@@ -170,6 +170,11 @@ def test_use_html_accept_weights(accept, expected):
     assert _asm_request_context._use_html({"Accept": accept}) is expected
 
 
+def test_use_html_repeated_accept_header():
+    assert _asm_request_context._use_html({"accept": ["application/json;q=0.5", "text/html"]})
+    assert not _asm_request_context._use_html({"accept": ["text/html;q=0.5", "application/json"]})
+
+
 def test_asm_request_context_manager():
     with asm_context(
         ip_addr=_TEST_IP,
