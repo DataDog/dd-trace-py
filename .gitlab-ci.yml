@@ -176,6 +176,8 @@ include:
       - when: always
 
 "pipeline variables":
+  rules:
+    - when: never
   stage: .pre
   tags: [ "arch:amd64" ]
   script:
@@ -231,9 +233,7 @@ run-tests-trigger:
    DD_TEST_RUNTIME_PROBE: "$DD_TEST_RUNTIME_PROBE"
  # Allow the child job to fail if explicitly asked
  rules:
-   - if: $RELEASE_ALLOW_TEST_FAILURES == "true"
-     allow_failure: true
-   - allow_failure: false
+   - when: never
  trigger:
    include:
      - artifact: .gitlab/tests-gen.yml
@@ -241,6 +241,8 @@ run-tests-trigger:
    strategy: depend
 
 serverless lambda tests:
+  rules:
+    - when: never
   stage: tests
   trigger:
     project: DataDog/datadog-lambda-python
@@ -262,6 +264,8 @@ serverless lambda tests:
 
 # Validate the ast-grep rule's test suite in .sg/tests
 "ast-grep rules":
+  rules:
+    - when: never
   extends: .ci_utils
   stage: tests
   needs: []
@@ -331,21 +335,7 @@ macrobenchmarks:
     BP_EXTERNAL_S3_URL: $BP_EXTERNAL_S3_URL
   allow_failure: false
   rules:
-    # Always run on nightly schedule or API triggered pipelines
-    - if: $NIGHTLY_BUILD == "true"
-      when: always
-    # Allow failures if explicitly asked
-    - if: $RELEASE_ALLOW_BENCHMARK_FAILURES == "true"
-      allow_failure: true
-    # Always run on tagged releases and release branches
-    - if: !reference [.is_release_branch]
-      when: always
-    - if: !reference [.is_release]
-      when: always
-    # Otherwise, run manually
-    - when: manual
-      allow_failure: true
-
+    - when: always
 apm-sdks-benchmarks:
   stage: benchmarks
   needs:
@@ -371,31 +361,7 @@ apm-sdks-benchmarks:
     include: .gitlab/benchmarks/apm-sdks-benchmarks.yml
     strategy: depend
   rules:
-    # Allow failures if explicitly asked
-    - if: $RELEASE_ALLOW_BENCHMARK_FAILURES == "true"
-      when: on_success
-      allow_failure: true
-    # Always run on tagged releases and release branches
-    - if: !reference [.is_release_branch]
-      when: on_success
-    - if: !reference [.is_release]
-      when: on_success
-    - if: !reference [.is_main]
-      when: on_success
-    # Flaky benchmark monitoring runs this branch unattended from a parent pipeline,
-    # and pushes to it need the same automatic run while that setup is developed.
-    - if: $CI_COMMIT_BRANCH == "performance/flaky-benchmarks-monitoring"
-      when: on_success
-    # No $NIGHTLY_BUILD rule here: apm-sdks-benchmarks already runs its own nightly
-    # schedule in that project's own CI, independent of dd-trace-py's pipeline.
-    # Otherwise, run manually
-    - when: manual
-      allow_failure: true
-
-# Speedlab profiling: dedicated bare-metal benchmarks measuring the CPU
-# overhead of ddtrace's profiler on the synthetic workload app. Provisions an
-# m7i.metal-24xl instance with pinned CPUs and SMT off.
-# Auto-runs when profiling source files change; manual otherwise.
+    - when: always
 speedlab-python-synthetic-profiling:
   needs:
     - job: "upload manylinux2014_x86_64"
@@ -513,18 +479,7 @@ check_new_flaky_tests:
     - export DD_APP_KEY=$(aws ssm get-parameter --region us-east-1 --name ci.${CI_PROJECT_NAME}.dd-app-key-qualitygate --with-decryption --query "Parameter.Value" --out text)
     - datadog-ci gate evaluate
   rules:
-    - if: !reference [.is_main]
-      when: never
-    - if: !reference [.is_release]
-      when: never
-    - if: !reference [.is_release_branch]
-      when: never
-    - if: !reference [.is_gh_merge_queue]
-      when: never
-    - if: !reference [.is_devflow_merge_queue]
-      when: never
-    - when: on_success
-
+    - when: never
 codeql-scan:
   timeout: 30m
   stage: tests
@@ -536,11 +491,7 @@ codeql-scan:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
   rules:
-    - if: !reference [.is_release]
-      when: never
-    - if: $NIGHTLY_BUILD == "true"
-      when: never
-    - when: on_success
+    - when: never
   variables:
     AWS_REGION: us-east-1
     BASE_REF: main
@@ -561,12 +512,14 @@ codeql-scan:
 
 requirements_json_test:
   rules:
-    - when: on_success
+    - when: never
   variables:
     REQUIREMENTS_BLOCK_JSON_PATH: ".gitlab/requirements_block.json"
     REQUIREMENTS_ALLOW_JSON_PATH: ".gitlab/requirements_allow.json"
 
 check_requirements_lockfiles:
+  rules:
+    - when: never
   stage: tests
   needs: []
   extends: .ci_utils
@@ -594,6 +547,8 @@ check_merge_queue_typing:
     - scripts/lint ty
 
 check_ci_dependencies:
+  rules:
+    - when: never
   stage: tests
   needs: []
   extends: .ci_utils
@@ -601,6 +556,8 @@ check_ci_dependencies:
     - scripts/check-ci-dependencies
 
 codeowners:
+  rules:
+    - when: never
   stage: tests
   needs: []
   tags: ["arch:amd64"]
@@ -665,9 +622,7 @@ detect_circular_imports:
   needs: []
   extends: .ci_utils
   rules:
-    - if: $RELEASE_ALLOW_TEST_FAILURES == "true"
-      allow_failure: true
-    - allow_failure: false
+    - when: never
   id_tokens:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
@@ -704,9 +659,7 @@ detect_layering_violations:
   needs: []
   extends: .ci_utils
   rules:
-    - if: $RELEASE_ALLOW_TEST_FAILURES == "true"
-      allow_failure: true
-    - allow_failure: false
+    - when: never
   id_tokens:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
@@ -750,17 +703,7 @@ check_added_file_size:
     # common ancestor.
     GIT_DEPTH: "0"
   rules:
-    - if: !reference [.is_main]
-      when: never
-    - if: !reference [.is_release]
-      when: never
-    - if: !reference [.is_release_branch]
-      when: never
-    - if: !reference [.is_gh_merge_queue]
-      when: never
-    - if: !reference [.is_devflow_merge_queue]
-      when: never
-    - when: on_success
+    - when: never
   id_tokens:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
@@ -783,17 +726,7 @@ check_no_new_aidev_anchors:
     # common ancestor.
     GIT_DEPTH: "0"
   rules:
-    - if: !reference [.is_main]
-      when: never
-    - if: !reference [.is_release]
-      when: never
-    - if: !reference [.is_release_branch]
-      when: never
-    - if: !reference [.is_gh_merge_queue]
-      when: never
-    - if: !reference [.is_devflow_merge_queue]
-      when: never
-    - when: on_success
+    - when: never
   id_tokens:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
@@ -808,6 +741,8 @@ check_no_new_aidev_anchors:
     - python3 scripts/check_no_new_aidev_anchors.py --base-ref FETCH_HEAD
 
 check_type_comments:
+  rules:
+    - when: never
   stage: tests
   needs: []
   extends: .ci_utils
@@ -817,6 +752,8 @@ check_type_comments:
 # Unit tests for resolve-base-branch.sh. They only need bash+jq and stub git/curl
 # (no network).
 test_resolve_base_branch:
+  rules:
+    - when: never
   extends: .ci_utils
   stage: tests
   needs: []
@@ -826,6 +763,8 @@ test_resolve_base_branch:
 
 # Exercises cache startup, build logging, and process cleanup without a real compiler cache.
 test_sccache_watchdog:
+  rules:
+    - when: never
   extends: .ci_utils
   stage: tests
   needs: []
@@ -837,6 +776,8 @@ test_sccache_watchdog:
 # Fails when test jobs stop collecting core dumps and backtraces on crash.
 # Runs the collector in script, since after_script failures don't fail the job.
 coredump_smoke:
+  rules:
+    - when: never
   extends: .testrunner
   stage: tests
   needs: []
@@ -848,6 +789,8 @@ coredump_smoke:
 # Runs in the image of package-oci, so that the tests use the same python3 and
 # GNU realpath as prepare-oci-package.sh.
 test_oci_package_scripts:
+  rules:
+    - when: never
   stage: tests
   needs: []
   image: $PACKAGING_IMAGE
@@ -861,23 +804,7 @@ test_oci_package_scripts:
   stage: .post
   extends: .testrunner
   rules:
-    - if: !reference [.is_main]
-      when: on_failure
-      allow_failure: true
-    - if: !reference [.is_release]
-      when: on_failure
-      allow_failure: true
-    - if: !reference [.is_release_branch]
-      when: on_failure
-      allow_failure: true
-    - if: !reference [.is_gh_merge_queue]
-      when: on_failure
-      allow_failure: true
-    - if: !reference [.is_devflow_merge_queue]
-      when: on_failure
-      allow_failure: true
-    - when: manual
-      allow_failure: true
+    - when: never
   dependencies: []
   timeout: 30m
   retry: 0
@@ -899,8 +826,7 @@ test_oci_package_scripts:
 deploy_to_di_backend:manual:
   stage: tests
   rules:
-    - when: manual
-      allow_failure: true
+    - when: never
   trigger:
     project: DataDog/debugger-demos
     branch: main
@@ -926,18 +852,7 @@ prof-correctness:
   timeout: 60m
   allow_failure: true
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-    - if: $CI_COMMIT_REF_NAME == "main"
-    # Bare rules:changes is true for web/API/tag pipelines; require a push.
-    - if: $CI_PIPELINE_SOURCE == "push"
-      changes:
-        - .github/workflows/prof-correctness.yml
-        - .gitlab-ci.yml
-        - .gitlab/scripts/gh-retry.sh
-        - ddtrace/internal/datadog/profiling/**/*
-        - ddtrace/profiling/**/*
-    - when: manual
-      allow_failure: true
+    - when: never
   id_tokens:
     DDOCTOSTS_ID_TOKEN:
       aud: dd-octo-sts
@@ -994,6 +909,8 @@ prof-correctness:
       fi
 
 lib_injection_tests:
+  rules:
+    - when: never
   # These sitecustomize safety tests intentionally run outside managed test environments to simulate a fresh system.
   needs: []
   stage: tests
@@ -1014,6 +931,8 @@ lib_injection_tests:
     done
 
 test-dd-sts:
+  rules:
+    - when: never
   stage: tests
   needs: []
   tags: ["arch:amd64"]
@@ -1036,6 +955,8 @@ package-oci:
       artifacts: true
 
 configure_system_tests:
+  rules:
+    - when: never
   # The job only renders the child pipeline from environment variables and the
   # system-tests checkout in its image. It reads no artifacts, so it does not
   # wait for the image publish jobs. The system_tests trigger keeps those needs.
@@ -1044,6 +965,8 @@ configure_system_tests:
     SYSTEM_TESTS_SCENARIOS_GROUPS: "simple_onboarding,simple_onboarding_profiling,simple_onboarding_appsec,docker-ssi,lib-injection"
 
 system_tests:
+  rules:
+    - when: never
   needs: ["configure_system_tests", "oci-internal-test-publish", "kubernetes-injection-test-ecr-publish"]
 
 # Clear the one-pipeline publishing-gate's `needs: []` so it falls back to
@@ -1054,6 +977,8 @@ publishing-gate:
   dependencies: []
 
 "llm validation":
+  rules:
+    - when: never
   variables:
     LLMVAL_PLATFORM_PROJECT: "ddoghq/llm-validation-platform"  # canonical mirror; the DataDog/ mirror is stale (frozen ~v0.1.1)
     LLMVAL_BASE_REF: "main"

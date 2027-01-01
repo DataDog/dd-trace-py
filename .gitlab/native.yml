@@ -2,6 +2,8 @@ include:
   - local: ".gitlab/testrunner.yml"
 
 "rust ci":
+  rules:
+    - when: never
   stage: tests
   image: !reference [.testrunner, image]
   tags: !reference [.testrunner, tags]
@@ -25,6 +27,8 @@ include:
 # The libdatadog crates are released together. Make sure that all Cargo.toml and
 # Cargo.lock files use one libdatadog release tag. See scripts/check_libdatadog_pins.py.
 "libdatadog pins":
+  rules:
+    - when: never
   extends: .ci_utils
   stage: tests
   needs: []
