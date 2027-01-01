@@ -70,6 +70,7 @@ unwind_frame(EchionSampler& echion,
 
     auto result = UnwindResult::Unknown();
     size_t frames_probed_after_limit = 0;
+    size_t frames_skipped_before_limit = 0;
     // An unreadable frame ends the chain (Frame::read returns no previous frame for it), but proves nothing
     // about where the thread stack ends.
     bool last_frame_is_invalid = false;
@@ -106,6 +107,12 @@ unwind_frame(EchionSampler& echion,
         last_frame_is_invalid = &maybe_frame->get() == &INVALID_FRAME;
 
         if (maybe_frame->get().name == StringTable::C_FRAME) {
+            // Skipped frames (C/interpreter frames, and frames cleared by Python 3.14+) do not count
+            // toward the output limit, so bound them separately. Exhausting this budget does not prove
+            // where the thread stack ends.
+            if (!at_limit && ++frames_skipped_before_limit >= MAX_STACK_UNWIND_SAFETY_LIMIT) {
+                return result;
+            }
             continue;
         }
 
@@ -145,13 +152,47 @@ unwind_frame(EchionSampler& echion,
 }
 
 Result<UnwindResult>
-unwind_python_stack(EchionSampler& echion, PyThreadState* tstate, FrameStack& stack, size_t max_frames)
+unwind_python_stack(EchionSampler& echion,
+                    PyThreadState* tstate,
+                    FrameStack& stack,
+                    size_t max_frames,
+                    PyThreadState* tstate_remote_addr)
 {
     stack.clear();
 #if PY_VERSION_HEX >= 0x030b0000
     if (stack_chunk == nullptr) {
         stack_chunk = new StackChunk();
     }
+
+#if PY_VERSION_HEX >= 0x030e0000
+    // Re-read current_frame and datastack_chunk directly from the remote tstate
+    // immediately before the stack-chunk copy to reduce the race window between
+    // the tstate snapshot (taken in for_each_thread) and the unwind.
+    // Only Python 3.14+ clears f_executable when it pops a frame, so older
+    // versions still read a valid frame from a stale snapshot.
+    // Reading current_frame before the chunk ensures that any frame current_frame
+    // points to was live at copy time.
+    // If a re-read fails, the snapshot values in *tstate are used unchanged.
+    if (tstate_remote_addr != nullptr) {
+        auto* remote_tstate = reinterpret_cast<char*>(tstate_remote_addr);
+        {
+            _PyInterpreterFrame* fresh_frame = nullptr;
+            if (!copy_type(remote_tstate + offsetof(PyThreadState, current_frame), fresh_frame)) {
+                tstate->current_frame = fresh_frame;
+            }
+        }
+        // Re-read datastack_chunk from the remote tstate after current_frame so
+        // the chunk captures the state that current_frame was read against.
+        {
+            _PyStackChunk* fresh_dsc = nullptr;
+            if (!copy_type(remote_tstate + offsetof(PyThreadState, datastack_chunk), fresh_dsc)) {
+                tstate->datastack_chunk = fresh_dsc;
+            }
+        }
+    }
+#else
+    (void)tstate_remote_addr;
+#endif
 
     if (!stack_chunk->update(reinterpret_cast<_PyStackChunk*>(tstate->datastack_chunk))) {
         delete stack_chunk;
@@ -170,6 +211,7 @@ unwind_python_stack(EchionSampler& echion, PyThreadState* tstate, FrameStack& st
 
     PyObject* frame_addr = reinterpret_cast<PyObject*>(cframe.current_frame);
 #else // Python < 3.11
+    (void)tstate_remote_addr;
     PyObject* frame_addr = reinterpret_cast<PyObject*>(tstate->frame);
 #endif
     return unwind_frame(echion, frame_addr, stack, echion.seen_frames_scratch(), max_frames, true);

@@ -719,6 +719,69 @@ TEST(StackUnwind, ChainEndingAtUnreadableFrameRemainsUnknown)
     EXPECT_EQ(unwind_result.truncation, TruncationStatus::Unknown);
 }
 
+// On Python 3.14+, CPython clears f_executable to PyStackRef_NULL when a frame
+// is popped (clear_thread_frame), but leaves the previous pointer intact.
+// Frame::read must skip those cleared frames and follow previous, so the caller
+// frame is still reported (instead of dropping the whole stack).
+#if PY_VERSION_HEX >= 0x030e0000
+TEST(StackUnwind, WipedLeafFrameIsSkippedAndCallerIsReported)
+{
+    if (!Py_IsInitialized()) {
+        Py_Initialize();
+    }
+    _set_pid(getpid());
+
+    // Create a real code object so we have a valid caller frame to report.
+    PyObject* globals = PyDict_New();
+    ASSERT_NE(globals, nullptr);
+    ASSERT_EQ(PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins()), 0);
+    PyObject* result = PyRun_String(R"(
+def caller():
+    pass
+)",
+                                    Py_file_input,
+                                    globals,
+                                    globals);
+    ASSERT_NE(result, nullptr);
+    Py_DECREF(result);
+
+    PyObject* caller_func = PyDict_GetItemString(globals, "caller");
+    ASSERT_NE(caller_func, nullptr);
+    auto* caller_code = reinterpret_cast<PyCodeObject*>(PyFunction_GetCode(caller_func));
+    ASSERT_NE(caller_code, nullptr);
+
+    // Build the caller frame with a valid code object and instr_ptr.
+    _PyInterpreterFrame caller_frame;
+    std::memset(&caller_frame, 0, sizeof(caller_frame));
+    caller_frame.owner = FRAME_OWNED_BY_THREAD;
+    caller_frame.f_executable.bits = reinterpret_cast<uintptr_t>(caller_code);
+    caller_frame.instr_ptr = reinterpret_cast<_Py_CODEUNIT*>(reinterpret_cast<uintptr_t>(caller_code) +
+                                                             offsetof(PyCodeObject, co_code_adaptive));
+    caller_frame.previous = nullptr;
+
+    // Build the leaf frame simulating PyStackRef_NULL: bits == 0 (or 1, the NULL
+    // tagged-pointer value used by CPython) after tag-masking yields nullptr.
+    // Any value whose low 3 bits are stripped to give 0 is equivalent to NULL.
+    _PyInterpreterFrame leaf_frame;
+    std::memset(&leaf_frame, 0, sizeof(leaf_frame));
+    leaf_frame.owner = FRAME_OWNED_BY_THREAD;
+    leaf_frame.f_executable.bits = 0; // masked by ~7 gives nullptr -- wiped frame
+    leaf_frame.instr_ptr = nullptr;
+    leaf_frame.previous = &caller_frame;
+
+    EchionSampler echion;
+    FrameStack stack;
+    auto unwind_result =
+      unwind_frame(echion, reinterpret_cast<PyObject*>(&leaf_frame), stack, MAX_STACK_UNWIND_SAFETY_LIMIT, true);
+    Py_DECREF(globals);
+
+    // The wiped leaf must be skipped; exactly the caller frame must appear.
+    EXPECT_EQ(unwind_result.frames_added, 1);
+    ASSERT_EQ(stack.size(), 1);
+    EXPECT_NE(stack[0].name, StringTable::INVALID);
+}
+#endif // PY_VERSION_HEX >= 0x030e0000
+
 TEST(StackUnwind, ReturnedCoroutineFrameReportsGeneratorFrame)
 {
     if (!Py_IsInitialized()) {
