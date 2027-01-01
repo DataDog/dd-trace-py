@@ -1109,6 +1109,13 @@ def test_run_protocol_does_not_unshallow_git_lt_227():
             mock_unshallow_repository.assert_not_called()
 
 
+def test_wait_for_metadata_upload_error_names_the_exitcode():
+    git_client = CIVisibilityGitClient("myfakeapikey", REQUESTS_MODE.AGENTLESS_EVENTS)
+    git_client._worker = mock.Mock(exitcode=1)
+    with pytest.raises(ValueError, match="git metadata process exited with exitcode 1$"):
+        git_client._wait_for_metadata_upload()
+
+
 class TestUploadGitMetadata:
     """Exercises the multprocessed use of CIVisibilityGitClient.upload_git_metadata to make sure that the caller gets
     the expected METADATA_UPLOAD_STATUS value

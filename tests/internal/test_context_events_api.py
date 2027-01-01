@@ -478,7 +478,7 @@ class TestContextEventsApi(unittest.TestCase):
         data_key = "my.cool.data"
         data_value = "ban.ana2"
         with core.context_with_data("foobar", **{data_key: data_value}):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="Cannot overwrite ExecutionContext data key 'my.cool.data'"):
                 core.set_safe(data_key, "something else")
             assert core.find_item(data_key) == data_value
             core.set_item(data_key, "something else")

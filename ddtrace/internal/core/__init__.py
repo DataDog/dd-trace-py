@@ -330,7 +330,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
 
     def set_safe(self, data_key: str, data_value: Any) -> None:
         if data_key in self._data:
-            raise ValueError("Cannot overwrite ExecutionContext data key '%s'", data_key)
+            raise ValueError(f"Cannot overwrite ExecutionContext data key '{data_key}'")
         return self.set_item(data_key, data_value)
 
     def set_items(self, keys_values: Mapping[str, Any]) -> None:

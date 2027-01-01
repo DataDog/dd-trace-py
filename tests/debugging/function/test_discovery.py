@@ -3,6 +3,7 @@ from unittest import mock
 
 import pytest
 
+from ddtrace.debugging._function.discovery import ContainerIterator
 from ddtrace.debugging._function.discovery import FunctionDiscovery
 from ddtrace.internal.utils.inspection import ModuleCodeCollector
 from ddtrace.internal.utils.inspection import collect_code_objects
@@ -261,3 +262,8 @@ def test_discovery_cache_does_not_call_module_getattr():
     assert FunctionDiscovery.cached(module) is None
 
     module.__getattr__.assert_not_called()
+
+
+def test_container_iterator_unsupported_type():
+    with pytest.raises(TypeError, match="Unsupported container type: <class 'int'>"):
+        ContainerIterator(42)

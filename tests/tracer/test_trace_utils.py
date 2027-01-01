@@ -47,6 +47,11 @@ def span(tracer):
         yield span
 
 
+def test_public_trace_utils_unknown_attribute():
+    with pytest.raises(AttributeError, match="^ddtrace.contrib.trace_utils has no attribute not_here$"):
+        _ = public_trace_utils.not_here
+
+
 def test_copy_trace_level_tags_copies_independent_otel_tracestate():
     parent = Span("parent", trace_id=1, span_id=1)
     target = Span("target", trace_id=2, span_id=2)

@@ -95,7 +95,7 @@ class Flare:
 
             # If the lock is the only file in the flare directory, don't send the flare
             if len(os.listdir(self.flare_dir)) == 1:
-                raise ValueError("Flare: directory is empty: %s, not sending flare", self.flare_dir)
+                raise ValueError(f"Flare: directory is empty: {self.flare_dir}, not sending flare")
 
             # Use native zip_and_send
             self._native_manager.zip_and_send(str(self.flare_dir.absolute()), flare_action)
