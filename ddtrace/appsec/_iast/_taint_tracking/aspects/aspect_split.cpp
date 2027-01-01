@@ -74,7 +74,17 @@ split_text_common(const py::object& orig_function,
 
         auto [ranges, ranges_error] = get_ranges(text.ptr(), tx_map);
         if (!ranges_error and !ranges.empty()) {
-            set_ranges_on_splitted(text, ranges, result_o, tx_map, false);
+            py::object separator = py::none();
+            if (sliced_args.size() > 0) {
+                separator = sliced_args[0];
+            } else if (kwargs.contains("sep")) {
+                separator = kwargs["sep"];
+            }
+            std::optional<RANGE_LENGTH> separator_length;
+            if (is_text(separator.ptr())) {
+                separator_length = py::len(separator);
+            }
+            set_ranges_on_splitted(text, ranges, result_o, tx_map, false, separator_length);
         }
     });
     return result_o;
