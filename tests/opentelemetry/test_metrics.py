@@ -75,7 +75,8 @@ def test_otel_metrics_exporter_installed():
     try:
         from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 
-        assert OTLPMetricExporter() is not None
+        exporter = OTLPMetricExporter(endpoint="http://localhost:4317")
+        exporter.shutdown()
     except ImportError:
         pytest.fail("OTLPMetricExporter for gRPC protobuf should be available")
 
@@ -83,7 +84,8 @@ def test_otel_metrics_exporter_installed():
     try:
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 
-        assert OTLPMetricExporter() is not None
+        exporter = OTLPMetricExporter(endpoint="http://localhost:4318/v1/metrics")
+        exporter.shutdown()
     except ImportError:
         pytest.fail("OTLPMetricExporter for HTTP/protobuf should be available")
 
