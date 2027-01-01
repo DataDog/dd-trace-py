@@ -569,6 +569,106 @@ def test_cors_preflight_span_resource_uses_route_pattern(tracer, test_spans):
     )
 
 
+def test_cors_preflight_route_match_cache_with_fastapi_only_patching(tracer, test_spans, monkeypatch):
+    """With only FastAPI patched, the stock Starlette matchers are still captured, so the route cache is used."""
+    from fastapi.middleware.cors import CORSMiddleware
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    unpatch_starlette()
+    monkeypatch.setattr(starlette_patch_module, "_starlette_stock_matches", None)
+    monkeypatch.setattr(starlette_patch_module, "_fastapi_stock_matches", None)
+
+    walks = []
+    original_fn = starlette_patch_module._find_matching_route_path_and_stop
+
+    def counting_fn(routes, scope, prefix=""):
+        walks.append(scope["path"])
+        return original_fn(routes, scope, prefix)
+
+    monkeypatch.setattr(starlette_patch_module, "_find_matching_route_path_and_stop", counting_fn)
+
+    app = fastapi.FastAPI()
+
+    @app.get("/items/{item_id}")
+    async def get_item(item_id: str):
+        return {"item_id": item_id}
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://testclient.local"],
+        allow_methods=["GET"],
+        allow_headers=["*"],
+    )
+
+    headers = {"Origin": "http://testclient.local", "Access-Control-Request-Method": "GET"}
+    with TestClient(app) as test_client:
+        for _ in range(3):
+            assert test_client.options("/items/1", headers=headers).status_code == 200
+
+    assert walks == ["/items/1"]
+    resources = [span.resource for span in test_spans.filter_spans(name="fastapi.request")]
+    assert resources == ["OPTIONS /items/{item_id}"] * 3
+
+
+@pytest.mark.parametrize("warm_first", [False, True])
+@pytest.mark.parametrize("use_wrapt", [False, True])
+def test_cors_preflight_route_match_not_cached_when_starlette_route_matches_is_replaced(
+    tracer, test_spans, monkeypatch, use_wrapt, warm_first
+):
+    """APIRoute.matches calls Route.matches, so replacing Route.matches turns caching off for FastAPI routes too."""
+    from fastapi.middleware.cors import CORSMiddleware
+    from starlette.routing import Match
+    from starlette.routing import Route
+    import wrapt
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    # Record the stock matchers now. If this test is the first to need them, they would
+    # be captured after Route.matches is replaced, and caching would stay off for good.
+    starlette_patch_module._known_route_matches()
+
+    stock_matches = Route.matches
+
+    def header_matches(self, scope):
+        if self.path == "/items/{item_id}" and (b"x-version", b"2") not in scope.get("headers", []):
+            return Match.NONE, {}
+        return stock_matches(self, scope)
+
+    def header_matches_wrapper(wrapped, instance, args, kwargs):
+        return header_matches(instance, *args, **kwargs)
+
+    # Without the documentation pages, every route is an APIRoute.
+    app = fastapi.FastAPI(openapi_url=None)
+
+    @app.get("/items/{item_id}")
+    async def get_item(item_id: str):
+        return {"item_id": item_id}
+
+    @app.get("/{rest:path}")
+    async def get_rest(rest: str):
+        return {"rest": rest}
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://testclient.local"],
+        allow_methods=["GET"],
+        allow_headers=["*"],
+    )
+
+    headers = {"Origin": "http://testclient.local", "Access-Control-Request-Method": "GET"}
+    with TestClient(app) as test_client:
+        if warm_first:
+            test_client.options("/items/1", headers=headers)
+        replacement = wrapt.FunctionWrapper(stock_matches, header_matches_wrapper) if use_wrapt else header_matches
+        monkeypatch.setattr(Route, "matches", replacement)
+        test_client.options("/items/1", headers=dict(headers, **{"x-version": "2"}))
+        test_client.options("/items/1", headers=headers)
+
+    resources = [span.resource for span in test_spans.filter_spans(name="fastapi.request")]
+    assert resources[-2:] == ["OPTIONS /items/{item_id}", "OPTIONS /{rest:path}"]
+
+
 @pytest.mark.parametrize("catch_all_location", ["none", "app", "router"])
 def test_included_router_resource_with_catch_all(fastapi_tracer, test_spans, catch_all_location):
     """A fallback route must not replace the route that actually handled the request."""

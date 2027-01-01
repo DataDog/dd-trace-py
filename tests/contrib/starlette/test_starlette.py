@@ -850,6 +850,509 @@ def test_cors_preflight_resolve_route_idempotent(tracer, test_spans):
     )
 
 
+def _cors_app(routes):
+    from starlette.middleware import Middleware
+    from starlette.middleware.cors import CORSMiddleware
+
+    return Starlette(
+        routes=routes,
+        middleware=[
+            Middleware(
+                CORSMiddleware,
+                allow_origins=["http://testclient.local"],
+                allow_methods=["*"],
+                allow_headers=["*"],
+            )
+        ],
+    )
+
+
+def _preflight(client, path, **headers):
+    headers.update({"Origin": "http://testclient.local", "Access-Control-Request-Method": "GET"})
+    return client.options(path, headers=headers)
+
+
+@pytest.fixture
+def count_route_walks():
+    """Count full fallback route walks, not the nested calls made for Mount and Host routes."""
+    from unittest import mock
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    walks = []
+    depth = [0]
+    original_fn = starlette_patch_module._find_matching_route_path_and_stop
+
+    def counting_fn(routes, scope, prefix=""):
+        if depth[0] == 0:
+            walks.append(scope["path"])
+        depth[0] += 1
+        try:
+            return original_fn(routes, scope, prefix)
+        finally:
+            depth[0] -= 1
+
+    with mock.patch.object(starlette_patch_module, "_find_matching_route_path_and_stop", counting_fn):
+        yield walks
+
+
+def test_cors_preflight_route_match_is_cached(tracer, test_spans, count_route_walks):
+    """Repeated preflights for the same path walk the route tree once, and resources stay correct."""
+    from starlette.routing import Mount
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    sub_app = Starlette(routes=[Route("/hello/{name}", endpoint=handler)])
+    app = _cors_app([Route("/users/{user_id}", endpoint=handler), Mount("/api", sub_app)])
+
+    with TestClient(app) as client:
+        for path in ("/users/1", "/users/1", "/users/2", "/api/hello/world", "/api/hello/world", "/missing"):
+            assert _preflight(client, path).status_code in (200, 400)
+
+    # One walk per distinct path, not one per request and per resolver call.
+    assert count_route_walks == ["/users/1", "/users/2", "/api/hello/world", "/missing"]
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == [
+        "OPTIONS /users/{user_id}",
+        "OPTIONS /users/{user_id}",
+        "OPTIONS /users/{user_id}",
+        "OPTIONS /api/hello/{name}",
+        "OPTIONS /api/hello/{name}",
+        "OPTIONS /missing",
+    ]
+    routes = [span.get_tag("http.route") for span in test_spans.filter_spans(name="starlette.request")]
+    assert routes == [
+        "/users/{user_id}",
+        "/users/{user_id}",
+        "/users/{user_id}",
+        "/api/hello/{name}",
+        "/api/hello/{name}",
+        None,
+    ]
+
+
+def test_cors_preflight_route_match_cache_uses_host(tracer, test_spans, count_route_walks):
+    """Host routes match on the host header, so the same path on another host is matched again."""
+    from starlette.routing import Host
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    api = Starlette(routes=[Route("/items/{item_id}", endpoint=handler)])
+    admin = Starlette(routes=[Route("/items/{item_id}/admin", endpoint=handler), Route("/{rest:path}", handler)])
+    app = _cors_app([Host("api.example.com", api), Host("admin.example.com", admin)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/items/1", host="api.example.com")
+        _preflight(client, "/items/1", host="admin.example.com")
+        _preflight(client, "/items/1", host="api.example.com")
+
+    assert count_route_walks == ["/items/1", "/items/1"]
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /items/{item_id}", "OPTIONS /{rest:path}", "OPTIONS /items/{item_id}"]
+
+
+def test_cors_preflight_route_match_not_cached_for_custom_matches(tracer, test_spans, count_route_walks):
+    """A route with its own matches() may read any part of the scope, so its results are never cached."""
+    from starlette.routing import Match
+
+    class HeaderRoute(Route):
+        def matches(self, scope):
+            match, child_scope = super().matches(scope)
+            if (b"x-version", b"2") not in scope.get("headers", []):
+                return Match.NONE, {}
+            return match, child_scope
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([HeaderRoute("/v2/{item_id}", endpoint=handler), Route("/{item_id}/{rest:path}", handler)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/v2/1", **{"x-version": "2"})
+        _preflight(client, "/v2/1")
+
+    assert count_route_walks == ["/v2/1", "/v2/1", "/v2/1", "/v2/1"]
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /v2/{item_id}", "OPTIONS /{item_id}/{rest:path}"]
+
+
+def test_cors_preflight_route_match_cache_sees_new_routes(tracer, test_spans):
+    """Routes added after the first request are used by later requests."""
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/users/{user_id}", endpoint=handler)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/items/1")
+        app.router.routes.append(Route("/items/{item_id}", endpoint=handler))
+        _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /items/1", "OPTIONS /items/{item_id}"]
+
+
+def test_cors_preflight_route_match_not_stored_when_routes_change_during_the_walk(tracer, test_spans):
+    """A route added by another thread while the routes are walked must not leave the old result cached."""
+    from unittest import mock
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/{rest:path}", endpoint=handler)])
+    original_fn = starlette_patch_module._find_matching_route_path_and_stop
+    new_routes = [Route("/items/{item_id}", endpoint=handler)]
+
+    def walk_then_add_route(routes, scope, prefix=""):
+        result = original_fn(routes, scope, prefix)
+        # What another thread can do between the walk and the code that stores its result.
+        if new_routes:
+            app.router.routes.insert(0, new_routes.pop())
+        return result
+
+    with mock.patch.object(starlette_patch_module, "_find_matching_route_path_and_stop", walk_then_add_route):
+        with TestClient(app) as client:
+            _preflight(client, "/items/1")
+            _preflight(client, "/items/1")
+
+    assert not new_routes
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources[-1] == "OPTIONS /items/{item_id}"
+
+
+def test_cors_preflight_route_match_not_cached_for_instance_matches(tracer, test_spans, count_route_walks):
+    """A matches() set on a route instance may read any part of the scope, so its results are never cached."""
+    from starlette.routing import Match
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    header_route = Route("/v2/{item_id}", endpoint=handler)
+    stock_matches = header_route.matches
+
+    def header_matches(scope):
+        match, child_scope = stock_matches(scope)
+        if (b"x-version", b"2") not in scope.get("headers", []):
+            return Match.NONE, {}
+        return match, child_scope
+
+    header_route.matches = header_matches
+    app = _cors_app([header_route, Route("/{item_id}/{rest:path}", handler)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/v2/1", **{"x-version": "2"})
+        _preflight(client, "/v2/1")
+
+    assert count_route_walks == ["/v2/1", "/v2/1", "/v2/1", "/v2/1"]
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /v2/{item_id}", "OPTIONS /{item_id}/{rest:path}"]
+
+
+def test_cors_preflight_route_match_cache_sees_reordered_routes(tracer, test_spans):
+    """Reordering or replacing routes in place, without changing their number, invalidates the cache."""
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/{rest:path}", endpoint=handler), Route("/items/{item_id}", endpoint=handler)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/items/1")
+        app.router.routes.reverse()
+        _preflight(client, "/items/1")
+        app.router.routes[0] = Route("/items/{other_id}", endpoint=handler)
+        _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /{rest:path}", "OPTIONS /items/{item_id}", "OPTIONS /items/{other_id}"]
+
+
+def test_cors_preflight_route_match_cache_does_not_keep_app_alive(tracer, test_spans):
+    """The cache must not keep an app alive through routes whose endpoints refer back to the app."""
+    import gc
+    import weakref
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    def make_app():
+        async def describe_app(request):
+            # Refers to the app, like FastAPI's documentation endpoints do.
+            return PlainTextResponse(type(app).__name__)
+
+        app = _cors_app([Route("/about", endpoint=describe_app)])
+        return app
+
+    app = make_app()
+    with TestClient(app) as client:
+        _preflight(client, "/missing")
+    assert app in starlette_patch_module._route_match_caches
+
+    app_ref = weakref.ref(app)
+    del app, client
+    gc.collect()
+    assert app_ref() is None
+
+
+def test_cors_preflight_route_match_cache_does_not_keep_app_alive_through_custom_matches(tracer, test_spans):
+    """A matches() that refers back to the app must not keep it alive, even though caching is off for the app."""
+    import gc
+    import weakref
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    def make_app():
+        async def describe_app(request):
+            return PlainTextResponse(type(app).__name__)
+
+        route = Route("/about", endpoint=describe_app)
+        # Holds the bound matcher, so also the route, its endpoint and the app.
+        stock_matches = route.matches
+        route.matches = lambda scope: stock_matches(scope)
+        app = _cors_app([route])
+        return app
+
+    app = make_app()
+    with TestClient(app) as client:
+        _preflight(client, "/about")
+    assert app in starlette_patch_module._route_match_caches
+
+    app_ref = weakref.ref(app)
+    del app, client
+    gc.collect()
+    assert app_ref() is None
+
+
+def test_cors_preflight_route_match_not_validated_when_caching_is_off(tracer, test_spans, count_route_walks):
+    """An app whose results are never cached only pays for the route walk, not for cache validation."""
+    from unittest import mock
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    class CustomRoute(Route):
+        def matches(self, scope):
+            return super().matches(scope)
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([CustomRoute("/items/{item_id}", endpoint=handler)])
+
+    with mock.patch.object(
+        starlette_patch_module._RouteMatchCache, "is_valid_for", side_effect=AssertionError("validated")
+    ) as is_valid_for:
+        with TestClient(app) as client:
+            _preflight(client, "/items/1")
+
+    assert is_valid_for.call_count == 0
+    assert count_route_walks == ["/items/1", "/items/1"]
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /items/{item_id}"]
+
+
+def test_cors_preflight_route_match_cache_is_bounded(tracer, test_spans):
+    """The cache keeps at most _ROUTE_MATCH_CACHE_MAXSIZE entries per app."""
+    from unittest import mock
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/users/{user_id}", endpoint=handler)])
+
+    with mock.patch.object(starlette_patch_module, "_ROUTE_MATCH_CACHE_MAXSIZE", 3):
+        with TestClient(app) as client:
+            for user_id in range(10):
+                _preflight(client, f"/users/{user_id}")
+
+    cached_paths = [key[2] for key in starlette_patch_module._route_match_caches[app].results]
+    assert cached_paths == ["/users/7", "/users/8", "/users/9"]
+    resources = {span.resource for span in test_spans.filter_spans(name="starlette.request")}
+    assert resources == {"OPTIONS /users/{user_id}"}
+
+
+def test_cors_preflight_route_match_cache_hit_skips_later_routes(tracer, test_spans, count_route_walks):
+    """A cached full match only checks the routes up to the one that matched, not every route."""
+
+    class CountingRoutes(list):
+        iterations = 0
+
+        def __iter__(self):
+            CountingRoutes.iterations += 1
+            return super().__iter__()
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    # The first route accepts OPTIONS, so the preflight fully matches it and the walk stops there.
+    routes = [Route("/users/{user_id}", endpoint=handler, methods=["GET", "OPTIONS"])]
+    routes += [Route(f"/other{i}/{{item_id}}", endpoint=handler) for i in range(1000)]
+    app = _cors_app(routes)
+
+    with TestClient(app) as client:
+        _preflight(client, "/users/1")
+        app.router.routes = CountingRoutes(app.router.routes)
+        _preflight(client, "/users/1")
+        _preflight(client, "/users/1")
+
+    assert count_route_walks == ["/users/1"]
+    assert CountingRoutes.iterations == 0
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /users/{user_id}"] * 3
+
+
+def test_cors_preflight_route_match_cache_sees_matches_installed_after_warm_hit(tracer, test_spans, count_route_walks):
+    """A header-dependent matches() installed on a route after a result was cached must not serve the old result."""
+    from starlette.routing import Match
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    item_route = Route("/items/{item_id}", endpoint=handler)
+    app = _cors_app([item_route, Route("/{rest:path}", handler)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/items/1")
+        _preflight(client, "/items/1")
+        assert count_route_walks == ["/items/1"]
+
+        stock_matches = item_route.matches
+
+        def header_matches(scope):
+            match, child_scope = stock_matches(scope)
+            if (b"x-version", b"2") not in scope.get("headers", []):
+                return Match.NONE, {}
+            return match, child_scope
+
+        item_route.matches = header_matches
+        _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /items/{item_id}"] * 2 + ["OPTIONS /{rest:path}"]
+
+
+@pytest.mark.parametrize("warm_first", [False, True])
+def test_cors_preflight_route_match_not_cached_for_wrapt_wrapped_matches(tracer, test_spans, warm_first):
+    """A wrapt wrapper around the stock matches() is a custom matcher, before or after a result was cached."""
+    from starlette.routing import Match
+    import wrapt
+
+    def header_matches(wrapped, instance, args, kwargs):
+        if (b"x-version", b"2") not in args[0].get("headers", []):
+            return Match.NONE, {}
+        return wrapped(*args, **kwargs)
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    item_route = Route("/items/{item_id}", endpoint=handler)
+    app = _cors_app([item_route, Route("/{rest:path}", handler)])
+
+    with TestClient(app) as client:
+        if warm_first:
+            _preflight(client, "/items/1")
+        item_route.matches = wrapt.FunctionWrapper(item_route.matches, header_matches)
+        _preflight(client, "/items/1", **{"x-version": "2"})
+        _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources[-2:] == ["OPTIONS /items/{item_id}", "OPTIONS /{rest:path}"]
+
+
+def test_cors_preflight_route_match_cache_sees_routes_after_early_match(tracer, test_spans):
+    """Routes added after the matched route keep the cached match, and still reach paths they match."""
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/users/{user_id}", endpoint=handler, methods=["GET", "OPTIONS"])])
+
+    with TestClient(app) as client:
+        _preflight(client, "/users/1")
+        _preflight(client, "/items/1")
+        app.router.routes.append(Route("/{rest:path}", endpoint=handler, methods=["GET", "OPTIONS"]))
+        _preflight(client, "/users/1")
+        _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == [
+        "OPTIONS /users/{user_id}",
+        "OPTIONS /items/1",
+        "OPTIONS /users/{user_id}",
+        "OPTIONS /{rest:path}",
+    ]
+
+
+def test_cors_preflight_route_match_cache_partial_match_sees_later_full_match(tracer, test_spans):
+    """A partial match is not final: a full match added after it wins, as it does in Starlette's router."""
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/users/{user_id}", endpoint=handler)])
+
+    with TestClient(app) as client:
+        _preflight(client, "/users/1")
+        app.router.routes.append(Route("/{rest:path}", endpoint=handler, methods=["GET", "OPTIONS"]))
+        _preflight(client, "/users/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /users/{user_id}", "OPTIONS /{rest:path}"]
+
+
+def test_cors_preflight_route_match_not_cached_for_class_matches_replaced_after_patch(
+    tracer, test_spans, count_route_walks
+):
+    """Replacing Route.matches on the class after ddtrace is imported turns caching off."""
+    from unittest import mock
+
+    from starlette.routing import Match
+
+    stock_matches = Route.matches
+
+    def header_matches(self, scope):
+        match, child_scope = stock_matches(self, scope)
+        if self.path == "/items/{item_id}" and (b"x-version", b"2") not in scope.get("headers", []):
+            return Match.NONE, {}
+        return match, child_scope
+
+    async def handler(request):
+        return PlainTextResponse("ok")
+
+    app = _cors_app([Route("/items/{item_id}", endpoint=handler), Route("/{rest:path}", endpoint=handler)])
+
+    with mock.patch.object(Route, "matches", header_matches):
+        with TestClient(app) as client:
+            _preflight(client, "/items/1", **{"x-version": "2"})
+            _preflight(client, "/items/1")
+
+    resources = [span.resource for span in test_spans.filter_spans(name="starlette.request")]
+    assert resources == ["OPTIONS /items/{item_id}", "OPTIONS /{rest:path}"]
+    assert count_route_walks == ["/items/1", "/items/1", "/items/1", "/items/1"]
+
+
+def test_route_match_cache_rejects_wrapped_stock_matches():
+    """A wrapper that copies the stock function's name and module is not treated as the stock matcher."""
+    import functools
+
+    import ddtrace.contrib.internal.starlette.patch as starlette_patch_module
+
+    stock_matches = Route.matches
+
+    @functools.wraps(stock_matches)
+    def wrapped_matches(self, scope):
+        return stock_matches(self, scope)
+
+    assert starlette_patch_module._is_stock_matches(stock_matches, "starlette.routing")
+    assert not starlette_patch_module._is_stock_matches(wrapped_matches, "starlette.routing")
+    assert not starlette_patch_module._is_stock_matches(lambda self, scope: None, "starlette.routing")
+
+
 @pytest.mark.subprocess(env=OTEL_SERVER_ENV, ddtrace_run=True)
 def test_otel_semantics_server_span_attributes():
     from starlette.applications import Starlette
