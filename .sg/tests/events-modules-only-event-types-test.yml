@@ -1,0 +1,50 @@
+id: events-modules-only-event-types
+valid:
+  - |
+    @dataclass
+    class FooEvent(Event):
+        name: str = event_field()
+
+        def __post_init__(self):
+            pass
+  - |
+    class HttpClientRequestEvent(HttpRequestBaseEvent, TracingEvent):
+        pass
+  - |
+    class MessagingEvents(str, Enum):
+        PRODUCE = "produce"
+  - |
+    class SessionObserver(Protocol):
+        def on_event(self, event) -> None: ...
+  - |
+    class OuterEvent(Event):
+        class Inner:
+            pass
+  - |
+    from ddtrace.internal.core.events import Event
+
+    ALIAS = Event
+invalid:
+  - |
+    def normalize_db_system(value):
+        return value
+  - |
+    async def fetch(value):
+        return value
+  - |
+    @cache
+    def normalize(value):
+        return value
+  - |
+    class DatabaseQueryAdapter:
+        pass
+  - |
+    @dataclass
+    class QueryAdapter:
+        position: str
+  - |
+    class Helper(Base):
+        pass
+  - |
+    class Eventful(object):
+        pass

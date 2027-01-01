@@ -1,0 +1,74 @@
+id: events-modules-only-event-types
+snapshots:
+  ? |
+    @cache
+    def normalize(value):
+        return value
+  : labels:
+    - source: |-
+        def normalize(value):
+            return value
+      style: primary
+      start: 7
+      end: 45
+  ? |
+    @dataclass
+    class QueryAdapter:
+        position: str
+  : labels:
+    - source: |-
+        class QueryAdapter:
+            position: str
+      style: primary
+      start: 11
+      end: 48
+  ? |
+    async def fetch(value):
+        return value
+  : labels:
+    - source: |-
+        async def fetch(value):
+            return value
+      style: primary
+      start: 0
+      end: 40
+  ? |
+    class DatabaseQueryAdapter:
+        pass
+  : labels:
+    - source: |-
+        class DatabaseQueryAdapter:
+            pass
+      style: primary
+      start: 0
+      end: 36
+  ? |
+    class Eventful(object):
+        pass
+  : labels:
+    - source: |-
+        class Eventful(object):
+            pass
+      style: primary
+      start: 0
+      end: 32
+  ? |
+    class Helper(Base):
+        pass
+  : labels:
+    - source: |-
+        class Helper(Base):
+            pass
+      style: primary
+      start: 0
+      end: 28
+  ? |
+    def normalize_db_system(value):
+        return value
+  : labels:
+    - source: |-
+        def normalize_db_system(value):
+            return value
+      style: primary
+      start: 0
+      end: 48

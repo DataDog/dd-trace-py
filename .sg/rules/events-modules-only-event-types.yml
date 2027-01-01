@@ -1,0 +1,55 @@
+id: events-modules-only-event-types
+message: Event modules may only define event types (Event subclasses, Enums, Protocols), not helpers or adapters
+severity: error
+language: python
+files:
+  - "ddtrace/contrib/_events/**/*.py"
+  - "ddtrace/internal/core/events/**/*.py"
+ignores:
+  # Defines the Event primitives (Event, event_field) the other modules build on.
+  - "ddtrace/internal/core/events/__init__.py"
+rule:
+  any:
+    # Any module-level function: events are data, they carry no behavior of their own.
+    - kind: function_definition
+    # Any module-level class that is not an Event subclass, an Enum or a Protocol.
+    - kind: class_definition
+      not:
+        has:
+          field: superclasses
+          regex: '(Event|Enum|Protocol)\b'
+  # Methods and nested definitions belong to their enclosing class, which is checked on its own.
+  not:
+    inside:
+      any:
+        - kind: class_definition
+        - kind: function_definition
+      stopBy: end
+note: |
+  ddtrace/contrib/_events and ddtrace/internal/core/events hold the event types that
+  integrations and products exchange through the Core API. They are transport structs
+  (the contracts zone in docs/contributing-architecture.rst), so they stay free of
+  helpers, adapters and other behavior: a helper that lives next to the events pulls
+  its dependencies into every module that imports a contract.
+
+  Move the helper or adapter to the module that owns the behavior, for example
+  ddtrace/ext/ for shared constants and normalizers, or a neutral ddtrace/internal/
+  module for an adapter that more than one product uses. Event classes themselves
+  may have methods (such as __post_init__); only module-level functions and
+  non-event classes are flagged.
+
+  Before (in ddtrace/internal/core/events/database.py):
+    def normalize_db_system(value):
+        ...
+
+    class DatabaseQueryAdapter:
+        ...
+
+  After:
+    # ddtrace/ext/sql.py
+    def normalize_db_system(value):
+        ...
+
+    # ddtrace/internal/database.py
+    class DatabaseQueryAdapter:
+        ...
