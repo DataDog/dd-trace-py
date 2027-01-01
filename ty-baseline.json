@@ -2601,18 +2601,6 @@
         "startColumn": 35,
         "endColumn": 90,
         "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 8,
-        "endColumn": 30,
-        "lineCount": 1
       }
     ],
     "ddtrace/contrib/internal/starlette/patch.py": [
