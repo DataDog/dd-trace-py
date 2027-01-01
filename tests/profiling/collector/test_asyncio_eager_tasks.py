@@ -104,16 +104,21 @@ def test_asyncio_eager_task_first_step_is_sampled_once() -> None:
     if not awaited:
         functions.remove("main")
     for sample in samples:
-        pprof_utils.assert_sample_has_locations(
-            profile,
-            sample,
-            [pprof_utils.StackLocation(function_name=name, filename="", line_no=-1) for name in functions],
-        )
         # The eager task's frames are on the thread stack once. They must not be repeated from its coroutine stack.
         names = Counter(
             pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
         )
-        assert all(names[name] == 1 for name in functions), names
+        if pprof_utils.get_num_label(profile, sample, "task id") == task_ids[owner]:
+            pprof_utils.assert_sample_has_locations(
+                profile,
+                sample,
+                [pprof_utils.StackLocation(function_name=name, filename="", line_no=-1) for name in functions],
+            )
+            assert all(names[name] == 1 for name in functions), names
+        else:
+            # The one tolerated sample from the end of the step can carry the creator's labels after the eager task's
+            # frame chain has already been cleared. It can lose frames from that chain, but must not repeat them.
+            assert all(names[name] <= 1 for name in functions), names
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
