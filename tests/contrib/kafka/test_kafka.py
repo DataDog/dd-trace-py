@@ -1,8 +1,8 @@
 import json
 import logging
 import os
-import random
 import time
+import uuid
 
 import confluent_kafka
 from confluent_kafka import TopicPartition
@@ -502,8 +502,8 @@ def test_tracing_context_is_propagated_when_enabled(ddtrace_run_python_code_in_s
     code = """
 import os
 import pytest
-import random
 import sys
+import uuid
 
 from ddtrace.contrib.internal.kafka.patch import patch
 from tests.conftest import use_dummy_writer
@@ -524,9 +524,9 @@ from tests.contrib.kafka.conftest import consumer
 
 def test(kafka_tracer, consumer, producer, kafka_topic, test_spans):
 
-    # use a random int in this string to prevent reading a message produced by a previous test run
-    test_string = "context propagation enabled test " + str(random.randint(0, 1000))
-    test_key = "context propagation key " + str(random.randint(0, 1000))
+    # use a unique id in this string so the poll loop cannot match a message left by a previous test run
+    test_string = "context propagation enabled test " + uuid.uuid4().hex
+    test_key = "context propagation key " + uuid.uuid4().hex
     PAYLOAD = bytes(test_string, encoding="utf-8")
 
     producer.produce(kafka_topic, PAYLOAD, key=test_key)
@@ -578,8 +578,8 @@ def test_tracing_context_is_linked_when_span_links_enabled(ddtrace_run_python_co
     code = """
 import os
 import pytest
-import random
 import sys
+import uuid
 
 from ddtrace.contrib.internal.kafka.patch import patch
 from tests.conftest import use_dummy_writer
@@ -603,9 +603,9 @@ def test(kafka_tracer, consumer, producer, kafka_topic, test_spans):
 
     assert config.kafka.propagation_as_span_links is True
 
-    # use a random int in this string to prevent reading a message produced by a previous test run
-    test_string = "span links enabled test " + str(random.randint(0, 1000))
-    test_key = "span links key " + str(random.randint(0, 1000))
+    # use a unique id in this string so the poll loop cannot match a message left by a previous test run
+    test_string = "span links enabled test " + uuid.uuid4().hex
+    test_key = "span links key " + uuid.uuid4().hex
     PAYLOAD = bytes(test_string, encoding="utf-8")
 
     producer.produce(kafka_topic, PAYLOAD, key=test_key)
@@ -656,9 +656,9 @@ if __name__ == "__main__":
 
 def test_context_header_injection_works_no_client_added_headers(kafka_topic, producer, consumer):
     with override_config("kafka", dict(distributed_tracing_enabled=True)):
-        # use a random int in this string to prevent reading a message produced by a previous test run
-        test_string = "context propagation enabled test " + str(random.randint(0, 1000))
-        test_key = "context propagation key " + str(random.randint(0, 1000))
+        # use a unique id in this string so the poll loop cannot match a message left by a previous test run
+        test_string = "context propagation enabled test " + uuid.uuid4().hex
+        test_key = "context propagation key " + uuid.uuid4().hex
         PAYLOAD = bytes(test_string, encoding="utf-8")
 
         producer.produce(kafka_topic, PAYLOAD, key=test_key)
@@ -679,9 +679,9 @@ def test_context_header_injection_works_no_client_added_headers(kafka_topic, pro
 def test_consumer_uses_active_context_when_no_valid_distributed_context_exists(
     kafka_topic, producer, consumer, kafka_tracer, test_spans
 ):
-    # use a random int in this string to prevent reading a message produced by a previous test run
-    test_string = "producer does not inject context test " + str(random.randint(0, 1000))
-    test_key = "producer does not inject context test " + str(random.randint(0, 1000))
+    # use a unique id in this string so the poll loop cannot match a message left by a previous test run
+    test_string = "producer does not inject context test " + uuid.uuid4().hex
+    test_key = "producer does not inject context test " + uuid.uuid4().hex
     PAYLOAD = bytes(test_string, encoding="utf-8")
 
     producer.produce(kafka_topic, PAYLOAD, key=test_key)
