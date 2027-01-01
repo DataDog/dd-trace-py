@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where injecting an extracted W3C trace context into outgoing headers
+    raised a ``ValueError`` when the incoming ``tracestate`` header contained an invalid Datadog
+    parent id. Invalid parent ids are now ignored.

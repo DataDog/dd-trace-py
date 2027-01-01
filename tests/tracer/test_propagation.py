@@ -528,6 +528,22 @@ def test_last_dd_span_id():
     assert "p:123067aa0ba902a6" in headers["tracestate"]
 
 
+@pytest.mark.parametrize("last_parent_id", ["xyz", "123067AA0BA902A6", "123067aa0ba902a", "0x23067aa0ba902a6"])
+def test_invalid_last_dd_span_id_is_ignored(last_parent_id: str) -> None:
+    remote_context = HTTPPropagator.extract(
+        {
+            "traceparent": "00-70f198ee56343ba864fe8b2a57d4eff7-34f067aa0ba902b9-01",
+            "tracestate": f"dd=p:{last_parent_id};s:2;o:rum",
+        }
+    )
+    assert LAST_DD_PARENT_ID_KEY not in remote_context._meta
+
+    headers: dict[str, str] = {}
+    HTTPPropagator.inject(remote_context, headers)
+    assert headers["traceparent"] == "00-70f198ee56343ba864fe8b2a57d4eff7-34f067aa0ba902b9-01"
+    assert f"p:{last_parent_id};" not in headers["tracestate"]
+
+
 def test_extract_unicode(tracer):  # noqa: F811
     """
     When input data is unicode
