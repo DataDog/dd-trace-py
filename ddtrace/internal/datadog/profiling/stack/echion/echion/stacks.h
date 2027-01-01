@@ -81,8 +81,16 @@ unwind_frame(EchionSampler& echion,
 
 // ----------------------------------------------------------------------------
 // Failure to copy the initial C frame aborts unwinding before task/greenlet discovery.
+// tstate_remote_addr is the address of the remote PyThreadState.
+// When non-null on Python 3.14+, current_frame and datastack_chunk are re-read from that address immediately
+// before the stack-chunk copy to reduce the race window between the tstate snapshot and the unwind.
+// This should only by null for tests and fuzzing.
 Result<UnwindResult>
-unwind_python_stack(EchionSampler& echion, PyThreadState* tstate, FrameStack& stack, size_t max_frames);
+unwind_python_stack(EchionSampler& echion,
+                    PyThreadState* tstate,
+                    FrameStack& stack,
+                    size_t max_frames,
+                    PyThreadState* tstate_remote_addr = nullptr);
 
 // ----------------------------------------------------------------------------
 class StackInfo

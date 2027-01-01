@@ -34,7 +34,9 @@ ThreadInfo::unwind(EchionSampler& echion, PyThreadState* tstate, microsecond_t w
     if (asyncio_loop) {
         echion.mark_asyncio_loop_tracked();
     }
-    auto frame_unwind_result = unwind_python_stack(echion, tstate, python_stack, max_frames);
+    auto* const tstate_remote_addr =
+      reinterpret_cast<PyThreadState*>(this->tstate_addr); // NOLINT(performance-no-int-to-ptr)
+    auto frame_unwind_result = unwind_python_stack(echion, tstate, python_stack, max_frames, tstate_remote_addr);
     if (!frame_unwind_result) {
         return frame_unwind_result.error();
     }

@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue on Python 3.14+ where CPU samples taken while very short
+    functions return were reported with incomplete or empty stacks.

@@ -1321,6 +1321,62 @@ def test_gevent_cpu_time_total_accuracy() -> None:
     )
 
 
+def test_short_function_calls_have_frames(tmp_path: Path) -> None:
+    """Check that CPU samples from a short-call workload are not missing frames.
+    Very short functions may be called and return between the tstate snapshot and
+    the frame unwind on Python 3.14+, leaving frames with f_executable cleared.
+    The profiler must skip those frames and continue up the call chain, so the
+    caller frame is still reported.
+
+    This test asserts that the share of main-thread CPU attributed to zero-location
+    samples is small.
+    """
+    test_name = "test_short_function_calls_have_frames"
+    pprof_prefix = str(tmp_path / test_name)
+    output_filename = pprof_prefix + "." + str(os.getpid())
+
+    assert ddup.is_available
+    ddup.config(env="test", service=test_name, version="my_version", output_filename=pprof_prefix)
+    ddup.start()
+    ddup.upload()
+
+    DURATION_S = 5.0
+
+    def leaf(d: dict[int, int], i: int) -> int:
+        return d.get(i % 97, 0) + i
+
+    def calls_workload() -> None:
+        d = {k: k * 2 for k in range(97)}
+        end = time.monotonic() + DURATION_S
+        while time.monotonic() < end:
+            sum(leaf(d, i) for i in range(300))
+
+    with stack.StackCollector():
+        calls_workload()
+
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    cpu_time_index = pprof_utils.get_sample_type_index(profile, "cpu-time")
+
+    main_thread_name = "MainThread"
+    main_samples = [
+        s for s in profile.sample if pprof_utils.get_str_label(profile, s, "thread name") == main_thread_name
+    ]
+    assert len(main_samples) > 0, "no samples found for the main thread"
+
+    total_cpu = sum(s.value[cpu_time_index] for s in main_samples)
+    zero_frame_cpu = sum(s.value[cpu_time_index] for s in main_samples if len(s.location_id) == 0)
+
+    assert total_cpu > 0, "total CPU time was zero"
+    zero_pct = 100.0 * zero_frame_cpu / total_cpu
+    assert zero_pct < 5.0, (
+        f"too many main-thread CPU samples have no frames: {zero_pct:.1f}% of CPU "
+        f"({zero_frame_cpu / 1e9:.2f}s / {total_cpu / 1e9:.2f}s); "
+        "wiped frame skipping may not be working"
+    )
+
+
 def test_repr() -> None:
     test_collector._test_repr(
         stack.StackCollector,
