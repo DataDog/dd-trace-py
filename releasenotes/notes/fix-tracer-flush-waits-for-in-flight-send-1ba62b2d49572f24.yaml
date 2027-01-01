@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where ``tracer.flush()`` could return before finished traces were sent to the
+    Datadog Agent when the tracer's background flush was sending them at the same time.

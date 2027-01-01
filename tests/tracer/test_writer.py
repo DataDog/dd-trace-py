@@ -1516,6 +1516,70 @@ def test_native_writer_drop_buffered_traces_does_not_wait_for_send(monkeypatch):
         writer.shutdown_exporter()
 
 
+def test_native_writer_flush_queue_waits_for_concurrent_flush():
+    """flush_queue() returns only once a payload another flush took from the buffer has been sent.
+
+    Otherwise a flush racing the periodic thread finds an empty buffer and returns while that
+    thread is still sending, so callers such as tracer.flush() cannot rely on delivery.
+    """
+    writer = NativeWriter("http://dne:1234")
+    try:
+        writer._clients[0].encoder.put([Span("in-flight")])
+        with _stuck_native_send(writer) as (stuck_exporter, send_started, release_send):
+            periodic_flush = threading.Thread(target=writer.flush_queue)
+            periodic_flush.start()
+            try:
+                assert send_started.wait(timeout=5)
+                assert len(writer._clients[0].encoder) == 0
+
+                caller_flush = threading.Thread(target=writer.flush_queue)
+                caller_flush.start()
+                caller_flush.join(timeout=0.5)
+                assert caller_flush.is_alive(), "flush_queue() returned before the in-flight payload was sent"
+
+                release_send.set()
+                caller_flush.join(timeout=5)
+                assert not caller_flush.is_alive()
+            finally:
+                release_send.set()
+                periodic_flush.join(timeout=5)
+            assert not periodic_flush.is_alive()
+            assert stuck_exporter.send.call_count == 1
+    finally:
+        writer.shutdown_exporter()
+
+
+def test_native_writer_periodic_skips_tick_while_caller_flushes():
+    """The writer thread never waits on a caller's flush, nor takes the traces that caller flushes next.
+
+    A tick queued behind the caller would send those traces itself, and their send errors would never
+    reach the caller of flush_queue(raise_exc=True).
+    """
+    writer = NativeWriter("http://dne:1234")
+    try:
+        writer._clients[0].encoder.put([Span("in-flight")])
+        with _stuck_native_send(writer) as (stuck_exporter, send_started, release_send):
+            caller_flush = threading.Thread(target=writer.flush_queue)
+            caller_flush.start()
+            try:
+                assert send_started.wait(timeout=5)
+                writer._clients[0].encoder.put([Span("next")])
+
+                periodic_tick = threading.Thread(target=writer.periodic)
+                periodic_tick.start()
+                periodic_tick.join(timeout=2)
+
+                assert not periodic_tick.is_alive()
+                assert len(writer._clients[0].encoder) == 1
+            finally:
+                release_send.set()
+                caller_flush.join(timeout=5)
+            assert not caller_flush.is_alive()
+            assert stuck_exporter.send.call_count == 1
+    finally:
+        writer.shutdown_exporter()
+
+
 def test_native_writer_send_payload_rechecks_gate_under_exporter_lock(monkeypatch):
     """A send that passed the unlocked pre-send check must not start once a refresh closed the gate."""
     monkeypatch.setenv("AWS_LAMBDA_MICROVM_IMAGE_ARN", "arn:aws:lambda:us-east-1::runtime:python3.12")

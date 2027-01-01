@@ -1032,6 +1032,11 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         # Native exporter methods require exclusive access because PyO3 rejects
         # overlapping mutable borrows.
         self._exporter_lock = forksafe.RLock()
+        # Serializes flushes so that flush_queue() returns only once every payload taken from the
+        # buffer before it was called has been sent, including one the periodic thread is sending.
+        # Never taken by write() or drop_buffered_traces(), which must not wait out send() retries,
+        # and periodic() skips its tick rather than wait for it.
+        self._flush_lock = forksafe.RLock()
         # Stop must close publication without waiting on an exporter send or build. Only writers
         # whose stop closes it (see _begin_shutdown) need a lock of their own.
         self._exporter_lifecycle_lock = (
@@ -1510,11 +1515,14 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         if not self._ensure_exporter():
             # Keep the payloads until the exporter can be built, after the child fork hooks.
             return
-        try:
-            for client in self._clients:
-                self._flush_queue_with_client(client, raise_exc=raise_exc)
-        finally:
-            self._set_drop_rate()
+        # Without this lock, a flush racing the periodic thread could find the buffer it just
+        # emptied and return before that thread's payload reaches the intake.
+        with self._flush_lock:
+            try:
+                for client in self._clients:
+                    self._flush_queue_with_client(client, raise_exc=raise_exc)
+            finally:
+                self._set_drop_rate()
 
     def drop_buffered_traces(self) -> None:
         writer_lock = self._writer_lock
@@ -1573,7 +1581,14 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             _safelog(log.error, msg, *log_args, extra={"send_to_telemetry": False})
 
     def periodic(self):
-        self.flush_queue(raise_exc=False)
+        # Never wait on a caller's flush: it already drains the buffer, and a tick queued behind it
+        # would take the traces the caller writes next, hiding their send errors from it.
+        if not self._flush_lock.acquire(blocking=False):
+            return
+        try:
+            self.flush_queue(raise_exc=False)
+        finally:
+            self._flush_lock.release()
 
     def _stop_service(
         self,
@@ -1595,7 +1610,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             self._exporter_dropped = True
             return
         try:
-            self.periodic()
+            # The final flush must not be skipped because a caller is flushing at the same time.
+            with self._flush_lock:
+                self.periodic()
         finally:
             self.shutdown_exporter()
 
