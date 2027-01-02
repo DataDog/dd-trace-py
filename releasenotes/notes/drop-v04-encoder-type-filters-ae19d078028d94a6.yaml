@@ -1,0 +1,6 @@
+---
+other:
+  - |
+    tracing: Reduces trace encoding time in the v0.4 Datadog trace exporter
+    by removing redundant per-attribute type checks when encoding span
+    metadata and metrics.
