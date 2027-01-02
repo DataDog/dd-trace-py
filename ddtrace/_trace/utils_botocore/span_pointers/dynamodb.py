@@ -1,4 +1,3 @@
-from copy import deepcopy
 from enum import Enum
 import itertools
 from typing import Any
@@ -291,6 +290,30 @@ def _extract_span_pointers_for_dynamodb_batchwriteitem_response(
         requested_items = request_parameters["RequestItems"]
         unprocessed_items = response.get("UnprocessedItems", {})
 
+        # Span pointers for put requests need primary key names from the
+        # configuration, and the default configuration is empty. Delete
+        # requests carry their own key, so they do not. Bail out before the
+        # processed items computation below when neither can produce a
+        # pointer, so that unconfigured tables cost almost nothing.
+        if (
+            requested_items
+            and not any(table_name in dynamodb_primary_key_names_for_tables for table_name in requested_items)
+            and not any(
+                len(write_request) == 1 and "DeleteRequest" in write_request
+                for write_requests in requested_items.values()
+                for write_request in write_requests
+            )
+        ):
+            # Report the missing configuration for the first table only, the
+            # same way the per write request lookup would, so that the debug
+            # log and telemetry stay useful without iterating all of them.
+            _extract_primary_key_names_from_configuration(
+                operation=operation,
+                dynamodb_primary_key_names_for_tables=dynamodb_primary_key_names_for_tables,
+                table_name=next(iter(requested_items)),
+            )
+            return []
+
         processed_items = _identify_dynamodb_batch_write_item_processed_items(requested_items, unprocessed_items)
         if processed_items is None:
             return []
@@ -373,6 +396,10 @@ def _identify_dynamodb_batch_write_item_processed_items(
 ) -> Optional[dict[_DynamoDBTableName, list[_DynamoDBWriteRequest]]]:
     operation = _OPERATION_BASE + "BatchWriteItem"
 
+    # The write requests are the application's own dicts. Everything
+    # downstream of this function only reads them (primary key extraction and
+    # hashing), so we alias them here instead of paying for a deepcopy of up
+    # to 25 items of up to 400 KB each on every successful call.
     processed_items = {}
 
     if not all(table_name in requested_items for table_name in unprocessed_items):
@@ -384,7 +411,7 @@ def _identify_dynamodb_batch_write_item_processed_items(
 
     for table_name, requested_write_requests in requested_items.items():
         if table_name not in unprocessed_items:
-            processed_items[table_name] = deepcopy(requested_write_requests)
+            processed_items[table_name] = requested_write_requests
 
         else:
             if not all(
@@ -401,7 +428,7 @@ def _identify_dynamodb_batch_write_item_processed_items(
                 return None
 
             these_processed_items = [
-                deepcopy(processed_write_request)
+                processed_write_request
                 for processed_write_request in requested_write_requests
                 if processed_write_request not in unprocessed_items[table_name]
             ]

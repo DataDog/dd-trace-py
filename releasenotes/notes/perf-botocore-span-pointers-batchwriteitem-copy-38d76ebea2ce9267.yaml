@@ -1,0 +1,7 @@
+---
+other:
+  - |
+    botocore: Reduces tracer overhead on DynamoDB ``BatchWriteItem`` calls. The
+    span pointer calculation no longer deep-copies the batch payload, and is
+    skipped entirely when no table primary keys are configured and the batch
+    contains no delete requests.
