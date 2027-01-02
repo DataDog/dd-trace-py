@@ -12,8 +12,8 @@ anyio==4.16.0
 async-timeout==5.0.1
 attrs==26.1.0
 backports-asyncio-runner==1.2.0
-boto3==1.45.8
-botocore==1.45.8
+boto3==1.45.11
+botocore==1.45.11
 certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.5.1
@@ -29,7 +29,7 @@ httpcore==1.0.9
 httpcore2==2.14.0
 httpx==0.29.0
 httpx2==2.14.0
-huggingface-hub==2.8.0
+huggingface-hub==2.9.0
 hypothesis==6.45.0
 idna==3.22
 importlib-metadata==9.0.1
@@ -55,7 +55,7 @@ pytest-asyncio==1.5.0
 pytest-cov==7.1.0
 pytest-mock==3.17.0
 python-dateutil==3.0.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 pyyaml==6.0.5
 referencing==0.37.0
 regex==2026.9.29
