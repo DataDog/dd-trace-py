@@ -24,6 +24,7 @@ from ddtrace.appsec._iast._taint_tracking.aspects import re_search_aspect
 from ddtrace.appsec._iast._taint_tracking.aspects import re_sub_aspect
 from ddtrace.appsec._iast._taint_tracking.aspects import re_subn_aspect
 from ddtrace.appsec._iast._taint_tracking.aspects import split_aspect
+from ddtrace.appsec._iast_context import IAST_CONTEXT
 from ddtrace.appsec._iast_context import _get_iast_context_id
 from tests.appsec.iast.iast_utils import _iast_patched_module
 
@@ -803,3 +804,147 @@ def test_re_aspects_tainted_bytearray_propagate_to_groups(aspect, pattern):
             Source("test_re_aspects_tainted_bytearray", "Isaac Newton, physicist", OriginType.PARAMETER),
         ),
     ]
+
+
+def test_re_aspects_inactive_context_fast_path(monkeypatch):
+    def _must_not_be_called(*args, **kwargs):
+        raise AssertionError("taint lookup should not run when IAST context is inactive")
+
+    monkeypatch.setattr(aspects, "is_pyobject_tainted", _must_not_be_called)
+    monkeypatch.setattr(aspects, "get_tainted_ranges", _must_not_be_called)
+
+    pattern = re.compile(r"(\w+)/(\w+)")
+    match_obj = pattern.match("foo/bar")
+    assert match_obj is not None
+
+    token = IAST_CONTEXT.set(None)
+    try:
+        assert re_sub_aspect(None, 1, pattern, r"\2-\1", "foo/bar") == "bar-foo"
+        assert re_sub_aspect(None, 1, re, r"/", "_", "foo/bar/baz") == "foo_bar_baz"
+        assert re_sub_aspect(None, 1, re, r"/", "_", "foo/bar/baz", count=1) == "foo_bar/baz"
+
+        assert re_subn_aspect(None, 1, pattern, r"\2-\1", "foo/bar") == ("bar-foo", 1)
+        assert re_subn_aspect(None, 1, re, r"/", "_", "foo/bar/baz") == ("foo_bar_baz", 2)
+        assert re_subn_aspect(None, 1, re, r"/", "_", "foo/bar/baz", count=1) == ("foo_bar/baz", 1)
+
+        assert re_findall_aspect(None, 1, pattern, "foo/bar baz/qux") == [("foo", "bar"), ("baz", "qux")]
+        assert re_findall_aspect(None, 1, re, r"\w+", "foo/bar") == ["foo", "bar"]
+
+        assert [m.group(0) for m in re_finditer_aspect(None, 1, pattern, "foo/bar")] == ["foo/bar"]
+        assert [m.group(0) for m in re_finditer_aspect(None, 1, re, r"\w+", "foo/bar")] == ["foo", "bar"]
+
+        m = re_match_aspect(None, 1, pattern, "foo/bar")
+        assert m is not None and m.groups() == ("foo", "bar")
+        m = re_match_aspect(None, 1, re, r"(\w+)/(\w+)", "foo/bar")
+        assert m is not None and m.groups() == ("foo", "bar")
+
+        m = re_fullmatch_aspect(None, 1, pattern, "foo/bar")
+        assert m is not None and m.groups() == ("foo", "bar")
+        m = re_fullmatch_aspect(None, 1, re, r"(\w+)/(\w+)", "foo/bar")
+        assert m is not None and m.groups() == ("foo", "bar")
+
+        m = re_search_aspect(None, 1, pattern, "prefix foo/bar")
+        assert m is not None and m.groups() == ("foo", "bar")
+        m = re_search_aspect(None, 1, re, r"(\w+)/(\w+)", "prefix foo/bar")
+        assert m is not None and m.groups() == ("foo", "bar")
+
+        assert re_groups_aspect(None, 1, match_obj) == ("foo", "bar")
+        assert re_groups_aspect(None, 0, match_obj) == ("foo", "bar")
+        assert re_group_aspect(None, 1, match_obj, 1) == "foo"
+        assert re_group_aspect(None, 0, match_obj) == "foo/bar"
+        assert re_expand_aspect(None, 1, match_obj, r"\2:\1") == "bar:foo"
+    finally:
+        IAST_CONTEXT.reset(token)
+
+
+def test_re_aspects_non_regex_receiver_with_ambiguous_bool():
+    class _AmbiguousBoolResult:
+        def __bool__(self):
+            raise ValueError("The truth value is ambiguous")
+
+    sentinel = _AmbiguousBoolResult()
+
+    class _CustomReceiver:
+        def sub(self, *args, **kwargs):
+            return sentinel
+
+        def subn(self, *args, **kwargs):
+            return sentinel
+
+        def findall(self, *args, **kwargs):
+            return sentinel
+
+        def finditer(self, *args, **kwargs):
+            return sentinel
+
+        def match(self, *args, **kwargs):
+            return sentinel
+
+        def fullmatch(self, *args, **kwargs):
+            return sentinel
+
+        def search(self, *args, **kwargs):
+            return sentinel
+
+        def groups(self, *args, **kwargs):
+            return sentinel
+
+        def group(self, *args, **kwargs):
+            return sentinel
+
+        def expand(self, *args, **kwargs):
+            return sentinel
+
+    receiver = _CustomReceiver()
+
+    for inactive in (False, True):
+        token = IAST_CONTEXT.set(None) if inactive else None
+        try:
+            assert re_sub_aspect(None, 1, receiver, "a", "b") is sentinel
+            assert re_subn_aspect(None, 1, receiver, "a", "b") is sentinel
+            assert re_findall_aspect(None, 1, receiver, "a") is sentinel
+            assert re_finditer_aspect(None, 1, receiver, "a") is sentinel
+            assert re_match_aspect(None, 1, receiver, "a") is sentinel
+            assert re_fullmatch_aspect(None, 1, receiver, "a") is sentinel
+            assert re_search_aspect(None, 1, receiver, "a") is sentinel
+            assert re_groups_aspect(None, 1, receiver) is sentinel
+            assert re_group_aspect(None, 1, receiver, 1) is sentinel
+            assert re_expand_aspect(None, 1, receiver, "a") is sentinel
+        finally:
+            if token is not None:
+                IAST_CONTEXT.reset(token)
+
+
+def test_re_sub_and_subn_module_taint_propagation_with_kwargs():
+    tainted = taint_pyobject("a/b/c", "src", "a/b/c", OriginType.PARAMETER)
+    tainted_repl = taint_pyobject("-", "repl_src", "-", OriginType.PARAMETER)
+
+    res_sub = re_sub_aspect(None, 1, re, "/", "_", tainted)
+    assert res_sub == "a_b_c"
+    assert is_pyobject_tainted(res_sub)
+
+    res_sub_kw = re_sub_aspect(None, 1, re, "/", "_", tainted, count=1)
+    assert res_sub_kw == "a_b/c"
+    assert is_pyobject_tainted(res_sub_kw)
+
+    res_sub_repl = re_sub_aspect(None, 1, re, "/", tainted_repl, "a/b/c")
+    assert res_sub_repl == "a-b-c"
+    assert is_pyobject_tainted(res_sub_repl)
+
+    res_subn, count = re_subn_aspect(None, 1, re, "/", "_", tainted)
+    assert (res_subn, count) == ("a_b_c", 2)
+    assert is_pyobject_tainted(res_subn)
+
+    res_subn_kw, count_kw = re_subn_aspect(None, 1, re, "/", "_", tainted, count=1)
+    assert (res_subn_kw, count_kw) == ("a_b/c", 1)
+    assert is_pyobject_tainted(res_subn_kw)
+
+
+def test_re_aspects_fallback_orig_function_and_no_match():
+    assert re_sub_aspect(re.sub, 0, "/", "_", "a/b") == "a_b"
+    assert re_sub_aspect(re.sub, 0, "/", "_", "a/b", count=1) == "a_b"
+    assert re_subn_aspect(re.subn, 0, "/", "_", "a/b") == ("a_b", 1)
+    assert re_findall_aspect(re.findall, 0, r"\w+", "a b") == ["a", "b"]
+    assert re_match_aspect(None, 1, re.compile(r"xyz"), "abc") is None
+    assert re_fullmatch_aspect(None, 1, re.compile(r"xyz"), "abc") is None
+    assert re_search_aspect(None, 1, re.compile(r"xyz"), "abc") is None
