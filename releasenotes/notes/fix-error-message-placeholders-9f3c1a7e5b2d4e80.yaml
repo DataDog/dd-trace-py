@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    internal: Fixes an issue where some error messages showed ``%s`` placeholders instead of the actual
+    values.

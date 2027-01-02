@@ -140,6 +140,16 @@ class TracerFlareTests(unittest.TestCase):
 
         self.flare.send(setup_task_request(self.flare, *FLARE_REQUEST_DATA))
 
+    def test_send_error_names_empty_flare_directory(self):
+        request = setup_task_request(self.flare, *FLARE_REQUEST_DATA)
+        with (
+            mock.patch("ddtrace.internal.flare.flare.os.listdir", return_value=["tracer_flare.lock"]),
+            mock.patch("ddtrace.internal.flare.flare.log.error") as log_error,
+        ):
+            self.flare.send(request)
+        message = str(log_error.call_args.args[1])
+        assert message == f"Flare: directory is empty: {self.flare.flare_dir}, not sending flare"
+
     def test_no_app_logs(self):
         """
         Validate that app logs are not being added to the

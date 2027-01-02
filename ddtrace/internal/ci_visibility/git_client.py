@@ -206,7 +206,7 @@ class CIVisibilityGitClient:
                         self._worker.exitcode,
                         self._metadata_upload_status.value,
                     )
-                    raise ValueError("git metadata process exited with exitcode %s", self._worker.exitcode)
+                    raise ValueError(f"git metadata process exited with exitcode {self._worker.exitcode}")
 
                 self._worker.join(timeout=1)
                 time.sleep(1)

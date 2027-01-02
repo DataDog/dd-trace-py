@@ -89,7 +89,7 @@ class ContainerIterator(Iterator[Any], FullyNamedFunction):
             self.__name__ = None
 
         else:
-            raise TypeError("Unsupported container type: %s", type(container))
+            raise TypeError(f"Unsupported container type: {type(container)}")
 
         self._container = container
 
